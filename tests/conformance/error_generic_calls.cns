@@ -1,0 +1,31 @@
+struct Box<T> { value: T }
+struct Lookup<K: Key> { names: Map<K, String> }
+enum Tree<T> { Leaf, Node(T, List<Tree<T>>) }
+
+fn empty<T>() -> List<T> { return [] }
+fn has<T: Equal>(items: List<T>, item: T) -> Bool { return items.len() > 0 && items[0] == item }
+fn largest<T: Number>(a: T, b: T) -> T { if a > b { return a } return b }
+
+fn main() {
+    let box = Box { value: 1 }
+    let a: Box<String> = Box { value: 1 }     // expect-error: E0310
+    let b: Box = box                          // expect-error: E0304
+    let c: Box<Int, Int> = box                // expect-error: E0304
+    let d: Int<Int> = 1                       // expect-error: E0304
+    let e = empty()                           // expect-error: E0323
+    let f = Box { value: None }               // expect-error: E0323
+    let g = Tree.Leaf                         // expect-error: E0323
+    let h = has([1], "x")                     // expect-error: E0310
+    let i = has(1, 2)                         // expect-error: E0310
+    let j = has([box], box)                   // expect-error: E0334
+    let k = largest("a", "b")                 // expect-error: E0334
+    let l = largest(1, 2.0)                   // expect-error: E0310
+    let m: Float = largest(1, 2)              // expect-error: E0310
+    let n = has([1])                          // expect-error: E0315
+    let o = Box { valu: 1 }                   // expect-error: E0317 E0316
+    let p = Lookup { names: [1.5: "a"] }      // expect-error: E0333
+    let q: Lookup<Float> = 1                  // expect-error: E0334
+    let r = Tree.Node(1, [Tree.Node("x", [])]) // expect-error: E0310
+    let s = has([None], Some(missing))        // expect-error: E0311
+    print(box)                                // expect-error: E0322
+}

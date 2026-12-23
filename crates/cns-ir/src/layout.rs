@@ -14,6 +14,12 @@ pub struct Layouts {
     enums: Vec<Option<EnumLayout>>,
     /// The slot types of all lists, then of all maps.
     slots: Vec<Ty>,
+    /// The collections by their numbers in bytecode. Those that contain a type
+    /// parameter are at the end, and do not get into the bytecode.
+    order: Vec<Type>,
+    closed: usize,
+    /// For each type parameter, whether it has to be treated as moving.
+    params: Vec<bool>,
     /// What each list holds.
     lists: Vec<Type>,
     /// The key and value of each map.
@@ -35,13 +41,28 @@ struct EnumLayout {
 
 impl Layouts {
     pub fn new(program: &Program) -> Self {
+        let lists = program.lists.iter().enumerate();
+        let lists = lists.map(|(id, list)| (Type::List(id), list.is_open));
+        let maps = program.maps.iter().enumerate();
+        let maps = maps.map(|(id, map)| (Type::Map(id), map.is_open));
+        let all: Vec<(Type, bool)> = lists.chain(maps).collect();
+        let (mut order, mut slots) = (Vec::new(), vec![Ty::Int; all.len()]);
+        let mut closed = 0;
+        for wanted in [false, true] {
+            closed = order.len();
+            for (i, &(ty, _)) in all.iter().enumerate().filter(|(_, c)| c.1 == wanted) {
+                // If this wraps, code generation reports that there are too many.
+                slots[i] = Ty::Collection(CollectionIdx(order.len() as u16));
+                order.push(ty);
+            }
+        }
         let mut layouts = Layouts {
             structs: program.structs.iter().map(|_| None).collect(),
             enums: program.enums.iter().map(|_| None).collect(),
-            // If this wraps, code generation reports that there are too many.
-            slots: (0..program.lists.len() + program.maps.len())
-                .map(|i| Ty::Collection(CollectionIdx(i as u16)))
-                .collect(),
+            slots,
+            order,
+            closed,
+            params: program.params.iter().map(|param| param.moves()).collect(),
             lists: program.lists.iter().map(|list| list.item).collect(),
             maps: program.maps.iter().map(|m| (m.key, m.value)).collect(),
         };
@@ -108,6 +129,9 @@ impl Layouts {
             Type::Enum(id) => &self.enums[id].as_ref().expect("laid out").slots,
             Type::List(id) => &self.slots[id..=id],
             Type::Map(id) => &self.slots[self.lists.len() + id..][..1],
+            // Only in generic functions, which are not run. All that counts is
+            // that there is something to keep track of.
+            Type::Param(_) => &[Ty::Int],
             Type::Unit => &[],
             Type::Error => unreachable!("a checked program has no unknown types"),
         }
@@ -115,20 +139,20 @@ impl Layouts {
 
     /// The types of collection, in the order of their numbers in bytecode.
     pub fn collections(&self) -> Vec<Collection> {
-        let lists = self.lists.iter();
-        let lists = lists.map(|&item| Collection::List(self.slots(item).to_vec()));
-        let maps = self.maps.iter().map(|&(key, value)| Collection::Map {
-            key: self.slots(key)[0],
-            value: self.slots(value).to_vec(),
-        });
-        lists.chain(maps).collect()
+        let used = self.order[..self.closed].iter();
+        used.map(|&ty| match ty {
+            Type::List(id) => Collection::List(self.slots(self.lists[id]).to_vec()),
+            Type::Map(id) => Collection::Map {
+                key: self.slots(self.maps[id].0)[0],
+                value: self.slots(self.maps[id].1).to_vec(),
+            },
+            _ => unreachable!("only collections have a number"),
+        })
+        .collect()
     }
 
     pub fn collection(&self, idx: CollectionIdx) -> Type {
-        match idx.idx().checked_sub(self.lists.len()) {
-            Some(map) => Type::Map(map),
-            None => Type::List(idx.idx()),
-        }
+        self.order[idx.idx()]
     }
 
     /// Where part of an element starts within the element, and its type.
@@ -194,6 +218,7 @@ impl Layouts {
         match ty {
             Type::Struct(_) | Type::List(_) | Type::Map(_) => true,
             Type::Enum(id) => self.enums[id].as_ref().expect("laid out").moves,
+            Type::Param(id) => self.params[id],
             _ => false,
         }
     }

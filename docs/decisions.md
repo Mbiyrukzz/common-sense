@@ -63,17 +63,31 @@ nothing that only a garbage collector could free, and no pauses.
 **All memory for strings, lists and maps is metered.** A program that uses too much
 is stopped, instead of taking the machine down.
 
+**Generic code is compiled once for each set of types.** Values live in registers
+according to their type, so shared code would need every value to be boxed. The
+price is more bytecode.
+
+**Generic code is checked once, as written.** Mistakes show up in the function,
+not in its callers, and changing a function's body cannot break them. This is why
+what a type must be able to do has to be written down.
+
+**Four constraints, built in.** `Equal`, `Key`, `Number` and `Text` cover what the
+operators do. Constraints defined in programs wait for methods, since `trait` needs
+both.
+
+**Types are not written in calls.** `first<Int>(items)` would be ambiguous with two
+comparisons, and a declared variable says the same.
+
 ## Next, in order
 
-1. Generic functions and types, such as `fn first<T>(items: List<T>) -> Option<T>`.
-2. Modules and `common.toml`.
-3. Methods, and text forms for structs and enums.
-4. Untyped registers in the VM: keep numbers as plain 64-bit words and strings in
+1. Modules and `common.toml`.
+2. Methods, and text forms for structs and enums.
+3. Untyped registers in the VM: keep numbers as plain 64-bit words and strings in
    a separate register file. Verification already proves the types, so the
    checks on every access can go without any `unsafe`.
-5. Tasks: `scope`, `spawn`, channels, deadlines. The scheduler takes a seed, the
+4. Tasks: `scope`, `spawn`, channels, deadlines. The scheduler takes a seed, the
    clock and network can be simulated, and any failure can be replayed.
-6. Effects (`net`, `fs`), inferred per function and enforced per package.
-7. HTTP and databases.
+5. Effects (`net`, `fs`), inferred per function and enforced per package.
+6. HTTP and databases.
 
 A JIT comes after these, using Cranelift.

@@ -12,6 +12,8 @@ pub type EnumId = usize;
 pub type ListId = usize;
 /// Index into `Program::maps`.
 pub type MapId = usize;
+/// Index into `Program::params`.
+pub type ParamId = usize;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Type {
@@ -23,6 +25,8 @@ pub enum Type {
     Enum(EnumId),
     List(ListId),
     Map(MapId),
+    /// A type that a generic function or type leaves open.
+    Param(ParamId),
     /// The result of a function that returns nothing.
     Unit,
     /// Stands in for a type that could not be determined, so that one mistake
@@ -42,7 +46,13 @@ pub struct Program {
     pub enums: Vec<Enum>,
     pub lists: Vec<List>,
     pub maps: Vec<Map>,
+    pub params: Vec<Param>,
+    /// A generic function is here once for each combination of types it is used
+    /// with, so there is no `Param` in any of these.
     pub funcs: Vec<Func>,
+    /// Each generic function as written. Only for checks that depend on what it
+    /// may do with any type: calls in it do not lead to the right function.
+    pub generic: Vec<Func>,
     pub main: FuncId,
 }
 
@@ -72,6 +82,8 @@ pub struct Enum {
 pub struct List {
     pub name: String,
     pub item: Type,
+    /// True if it contains a parameter, so that no value has this type.
+    pub is_open: bool,
 }
 
 #[derive(Debug)]
@@ -80,6 +92,8 @@ pub struct Map {
     /// Int, Bool, String, or an enum without values.
     pub key: Type,
     pub value: Type,
+    /// As in `List`.
+    pub is_open: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -96,8 +110,55 @@ pub struct Variant {
 }
 
 #[derive(Debug)]
-pub struct Func {
+pub struct Param {
     pub name: String,
+    pub constraints: Vec<Constraint>,
+}
+
+/// What a type has to be able to do to take the place of a parameter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Constraint {
+    /// `==` and `!=`
+    Equal,
+    /// To be the key of a Map. Also `Equal`.
+    Key,
+    /// Arithmetic and comparisons. Also `Equal` and `Text`.
+    Number,
+    /// To be shown as text.
+    Text,
+}
+
+impl Constraint {
+    pub const ALL: [(&str, Constraint); 4] = [
+        ("Equal", Constraint::Equal),
+        ("Key", Constraint::Key),
+        ("Number", Constraint::Number),
+        ("Text", Constraint::Text),
+    ];
+
+    pub fn includes(self, other: Constraint) -> bool {
+        use Constraint::*;
+        self == other || matches!((self, other), (Key, Equal) | (Number, Equal | Text))
+    }
+}
+
+impl Param {
+    pub fn allows(&self, constraint: Constraint) -> bool {
+        self.constraints.iter().any(|c| c.includes(constraint))
+    }
+
+    /// Numbers and keys never move. Anything else might.
+    pub fn moves(&self) -> bool {
+        !self.allows(Constraint::Number) && !self.allows(Constraint::Key)
+    }
+}
+
+#[derive(Debug)]
+pub struct Func {
+    /// Includes the types that a generic function was made for.
+    pub name: String,
+    /// True if it was made from a generic function.
+    pub is_instance: bool,
     pub name_span: Span,
     /// The first `params` locals are the parameters.
     pub params: usize,

@@ -1,0 +1,6 @@
+fn first<T>(x: take T) -> T { return x }
+struct Empty<> { x: Int }   // expect-error: E0201
+fn plus<T: >(x: T) { }      // expect-error: E0201
+fn main() {
+    let a = first<Int>(1)   // expect-error: E0205
+}

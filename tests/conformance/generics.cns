@@ -1,0 +1,101 @@
+struct Pair<A, B> {
+    first: A,
+    second: B,
+}
+
+enum Tree<T> {
+    Leaf,
+    Node(T, List<Tree<T>>),
+}
+
+struct Stack<T> {
+    items: List<T>,
+}
+
+fn first<T>(items: List<T>) -> Option<T> {
+    return match items.get(0) {
+        Some(item) => Some(copy(item)),
+        None => None,
+    }
+}
+
+fn swap<A, B>(pair: take Pair<A, B>) -> Pair<B, A> {
+    return Pair { first: pair.second, second: pair.first }
+}
+
+fn push<T>(stack: mut Stack<T>, item: take T) {
+    stack.items.push(item)
+}
+
+fn empty<T>() -> Stack<T> {
+    return Stack { items: [] }
+}
+
+fn largest<T: Number>(items: List<T>, start: T) -> T {
+    var best = start
+    for item in items {
+        if item > best {
+            best = item
+        }
+    }
+    return best
+}
+
+fn count<K: Key>(items: List<K>) -> Map<K, Int> {
+    var counts: Map<K, Int> = [:]
+    for item in items {
+        if counts.has(item) {
+            counts[item] += 1
+        } else {
+            counts[item] = 1
+        }
+    }
+    return counts
+}
+
+fn size<T>(tree: Tree<T>) -> Int {
+    return match tree {
+        Leaf => 0,
+        Node(_, children) => 1 + sizes(children),
+    }
+}
+
+fn sizes<T>(trees: List<Tree<T>>) -> Int {
+    var n = 0
+    for tree in trees {
+        n += size(tree)
+    }
+    return n
+}
+
+fn show<T: Text>(name: String, value: T) {
+    print("${name} = ${value}")
+}
+
+fn or<T>(value: take Option<T>, other: take T) -> T {
+    return match value {
+        Some(inner) => inner,
+        None => other,
+    }
+}
+
+fn main() {
+    show("first", or(first([3, 4]), 0))              // expect: first = 3
+    show("none", or(first([]), "nothing"))           // expect: none = nothing
+    show("none", or(None, 2.5))                      // expect: none = 2.5
+    let p = swap(Pair { first: 1, second: "x" })
+    print("${p.first} ${p.second}")                  // expect: x 1
+    var s: Stack<String> = empty()
+    push(mut s, "a")
+    push(mut s, "b")
+    show("len", s.items.len())                       // expect: len = 2
+    show("max", largest([1, 7, 3], 0))               // expect: max = 7
+    show("max", largest([1.5, 7.25], 0.0))           // expect: max = 7.25
+    for word, n in count(["a", "b", "a"]) {
+        print("${word}: ${n}")
+        // expect: a: 2
+        // expect: b: 1
+    }
+    let t = Tree.Node(1, [Tree.Leaf, Tree.Node(2, [])])
+    show("size", size(t))                            // expect: size = 2
+}

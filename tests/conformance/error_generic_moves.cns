@@ -1,0 +1,29 @@
+struct Pair<A, B> { a: A, b: B }
+
+// Any type may turn out to move, whatever these are called with.
+fn twice<T>(x: take T) -> List<T> { return [x, x] }  // expect-error: E0501
+fn part<A, B>(p: take Pair<A, B>) -> Pair<A, B> {
+    let a = p.a
+    return p                                         // expect-error: E0501
+}
+fn ended<T>(x: take Option<T>) -> Option<T> {
+    var value = x
+    match value {
+        Some(inner) => {
+            value = None
+            return Some(copy(inner))                 // expect-error: E0502
+        }
+        None => { return None }
+    }
+}
+// Numbers and keys never do.
+fn double<T: Number>(x: T) -> List<T> { return [x, x] }
+fn both<K: Key>(x: K) -> Pair<K, K> { return Pair { a: x, b: x } }
+
+fn main() {
+    let a = twice(1)
+    let b = double(1)
+    let c = both("x")
+    let d = [1]
+    let e = Pair { a: d, b: d }                      // expect-error: E0501
+}

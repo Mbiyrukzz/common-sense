@@ -3,6 +3,7 @@
 mod check;
 mod collections;
 mod enums;
+mod generics;
 pub mod hir;
 mod names;
 mod types;

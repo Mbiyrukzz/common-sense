@@ -82,13 +82,21 @@ impl Checker<'_, '_> {
     pub fn list(&mut self, items: &[ast::Expr], want: Option<Type>, span: Span) -> Expr {
         let mut item_ty = match want {
             Some(Type::List(id)) => Some(self.types.lists[id].item),
+            // After a mistake elsewhere, not knowing the type is not another one.
+            Some(Type::Error) => Some(Type::Error),
             _ => None,
         };
         if items.is_empty() && item_ty.is_none() {
             return self.unknown_type("an empty List", "List<Int> = []", want, span);
         }
-        let items = items.iter().map(|item| self.item(item, &mut item_ty));
-        let items = items.collect();
+        // An item such as `None` goes last, so that the others can tell what it is.
+        let (last, first): (Vec<_>, Vec<_>) =
+            (0..items.len()).partition(|&i| item_ty.is_none() && self.leaves_open(&items[i]));
+        let mut checked: Vec<Option<Expr>> = items.iter().map(|_| None).collect();
+        for i in first.into_iter().chain(last) {
+            checked[i] = Some(self.item(&items[i], &mut item_ty));
+        }
+        let items = checked.into_iter().flatten().collect();
         let ty = match item_ty {
             Some(item) => self.types.list(item, span, self.diags),
             None => Type::Error,
@@ -108,6 +116,7 @@ impl Checker<'_, '_> {
     ) -> Expr {
         let (mut key_ty, mut value_ty) = match want {
             Some(ty @ Type::Map(_)) => self.element_types(ty).unzip(),
+            Some(Type::Error) => (Some(Type::Error), Some(Type::Error)),
             _ => (None, None),
         };
         if entries.is_empty() && key_ty.is_none() {
@@ -252,8 +261,7 @@ impl Checker<'_, '_> {
             Method::Push | Method::Insert => Type::Unit,
             Method::RemoveAt => item,
             Method::Get | Method::Pop | Method::RemoveKey => {
-                self.types
-                    .instance(EnumKind::Option, vec![item], span, self.diags)
+                self.types.option(item, span, self.diags)
             }
             Method::Keys => self.types.list(key, span, self.diags),
             Method::Values => self.types.list(item, span, self.diags),

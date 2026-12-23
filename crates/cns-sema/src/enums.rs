@@ -8,6 +8,7 @@ use cns_syntax::{Diagnostic, Span};
 use crate::check::{BUILTIN_VARIANTS, Checker, Named, always_leaves, error};
 use crate::hir::*;
 use crate::names::closest;
+use crate::types::Found;
 
 impl Checker<'_, '_> {
     pub fn enum_kind(&self, ty: Type) -> Option<EnumKind> {
@@ -25,19 +26,6 @@ impl Checker<'_, '_> {
                 .first()
                 .copied(),
             _ => None,
-        }
-    }
-
-    /// True if `==` works on this type. For enums that takes variants without
-    /// values, where comparing which variant it is says everything.
-    pub fn comparable(&self, ty: Type) -> bool {
-        match ty {
-            Type::Struct(_) | Type::List(_) | Type::Map(_) => false,
-            Type::Enum(id) => {
-                let variants = &self.types.enums[id].variants;
-                variants.iter().all(|variant| variant.payload.is_empty())
-            }
-            _ => true,
         }
     }
 
@@ -89,21 +77,54 @@ impl Checker<'_, '_> {
     }
 
     /// `Enum.Variant` or `Enum.Variant(values)`.
-    pub fn variant(&mut self, id: EnumId, name: &Ident, args: &[ast::Arg], span: Span) -> Expr {
+    pub fn variant(
+        &mut self,
+        id: EnumId,
+        name: &Ident,
+        args: &[ast::Arg],
+        want: Option<Type>,
+        span: Span,
+    ) -> Expr {
         let index = self.variant_index(id, name);
         let payload = index.map_or(Vec::new(), |i| {
             self.types.enums[id].variants[i].payload.clone()
         });
-        let values = self.variant_values(name, args, &payload);
+        let declared = Type::Enum(id);
+        let mut found = Found::new(self.types.own_params(declared));
+        if let Some(want) = want {
+            self.types.learn(declared, want, &mut found);
+        }
+        let places = payload.iter().copied().map(Some);
+        let places = places.chain(std::iter::repeat(None));
+        let values: Vec<_> = args.iter().map(|arg| &arg.expr).zip(places).collect();
+        let before = self.diags.len();
+        let values = self.infer(&values, None, &mut found);
+        let values = values.into_iter().enumerate().map(|(i, value)| {
+            if args[i].mutable {
+                self.not_changed(name, value.span, None);
+            }
+            let value = self.consume(value);
+            if let Some(&ty) = payload.get(i) {
+                let want = self.types.replace(ty, &found, value.span, self.diags);
+                self.expect_type(&value, want, |d| d);
+            }
+            value
+        });
+        let values: Vec<Expr> = values.collect();
         let Some(index) = index else {
             return error(span);
         };
         if values.len() != payload.len() {
             self.wrong_count(name, payload.len(), values.len());
         }
+        let failed = values.iter().any(|value| value.ty == Type::Error);
+        let reported = failed || self.diags.len() > before;
+        let base = self.types.name(declared).split('<').next();
+        let what = format!("{}.{}", base.unwrap_or_default(), name.name);
+        let ty = self.complete(declared, &found, &what, reported, span);
         Expr {
             kind: ExprKind::Variant(index, values),
-            ty: Type::Enum(id),
+            ty,
             span,
         }
     }
@@ -178,10 +199,7 @@ impl Checker<'_, '_> {
         }
         let ty = match (wanted, want) {
             (Some(ty), _) => ty,
-            (None, _) if name.name == "Some" => {
-                self.types
-                    .instance(kind, vec![values[0].ty], span, self.diags)
-            }
+            (None, _) if name.name == "Some" => self.types.option(values[0].ty, span, self.diags),
             (None, Some(Type::Error)) => return error(span),
             (None, Some(other)) => {
                 let other = self.types.name(other);

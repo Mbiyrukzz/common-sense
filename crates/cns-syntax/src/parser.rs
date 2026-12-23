@@ -204,6 +204,7 @@ impl<'t> Parser<'t, '_> {
     fn structure(&mut self) -> Parse<Struct> {
         self.advance();
         let name = self.ident("a struct name")?;
+        let type_params = self.type_params()?;
         self.expect(Tok::LBrace)?;
         let mut fields = Vec::new();
         while self.peek() != &Tok::RBrace {
@@ -214,12 +215,17 @@ impl<'t> Parser<'t, '_> {
             self.end_of_field()?;
         }
         self.advance();
-        Ok(Struct { name, fields })
+        Ok(Struct {
+            name,
+            type_params,
+            fields,
+        })
     }
 
     fn enumeration(&mut self) -> Parse<Enum> {
         self.advance();
         let name = self.ident("an enum name")?;
+        let type_params = self.type_params()?;
         self.expect(Tok::LBrace)?;
         let mut variants = Vec::new();
         while self.peek() != &Tok::RBrace {
@@ -238,7 +244,35 @@ impl<'t> Parser<'t, '_> {
             self.end_of_field()?;
         }
         self.advance();
-        Ok(Enum { name, variants })
+        Ok(Enum {
+            name,
+            type_params,
+            variants,
+        })
+    }
+
+    /// `<T, U: Key + Text>` after the name of what is being defined, if present.
+    fn type_params(&mut self) -> Parse<Vec<TypeParam>> {
+        let mut params = Vec::new();
+        if !self.eat(&Tok::Lt) {
+            return Ok(params);
+        }
+        loop {
+            let name = self.ident("a name for the type")?;
+            let mut constraints = Vec::new();
+            if self.eat(&Tok::Colon) {
+                constraints.push(self.ident("what the type can do")?);
+                while self.eat(&Tok::Plus) {
+                    constraints.push(self.ident("what the type can do")?);
+                }
+            }
+            params.push(TypeParam { name, constraints });
+            if !self.eat(&Tok::Comma) || self.peek() == &Tok::Gt {
+                break;
+            }
+        }
+        self.expect(Tok::Gt)?;
+        Ok(params)
     }
 
     fn ty(&mut self) -> Parse<TypeExpr> {
@@ -274,6 +308,7 @@ impl<'t> Parser<'t, '_> {
         }
         self.advance();
         let name = self.ident("a function name")?;
+        let type_params = self.type_params()?;
         self.expect(Tok::LParen)?;
         let mut params = Vec::new();
         while self.peek() != &Tok::RParen {
@@ -302,6 +337,7 @@ impl<'t> Parser<'t, '_> {
         let body = self.block()?;
         Ok(Func {
             name,
+            type_params,
             params,
             ret,
             body,
@@ -556,13 +592,22 @@ impl<'t> Parser<'t, '_> {
                 && let Some((_, next_power)) = binary_op(&next.tok)
                 && comparison(next_power)
             {
+                // `first<Int>(items)` looks like two comparisons.
+                let types = next.tok == Tok::Gt
+                    && matches!(&left.kind, ExprKind::Binary(BinOp::Lt, name, _)
+                        if matches!(name.kind, ExprKind::Name(_)));
+                let help = if types {
+                    "types are not written here; they follow from the values that are used"
+                } else {
+                    "write `a < b && b < c`, or add parentheses"
+                };
                 let diag = Diagnostic::new(
                     "E0205",
                     next.span,
                     "comparisons cannot be chained",
                     "second comparison here",
                 )
-                .help("write `a < b && b < c`, or add parentheses");
+                .help(help);
                 return self.fail(diag);
             }
         }

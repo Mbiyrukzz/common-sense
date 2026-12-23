@@ -21,9 +21,18 @@ pub struct TypeExpr {
     pub span: Span,
 }
 
+/// A type that is left open, such as `T` or `T: Key + Text`.
+#[derive(Debug)]
+pub struct TypeParam {
+    pub name: Ident,
+    /// What the type has to be able to do.
+    pub constraints: Vec<Ident>,
+}
+
 #[derive(Debug)]
 pub struct Enum {
     pub name: Ident,
+    pub type_params: Vec<TypeParam>,
     pub variants: Vec<Variant>,
 }
 
@@ -37,6 +46,7 @@ pub struct Variant {
 #[derive(Debug)]
 pub struct Struct {
     pub name: Ident,
+    pub type_params: Vec<TypeParam>,
     pub fields: Vec<Field>,
 }
 
@@ -49,6 +59,7 @@ pub struct Field {
 #[derive(Debug)]
 pub struct Func {
     pub name: Ident,
+    pub type_params: Vec<TypeParam>,
     pub params: Vec<Param>,
     pub ret: Option<TypeExpr>,
     pub body: Block,

@@ -150,6 +150,63 @@ in which they were added. `map[key]` stops the program if the key is missing;
 Items in literals are separated by commas. Lists and maps have no operators and
 no text form.
 
+## Generic functions and types
+
+A function, struct or enum can leave types open. Their names go in `<...>`:
+
+```
+struct Pair<A, B> { first: A, second: B }
+
+enum Tree<T> {
+    Leaf
+    Node(T, List<Tree<T>>)
+}
+
+fn first<T>(items: List<T>) -> Option<T> {
+    return match items.get(0) {
+        Some(item) => Some(copy(item))
+        None => None
+    }
+}
+
+let pair = Pair { first: 1, second: "x" }    // a Pair<Int, String>
+let number = first([3, 4])                   // an Option<Int>
+```
+
+Types are never written in a call or a new value. They follow from the values,
+or else from where the result goes: a declared variable, a parameter, a field or
+a return type. If neither settles them, write the type, as in
+`let tree: Tree<Int> = Tree.Leaf`.
+
+Inside, nothing is known about such a type, so a value of it can only be stored,
+passed on and copied. It counts as one that moves. To do more, say what the type
+has to be able to do:
+
+| Constraint | Allows | Types |
+|---|---|---|
+| `T: Equal` | `==` `!=` | Int, Float, Bool, String, enums without values |
+| `T: Key` | keys of a Map, `==` `!=` | Int, Bool, String, enums without values |
+| `T: Number` | arithmetic, comparisons, text | Int, Float |
+| `T: Text` | `print`, `to_string`, `"${...}"` | Int, Float, Bool, String |
+
+```
+fn largest<T: Number>(items: List<T>, start: T) -> T {
+    var best = start
+    for item in items {
+        if item > best { best = item }
+    }
+    return best
+}
+```
+
+Several are joined with `+`, as in `<T: Key + Text>`. Values of a type with `Key`
+or `Number` do not move. A literal such as `0` is an Int, not a `T`, so a function
+like this takes its starting value as a parameter.
+
+A mistake in generic code is reported there, not where the code is used. Every
+type parameter must appear in a field, a variant, a function's parameters or its
+result.
+
 ## Limits of types
 
 A struct has at least one field and an enum at least one variant. A type can
@@ -157,6 +214,13 @@ contain itself only by way of a List or Map, as in
 `struct Folder { folders: List<Folder> }`. A type holds at most 256 values,
 counting everything inside it and every variant, and nests at most 32 levels.
 What is in a List or Map does not count.
+
+A type written with all its parts, such as `Map<String, List<Int>>`, nests at most
+32 levels and names at most 200 types. A program uses at most 10,000 different
+generic types and 10,000 versions of generic functions, which together may be as
+long as 8 MiB of source. Code that would need them
+without end, such as a function on `T` that calls itself with a `List<T>`, is
+an error.
 
 ## Ownership
 

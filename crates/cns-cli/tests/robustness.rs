@@ -242,6 +242,70 @@ fn types_that_grow_in_code_are_an_error() {
 }
 
 #[test]
+fn endless_versions_are_an_error() {
+    let many = |body: &str| {
+        let names: Vec<String> = (0..16).map(|i| format!("T{i}")).collect();
+        let params: Vec<String> = (0..16).map(|i| format!("p{i}: T{i}")).collect();
+        let args = |order: &[usize]| {
+            let args: Vec<String> = order.iter().map(|i| format!("p{i}")).collect();
+            args.join(", ")
+        };
+        let turned: Vec<usize> = (1..16).chain([0]).collect();
+        let swapped: Vec<usize> = [1, 0].into_iter().chain(2..16).collect();
+        format!(
+            "fn f<{}>({}) {{ {body} f({}) f({}) }} fn main() {{ f({}true) }}",
+            names.join(", "),
+            params.join(", "),
+            args(&turned),
+            args(&swapped),
+            "1, ".repeat(8) + &"true, ".repeat(7),
+        )
+        .replace(") f(", ")\n f(")
+    };
+    let cases = [
+        // Each call needs a larger type than the one before.
+        (
+            "fn f<T>(x: T) { f([copy(x)]) } fn main() { f(1) }".to_string(),
+            "E0318",
+        ),
+        (
+            "fn f<T>(x: T) { f(Some(copy(x)))\n f([copy(x)]) } fn main() { f(1) }".to_string(),
+            "E0318",
+        ),
+        (
+            "fn f<T>(x: T) { g([copy(x)]) } fn g<T>(x: T) { f(x) } fn main() { f(1) }".to_string(),
+            "E0318",
+        ),
+        (
+            "struct P<T> { a: T, b: T } fn f<T>(x: T) { f(P { a: copy(x), b: copy(x) }) }
+             fn main() { f(1) }"
+                .to_string(),
+            "E0318",
+        ),
+        (
+            "struct N<T> { a: List<N<List<T>>>, b: List<N<Option<T>>>, c: T }
+             fn main() { let x: List<N<Int>> = [] }"
+                .to_string(),
+            "E0318",
+        ),
+        // Few types, but very many ways to combine them.
+        (many(""), "E0336"),
+        // Fewer versions, but long ones.
+        (many(&"print(1)\n".repeat(2_000)), "E0336"),
+    ];
+    for (source, code) in cases {
+        let (tree, diags) = cns_syntax::parse(&source);
+        assert!(diags.is_empty(), "{source}");
+        let errors = cns_sema::check(&tree).unwrap_err();
+        assert!(
+            errors.iter().all(|e| e.code == code),
+            "{source}: {errors:?}"
+        );
+        assert!(errors.len() < 10, "{source}");
+    }
+}
+
+#[test]
 fn deeply_nested_matches_are_an_error_not_a_crash() {
     let sum = " + 1".repeat(200);
     for depth in [30, 1_000, 50_000] {

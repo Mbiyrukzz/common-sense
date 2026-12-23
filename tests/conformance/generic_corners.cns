@@ -1,0 +1,133 @@
+struct Pair<A, B> { a: A, b: B }
+struct Same<T> { left: T, right: T }
+struct Outer<T> { pair: Pair<T, List<T>>, extra: Option<Same<T>> }
+struct Set<K: Key> { entries: Map<K, Bool> }
+enum Either<L, R> { Left(L), Right(R) }
+enum Chain<T> { End, Link(T, List<Chain<T>>) }
+enum Color { Red, Green }
+
+fn id<T>(x: take T) -> T { return x }
+fn put<T>(place: mut T, value: take T) { place = value }
+fn pair<A, B>(a: take A, b: take B) -> Pair<A, B> { return Pair { a: a, b: b } }
+fn none<T>() -> Option<T> { return None }
+fn ok<T, E>(value: take T) -> Result<T, E> { return Ok(value) }
+fn or<T>(value: take Option<T>, other: take T) -> T {
+    return match value { Some(x) => x, None => other }
+}
+fn unwrap<T, E: Text>(value: take Result<T, E>, other: take T) -> T {
+    match value {
+        Ok(x) => { return x }
+        Err(e) => { print("error ${e}"); return other }
+    }
+}
+fn tried<T, E>(value: take Result<T, E>) -> Result<List<T>, E> {
+    let x = value?
+    return Ok([x])
+}
+fn contains<T: Equal>(items: List<T>, wanted: T) -> Bool {
+    for item in items { if item == wanted { return true } }
+    return false
+}
+fn add<K: Key>(set: mut Set<K>, key: K) { set.entries[key] = true }
+fn new_set<K: Key>() -> Set<K> { return Set { entries: [:] } }
+// Constraints add up, and a number has a text form.
+fn sum<T: Number>(items: List<T>, start: T) -> T {
+    var total = start
+    for item in items { total += item }
+    print("sum ${total}")
+    return -(-total)
+}
+fn label<K: Key + Text>(names: Map<K, String>, key: K) -> String {
+    return match names.get(key) { Some(name) => "${key}=${name}", None => "no ${key}" }
+}
+// These two need versions of each other.
+fn even<T>(x: T, n: Int) -> Bool { if n == 0 { return true } return odd(x, n - 1) }
+fn odd<T>(x: T, n: Int) -> Bool { if n == 0 { return false } return even(x, n - 1) }
+fn length<T>(chain: Chain<T>) -> Int {
+    return match chain {
+        End => 0
+        Link(_, rest) => {
+            var n = 1
+            for next in rest { n += length(next) }
+            return n
+        }
+    }
+}
+fn flip<L, R>(value: take Either<L, R>) -> Either<R, L> {
+    return match value { Left(x) => Either.Right(x), Right(x) => Either.Left(x) }
+}
+fn side<L, R>(value: Either<L, R>) -> String {
+    return match value { Left(_) => "left", Right(_) => "right" }
+}
+fn outer<T>(x: T) -> Outer<T> {
+    return Outer {
+        pair: pair(copy(x), [copy(x), copy(x)])
+        extra: Some(Same { left: copy(x), right: copy(x) })
+    }
+}
+// A Result may take the place of T without having to be handled.
+fn drop<T>(x: take T) { id(x) }
+
+fn main() {
+    // What a value leaves open can come from another one, before or after it.
+    print(or(none(), 5))                            // expect: 5
+    print(or(None, "x"))                            // expect: x
+    print(contains([], 1))                          // expect: false
+    print(contains([Color.Red], Color.Green))       // expect: false
+    let same = Same { left: None, right: Some(1) }
+    print(or(same.left, 7))                         // expect: 7
+    let chains = [Chain.End, Chain.Link(1, [Chain.End, Chain.Link(2, [])])]
+    print(length(chains[1]))                        // expect: 2
+
+    // Or from where the result goes.
+    let r: Result<Int, String> = ok(3)
+    print(unwrap(r, 0))                             // expect: 3
+    let bad: Result<Int, String> = Err("bad")
+    print(unwrap(bad, 1))                           // expect: error bad
+                                                    // expect: 1
+    let e: Either<Int, String> = Either.Left(1)
+    print(side(e))                                  // expect: left
+    print(side(flip(e)))                            // expect: right
+    let some: Option<List<Pair<Int, Float>>> = Some([])
+    print(or(some, []).len())                       // expect: 0
+
+    // Types that move, and types that do not.
+    var list = [1]
+    put(mut list, [1, 2, 3])
+    print(id(list).len())                           // expect: 3
+    var n = 1
+    put(mut n, 2)
+    print(id(n) + n)                                // expect: 4
+    let o = outer(pair("k", [1.5]))
+    print(o.pair.b[1].b[0])                         // expect: 1.5
+    print(o.pair.a.a)                               // expect: k
+    match o.extra {
+        Some(s) => print(s.right.b.len())           // expect: 1
+        None => print("none")
+    }
+    let sent: Result<Int, String> = Ok(4)
+    match tried(sent) {
+        Ok(xs) => print(xs[0])                      // expect: 4
+        Err(e) => print(e)
+    }
+    let lost: Result<Int, String> = Err("lost")
+    match tried(lost) {
+        Ok(xs) => print(xs[0])
+        Err(e) => print(e)                          // expect: lost
+    }
+    let ignored: Result<Int, String> = Ok(1)
+    drop(ignored)
+
+    var set: Set<String> = new_set()
+    add(mut set, "a")
+    add(mut set, "a")
+    print(set.entries.len())                        // expect: 1
+    print(sum([1, 2], 0))                           // expect: sum 3
+                                                    // expect: 3
+    print(sum([0.5], 1.0))                          // expect: sum 1.5
+                                                    // expect: 1.5
+    print(label([1: "one"], 1))                     // expect: 1=one
+    print(label([true: "yes"], false))              // expect: no false
+    print(even("x", 10))                            // expect: true
+    print(odd([1], 10))                             // expect: false
+}

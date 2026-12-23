@@ -1,0 +1,70 @@
+struct Scored<T> {
+    item: T
+    score: Float
+}
+
+// The highest scores first, at most `limit` of them.
+struct Ranking<T> {
+    entries: List<Scored<T>>
+    limit: Int
+}
+
+fn new_ranking<T>(limit: Int) -> Ranking<T> {
+    return Ranking { entries: [], limit: limit }
+}
+
+fn add<T>(ranking: mut Ranking<T>, item: take T, score: Float) {
+    var at = 0
+    for entry in ranking.entries {
+        if entry.score >= score {
+            at += 1
+        }
+    }
+    ranking.entries.insert(at, Scored { item: item, score: score })
+    if ranking.entries.len() > ranking.limit {
+        let _ = ranking.entries.pop()
+    }
+}
+
+fn best<T>(ranking: Ranking<T>) -> Option<T> {
+    return match ranking.entries.get(0) {
+        Some(entry) => Some(copy(entry.item))
+        None => None
+    }
+}
+
+fn group<T, K: Key>(items: List<T>, keys: List<K>) -> Map<K, List<T>> {
+    var groups: Map<K, List<T>> = [:]
+    for i, item in items {
+        let key = keys[i]
+        if !groups.has(key) {
+            groups[key] = []
+        }
+        groups[key].push(copy(item))
+    }
+    return groups
+}
+
+struct City { name: String, people: Int }
+
+fn main() {
+    var names: Ranking<String> = new_ranking(2)
+    add(mut names, "tea", 3.5)
+    add(mut names, "coffee", 4.5)
+    add(mut names, "water", 4.0)
+    for i, entry in names.entries {
+        print("${i + 1}. ${entry.item} (${entry.score})")
+    }
+
+    var cities: Ranking<City> = new_ranking(10)
+    add(mut cities, City { name: "Mombasa", people: 1_208_000 }, 0.8)
+    add(mut cities, City { name: "Nairobi", people: 4_397_000 }, 0.9)
+    match best(cities) {
+        Some(city) => print("best: ${city.name}")
+        None => print("no cities")
+    }
+
+    for even, numbers in group([1, 2, 3, 4, 5], [false, true, false, true, false]) {
+        print("even: ${even}, ${numbers.len()} numbers")
+    }
+}
