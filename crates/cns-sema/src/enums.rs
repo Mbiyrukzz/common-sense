@@ -32,7 +32,7 @@ impl Checker<'_, '_> {
     /// values, where comparing which variant it is says everything.
     pub fn comparable(&self, ty: Type) -> bool {
         match ty {
-            Type::Struct(_) => false,
+            Type::Struct(_) | Type::List(_) | Type::Map(_) => false,
             Type::Enum(id) => {
                 let variants = &self.types.enums[id].variants;
                 variants.iter().all(|variant| variant.payload.is_empty())
@@ -263,7 +263,11 @@ impl Checker<'_, '_> {
             );
         }
         let ty = self.payload(inner.ty, 0).unwrap_or(Type::Error);
-        let inner = self.consume(inner);
+        // Getting to an element that way does not take it out of its list, unless
+        // that would pass on an error from it.
+        let passes = self.payload(inner.ty, 1);
+        let looks = inner.is_borrowed() && !passes.is_some_and(|ty| self.types.moves(ty));
+        let inner = if looks { inner } else { self.consume(inner) };
         Expr {
             kind: ExprKind::Try(Box::new(inner)),
             ty,
@@ -306,8 +310,12 @@ impl Checker<'_, '_> {
                     name: "value".to_string(),
                     span: value.span,
                 };
+                let binding = match value.is_borrowed() {
+                    true => Binding::Item,
+                    false => Binding::Let,
+                };
                 let place = Place {
-                    local: self.new_local(&name, value.ty, Binding::Let),
+                    local: self.new_local(&name, value.ty, binding),
                     path: Vec::new(),
                     alias: None,
                 };

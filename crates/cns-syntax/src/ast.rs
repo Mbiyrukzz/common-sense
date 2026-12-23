@@ -93,7 +93,7 @@ pub enum StmtKind {
         init: Expr,
     },
     /// `target = value`, or `target op= value` when `op` is set. The target is
-    /// a variable or a field of one.
+    /// a variable, or a field or element somewhere inside one.
     Assign {
         target: Expr,
         op: Option<BinOp>,
@@ -115,6 +115,12 @@ pub enum StmtKind {
         name: Ident,
         start: Expr,
         end: Expr,
+        body: Block,
+    },
+    /// `for name in items`, with two names for a position or key as well.
+    ForEach {
+        names: Vec<Ident>,
+        items: Expr,
         body: Block,
     },
     Break,
@@ -162,6 +168,15 @@ pub enum ExprKind {
         base: Box<Expr>,
         name: Ident,
     },
+    /// `base[key]`
+    Index {
+        base: Box<Expr>,
+        key: Box<Expr>,
+    },
+    /// `[item, ...]`
+    List(Vec<Expr>),
+    /// `[key: value, ...]`, or `[:]` if it is empty.
+    Map(Vec<(Expr, Expr)>),
     /// `Name { field: value, ... }`
     Struct {
         name: Ident,

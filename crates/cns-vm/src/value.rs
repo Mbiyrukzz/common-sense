@@ -1,21 +1,24 @@
 use std::fmt::Write;
 use std::rc::Rc;
 
+use crate::heap::Object;
+
 /// The contents of a register.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub enum Value {
-    /// Nothing yet. Verified code never reads this.
+    /// Nothing. Verified code never reads this.
+    #[default]
     Empty,
     Int(i64),
     Float(f64),
     Bool(bool),
-    /// Strings never change, so copies share their text.
-    Str(Rc<String>),
+    /// A string, list or map.
+    Object(Rc<Object>),
 }
 
 #[cold]
 #[inline(never)]
-fn wrong_type(value: &Value) -> ! {
+pub fn wrong_type(value: &Value) -> ! {
     unreachable!("verified bytecode used {value:?} as another type")
 }
 
@@ -44,11 +47,13 @@ impl Value {
         }
     }
 
+    /// Hands over the value. A list or map is moved out, so that its new owner
+    /// can change it without making a copy.
     #[inline(always)]
-    pub fn str(&self) -> &str {
+    pub fn give(&mut self) -> Value {
         match self {
-            Value::Str(s) => s,
-            other => wrong_type(other),
+            Value::Object(object) if object.is_collection() => std::mem::take(self),
+            other => other.clone(),
         }
     }
 
@@ -60,7 +65,7 @@ impl Value {
             // Debug keeps the point in `1.0`, so Floats never look like Ints.
             Value::Float(f) => write!(out, "{f:?}"),
             Value::Bool(b) => write!(out, "{b}"),
-            Value::Str(s) => out.write_str(s),
+            Value::Object(_) => out.write_str(self.str()),
             Value::Empty => wrong_type(self),
         };
     }

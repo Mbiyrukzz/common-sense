@@ -1,0 +1,106 @@
+enum Color { Red, Green, Blue }
+
+struct Account { owner: String, amounts: List<Int> }
+
+fn count(words: List<String>) -> Map<String, Int> {
+    var counts: Map<String, Int> = [:]
+    for word in words {
+        if counts.has(word) {
+            counts[word] += 1
+        } else {
+            counts[word] = 1
+        }
+    }
+    return counts
+}
+
+fn rename(account: mut Account, owner: String) {
+    account.owner = owner
+}
+
+fn main() {
+    var ages = ["Ann": 30, "Bo": 41]
+    ages["Cy"] = 7
+    ages["Ann"] = 31
+    print("${ages.len()} ${ages["Ann"]}")      // expect: 3 31
+    print("${ages.has("Bo")} ${ages.has("bo")}")  // expect: true false
+
+    // Entries keep the order in which they were added.
+    for name, age in ages {
+        print("${name} ${age}")
+    }
+    // expect: Ann 31
+    // expect: Bo 41
+    // expect: Cy 7
+
+    match ages.remove("Ann") {
+        Some(age) => print("was ${age}")       // expect: was 31
+        None => print("missing")
+    }
+    match ages.remove("Ann") {
+        Some(age) => print("was ${age}")
+        None => print("missing")               // expect: missing
+    }
+    ages["Ann"] = 1
+    var order = ""
+    for name, _ in ages {
+        order += name
+    }
+    print(order)                               // expect: BoCyAnn
+    var total = 0
+    for _, age in ages {
+        total += age
+    }
+    print(total)                               // expect: 49
+
+    match ages.get("Cy") {
+        Some(age) => print(age)                // expect: 7
+        None => { }
+    }
+
+    for word, times in count(["a", "b", "a", "c", "a"]) {
+        print("${word}${times}")
+    }
+    // expect: a3
+    // expect: b1
+    // expect: c1
+
+    // Other keys.
+    let squares = [1: 1, -2: 4, 3: 9]
+    print(squares[-2])                         // expect: 4
+    let answers = [true: "yes", false: "no"]
+    print(answers[1 > 2])                      // expect: no
+    var stock: Map<Color, Int> = [Color.Red: 5, Color.Blue: 0]
+    stock[Color.Green] = 2
+    print("${stock[Color.Red]} ${stock[Color.Green]}")  // expect: 5 2
+    print(stock.keys()[1] == Color.Blue)       // expect: true
+    print("${stock.values().len()}")           // expect: 3
+
+    // Structs and lists as values.
+    var accounts: Map<Int, Account> = [:]
+    accounts[7] = Account { owner: "Ann", amounts: [] }
+    accounts[7].amounts.push(12)
+    accounts[7].amounts.push(30)
+    accounts[7].amounts[0] += 1
+    rename(mut accounts[7], "Bo")
+    print("${accounts[7].owner} ${accounts[7].amounts[0]}")  // expect: Bo 13
+    let saved = copy(accounts)
+    accounts[7].amounts.pop()
+    print("${accounts[7].amounts.len()} ${saved[7].amounts.len()}")  // expect: 1 2
+
+    // Many entries, most of them removed again.
+    var many: Map<Int, Int> = [:]
+    for i in 0..1_000 {
+        many[i * 7] = i
+    }
+    for i in 0..1_000 {
+        if i % 100 != 0 {
+            many.remove(i * 7)
+        }
+    }
+    var sum = 0
+    for key, value in many {
+        sum += key - value * 7 + value
+    }
+    print("${many.len()} ${sum} ${many[700]}")  // expect: 10 4500 100
+}

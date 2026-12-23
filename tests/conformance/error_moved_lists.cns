@@ -1,0 +1,36 @@
+struct Bag { items: List<Int>, name: String }
+
+fn eat(xs: take List<Int>) { }
+
+fn main() {
+    let a = [1]
+    let b = a
+    print(a.len())       // expect-error: E0501
+
+    var c = [1]
+    eat(c)
+    c.push(1)            // expect-error: E0501
+
+    var d = [1]
+    d[0] = 2
+    for i in 0..2 {
+        eat(d)          // expect-error: E0501
+    }
+
+    let bag = Bag { items: [1], name: "x" }
+    let items = bag.items
+    print(bag.name)
+    let other = bag      // expect-error: E0501
+
+    var maybe = Some([1])
+    match maybe {
+        Some(list) => {
+            maybe = None
+            print(list.len()) // expect-error: E0502
+        }
+        None => { }
+    }
+
+    var e = [1]
+    let f = [e, e]       // expect-error: E0501
+}

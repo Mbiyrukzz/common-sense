@@ -2,6 +2,7 @@
 //! which every step and every temporary is explicit.
 
 mod codegen;
+mod collections;
 mod layout;
 mod lower;
 pub mod mir;
@@ -11,7 +12,7 @@ use cns_bytecode::Module;
 use cns_sema::hir;
 use cns_syntax::Diagnostic;
 
-/// Compiles a checked program. This fails if a struct is used after it was
+/// Compiles a checked program. This fails if a value is used after it was
 /// moved, or if the program is too large for the bytecode format.
 pub fn compile(
     program: &hir::Program,
@@ -28,5 +29,7 @@ pub fn compile(
     if !mistakes.is_empty() {
         return Err(mistakes);
     }
-    codegen::generate(&bodies, program.main, source, source_name).map_err(|diag| vec![diag])
+    let collections = layouts.collections();
+    codegen::generate(&bodies, collections, program.main, source, source_name)
+        .map_err(|diag| vec![diag])
 }

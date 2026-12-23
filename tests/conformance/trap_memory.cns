@@ -1,0 +1,14 @@
+// options: --memory 1
+fn main() {
+    // Lists that are not used any more do not count.
+    for i in 0..100 {
+        var numbers: List<Int> = []
+        for n in 0..1_000 { numbers.push(n) }
+    }
+    print("fine")  // expect: fine
+
+    var numbers = [0]
+    while true {
+        numbers.push(1)  // expect-trap: R0010
+    }
+}

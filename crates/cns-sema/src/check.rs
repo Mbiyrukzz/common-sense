@@ -139,6 +139,8 @@ pub fn check(program: &ast::Program) -> Result<Program, Vec<Diagnostic>> {
         Some(main) if diags.is_empty() => Ok(Program {
             structs: types.structs,
             enums: types.enums,
+            lists: types.lists,
+            maps: types.maps,
             funcs,
             main,
         }),
@@ -239,6 +241,34 @@ impl Checker<'_, '_> {
         self.scopes.iter().rev().find_map(|s| s.get(name).copied())
     }
 
+    /// How an expression that `is_borrowed` or has a `root` might be written.
+    /// Anything complicated in it is left out.
+    pub fn text(&self, expr: &Expr) -> String {
+        let short = |expr: &Expr| match &expr.kind {
+            ExprKind::Int(n) => n.to_string(),
+            ExprKind::Str(s) if s.len() < 20 => format!("\"{}\"", s.escape_debug()),
+            ExprKind::Place(place) => self.place_name(place),
+            _ => "...".to_string(),
+        };
+        match &expr.kind {
+            ExprKind::Place(place) => self.place_name(place),
+            ExprKind::Element(element) => {
+                let name = format!("{}[{}]", self.text(&element.of), short(&element.key));
+                let item = match element.of.ty {
+                    Type::List(id) => self.types.lists[id].item,
+                    Type::Map(id) => self.types.maps[id].value,
+                    _ => return name,
+                };
+                with_path(name, item, &element.path, &self.types.structs)
+            }
+            ExprKind::Method { base, args, .. } if expr.is_borrowed() => {
+                let args: Vec<String> = args.iter().map(short).collect();
+                format!("{}.get({})", self.text(base), args.join(", "))
+            }
+            _ => "...".to_string(),
+        }
+    }
+
     fn place_name(&self, place: &Place) -> String {
         place.name(&self.types.structs, &self.locals, &self.aliases)
     }
@@ -287,18 +317,28 @@ impl Checker<'_, '_> {
                 let want = op.is_none().then_some(target.ty);
                 let value = self.value(value, want);
                 // Anything else is an unknown name, which was just reported.
-                let ExprKind::Place(place) = &target.kind else {
-                    return None;
-                };
-                let place = place.clone();
-                self.check_mutable(&place, target.span, "assigned here");
+                let place = target.root()?.clone();
+                let text = self.text(&target);
+                self.check_mutable(&place, &text, target.span, "assigned here");
                 let ty = target.ty;
+                let whole = matches!(target.kind, ExprKind::Place(_));
+                let old = Expr {
+                    kind: match whole {
+                        true => ExprKind::Place(place.clone()),
+                        false => ExprKind::Old,
+                    },
+                    ..target
+                };
                 let value = match op {
                     None => self.consume(value),
-                    Some(op) => self.binary(*op, target, value, stmt.span),
+                    Some(op) => self.binary(*op, old, value, stmt.span),
                 };
                 self.expect_type(&value, ty, |d| d);
-                StmtKind::Set(place, value)
+                if whole {
+                    StmtKind::Set(place, value)
+                } else {
+                    StmtKind::SetElement { target, value }
+                }
             }
             ast::StmtKind::Expr(expr) => StmtKind::Expr(self.statement_expr(expr)),
             ast::StmtKind::Return(value) => {
@@ -369,6 +409,19 @@ impl Checker<'_, '_> {
                     body,
                 }
             }
+            ast::StmtKind::ForEach { names, items, body } => {
+                let items = self.value(items, None);
+                self.scopes.push(HashMap::new());
+                let (key, item) = self.loop_variables(names, &items);
+                let (body, _) = self.loop_body(body);
+                self.scopes.pop();
+                StmtKind::ForEach {
+                    items,
+                    key,
+                    item,
+                    body,
+                }
+            }
             ast::StmtKind::Break | ast::StmtKind::Continue => {
                 let breaks = matches!(stmt.kind, ast::StmtKind::Break);
                 if let Some(has_break) = self.loops.last_mut() {
@@ -403,7 +456,7 @@ impl Checker<'_, '_> {
         let does_something = matches!(
             expr.kind,
             ast::ExprKind::Call { .. } | ast::ExprKind::Try(_)
-        );
+        ) || matches!(checked.kind, ExprKind::Method { on, .. } if on.changes());
         if !does_something && checked.ty != Type::Error {
             self.diags.push(
                 Diagnostic::new(
@@ -579,21 +632,15 @@ impl Checker<'_, '_> {
                 if let Some(id) = self.enum_named(base) {
                     return self.variant(id, name, args, span);
                 }
-                self.value(base, None);
-                for arg in args {
-                    self.value(&arg.expr, None);
-                }
-                self.diags.push(
-                    Diagnostic::new(
-                        "E0206",
-                        name.span,
-                        "methods do not exist yet",
-                        "called like a method",
-                    )
-                    .help(format!("write a function: `{}(value)`", name.name)),
-                );
-                return error(span);
+                let base = self.value(base, None);
+                return self.method(base, name, args, span);
             }
+            ast::ExprKind::Index { base, key } => {
+                let base = self.value(base, None);
+                return self.element(base, key, span);
+            }
+            ast::ExprKind::List(items) => return self.list(items, want, span),
+            ast::ExprKind::Map(entries) => return self.map(entries, want, span),
             ast::ExprKind::Try(inner) => return self.try_expr(inner, span),
             ast::ExprKind::Match { value, arms } => {
                 return self.match_expr(value, arms, want, false, span);
@@ -673,6 +720,8 @@ impl Checker<'_, '_> {
                 Some("structs have no operators; compare their fields".to_string())
             } else if matches!((ty, right.ty), (Type::Enum(a), Type::Enum(b)) if a == b) {
                 Some("use `match` to look at the values inside".to_string())
+            } else if matches!(ty, Type::List(_) | Type::Map(_)) && ty == right.ty {
+                Some("lists and maps have no operators; use a loop".to_string())
             } else {
                 // Only Int to Float is suggested: the other way loses digits.
                 conversion_help(&left, right.ty)
@@ -692,20 +741,16 @@ impl Checker<'_, '_> {
         }
     }
 
-    /// Checks that a place may be changed.
-    fn check_mutable(&mut self, place: &Place, span: Span, label: &str) {
+    /// Checks that a place may be changed. `text` is how the source refers to it
+    /// or to the element of it that changes.
+    pub fn check_mutable(&mut self, place: &Place, text: &str, span: Span, label: &str) {
         if let Some(id) = place.alias {
             let alias = &self.aliases[id];
             let name = &alias.name;
             self.diags.push(
-                Diagnostic::new(
-                    "E0306",
-                    span,
-                    format!("cannot change `{}`", self.place_name(place)),
-                    label,
-                )
-                .note(alias.span, "part of the matched value")
-                .help(format!("take it out first: `var {name} = {name}`")),
+                Diagnostic::new("E0306", span, format!("cannot change `{text}`"), label)
+                    .note(alias.span, "part of the matched value")
+                    .help(format!("take it out first: `var {name} = {name}`")),
             );
             return;
         }
@@ -714,13 +759,17 @@ impl Checker<'_, '_> {
         let ty = self.types.name(local.ty);
         let (note, help) = match local.binding {
             Binding::Var | Binding::Param(Mode::Mut) => return,
-            Binding::Let => (
+            // `Item` has no name, so it cannot be reached.
+            Binding::Let | Binding::Item => (
                 "not declared with `var`",
                 format!("declare it with `var {name}` to allow this"),
             ),
             Binding::Loop => (
                 "set by the loop",
-                format!("copy it into a variable first: `var n = {name}`"),
+                match self.types.moves(local.ty) {
+                    true => format!("change a copy: `var changed = copy({name})`"),
+                    false => format!("copy it into a variable first: `var n = {name}`"),
+                },
             ),
             Binding::Param(Mode::Read) => (
                 "a parameter is only for reading unless marked",
@@ -731,9 +780,8 @@ impl Checker<'_, '_> {
                 format!("start the function with `var {name} = {name}`"),
             ),
         };
-        let place = self.place_name(place);
         self.diags.push(
-            Diagnostic::new("E0306", span, format!("cannot change `{place}`"), label)
+            Diagnostic::new("E0306", span, format!("cannot change `{text}`"), label)
                 .note(local.span, note)
                 .help(help),
         );
@@ -742,13 +790,50 @@ impl Checker<'_, '_> {
     /// Marks a value as given away. If it `moves`, it is taken out of its place,
     /// which is only allowed if this function owns the variable.
     pub fn consume(&mut self, expr: Expr) -> Expr {
-        let ExprKind::Place(place) = &expr.kind else {
-            return expr;
-        };
         if !self.types.moves(expr.ty) {
             return expr;
         }
+        let ExprKind::Place(place) = &expr.kind else {
+            if expr.is_borrowed() {
+                let (message, mut help) = match self.text(&expr) {
+                    text if text.starts_with("...") => (
+                        "cannot give away an element".to_string(),
+                        "put `copy(...)` around it".to_string(),
+                    ),
+                    text => (
+                        format!("cannot give away `{text}`"),
+                        format!("use `copy({text})`"),
+                    ),
+                };
+                if matches!(&expr.kind, ExprKind::Element(e) if e.path.is_empty()) {
+                    help += ", or take it out with `remove`";
+                }
+                self.diags.push(
+                    Diagnostic::new(
+                        "E0320",
+                        expr.span,
+                        message,
+                        "still belongs to the collection",
+                    )
+                    .help(help),
+                );
+            }
+            return expr;
+        };
         let local = &self.locals[place.local];
+        if matches!(local.binding, Binding::Loop | Binding::Item) {
+            let text = self.place_name(place);
+            let mut diag = Diagnostic::new(
+                "E0320",
+                expr.span,
+                format!("cannot give away `{text}`"),
+                "it would be moved here",
+            );
+            if local.span != expr.span {
+                diag = diag.note(local.span, "still belongs to the collection");
+            }
+            self.diags.push(diag.help(format!("use `copy({text})`")));
+        }
         if let Binding::Param(mode @ (Mode::Read | Mode::Mut)) = local.binding {
             let text = self.place_name(place);
             let mut help = format!("use `copy({text})`");
@@ -790,6 +875,18 @@ impl Checker<'_, '_> {
             );
             return error(expr.span);
         }
+        if let Type::List(_) | Type::Map(_) = expr.ty {
+            self.diags.push(
+                Diagnostic::new(
+                    "E0322",
+                    expr.span,
+                    format!("{} has no text form", self.types.name(expr.ty)),
+                    "cannot be shown",
+                )
+                .help("show its elements in a loop"),
+            );
+            return error(expr.span);
+        }
         if let Type::Enum(_) = expr.ty {
             self.diags.push(
                 Diagnostic::new(
@@ -811,15 +908,17 @@ impl Checker<'_, '_> {
             Type::Error => return error(span),
             _ => {
                 let ty = self.types.name(base.ty);
-                self.diags.push(
-                    Diagnostic::new(
-                        "E0316",
-                        name.span,
-                        format!("{ty} has no fields"),
-                        "not a field",
-                    )
-                    .note(base.span, format!("this is {ty}")),
-                );
+                let mut diag = Diagnostic::new(
+                    "E0316",
+                    name.span,
+                    format!("{ty} has no fields"),
+                    "not a field",
+                )
+                .note(base.span, format!("this is {ty}"));
+                if matches!(base.ty, Type::List(_) | Type::Map(_)) {
+                    diag = diag.help(format!("to call a method, write `.{}()`", name.name));
+                }
+                self.diags.push(diag);
                 return error(span);
             }
         };
@@ -834,6 +933,10 @@ impl Checker<'_, '_> {
             ExprKind::Place(mut place) => {
                 place.path.push(Step::Field(index));
                 ExprKind::Place(place)
+            }
+            ExprKind::Element(mut element) => {
+                element.path.push(Step::Field(index));
+                ExprKind::Element(element)
             }
             _ => ExprKind::Field(Box::new(base), index),
         };
@@ -1020,7 +1123,7 @@ impl Checker<'_, '_> {
                 _ => value,
             });
         }
-        let ExprKind::Place(place) = &value.kind else {
+        let Some(place) = value.root() else {
             if value.ty != Type::Error {
                 self.diags.push(
                     Diagnostic::new(
@@ -1035,10 +1138,10 @@ impl Checker<'_, '_> {
             }
             return Arg::Value(value);
         };
+        let text = self.text(&value);
         if marked {
-            self.check_mutable(place, value.span, "may be changed by this call");
+            self.check_mutable(place, &text, value.span, "may be changed by this call");
         } else {
-            let text = self.place_name(place);
             self.diags.push(
                 Diagnostic::new(
                     "E0319",
@@ -1050,7 +1153,7 @@ impl Checker<'_, '_> {
                 .help(format!("write `mut {text}` to show that it can change")),
             );
         }
-        Arg::Mut(place.clone(), value.span)
+        Arg::Mut(value)
     }
 
     pub fn not_changed(&mut self, func: &Ident, span: Span, defined: Option<Span>) {
@@ -1070,39 +1173,48 @@ impl Checker<'_, '_> {
     /// While a function may change a place, it must not reach the same place
     /// through another argument. Plain values are copied, so they are fine.
     fn check_overlap(&mut self, args: &[Arg]) {
-        let places: Vec<(&Place, Span, bool)> = args
+        // Two elements of a collection may be the same one, so only what they
+        // are elements of is compared. Reading an element copies it.
+        let places: Vec<(&Place, &Expr, bool)> = args
             .iter()
             .filter_map(|arg| match arg {
-                Arg::Mut(place, span) => Some((place, *span, true)),
+                Arg::Mut(target) => Some((target.root()?, target, true)),
                 Arg::Value(value) => match &value.kind {
                     ExprKind::Place(place) if self.types.moves(value.ty) => {
-                        Some((place, value.span, false))
+                        Some((place, value, false))
                     }
                     _ => None,
                 },
             })
             .collect();
-        for (i, &(place, span, mutable)) in places.iter().enumerate() {
+        for (i, &(place, value, mutable)) in places.iter().enumerate() {
             let clash = places[..i].iter().find(|(other, _, other_mutable)| {
                 (mutable || *other_mutable) && place.overlaps(other)
             });
-            if let Some(&(_, other, _)) = clash {
-                let text = self.place_name(place);
-                self.diags.push(
-                    Diagnostic::new(
-                        "E0321",
-                        span,
-                        format!("`{text}` is passed twice while it may change"),
-                        "passed again here",
+            if let Some(&(_, other, other_mutable)) = clash {
+                let text = self.text(value);
+                let other_text = self.text(other);
+                let (message, help) = if mutable && other_mutable && text != other_text {
+                    (
+                        format!("`{text}` and `{other_text}` may be the same"),
+                        "both may change, so pass them to two separate calls".to_string(),
                     )
-                    .note(other, "first passed here")
-                    .help(format!("pass `copy({text})` as the one that is only read")),
+                } else {
+                    (
+                        format!("`{text}` is passed twice while it may change"),
+                        format!("pass `copy({text})` as the one that is only read"),
+                    )
+                };
+                self.diags.push(
+                    Diagnostic::new("E0321", value.span, message, "passed again here")
+                        .note(other.span, "first passed here")
+                        .help(help),
                 );
             }
         }
     }
 
-    fn check_arg_count(
+    pub fn check_arg_count(
         &mut self,
         name: &Ident,
         got: usize,

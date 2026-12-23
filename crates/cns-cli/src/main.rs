@@ -22,6 +22,8 @@ Commands:
 
 Options for run:
   --budget <n>            Stop after n calls and loop iterations
+  --memory <mb>           Stop when strings, lists and maps need more than this
+                          many megabytes (default 1024)
 
 The file defaults to src/main.cns.";
 
@@ -62,14 +64,16 @@ fn command(args: &[String]) -> Result<(), Failure> {
     };
     match name.as_str() {
         "run" => {
-            let options = Options::parse(rest, &["--budget"])?;
-            let limits = Limits {
-                budget: match &options.value {
-                    Some(n) => Some(n.parse().map_err(|_| format!("invalid budget `{n}`"))?),
-                    None => None,
-                },
-                ..Limits::default()
-            };
+            let options = Options::parse(rest, &["--budget", "--memory"])?;
+            let mut limits = Limits::default();
+            if let Some(n) = options.value("--budget") {
+                let budget = n.parse().map_err(|_| format!("invalid budget `{n}`"))?;
+                limits.budget = Some(budget);
+            }
+            if let Some(n) = options.value("--memory") {
+                let bytes = n.parse().ok().and_then(|n: usize| n.checked_mul(1 << 20));
+                limits.max_memory = bytes.ok_or(format!("invalid memory size `{n}`"))?;
+            }
             run(&load(&options.file)?, &limits)
         }
         "check" => {
@@ -80,7 +84,7 @@ fn command(args: &[String]) -> Result<(), Failure> {
         }
         "build" => {
             let options = Options::parse(rest, &["-o"])?;
-            let out = match options.value {
+            let out = match options.value("-o") {
                 Some(path) => PathBuf::from(path),
                 None => options.file.with_extension("csbc"),
             };
@@ -117,19 +121,19 @@ fn command(args: &[String]) -> Result<(), Failure> {
 
 struct Options {
     file: PathBuf,
-    /// The value of the one flag the command accepts.
-    value: Option<String>,
+    /// The flags that were given, with their values.
+    values: Vec<(String, String)>,
 }
 
 impl Options {
     fn parse(args: &[String], flags: &[&str]) -> Result<Options, String> {
         let mut file = None;
-        let mut value = None;
+        let mut values = Vec::new();
         let mut args = args.iter();
         while let Some(arg) = args.next() {
             if flags.contains(&arg.as_str()) {
                 let given = args.next().ok_or(format!("{arg} needs a value"))?;
-                value = Some(given.clone());
+                values.push((arg.clone(), given.clone()));
             } else if arg.starts_with('-') {
                 return Err(format!("unknown option `{arg}`"));
             } else if file.replace(PathBuf::from(arg)).is_some() {
@@ -138,8 +142,15 @@ impl Options {
         }
         Ok(Options {
             file: file.unwrap_or_else(|| PathBuf::from("src/main.cns")),
-            value,
+            values,
         })
+    }
+
+    /// The value of a flag. If it was given twice, the last one counts.
+    fn value(&self, flag: &str) -> Option<&str> {
+        let mut given = self.values.iter().rev();
+        let found = given.find(|(name, _)| name == flag);
+        found.map(|(_, value)| value.as_str())
     }
 }
 

@@ -4,11 +4,11 @@
 use std::fmt;
 
 use crate::instr::Operand;
-use crate::{Const, FuncIdx, Function, Instr, Module, Pos, Ty};
+use crate::{Collection, CollectionIdx, Const, FuncIdx, Function, Instr, Module, Pos, Ty};
 
 pub const MAGIC: [u8; 4] = *b"CSBC";
 /// Changes whenever the encoding or an instruction's meaning changes.
-pub const VERSION: u16 = 2;
+pub const VERSION: u16 = 3;
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct DecodeError {
@@ -29,6 +29,16 @@ pub fn encode(module: &Module) -> Vec<u8> {
     let mut out = MAGIC.to_vec();
     VERSION.write(&mut out);
     write_str(&mut out, &module.source_name);
+    write_list(&mut out, &module.collections, |out, collection| {
+        match collection {
+            Collection::List(_) => out.push(0),
+            Collection::Map { key, .. } => {
+                out.push(1);
+                write_ty(out, key);
+            }
+        }
+        write_list(out, collection.parts(), write_ty);
+    });
     write_list(&mut out, &module.consts, |out, value| match value {
         Const::Int(n) => {
             out.push(0);
@@ -71,6 +81,16 @@ pub fn decode(bytes: &[u8]) -> Result<Module, DecodeError> {
     }
     let module = Module {
         source_name: r.string()?,
+        collections: r.list(|r| {
+            Ok(match r.u8()? {
+                0 => Collection::List(r.list(read_ty)?),
+                1 => Collection::Map {
+                    key: read_ty(r)?,
+                    value: r.list(read_ty)?,
+                },
+                _ => return Err(r.error("unknown collection type")),
+            })
+        })?,
         consts: r.list(|r| {
             Ok(match r.u8()? {
                 0 => Const::Int(i64::from_le_bytes(r.array()?)),
@@ -116,12 +136,16 @@ fn write_str(out: &mut Vec<u8>, s: &str) {
 }
 
 fn write_ty(out: &mut Vec<u8>, ty: &Ty) {
-    out.push(match ty {
-        Ty::Int => 1,
-        Ty::Float => 2,
-        Ty::Bool => 3,
-        Ty::Str => 4,
-    });
+    match ty {
+        Ty::Int => out.push(1),
+        Ty::Float => out.push(2),
+        Ty::Bool => out.push(3),
+        Ty::Str => out.push(4),
+        Ty::Collection(idx) => {
+            out.push(5);
+            idx.write(out);
+        }
+    }
 }
 
 fn read_ty(r: &mut Reader<'_>) -> Result<Ty, DecodeError> {
@@ -130,6 +154,7 @@ fn read_ty(r: &mut Reader<'_>) -> Result<Ty, DecodeError> {
         2 => Ty::Float,
         3 => Ty::Bool,
         4 => Ty::Str,
+        5 => Ty::Collection(CollectionIdx::read(r)?),
         _ => return Err(r.error("unknown type")),
     })
 }

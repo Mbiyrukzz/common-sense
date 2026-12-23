@@ -2,11 +2,12 @@ use std::collections::HashSet;
 
 use cns_bytecode::Ty;
 use cns_sema::hir::{
-    self, AliasId, Arg, ArmBody, BinOp, Binding, Effect, Expr, ExprKind, LocalId, Mode, Place,
-    Type, UnOp,
+    self, AliasId, Arg, ArmBody, BinOp, Binding, Effect, Expr, ExprKind, LocalId, Method, Mode,
+    Place, Type, UnOp,
 };
 use cns_syntax::Span;
 
+use crate::collections::{Opened, Target, steps};
 use crate::layout::Layouts;
 use crate::mir::*;
 
@@ -24,6 +25,9 @@ pub fn lower(program: &hir::Program, layouts: &Layouts, func: &hir::Func) -> Bod
         used_temps: Vec::new(),
         loops: Vec::new(),
         aliases: Vec::new(),
+        old: None,
+        declared: (0..func.locals.len()).map(|i| i < func.params).collect(),
+        open: Vec::new(),
     };
     let mut params = 0;
     for (i, local) in func.locals.iter().enumerate() {
@@ -41,7 +45,10 @@ pub fn lower(program: &hir::Program, layouts: &Layouts, func: &hir::Func) -> Bod
     let results = results.collect();
 
     lower.current = lower.new_block();
-    lower.stmts(&func.body);
+    for stmt in &func.body {
+        lower.stmt(stmt);
+        lower.reuse_temps(0, stmt.span);
+    }
     if func.ret == Type::Unit {
         lower.end(Terminator::Return(lower.returned.clone()), func.name_span);
     }
@@ -58,44 +65,55 @@ pub fn lower(program: &hir::Program, layouts: &Layouts, func: &hir::Func) -> Bod
 /// The run of locals that holds a value: several for a struct or enum, and
 /// none for the result of a function that returns nothing.
 #[derive(Clone, Copy)]
-struct Slots {
-    first: LocalId,
-    count: usize,
+pub struct Slots {
+    pub first: LocalId,
+    pub count: usize,
+    /// True if whoever has these may move collections out of them. False if
+    /// they belong to a variable that keeps its value.
+    pub owned: bool,
 }
 
 impl Slots {
-    fn iter(self) -> std::ops::Range<LocalId> {
+    pub fn iter(self) -> std::ops::Range<LocalId> {
         self.first..self.first + self.count
     }
 }
 
 struct Loop {
+    /// How many variables were in `open` before the loop.
+    outer: usize,
     on_continue: BlockId,
     on_break: BlockId,
 }
 
-struct Lower<'a> {
+pub struct Lower<'a> {
     program: &'a hir::Program,
-    layouts: &'a Layouts,
+    pub layouts: &'a Layouts,
     func: &'a hir::Func,
     /// Where each variable of the function starts.
     first_slots: Vec<LocalId>,
     /// The slots of `mut` parameters, which every return hands back.
     returned: Vec<LocalId>,
-    locals: Vec<Ty>,
-    blocks: Vec<Block>,
-    current: BlockId,
+    pub locals: Vec<Ty>,
+    pub blocks: Vec<Block>,
+    pub current: BlockId,
     /// A temporary is reused once the instruction that reads it is emitted,
     /// or at the latest when its statement ends.
     free_temps: Vec<(Type, LocalId)>,
-    used_temps: Vec<(Type, LocalId)>,
+    pub used_temps: Vec<(Type, LocalId)>,
     loops: Vec<Loop>,
     /// The aliases of every `match` arm around the current statement.
     aliases: Vec<AliasId>,
+    /// The element that is being assigned to, for reading its old value.
+    pub old: Option<Target>,
+    /// Which variables have been given their first value.
+    declared: Vec<bool>,
+    /// The variables of all blocks around the current statement.
+    open: Vec<LocalId>,
 }
 
 impl Lower<'_> {
-    fn new_block(&mut self) -> BlockId {
+    pub fn new_block(&mut self) -> BlockId {
         self.blocks.push(Block {
             stmts: Vec::new(),
             events: Vec::new(),
@@ -105,15 +123,15 @@ impl Lower<'_> {
         self.blocks.len() - 1
     }
 
-    fn emit(&mut self, kind: StmtKind, span: Span) {
+    pub fn emit(&mut self, kind: StmtKind, span: Span) {
         self.blocks[self.current].stmts.push(Stmt { kind, span });
     }
 
-    fn assign(&mut self, dst: LocalId, value: Rvalue, span: Span) {
+    pub fn assign(&mut self, dst: LocalId, value: Rvalue, span: Span) {
         self.emit(StmtKind::Assign(dst, value), span);
     }
 
-    fn end(&mut self, end: Terminator, span: Span) {
+    pub fn end(&mut self, end: Terminator, span: Span) {
         let block = &mut self.blocks[self.current];
         block.end = end;
         block.end_span = span;
@@ -125,22 +143,24 @@ impl Lower<'_> {
         self.current = next;
     }
 
-    fn new_slots(&mut self, ty: Type) -> Slots {
+    pub fn new_slots(&mut self, ty: Type) -> Slots {
         let types = self.layouts.slots(ty);
         let first = self.locals.len();
         self.locals.extend_from_slice(types);
         Slots {
             first,
             count: types.len(),
+            owned: true,
         }
     }
 
-    fn temp(&mut self, ty: Type) -> Slots {
+    pub fn temp(&mut self, ty: Type) -> Slots {
         let reusable = self.free_temps.iter().position(|temp| temp.0 == ty);
         let slots = match reusable {
             Some(i) => Slots {
                 first: self.free_temps.swap_remove(i).1,
                 count: self.layouts.slots(ty).len(),
+                owned: true,
             },
             None => self.new_slots(ty),
         };
@@ -149,23 +169,32 @@ impl Lower<'_> {
     }
 
     /// The slots of a variable or field.
-    fn place(&self, place: &Place) -> Slots {
+    pub fn place(&self, place: &Place) -> Slots {
         let variable = self.func.locals[place.local].ty;
         let (offset, ty) = self.layouts.place(variable, place);
         Slots {
             first: self.first_slots[place.local] + offset,
             count: self.layouts.slots(ty).len(),
+            owned: false,
+        }
+    }
+
+    pub fn variable(&self, local: LocalId) -> Slots {
+        Slots {
+            first: self.first_slots[local],
+            count: self.layouts.slots(self.func.locals[local].ty).len(),
+            owned: false,
         }
     }
 
     /// Notes what happens to a place, for the ownership check.
-    fn event(&mut self, kind: EventKind, place: &Place, span: Span) {
+    pub fn event(&mut self, kind: EventKind, place: &Place, span: Span) {
         let locals = &self.func.locals;
         // Nothing in other variables can move, so they are left out.
         if !self.layouts.moves(locals[place.local].ty) {
             return;
         }
-        let Slots { first, count } = self.place(place);
+        let Slots { first, count, .. } = self.place(place);
         let aliases = &self.func.aliases;
         let name = place.name(&self.program.structs, locals, aliases);
         if let Some(alias) = place.alias {
@@ -192,7 +221,7 @@ impl Lower<'_> {
     }
 
     /// Notes that a place was written, which ends all aliases into it.
-    fn changed(&mut self, place: &Place, span: Span) {
+    pub fn changed(&mut self, place: &Place, span: Span) {
         for alias in self.aliases.clone() {
             if self.func.aliases[alias].place.overlaps(place) {
                 let func = self.func;
@@ -204,39 +233,57 @@ impl Lower<'_> {
 
     fn copy_slots(&mut self, from: Slots, to: LocalId, span: Span) {
         for (i, slot) in from.iter().enumerate() {
-            self.assign(to + i, Rvalue::Copy(slot), span);
+            let collection = matches!(self.locals[slot], Ty::Collection(_));
+            if slot == to + i {
+                // As in `a = a`.
+                continue;
+            }
+            let value = match from.owned && collection {
+                true => Rvalue::Move(slot),
+                false => Rvalue::Copy(slot),
+            };
+            self.assign(to + i, value, span);
         }
     }
 
-    fn release_temps(&mut self) {
-        self.free_temps.append(&mut self.used_temps);
-    }
-
-    fn stmts(&mut self, stmts: &[hir::Stmt]) {
+    /// A block. Its variables end with it. The body of a function does without
+    /// this, as returning frees everything.
+    pub fn stmts(&mut self, stmts: &[hir::Stmt]) {
+        let outer = self.open.len();
         for stmt in stmts {
-            self.release_temps();
             self.stmt(stmt);
+            self.reuse_temps(0, stmt.span);
         }
-        self.release_temps();
+        if let Some(last) = stmts.last() {
+            self.clear_variables(outer, last.span);
+        }
+        self.open.truncate(outer);
+    }
+
+    /// Frees the variables declared since there were `outer`.
+    fn clear_variables(&mut self, outer: usize, span: Span) {
+        for i in outer..self.open.len() {
+            self.clear(self.variable(self.open[i]), span);
+        }
     }
 
     fn stmt(&mut self, stmt: &hir::Stmt) {
         let span = stmt.span;
         match &stmt.kind {
             hir::StmtKind::Set(place, value) => {
+                // The first time is where the variable is declared.
+                if !std::mem::replace(&mut self.declared[place.local], true) {
+                    self.open.push(place.local);
+                }
                 let to = self.place(place).first;
                 let mut needs_old = false;
                 value.effects(&mut |effect| match effect {
-                    Effect::Uses(used) | Effect::Changes(used) => {
+                    Effect::Uses(used) | Effect::Moves(used) | Effect::Changes(used) => {
                         needs_old |= used.local == place.local;
                     }
                     Effect::Leaves => needs_old = true,
                 });
-                let in_steps = matches!(
-                    value.kind,
-                    ExprKind::Struct(_) | ExprKind::Variant(..) | ExprKind::Match(_)
-                );
-                if in_steps && needs_old {
+                if needs_old && self.in_steps(value) {
                     // These are written one part at a time. The old value must
                     // stay whole while it is still read, as in
                     // `p = Pair { a: p.b, b: p.a }`, or if `?` leaves halfway.
@@ -248,6 +295,7 @@ impl Lower<'_> {
                 self.event(EventKind::Set, place, span);
                 self.changed(place, span);
             }
+            hir::StmtKind::SetElement { target, value } => self.set_element(target, value, span),
             hir::StmtKind::Expr(expr) => {
                 self.operand(expr);
             }
@@ -290,43 +338,28 @@ impl Lower<'_> {
                 end,
                 body,
             } => {
-                let test = self.new_block();
-                let inside = self.new_block();
-                let step = self.new_block();
-                let done = self.new_block();
                 // The end is evaluated once, and needs to outlive the
                 // statement's temporaries.
                 let local = self.first_slots[*local];
                 self.expr_into(start, local);
                 let limit = self.new_slots(Type::Int).first;
                 self.expr_into(end, limit);
-                self.goto_and_enter(test, span);
-                let more = self.temp(Type::Bool).first;
-                self.assign(more, Rvalue::Binary(BinOp::Lt, local, limit), span);
-                self.end(
-                    Terminator::Branch {
-                        cond: more,
-                        yes: inside,
-                        no: done,
-                    },
-                    span,
-                );
-                self.current = inside;
-                self.loop_body(body, step, done);
-                self.goto_and_enter(step, span);
-                // Cannot overflow: the variable is below the limit here.
-                let one = self.temp(Type::Int).first;
-                self.assign(one, Rvalue::Int(1), span);
-                self.assign(local, Rvalue::Binary(BinOp::Add, local, one), span);
-                self.end(Terminator::Goto(test), span);
-                self.current = done;
+                self.count_to(local, limit, span, |lower| lower.stmts(body));
             }
+            hir::StmtKind::ForEach {
+                items,
+                key,
+                item,
+                body,
+            } => self.for_each(items, *key, *item, body, span),
             hir::StmtKind::Break | hir::StmtKind::Continue => {
                 let target = self.loops.last().expect("checked to be inside a loop");
+                let outer = target.outer;
                 let to = match stmt.kind {
                     hir::StmtKind::Break => target.on_break,
                     _ => target.on_continue,
                 };
+                self.clear_variables(outer, span);
                 self.end(Terminator::Goto(to), span);
                 self.current = self.new_block();
             }
@@ -335,11 +368,52 @@ impl Lower<'_> {
 
     fn loop_body(&mut self, body: &[hir::Stmt], on_continue: BlockId, on_break: BlockId) {
         self.loops.push(Loop {
+            outer: self.open.len(),
             on_continue,
             on_break,
         });
         self.stmts(body);
         self.loops.pop();
+    }
+
+    /// Repeats `body` while `counter` is below `limit`, adding 1 each time.
+    pub fn count_to(
+        &mut self,
+        counter: LocalId,
+        limit: LocalId,
+        span: Span,
+        body: impl FnOnce(&mut Self),
+    ) {
+        let test = self.new_block();
+        let inside = self.new_block();
+        let step = self.new_block();
+        let done = self.new_block();
+        self.goto_and_enter(test, span);
+        let outer_temps = self.used_temps.len();
+        let cond = self.temp(Type::Bool).first;
+        self.assign(cond, Rvalue::Binary(BinOp::Lt, counter, limit), span);
+        self.reuse_temps(outer_temps, span);
+        let end = Terminator::Branch {
+            cond,
+            yes: inside,
+            no: done,
+        };
+        self.end(end, span);
+        self.current = inside;
+        self.loops.push(Loop {
+            outer: self.open.len(),
+            on_continue: step,
+            on_break: done,
+        });
+        body(self);
+        self.loops.pop();
+        self.goto_and_enter(step, span);
+        // Cannot overflow: the counter is below the limit here.
+        let one = self.temp(Type::Int).first;
+        self.assign(one, Rvalue::Int(1), span);
+        self.assign(counter, Rvalue::Binary(BinOp::Add, counter, one), span);
+        self.end(Terminator::Goto(test), span);
+        self.current = done;
     }
 
     /// Evaluates a condition and goes to `yes` or `no`.
@@ -389,7 +463,7 @@ impl Lower<'_> {
     /// Evaluates `expr` and returns the slots that hold it. Variables are used
     /// in place, so the result is only good until the variable changes; see
     /// `operands`.
-    fn operand(&mut self, expr: &Expr) -> Slots {
+    pub fn operand(&mut self, expr: &Expr) -> Slots {
         match &expr.kind {
             ExprKind::Place(place) => {
                 self.event(EventKind::Use, place, expr.span);
@@ -397,7 +471,10 @@ impl Lower<'_> {
             }
             ExprKind::Move(place) => {
                 self.event(EventKind::Move, place, expr.span);
-                self.place(place)
+                Slots {
+                    owned: true,
+                    ..self.place(place)
+                }
             }
             ExprKind::Field(base, index) => {
                 let slots = self.operand(base);
@@ -405,6 +482,7 @@ impl Lower<'_> {
                 Slots {
                     first: slots.first + offset,
                     count: self.layouts.slots(ty).len(),
+                    owned: slots.owned,
                 }
             }
             ExprKind::Try(inner) => self.try_operand(inner, expr.span),
@@ -419,16 +497,20 @@ impl Lower<'_> {
     /// Evaluates several expressions from left to right. Where a call in a
     /// later one may change a variable, as in `n + next(mut n)`, the value from
     /// before the call is kept.
-    fn operands(&mut self, exprs: &[&Expr]) -> Vec<Slots> {
-        let mut changed_later = HashSet::new();
+    pub fn operands(&mut self, exprs: &[&Expr]) -> Vec<Slots> {
+        self.operands_before(exprs, HashSet::new())
+    }
+
+    /// Like `operands`, but keeps the values of `changed_later` as well.
+    pub fn operands_before(
+        &mut self,
+        exprs: &[&Expr],
+        mut changed_later: HashSet<LocalId>,
+    ) -> Vec<Slots> {
         let mut keep = vec![false; exprs.len()];
         for (expr, keep) in exprs.iter().zip(&mut keep).rev() {
             *keep = in_place(expr).is_some_and(|place| changed_later.contains(&place.local));
-            expr.effects(&mut |effect| {
-                if let Effect::Changes(place) = effect {
-                    changed_later.insert(place.local);
-                }
-            });
+            expr.effects(&mut |effect| changed_later.extend(effect.ends()));
         }
         exprs
             .iter()
@@ -453,28 +535,38 @@ impl Lower<'_> {
     }
 
     fn call(&mut self, func: hir::FuncId, args: &[Arg], dst: Slots, span: Span) {
-        let values: Vec<&Expr> = args
-            .iter()
-            .filter_map(|arg| match arg {
-                Arg::Value(value) => Some(value),
-                Arg::Mut(..) => None,
-            })
-            .collect();
-        let mut values = self.operands(&values).into_iter();
+        let mut exprs: Vec<&Expr> = Vec::new();
+        for arg in args {
+            match arg {
+                Arg::Value(value) => exprs.push(value),
+                Arg::Mut(target) => {
+                    exprs.extend(steps(target).into_iter().map(|element| &element.key));
+                }
+            }
+        }
+        let mut values = self.operands(&exprs).into_iter();
         let mut inputs = Vec::new();
         let mut results = Vec::new();
+        let mut changed: Vec<(Target, Vec<Opened>)> = Vec::new();
         for arg in args {
-            let slots = match arg {
-                Arg::Value(_) => values.next().expect("one for each value"),
-                // Passed as it is once the other arguments are evaluated.
-                Arg::Mut(place, span) => {
-                    self.event(EventKind::Use, place, *span);
-                    let slots = self.place(place);
-                    results.extend(slots.iter());
-                    slots
+            match arg {
+                Arg::Value(value) => {
+                    let slots = values.next().expect("one for each value");
+                    inputs.extend(self.given(slots, value.span));
                 }
-            };
-            inputs.extend(slots.iter());
+                // Passed as it is once the other arguments are evaluated.
+                Arg::Mut(target) => {
+                    let count = steps(target).len();
+                    let keys = values.by_ref().take(count);
+                    let mut keys: Vec<LocalId> = keys.map(|key| key.first).collect();
+                    self.keep_keys(target, &mut keys);
+                    let target = self.target(target, &mut keys.into_iter());
+                    let (slots, opened) = self.open(&target);
+                    inputs.extend(slots.iter());
+                    results.extend(slots.iter());
+                    changed.push((target, opened));
+                }
+            }
         }
         // Last, so that in `n = next(mut n)` the assignment wins.
         results.extend(dst.iter());
@@ -484,16 +576,14 @@ impl Lower<'_> {
             results,
         };
         self.emit(kind, span);
-        for arg in args {
-            if let Arg::Mut(place, span) = arg {
-                self.changed(place, *span);
-            }
+        for (target, opened) in changed {
+            self.close(&target, opened);
         }
     }
 
     /// Writes which variant an enum is, and fills the slots this variant does
     /// not use. Its own values must have been written already.
-    fn finish_variant(&mut self, ty: Type, variant: usize, dst: LocalId, span: Span) {
+    pub fn finish_variant(&mut self, ty: Type, variant: usize, dst: LocalId, span: Span) {
         let layouts = self.layouts;
         let slots = layouts.slots(ty);
         let mut used = vec![false; slots.len()];
@@ -512,6 +602,7 @@ impl Lower<'_> {
                 Ty::Float => Rvalue::Float(0.0),
                 Ty::Bool => Rvalue::Bool(false),
                 Ty::Str => Rvalue::Str(String::new()),
+                Ty::Collection(_) => Rvalue::New,
             };
             self.assign(dst + i, empty, span);
         }
@@ -532,7 +623,7 @@ impl Lower<'_> {
         self.assign(wanted, Rvalue::Int(variant as i64), span);
         self.assign(cond, Rvalue::Binary(BinOp::Eq, tag, wanted), span);
         self.end(Terminator::Branch { cond, yes, no }, span);
-        self.reuse_temps(outer_temps);
+        self.reuse_temps(outer_temps, span);
     }
 
     /// Evaluates `inner?`: returns from the function if it failed, and gives the
@@ -553,19 +644,21 @@ impl Lower<'_> {
             let error = Slots {
                 first: whole.first + from,
                 count: layouts.slots(ty).len(),
+                owned: whole.owned,
             };
             self.copy_slots(error, failed.first + to, span);
         }
         self.finish_variant(ret, 1, failed.first, span);
         let values = self.returned.iter().copied().chain(failed.iter());
         self.end(Terminator::Return(values.collect()), span);
-        self.reuse_temps(outer_temps);
+        self.forget_temps(outer_temps);
 
         self.current = success;
         let (start, ty) = layouts.payload(inner.ty, 0)[0];
         Slots {
             first: whole.first + start,
             count: layouts.slots(ty).len(),
+            owned: whole.owned,
         }
     }
 
@@ -619,6 +712,29 @@ impl Lower<'_> {
             }
         }
         self.current = done;
+        if found.init.is_some() {
+            self.clear(self.place(&found.place), span);
+        }
+    }
+
+    /// True if `expr_into` writes a value of this kind bit by bit, or before it
+    /// is done with reading.
+    fn in_steps(&self, value: &Expr) -> bool {
+        match &value.kind {
+            ExprKind::Struct(_)
+            | ExprKind::Variant(..)
+            | ExprKind::Match(_)
+            | ExprKind::List(_)
+            | ExprKind::Map(_) => true,
+            ExprKind::Element(_) => self.layouts.slots(value.ty).len() > 1,
+            ExprKind::Method { on, .. } => on.changes() || *on == Method::Get,
+            // An element is put back after the call has given its result.
+            ExprKind::Call(_, args) => args.iter().any(|arg| match arg {
+                Arg::Mut(target) => !steps(target).is_empty(),
+                Arg::Value(_) => false,
+            }),
+            _ => false,
+        }
     }
 
     /// Evaluates `expr` into the slots starting at `dst`. They may belong to a
@@ -635,12 +751,12 @@ impl Lower<'_> {
             ExprKind::Place(_) | ExprKind::Move(_) | ExprKind::Field(..) | ExprKind::Try(_) => {
                 let from = self.operand(expr);
                 self.copy_slots(from, dst, span);
-                return self.reuse_temps(outer_temps);
+                return self.reuse_temps(outer_temps, span);
             }
             ExprKind::Copy(inner) => {
                 let from = self.operand(inner);
                 self.copy_slots(from, dst, span);
-                return self.reuse_temps(outer_temps);
+                return self.reuse_temps(outer_temps, span);
             }
             ExprKind::Struct(fields) => {
                 for (index, value) in fields {
@@ -657,6 +773,20 @@ impl Lower<'_> {
                 return self.finish_variant(expr.ty, *variant, dst, span);
             }
             ExprKind::Match(found) => return self.match_into(found, dst, span),
+            ExprKind::List(items) => return self.list(items, dst, span),
+            ExprKind::Map(entries) => return self.map(entries, dst, span),
+            ExprKind::Element(element) => {
+                self.element(element, dst, span);
+                return self.reuse_temps(outer_temps, span);
+            }
+            ExprKind::Old => {
+                self.old_value(dst, span);
+                return self.reuse_temps(outer_temps, span);
+            }
+            ExprKind::Method { on, base, args } => {
+                self.method(*on, base, args, expr.ty, dst, span);
+                return self.reuse_temps(outer_temps, span);
+            }
             ExprKind::Unary(op, operand) => Rvalue::Unary(*op, self.operand(operand).first),
             ExprKind::Binary(BinOp::And | BinOp::Or, ..) => {
                 let (yes, no, done) = (self.new_block(), self.new_block(), self.new_block());
@@ -683,13 +813,18 @@ impl Lower<'_> {
             }
             ExprKind::Call(func, args) => {
                 let count = self.layouts.slots(expr.ty).len();
-                self.call(*func, args, Slots { first: dst, count }, span);
-                return self.reuse_temps(outer_temps);
+                let dst = Slots {
+                    first: dst,
+                    count,
+                    owned: true,
+                };
+                self.call(*func, args, dst, span);
+                return self.reuse_temps(outer_temps, span);
             }
             ExprKind::Print(value) => {
                 let value = self.operand(value).first;
                 self.emit(StmtKind::Print(value), span);
-                return self.reuse_temps(outer_temps);
+                return self.reuse_temps(outer_temps, span);
             }
             ExprKind::ToInt(value) => Rvalue::FloatToInt(self.operand(value).first),
             ExprKind::ToFloat(value) => Rvalue::IntToFloat(self.operand(value).first),
@@ -699,18 +834,32 @@ impl Lower<'_> {
             }
         };
         self.assign(dst, value, span);
-        self.reuse_temps(outer_temps);
+        self.reuse_temps(outer_temps, span);
     }
 
     /// Once an expression is evaluated, the temporaries of its operands are
     /// free again: all those after the first `outer` in use.
-    fn reuse_temps(&mut self, outer: usize) {
+    pub fn reuse_temps(&mut self, outer: usize, span: Span) {
+        for i in outer..self.used_temps.len() {
+            let (ty, first) = self.used_temps[i];
+            let slots = Slots {
+                first,
+                count: self.layouts.slots(ty).len(),
+                owned: true,
+            };
+            self.clear(slots, span);
+        }
+        self.forget_temps(outer);
+    }
+
+    /// Like `reuse_temps`, where the function returns and frees them anyway.
+    fn forget_temps(&mut self, outer: usize) {
         self.free_temps.extend(self.used_temps.drain(outer..));
     }
 }
 
 /// The place whose slots `operand` would hand out directly, if any.
-fn in_place(expr: &Expr) -> Option<&Place> {
+pub fn in_place(expr: &Expr) -> Option<&Place> {
     match &expr.kind {
         ExprKind::Place(place) | ExprKind::Move(place) => Some(place),
         ExprKind::Field(inner, _) | ExprKind::Try(inner) => in_place(inner),

@@ -1,0 +1,4 @@
+fn main() {
+    var numbers = [1, 2, 3]
+    numbers[-1] = 5  // expect-trap: R0008
+}

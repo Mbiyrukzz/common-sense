@@ -24,3 +24,6 @@ opt-level = 1
 [profile.release]
 lto = "fat"
 codegen-units = 1
+# Nothing here recovers from a panic. If one could unwind, the VM would have to
+# prepare for it at every register write, which made simple loops 60% slower.
+panic = "abort"

@@ -1,6 +1,6 @@
 use std::fmt::Write;
 
-use crate::{Const, FuncIdx, Module};
+use crate::{Collection, Const, FuncIdx, Module, Ty};
 
 /// A readable listing of a module. Works on unverified bytecode too.
 pub fn disassemble(module: &Module) -> String {
@@ -12,6 +12,13 @@ pub fn disassemble(module: &Module) -> String {
 
 fn write_module(out: &mut String, module: &Module) -> std::fmt::Result {
     writeln!(out, "; {}", module.source_name)?;
+    for (i, collection) in module.collections.iter().enumerate() {
+        let parts = list(collection.parts());
+        match collection {
+            Collection::List(_) => writeln!(out, "c{i} = List {parts}")?,
+            Collection::Map { key, .. } => writeln!(out, "c{i} = Map {key} {parts}")?,
+        }
+    }
     for (i, value) in module.consts.iter().enumerate() {
         match value {
             Const::Int(n) => writeln!(out, "k{i} = {n}")?,
@@ -26,10 +33,11 @@ fn write_module(out: &mut String, module: &Module) -> std::fmt::Result {
             ""
         };
         writeln!(out, "\nf{i} {}{entry}", func.name)?;
-        writeln!(out, "  params {}, returns {:?}", func.params, func.results)?;
+        let results = list(&func.results);
+        writeln!(out, "  params {}, returns {results}", func.params)?;
         write!(out, "  regs  ")?;
         for (r, ty) in func.regs.iter().enumerate() {
-            write!(out, " r{r}:{ty:?}")?;
+            write!(out, " r{r}:{ty}")?;
         }
         writeln!(out)?;
         if !func.args.is_empty() {
@@ -48,4 +56,9 @@ fn write_module(out: &mut String, module: &Module) -> std::fmt::Result {
         }
     }
     Ok(())
+}
+
+fn list(types: &[Ty]) -> String {
+    let types: Vec<String> = types.iter().map(Ty::to_string).collect();
+    format!("[{}]", types.join(", "))
 }

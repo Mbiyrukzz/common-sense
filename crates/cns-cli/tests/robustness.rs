@@ -47,6 +47,7 @@ fn tight_limits() -> Limits {
         max_calls: 100,
         max_registers: 10_000,
         max_string: 1_000,
+        max_memory: 100_000,
         budget: Some(1_000),
     }
 }
@@ -155,6 +156,10 @@ fn deep_nesting_is_an_error_not_a_crash() {
         wrap(format!("print(1{})", " + 1".repeat(n))),
         wrap(format!("{}{}", "if true {".repeat(n), "}".repeat(n))),
         wrap(format!("print({}1{})", "\"${".repeat(n), "}\"".repeat(n))),
+        wrap(format!("let a = {}{}", "[".repeat(n), "]".repeat(n))),
+        wrap(format!("let a = {}1{}", "[1: ".repeat(n), "]".repeat(n))),
+        wrap(format!("a{} = 1", "[0]".repeat(n))),
+        wrap(format!("print({}0{})", "a[".repeat(n), "]".repeat(n))),
     ] {
         let (_, diags) = cns_syntax::parse(&source);
         assert!(!diags.is_empty());
@@ -172,6 +177,11 @@ fn code_at_the_nesting_limits_compiles() {
         format!("let x = match E.A {{ A => {{ {inner}; return }}, B => 1 }}")
     });
     assert!(compile(&format!("enum E {{ A, B }} fn main() {{ {blocks} }}")).is_some());
+    let index = (0..90).fold("0".to_string(), |at, _| format!("a[{at}]"));
+    let source = format!("fn main() {{ var a = [0]; {index} = 1; a[{index}] += {index} }}");
+    assert!(compile(&source).is_some());
+    let items = "1, ".repeat(20_000);
+    assert!(compile(&format!("fn main() {{ let a = [{items}] }}")).is_some());
     let arms = "else if false { }".repeat(5_000);
     assert!(compile(&format!("fn main() {{ if true {{ }} {arms} }}")).is_some());
 }
@@ -214,14 +224,21 @@ fn oversized_structs_are_an_error() {
 
 #[test]
 fn types_that_grow_in_code_are_an_error() {
-    let lets: String = (1..5_000)
-        .map(|i| format!("let v{i} = Some(v{})\n", i - 1))
-        .collect();
-    let source = format!("fn main() {{\nlet v0 = 1\n{lets}\n}}");
-    let (tree, diags) = cns_syntax::parse(&source);
-    assert!(diags.is_empty());
-    let errors = cns_sema::check(&tree).unwrap_err();
-    assert!(errors.iter().all(|e| e.code == "E0318"));
+    for around in ["Some(_)", "[_]", "[1: _]", "Some([_])"] {
+        let lets: String = (1..5_000)
+            .map(|i| {
+                format!(
+                    "let v{i} = {}\n",
+                    around.replace('_', &format!("v{}", i - 1))
+                )
+            })
+            .collect();
+        let source = format!("fn main() {{\nlet v0 = 1\n{lets}\n}}");
+        let (tree, diags) = cns_syntax::parse(&source);
+        assert!(diags.is_empty());
+        let errors = cns_sema::check(&tree).unwrap_err();
+        assert!(errors.iter().all(|e| e.code == "E0318"));
+    }
 }
 
 #[test]
@@ -232,5 +249,94 @@ fn deeply_nested_matches_are_an_error_not_a_crash() {
         let source = format!("enum E {{ A }} fn main() {{ {open}");
         let (_, diags) = cns_syntax::parse(&source);
         assert!(!diags.is_empty());
+    }
+}
+
+/// Runs `body` with a list of 10,000 numbers and too little memory to copy it.
+fn run_without_room_for_a_copy(body: &str) -> Result<(), String> {
+    let source = format!(
+        "struct Box {{ items: List<Int>, label: String }}
+         struct Node {{ value: Int, kids: List<Node> }}
+         fn make() -> List<Int> {{
+             var xs: List<Int> = []
+             for i in 0..10_000 {{ xs.push(i) }}
+             return xs
+         }}
+         fn add(xs: mut List<Int>) {{ xs.push(1) }}
+         fn count(xs: List<Int>) -> Int {{ return xs.len() }}
+         fn grow(xs: take List<Int>) -> List<Int> {{ var ys = xs; ys.push(1); return ys }}
+         fn fill(b: mut Box) {{ b.items.push(1); add(mut b.items) }}
+         fn wrap(xs: take List<Int>) -> Option<List<Int>> {{ return Some(xs) }}
+         fn fail(xs: take List<Int>) -> Result<Int, List<Int>> {{ return Err(xs) }}
+         fn pass(xs: take List<Int>) -> Result<Int, List<Int>> {{ return Ok(fail(xs)? + 1) }}
+         fn unwrap(xs: take List<Int>) -> Option<Int> {{
+             var ys = wrap(xs)?
+             ys.push(1)
+             return Some(ys.len())
+         }}
+         fn main() {{ {body} }}"
+    );
+    let module = compile(&source).unwrap_or_else(|| panic!("does not compile: {body}"));
+    let module = cns_bytecode::verify(module).unwrap();
+    // The list has room for 16,384 values of 16 bytes: 262 kB. Copying the
+    // 10,000 in use takes another 160 kB.
+    let limits = Limits {
+        max_memory: 380_000,
+        ..Limits::default()
+    };
+    let result = cns_vm::run(&module, &limits, &mut std::io::sink());
+    result.map_err(|trap| trap.kind.code().to_string())
+}
+
+/// Lists are shared until they change, so a reference that is left behind
+/// somewhere would not give wrong results, only make programs slow.
+#[test]
+fn changing_a_list_does_not_copy_it() {
+    let copied = run_without_room_for_a_copy("let a = make(); var b = copy(a); b.push(1)");
+    assert_eq!(copied, Err("R0010".to_string()), "the test is of no use");
+
+    for body in [
+        "var a = make(); a.push(1); a[0] = 2; a[1] += 1; a.insert(0, 1); a.remove(0); a.pop()",
+        "var a = make(); var b = a; b.push(1); a = b; a.push(1)",
+        "var a = make(); add(mut a); a.push(count(a)); add(mut a)",
+        "var a = make(); a = grow(a); a = grow(a)",
+        "var a = make(); var b = Box { items: a, label: \"\" }; fill(mut b); a = b.items; a.push(1)",
+        "var a = [make()]; a[0].push(1); a[0][5] = 1; a[0][6] += 1; add(mut a[0]); a[0].push(a[0][1])",
+        "var a = [make()]; a[0].push(count(a[0])); print(a[0][3]); a[0].push(a[0].len()); a[0].push(1)",
+        "var a = [make()]; if a[0][3] > 1 && a[0].len() > 1 { a[0].push(1) }",
+        "var a = [make()]; while a[0].len() < 10_010 { a[0].push(1) }",
+        "var a = [make()]; var b = a.remove(0); b.push(1); a.push(b); a[0].push(1)",
+        "var a = [Box { items: make(), label: \"\" }]; a[0].items.push(1); fill(mut a[0]); a[0].items[1] = 2",
+        "var a = [\"k\": make()]; a[\"k\"].push(1); a[\"k\"][0] = 1; add(mut a[\"k\"])",
+        "var a = Node { value: 1, kids: [] }; for i in 0..5_000 { a.kids.push(Node { value: i, kids: [] }) }
+         a.kids[7].kids.push(Node { value: 1, kids: [] }); a.kids[7].kids[0].value = 2",
+        "var a = make(); for x in a { if x > 5 { break } }
+         a.push(1)",
+        "var a = make(); for i, x in a { if x == i { continue } }
+         a.push(1)",
+        "var a = [make()]; for x in a { print(x.len()) }
+         a[0].push(1)",
+        "var a = [make()]; for x in a[0] { if x > 5 { break } }
+         a[0].push(1)",
+        "var a = [\"k\": make()]; for k, v in a { print(v.len()) }
+         a[\"k\"].push(1)",
+        "var a = wrap(make()); match a { Some(x) => { var b = x; b.push(1) }, None => { } }",
+        "var a = match wrap(make()) { Some(x) => x, None => [] }; a.push(1)",
+        "match pass(make()) { Ok(_) => { }, Err(e) => { var b = e; b.push(1) } }",
+        "let _ = unwrap(make())",
+        "var a = [make()]; match a.get(0) { Some(x) => print(x.len()), None => { } }
+         a[0].push(1)",
+        "var a = [make()]; match a.pop() { Some(x) => { var b = x; b.push(1) }, None => { } }",
+        "var a = [wrap(make())]; match a[0] { Some(x) => print(x.len()), None => { } }
+         match a.remove(0) { Some(x) => { var b = x; b.push(1) }, None => { } }",
+        "var a = make(); let n = count(a) + a.len(); a.push(n); print(\"${a.len()} ${count(a)}\"); a.push(1)",
+        "for i in 0..20 { var a = make(); a.push(i) }",
+        "for i in 0..20 { var a = make(); a.push(i); if i < 10 { continue }\n if i > 15 { break } }",
+        "for i in 0..9 { let a = make(); let b = [a]; for x in b { let c = x.len(); if c > 1 { break } } }",
+        "var i = 0\n while i < 9 { i += 1; if true { let a = make(); print(a.len()) }\n let b = make(); print(b.len()) }",
+        "var a = make(); if a.len() > 1 { let b = copy(a); print(b.len()) }\n a.push(1)",
+        "for i in 0..9 { match wrap(make()) { Some(x) => { let y = x; if y.len() > i { continue } }, None => { } } }",
+    ] {
+        assert_eq!(run_without_room_for_a_copy(body), Ok(()), "{body}");
     }
 }

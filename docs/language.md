@@ -102,16 +102,66 @@ declared variable, a parameter, a field or a return type.
 A call that returns a Result cannot be used as a statement. Handle the Result,
 or ignore it openly with `let _ = save()`.
 
+## Lists
+
+```
+var numbers = [3, 1, 2]
+let none: List<Int> = []     // an empty list needs a type
+
+numbers[0] = 10
+numbers.push(4)
+print(numbers[0])
+```
+
+Positions count from 0. `list[i]` stops the program if there is no such element;
+`list.get(i)` gives an Option instead.
+
+| Method | Does |
+|---|---|
+| `len()` | number of elements |
+| `get(i)` | `Some(element)`, or `None` |
+| `push(value)` | adds at the end |
+| `insert(i, value)` | adds before position `i` |
+| `pop()` | takes out the last element, as an Option |
+| `remove(i)` | takes out the element at `i`, which must exist |
+
+## Maps
+
+```
+var ages = ["Ann": 30, "Bo": 41]
+let none: Map<String, Int> = [:]
+
+ages["Cy"] = 7               // adds or replaces
+ages["Ann"] += 1             // has to exist
+```
+
+Keys are Int, Bool, String, or an enum without values. Entries stay in the order
+in which they were added. `map[key]` stops the program if the key is missing;
+`map.get(key)` gives an Option instead.
+
+| Method | Does |
+|---|---|
+| `len()` | number of entries |
+| `get(key)` | `Some(value)`, or `None` |
+| `has(key)` | whether there is such an entry |
+| `remove(key)` | takes out the value, as an Option |
+| `keys()` `values()` | a new List with a copy of each |
+
+Items in literals are separated by commas. Lists and maps have no operators and
+no text form.
+
 ## Limits of types
 
-A struct has at least one field and an enum at least one variant. No type can
-contain itself, not even through an Option. A type holds at most 256 values,
+A struct has at least one field and an enum at least one variant. A type can
+contain itself only by way of a List or Map, as in
+`struct Folder { folders: List<Folder> }`. A type holds at most 256 values,
 counting everything inside it and every variant, and nests at most 32 levels.
+What is in a List or Map does not count.
 
 ## Ownership
 
-Every struct has one owner, and so has every enum with a struct somewhere inside,
-such as `Option<User>`. Storing it in another variable or field, returning
+Every struct, List and Map has one owner, and so has every enum with one of these
+somewhere inside, such as `Option<User>`. Storing it in another variable or field, returning
 it, or passing it to a `take` parameter moves it, and the old variable can no
 longer be used:
 
@@ -128,8 +178,21 @@ print(user.name)   // error: `user` was moved
 
 Everything else is never moved. It is copied when used.
 
-A name for a struct in a `match` pattern refers to that part of the matched
-value:
+An element belongs to its List or Map. It can be read and changed in place, but to
+keep it elsewhere, copy it or take it out:
+
+```
+print(users[0].name)
+users[0].name = "Bo"
+let a = copy(users[0])
+let b = users.remove(0)
+let c = users[0]             // error: still belongs to `users`
+```
+
+The same goes for what `get` finds and for the variables of a loop.
+
+A name for a value that moves in a `match` pattern refers to that part of the
+matched value:
 
 ```
 match maybe_user {
@@ -177,12 +240,13 @@ The type of a parameter says what the function may do with it:
 | `user: take User` | becomes the owner | `save(user)` |
 
 The caller writes `mut` as well, so a call shows what it may change. The argument
-must be a `var`, a `mut` parameter, or a field of one. A struct that a function
+must be a `var`, a `mut` parameter, or a field or element of one. A value that a function
 only reads or changes still belongs to the caller, so it cannot be moved or
 returned; `copy` it instead.
 
 A place passed as `mut` cannot be passed again in the same call, except as a
-plain value such as an Int field. Arguments and operands are evaluated from left
+plain value such as an Int field. Two elements of one List or Map count as the same
+place, since their positions may be equal. Arguments and operands are evaluated from left
 to right, so in `n + next(mut n)` the first `n` is the value before the call.
 
 A function with a return type must return on
@@ -193,13 +257,19 @@ every path. Without one it returns nothing, and a call to it is not a value.
 - `if`, `else if`, `else`: conditions are `Bool`, without parentheses.
 - `while condition { }`
 - `for i in start..end { }`: Ints, end excluded, end evaluated once.
+- `for item in list { }`, or `for i, item in list { }` for the position as well.
+- `for key, value in map { }`. Use `_` for one that is not needed.
 - `break`, `continue`, `return`
+
+A loop goes over a List or Map as it was when the loop started. Changing the
+variable inside the loop does not affect the loop.
 
 A statement ends at a line break; `;` separates statements on one line. An
 expression continues on the next line if that line starts with a binary operator
-other than `-`, or anywhere inside parentheses.
+other than `-`, or anywhere inside parentheses or square brackets.
 
-A computed value that is not used is an error, unless it comes from a call.
+A computed value that is not used is an error, unless it comes from a call to a
+function or to a method that changes something.
 
 ## Operators
 
@@ -207,12 +277,12 @@ From tightest to loosest:
 
 | Operators | On |
 |---|---|
-| `value.field` `value?` | structs; Option and Result |
+| `value.field` `value[key]` `value?` | structs; List and Map; Option and Result |
 | `-x` `!x` | numbers; `Bool` |
 | `*` `/` `%` | two Ints or two Floats |
 | `+` `-` | the same; `+` also joins Strings |
 | `<` `<=` `>` `>=` | two Ints or two Floats |
-| `==` `!=` | two values of one type, except structs and enums with values |
+| `==` `!=` | two values of one type, except structs, enums with values, lists and maps |
 | `&&` | Bool; the right side runs only if needed |
 | <code>&#124;&#124;</code> | Bool; the right side runs only if needed |
 
@@ -237,6 +307,9 @@ These stop the program and show the active calls:
 | R0005 | String longer than 64 MiB |
 | R0006 | Budget from `--budget` spent |
 | R0007 | Output could not be written |
+| R0008 | No element at this position of a List |
+| R0009 | Key missing from a Map |
+| R0010 | Strings, lists and maps need more memory than allowed: 1 GiB, or what `--memory` says |
 
 ## Reserved words
 

@@ -2,7 +2,7 @@
 //!
 //! Statements end at a line break. An expression continues onto the next line
 //! if that line starts with a binary operator other than `-`, or anywhere
-//! inside parentheses.
+//! inside parentheses or square brackets.
 
 use crate::ast::*;
 use crate::lexer::{StrTok, Tok, Token};
@@ -56,7 +56,8 @@ struct Parser<'t, 'd> {
     tokens: &'t [Token],
     pos: usize,
     depth: u32,
-    /// How many parentheses we are inside; line breaks are ignored there.
+    /// How many parentheses or square brackets we are inside; line breaks are
+    /// ignored there.
     parens: u32,
     /// True in the header of `if`, `while` and `for`, where `{` starts the
     /// body and so cannot start a struct value.
@@ -393,16 +394,30 @@ impl<'t> Parser<'t, '_> {
             Tok::For => {
                 self.advance();
                 let name = self.ident("a variable name")?;
+                let second = if self.eat(&Tok::Comma) {
+                    Some(self.ident("a variable name")?)
+                } else {
+                    None
+                };
                 self.expect(Tok::In)?;
                 let start = self.header_expr()?;
-                self.expect(Tok::DotDot)?;
-                let end = self.header_expr()?;
-                let body = self.block()?;
-                StmtKind::For {
-                    name,
-                    start,
-                    end,
-                    body,
+                if second.is_none() && self.eat(&Tok::DotDot) {
+                    let end = self.header_expr()?;
+                    let body = self.block()?;
+                    StmtKind::For {
+                        name,
+                        start,
+                        end,
+                        body,
+                    }
+                } else {
+                    let names = std::iter::once(name).chain(second).collect();
+                    let body = self.block()?;
+                    StmtKind::ForEach {
+                        names,
+                        items: start,
+                        body,
+                    }
                 }
             }
             _ => {
@@ -460,7 +475,7 @@ impl<'t> Parser<'t, '_> {
             _ => return Ok(StmtKind::Expr(target)),
         };
         let mut root = &target;
-        while let ExprKind::Field { base, .. } = &root.kind {
+        while let ExprKind::Field { base, .. } | ExprKind::Index { base, .. } = &root.kind {
             root = base;
         }
         if !matches!(root.kind, ExprKind::Name(_)) {
@@ -468,7 +483,7 @@ impl<'t> Parser<'t, '_> {
                 "E0204",
                 target.span,
                 "cannot assign to this",
-                "only a variable or its fields can be assigned to",
+                "only a variable or a part of one can be assigned to",
             );
             return self.fail(diag);
         }
@@ -583,6 +598,15 @@ impl<'t> Parser<'t, '_> {
                 expr = self.node(ExprKind::Try(Box::new(expr)), span, height)?;
                 continue;
             }
+            if self.peek() == &Tok::LBracket && !self.token().newline {
+                self.advance();
+                let key = Box::new(self.enclosed(1, Self::expr)?);
+                let span = expr.span.to(self.expect(Tok::RBracket)?);
+                let height = 1 + expr.height.max(key.height);
+                let base = Box::new(expr);
+                expr = self.node(ExprKind::Index { base, key }, span, height)?;
+                continue;
+            }
             if !self.eat(&Tok::Dot) {
                 return Ok(expr);
             }
@@ -624,6 +648,7 @@ impl<'t> Parser<'t, '_> {
             Tok::Str(parts) => return self.string(parts),
             Tok::Ident(_) => return self.name(),
             Tok::Match => return self.match_expr(),
+            Tok::LBracket => return self.list_or_map(),
             Tok::LParen => {
                 self.advance();
                 let mut inner = self.enclosed(1, Self::expr)?;
@@ -635,6 +660,43 @@ impl<'t> Parser<'t, '_> {
         };
         self.advance();
         self.node(kind, span, 1)
+    }
+
+    fn list_or_map(&mut self) -> Parse<Expr> {
+        let start = self.advance().span;
+        if self.eat(&Tok::Colon) {
+            let span = start.to(self.expect(Tok::RBracket)?);
+            return self.node(ExprKind::Map(Vec::new()), span, 1);
+        }
+        let mut height = 1;
+        let mut items = Vec::new();
+        let mut entries = Vec::new();
+        self.enclosed(1, |p| {
+            while p.peek() != &Tok::RBracket {
+                let item = p.expr()?;
+                height = height.max(1 + item.height);
+                // The first item decides whether this is a list or a map.
+                if entries.is_empty() && (!items.is_empty() || p.peek() != &Tok::Colon) {
+                    items.push(item);
+                } else {
+                    p.expect(Tok::Colon)?;
+                    let value = p.expr()?;
+                    height = height.max(1 + value.height);
+                    entries.push((item, value));
+                }
+                if !p.eat(&Tok::Comma) && p.peek() != &Tok::RBracket {
+                    return p.unexpected("`,` or `]`");
+                }
+            }
+            Ok(())
+        })?;
+        let span = start.to(self.expect(Tok::RBracket)?);
+        let kind = if entries.is_empty() {
+            ExprKind::List(items)
+        } else {
+            ExprKind::Map(entries)
+        };
+        self.node(kind, span, height)
     }
 
     fn string(&mut self, parts: &'t [StrTok]) -> Parse<Expr> {
@@ -896,6 +958,8 @@ fn describe(tok: &Tok) -> String {
         Tok::RParen => "`)`",
         Tok::LBrace => "`{`",
         Tok::RBrace => "`}`",
+        Tok::LBracket => "`[`",
+        Tok::RBracket => "`]`",
         Tok::Comma => "`,`",
         Tok::Colon => "`:`",
         Tok::Semi => "`;`",

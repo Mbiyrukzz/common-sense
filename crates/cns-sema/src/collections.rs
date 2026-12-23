@@ -1,0 +1,338 @@
+//! Lists and maps: literals, elements, methods, and loops over them.
+
+use std::collections::HashMap;
+
+use cns_syntax::ast::{self, Ident};
+use cns_syntax::{Diagnostic, Span};
+
+use crate::check::{Checker, error};
+use crate::hir::*;
+use crate::names::closest;
+use crate::types::twice;
+
+const LIST_METHODS: &[(&str, Method)] = &[
+    ("len", Method::Len),
+    ("get", Method::Get),
+    ("push", Method::Push),
+    ("insert", Method::Insert),
+    ("pop", Method::Pop),
+    ("remove", Method::RemoveAt),
+];
+const MAP_METHODS: &[(&str, Method)] = &[
+    ("len", Method::Len),
+    ("get", Method::Get),
+    ("has", Method::Has),
+    ("remove", Method::RemoveKey),
+    ("keys", Method::Keys),
+    ("values", Method::Values),
+];
+
+impl Checker<'_, '_> {
+    /// What selects an element of a List or Map, and the type of the elements.
+    fn element_types(&self, ty: Type) -> Option<(Type, Type)> {
+        match ty {
+            Type::List(id) => Some((Type::Int, self.types.lists[id].item)),
+            Type::Map(id) => {
+                let map = &self.types.maps[id];
+                Some((map.key, map.value))
+            }
+            _ => None,
+        }
+    }
+
+    /// Reports that the type of an empty literal is not known. `want` may still
+    /// be some other type.
+    fn unknown_type(&mut self, what: &str, example: &str, want: Option<Type>, span: Span) -> Expr {
+        match want {
+            Some(Type::Error) => {}
+            Some(other) => {
+                let other = self.types.name(other);
+                self.diags.push(Diagnostic::new(
+                    "E0310",
+                    span,
+                    format!("expected {other}, found {what}"),
+                    format!("this is {what}"),
+                ));
+            }
+            None => self.diags.push(
+                Diagnostic::new(
+                    "E0323",
+                    span,
+                    format!("the type of {what} is not known here"),
+                    "could hold anything",
+                )
+                .help(format!("write the type, as in `var items: {example}`")),
+            ),
+        }
+        error(span)
+    }
+
+    /// Checks one of the values in a literal. The first one settles the type if
+    /// the surroundings did not.
+    fn item(&mut self, item: &ast::Expr, ty: &mut Option<Type>) -> Expr {
+        let value = self.value(item, *ty);
+        let value = self.consume(value);
+        match *ty {
+            Some(ty) => self.expect_type(&value, ty, |d| d),
+            None => *ty = Some(value.ty).filter(|&ty| ty != Type::Error),
+        }
+        value
+    }
+
+    pub fn list(&mut self, items: &[ast::Expr], want: Option<Type>, span: Span) -> Expr {
+        let mut item_ty = match want {
+            Some(Type::List(id)) => Some(self.types.lists[id].item),
+            _ => None,
+        };
+        if items.is_empty() && item_ty.is_none() {
+            return self.unknown_type("an empty List", "List<Int> = []", want, span);
+        }
+        let items = items.iter().map(|item| self.item(item, &mut item_ty));
+        let items = items.collect();
+        let ty = match item_ty {
+            Some(item) => self.types.list(item, span, self.diags),
+            None => Type::Error,
+        };
+        Expr {
+            kind: ExprKind::List(items),
+            ty,
+            span,
+        }
+    }
+
+    pub fn map(
+        &mut self,
+        entries: &[(ast::Expr, ast::Expr)],
+        want: Option<Type>,
+        span: Span,
+    ) -> Expr {
+        let (mut key_ty, mut value_ty) = match want {
+            Some(ty @ Type::Map(_)) => self.element_types(ty).unzip(),
+            _ => (None, None),
+        };
+        if entries.is_empty() && key_ty.is_none() {
+            return self.unknown_type("an empty Map", "Map<String, Int> = [:]", want, span);
+        }
+        let mut checked = Vec::new();
+        let mut seen: HashMap<String, Span> = HashMap::new();
+        for (key, value) in entries {
+            let key = self.item(key, &mut key_ty);
+            let literal = match &key.kind {
+                ExprKind::Int(n) => Some(n.to_string()),
+                ExprKind::Bool(b) => Some(b.to_string()),
+                ExprKind::Str(s) => Some(format!("\"{}\"", s.escape_debug())),
+                _ => None,
+            };
+            if let Some(name) = literal {
+                let span = key.span;
+                if let Some(first) = seen.insert(name.clone(), span) {
+                    self.diags.push(twice("key", &Ident { name, span }, first));
+                }
+            }
+            checked.push((key, self.item(value, &mut value_ty)));
+        }
+        let ty = match (key_ty, value_ty) {
+            (Some(key), Some(value)) => self.types.map(key, value, span, self.diags),
+            _ => Type::Error,
+        };
+        Expr {
+            kind: ExprKind::Map(checked),
+            ty,
+            span,
+        }
+    }
+
+    /// `base[key]`
+    pub fn element(&mut self, base: Expr, key: &ast::Expr, span: Span) -> Expr {
+        let types = self.element_types(base.ty);
+        let key = self.value(key, types.map(|(key, _)| key));
+        let Some((key_ty, ty)) = types else {
+            if base.ty != Type::Error {
+                let name = self.types.name(base.ty);
+                self.diags.push(Diagnostic::new(
+                    "E0331",
+                    base.span,
+                    format!("{name} has no elements"),
+                    "`[...]` works on List and Map",
+                ));
+            }
+            return error(span);
+        };
+        self.expect_type(&key, key_ty, |d| d);
+        if ty == Type::Error {
+            return error(span);
+        }
+        let element = Element {
+            of: base,
+            key,
+            path: Vec::new(),
+        };
+        Expr {
+            kind: ExprKind::Element(Box::new(element)),
+            ty,
+            span,
+        }
+    }
+
+    pub fn method(&mut self, base: Expr, name: &Ident, args: &[ast::Arg], span: Span) -> Expr {
+        let methods = match base.ty {
+            Type::List(_) => LIST_METHODS,
+            Type::Map(_) => MAP_METHODS,
+            _ => {
+                for arg in args {
+                    self.value(&arg.expr, None);
+                }
+                if base.ty != Type::Error {
+                    self.diags.push(
+                        Diagnostic::new(
+                            "E0206",
+                            name.span,
+                            format!("{} has no methods", self.types.name(base.ty)),
+                            "called like a method",
+                        )
+                        .help(format!("write a function: `{}(value)`", name.name)),
+                    );
+                }
+                return error(span);
+            }
+        };
+        let found = methods.iter().find(|(known, _)| *known == name.name);
+        let Some(&(_, on)) = found else {
+            for arg in args {
+                self.value(&arg.expr, None);
+            }
+            let names = || methods.iter().map(|&(known, _)| known);
+            let help = match closest(&name.name, names()) {
+                Some(similar) => format!("did you mean `{similar}`?"),
+                None => format!("its methods: {}", names().collect::<Vec<_>>().join(", ")),
+            };
+            self.diags.push(
+                Diagnostic::new(
+                    "E0316",
+                    name.span,
+                    format!("{} has no method `{}`", self.types.name(base.ty), name.name),
+                    "unknown method",
+                )
+                .help(help),
+            );
+            return error(span);
+        };
+
+        let Some((key, item)) = self.element_types(base.ty) else {
+            return error(span);
+        };
+        let params: &[Type] = match on {
+            Method::Len | Method::Pop | Method::Keys | Method::Values => &[],
+            Method::Get | Method::Has | Method::RemoveAt | Method::RemoveKey => &[key],
+            Method::Push => &[item],
+            Method::Insert => &[key, item],
+        };
+        let mut values = Vec::new();
+        for (i, arg) in args.iter().enumerate() {
+            let want = params.get(i).copied();
+            let value = self.value(&arg.expr, want);
+            if arg.mutable {
+                self.not_changed(name, value.span, None);
+            }
+            let value = self.consume(value);
+            if let Some(want) = want {
+                self.expect_type(&value, want, |d| d);
+            }
+            values.push(value);
+        }
+        if on.changes() {
+            self.check_target(&base, name, "changed by this method");
+        }
+        if !self.check_arg_count(name, args.len(), params.len(), None) {
+            return error(span);
+        }
+        let ty = match on {
+            Method::Len => Type::Int,
+            Method::Has => Type::Bool,
+            Method::Push | Method::Insert => Type::Unit,
+            Method::RemoveAt => item,
+            Method::Get | Method::Pop | Method::RemoveKey => {
+                self.types
+                    .instance(EnumKind::Option, vec![item], span, self.diags)
+            }
+            Method::Keys => self.types.list(key, span, self.diags),
+            Method::Values => self.types.list(item, span, self.diags),
+        };
+        Expr {
+            kind: ExprKind::Method {
+                on,
+                base: Box::new(base),
+                args: values,
+            },
+            ty,
+            span,
+        }
+    }
+
+    /// Checks that `target` is a variable, or a part of one, that may change.
+    fn check_target(&mut self, target: &Expr, func: &Ident, label: &str) {
+        if let Some(place) = target.root() {
+            let text = self.text(target);
+            self.check_mutable(&place.clone(), &text, target.span, label);
+        } else if target.ty != Type::Error {
+            self.diags.push(
+                Diagnostic::new(
+                    "E0319",
+                    target.span,
+                    format!("`{}` needs a variable to change", func.name),
+                    "this is only a value",
+                )
+                .help("store it with `var` first"),
+            );
+        }
+    }
+
+    /// The variables of a loop over `items`: for the position or key, and for
+    /// the element. Names that are `_` are left out.
+    pub fn loop_variables(
+        &mut self,
+        names: &[Ident],
+        items: &Expr,
+    ) -> (Option<LocalId>, Option<LocalId>) {
+        let types = self.element_types(items.ty);
+        if types.is_none() && items.ty != Type::Error {
+            let mut diag = Diagnostic::new(
+                "E0332",
+                items.span,
+                format!("cannot loop over {}", self.types.name(items.ty)),
+                "`for` needs a List, a Map or a range",
+            );
+            if items.ty == Type::Int {
+                diag = diag.help("to count, write a range: `for i in 0..n`");
+            }
+            self.diags.push(diag);
+        }
+        let (key_ty, item_ty) = types.unwrap_or((Type::Error, Type::Error));
+        if let (Type::Map(_), [name]) = (items.ty, names) {
+            self.diags.push(
+                Diagnostic::new(
+                    "E0332",
+                    name.span,
+                    "a loop over a Map needs two names",
+                    "for the key or for the value?",
+                )
+                .help("write `for key, value in ...`, with `_` for one you do not need"),
+            );
+        }
+        if let Type::Map(_) = items.ty {
+            // The loop goes through these.
+            self.types.list(key_ty, items.span, self.diags);
+            self.types.list(item_ty, items.span, self.diags);
+        }
+        let (key, item) = match names {
+            [key, item] => (Some(key), Some(item)),
+            [item] => (None, Some(item)),
+            _ => (None, None),
+        };
+        let mut declare = |name: Option<&Ident>, ty| {
+            let name = name.filter(|name| name.name != "_")?;
+            Some(self.declare(name, ty, Binding::Loop).local)
+        };
+        (declare(key, key_ty), declare(item, item_ty))
+    }
+}

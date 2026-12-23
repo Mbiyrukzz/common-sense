@@ -1,0 +1,6 @@
+fn main() {
+    var numbers = [1]
+    numbers.insert(1, 2)
+    print(numbers.len())  // expect: 2
+    numbers.insert(3, 4)  // expect-trap: R0008
+}

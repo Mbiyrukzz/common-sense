@@ -8,6 +8,10 @@ pub use cns_syntax::ast::{BinOp, Mode, UnOp};
 pub type StructId = usize;
 /// Index into `Program::enums`.
 pub type EnumId = usize;
+/// Index into `Program::lists`.
+pub type ListId = usize;
+/// Index into `Program::maps`.
+pub type MapId = usize;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Type {
@@ -17,6 +21,8 @@ pub enum Type {
     String,
     Struct(StructId),
     Enum(EnumId),
+    List(ListId),
+    Map(MapId),
     /// The result of a function that returns nothing.
     Unit,
     /// Stands in for a type that could not be determined, so that one mistake
@@ -30,9 +36,12 @@ pub type LocalId = usize;
 
 #[derive(Debug)]
 pub struct Program {
-    /// No type contains itself, and each has at least one field or variant.
+    /// No type contains itself except by way of a List or Map, and each has at
+    /// least one field or variant.
     pub structs: Vec<Struct>,
     pub enums: Vec<Enum>,
+    pub lists: Vec<List>,
+    pub maps: Vec<Map>,
     pub funcs: Vec<Func>,
     pub main: FuncId,
 }
@@ -55,8 +64,22 @@ pub struct Enum {
     pub kind: EnumKind,
     /// `Option` and `Result` have their successful variant first.
     pub variants: Vec<Variant>,
-    /// True if it contains a struct, so that it is moved and not copied.
+    /// True if it contains something that moves, so that it moves as well.
     pub moves: bool,
+}
+
+#[derive(Debug)]
+pub struct List {
+    pub name: String,
+    pub item: Type,
+}
+
+#[derive(Debug)]
+pub struct Map {
+    pub name: String,
+    /// Int, Bool, String, or an enum without values.
+    pub key: Type,
+    pub value: Type,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -99,12 +122,15 @@ pub enum Binding {
     Var,
     Loop,
     Param(Mode),
+    /// Holds an element of a List or Map, or a part of one, for a `match`. It
+    /// is only there to look at, and still belongs to the collection.
+    Item,
 }
 
 /// Index into `Func::aliases`.
 pub type AliasId = usize;
 
-/// A name that `match` gives to a struct inside the matched value. It is not a
+/// A name that `match` gives to a value that moves inside the matched value. It is not a
 /// variable of its own: using it uses that part of the value.
 #[derive(Debug)]
 pub struct Alias {
@@ -140,25 +166,30 @@ impl Place {
 
     /// The place as written in the source, such as `user.address.city`.
     pub fn name(&self, structs: &[Struct], locals: &[Local], aliases: &[Alias]) -> String {
-        let (mut name, mut ty, start) = match self.alias {
+        let (name, ty, start) = match self.alias {
             Some(id) => {
                 let alias = &aliases[id];
                 (alias.name.clone(), alias.ty, alias.place.path.len())
             }
             None => (locals[self.local].name.clone(), locals[self.local].ty, 0),
         };
-        for step in &self.path[start..] {
-            let (Type::Struct(id), &Step::Field(index)) = (ty, step) else {
-                // Only `match` looks inside an enum, and it makes an alias.
-                unreachable!("values in a variant are reached by name");
-            };
-            let field = &structs[id].fields[index];
-            name.push('.');
-            name.push_str(&field.name);
-            ty = field.ty;
-        }
-        name
+        with_path(name, ty, &self.path[start..], structs)
     }
+}
+
+/// Adds the fields on `path` to a name, as in `user.address.city`.
+pub fn with_path(mut name: String, mut ty: Type, path: &[Step], structs: &[Struct]) -> String {
+    for step in path {
+        let (Type::Struct(id), &Step::Field(index)) = (ty, step) else {
+            // Only `match` looks inside an enum, and it makes an alias.
+            unreachable!("values in a variant are reached by name");
+        };
+        let field = &structs[id].fields[index];
+        name.push('.');
+        name.push_str(&field.name);
+        ty = field.ty;
+    }
+    name
 }
 
 #[derive(Debug)]
@@ -171,6 +202,12 @@ pub struct Stmt {
 pub enum StmtKind {
     /// Both `let` and assignment: by now they mean the same thing.
     Set(Place, Expr),
+    /// Assigns to an `Element` whose root is a place. In a Map, assigning to a
+    /// whole element adds it if it is missing.
+    SetElement {
+        target: Expr,
+        value: Expr,
+    },
     Expr(Expr),
     Return(Option<Expr>),
     If {
@@ -187,6 +224,14 @@ pub enum StmtKind {
         local: LocalId,
         start: Expr,
         end: Expr,
+        body: Vec<Stmt>,
+    },
+    /// Goes over the List or Map as it is when the loop starts.
+    ForEach {
+        items: Expr,
+        /// The variable for the position in a List, or the key in a Map.
+        key: Option<LocalId>,
+        item: Option<LocalId>,
         body: Vec<Stmt>,
     },
     Break,
@@ -210,6 +255,10 @@ pub enum ExprKind {
     Place(Place),
     /// Takes a value that `moves` out of a place, which cannot be used afterwards.
     Move(Place),
+    /// Reads an element of a List or Map, or a part of one.
+    Element(Box<Element>),
+    /// What the target of a `SetElement` held before.
+    Old,
     /// Duplicates a value.
     Copy(Box<Expr>),
     /// A field of a value that is not in a variable.
@@ -218,6 +267,15 @@ pub enum ExprKind {
     Struct(Vec<(usize, Expr)>),
     /// A new enum: which variant, and the values that come with it.
     Variant(usize, Vec<Expr>),
+    List(Vec<Expr>),
+    /// Keys and values, in evaluation order.
+    Map(Vec<(Expr, Expr)>),
+    /// If the method changes the List or Map, its base has a `root`.
+    Method {
+        on: Method,
+        base: Box<Expr>,
+        args: Vec<Expr>,
+    },
     /// Yields the first value of the first variant. For any other variant,
     /// makes the function return that variant in its own return type.
     Try(Box<Expr>),
@@ -232,6 +290,44 @@ pub enum ExprKind {
     /// Joins the text form of each part. Covers `"${...}"`, `to_string` and
     /// `+` on strings.
     Format(Vec<Expr>),
+}
+
+#[derive(Debug)]
+pub struct Element {
+    /// The List or Map.
+    pub of: Expr,
+    /// The position or key.
+    pub key: Expr,
+    /// The part of the element. Only has fields.
+    pub path: Vec<Step>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Method {
+    Len,
+    /// Gives an Option, to look at only if the element moves.
+    Get,
+    Has,
+    Push,
+    Insert,
+    Pop,
+    /// On a List: gives the element, which has to exist.
+    RemoveAt,
+    /// On a Map: gives an Option.
+    RemoveKey,
+    Keys,
+    Values,
+}
+
+impl Method {
+    /// True if it changes the List or Map.
+    pub fn changes(self) -> bool {
+        use Method::*;
+        match self {
+            Push | Insert | Pop | RemoveAt | RemoveKey => true,
+            Len | Get | Has | Keys | Values => false,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -265,27 +361,93 @@ pub enum ArmBody {
 /// Something an expression does besides computing a value.
 pub enum Effect<'e> {
     Uses(&'e Place),
+    Moves(&'e Place),
     /// A call may change this place.
     Changes(&'e Place),
     /// Evaluation may stop halfway and leave the function or loop.
     Leaves,
 }
 
+impl Effect<'_> {
+    /// The variable whose value from before is gone after this.
+    pub fn ends(&self) -> Option<LocalId> {
+        match self {
+            Effect::Moves(place) | Effect::Changes(place) => Some(place.local),
+            Effect::Uses(_) | Effect::Leaves => None,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub enum Arg {
     /// For a parameter that is read or taken.
     Value(Expr),
-    /// For a `mut` parameter: the place that the function may change.
-    Mut(Place, Span),
+    /// For a `mut` parameter: what the function may change. Has a `root`.
+    Mut(Expr),
 }
 
 impl Expr {
+    /// The variable, or part of one, that this is or is an element of.
+    pub fn root(&self) -> Option<&Place> {
+        match &self.kind {
+            ExprKind::Place(place) => Some(place),
+            ExprKind::Element(element) => element.of.root(),
+            _ => None,
+        }
+    }
+
+    /// True for a value that still belongs to a List or Map.
+    pub fn is_borrowed(&self) -> bool {
+        match &self.kind {
+            ExprKind::Element(_) => true,
+            ExprKind::Method { on, .. } => *on == Method::Get,
+            ExprKind::Field(inner, _) | ExprKind::Try(inner) => inner.is_borrowed(),
+            _ => false,
+        }
+    }
+
+    /// Like `effects`, for an expression that says what to change.
+    fn target_effects(&self, visit: &mut dyn FnMut(Effect)) {
+        match &self.kind {
+            ExprKind::Place(place) => visit(Effect::Changes(place)),
+            ExprKind::Element(element) => {
+                element.of.target_effects(visit);
+                element.key.effects(visit);
+            }
+            _ => self.effects(visit),
+        }
+    }
+
     /// Calls `visit` for every effect in this expression. Blocks in it are not
     /// searched, because the expression is abandoned once one runs.
     pub fn effects(&self, visit: &mut dyn FnMut(Effect)) {
         match &self.kind {
-            ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Str(_) => {}
-            ExprKind::Place(place) | ExprKind::Move(place) => visit(Effect::Uses(place)),
+            ExprKind::Int(_)
+            | ExprKind::Float(_)
+            | ExprKind::Bool(_)
+            | ExprKind::Str(_)
+            | ExprKind::Old => {}
+            ExprKind::Element(element) => {
+                element.of.effects(visit);
+                element.key.effects(visit);
+            }
+            ExprKind::List(items) => items.iter().for_each(|item| item.effects(visit)),
+            ExprKind::Map(entries) => {
+                for (key, value) in entries {
+                    key.effects(visit);
+                    value.effects(visit);
+                }
+            }
+            ExprKind::Method { on, base, args } => {
+                if on.changes() {
+                    base.target_effects(visit);
+                } else {
+                    base.effects(visit);
+                }
+                args.iter().for_each(|arg| arg.effects(visit));
+            }
+            ExprKind::Place(place) => visit(Effect::Uses(place)),
+            ExprKind::Move(place) => visit(Effect::Moves(place)),
             ExprKind::Copy(inner)
             | ExprKind::Field(inner, _)
             | ExprKind::Unary(_, inner)
@@ -319,7 +481,7 @@ impl Expr {
                 for arg in args {
                     match arg {
                         Arg::Value(value) => value.effects(visit),
-                        Arg::Mut(place, _) => visit(Effect::Changes(place)),
+                        Arg::Mut(target) => target.target_effects(visit),
                     }
                 }
             }

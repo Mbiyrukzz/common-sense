@@ -3,7 +3,7 @@ enum Shape { Circle(Float), Square(Float), Dot }
 struct Shape { a: Int }          // expect-error: E0301
 enum Nothing { }                 // expect-error: E0318
 enum Twice { A, A }              // expect-error: E0317
-enum List { End, More(Int, List) } // expect-error: E0318
+enum Chain { End, More(Int, Chain) } // expect-error: E0318
 struct Node { next: Option<Node> } // expect-error: E0318
 enum Color { Red, Green }
 

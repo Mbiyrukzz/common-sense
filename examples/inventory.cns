@@ -1,0 +1,58 @@
+struct Item {
+    name: String
+    price: Float
+    tags: List<String>
+}
+
+fn add(stock: mut Map<String, Int>, name: String, amount: Int) {
+    if stock.has(name) {
+        stock[name] += amount
+    } else {
+        stock[name] = amount
+    }
+}
+
+fn find(items: List<Item>, name: String) -> Option<Int> {
+    for i, item in items {
+        if item.name == name {
+            return Some(i)
+        }
+    }
+    return None
+}
+
+fn value(items: List<Item>, stock: Map<String, Int>) -> Float {
+    var total = 0.0
+    for item in items {
+        match stock.get(item.name) {
+            Some(amount) => total += item.price * to_float(amount)
+            None => { }
+        }
+    }
+    return total
+}
+
+fn main() {
+    var items = [
+        Item { name: "coffee", price: 12.5, tags: ["drink"] },
+        Item { name: "tea", price: 8.0, tags: [] },
+    ]
+    var stock: Map<String, Int> = [:]
+
+    for name in ["coffee", "tea", "coffee"] {
+        add(mut stock, name, 10)
+    }
+    for name, amount in stock {
+        print("${name}: ${amount}")
+    }
+    print("worth ${value(items, stock)}")
+
+    match find(items, "tea") {
+        Some(i) => {
+            items[i].price *= 2.0
+            items[i].tags.push("on sale")
+        }
+        None => print("no tea")
+    }
+    print("worth ${value(items, stock)}")
+}

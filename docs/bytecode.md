@@ -1,4 +1,4 @@
-# CSBC and CSVM, version 2
+# CSBC and CSVM, version 3
 
 The instruction set is defined in one table in
 `crates/cns-bytecode/src/instr.rs`. This document covers what the table does not.
@@ -19,6 +19,15 @@ The instruction set is defined in one table in
 - A `mut` parameter is passed in, and its final value is handed back. The caller
   stores it in the same registers. Nothing else can reach the variable during the
   call, so this cannot be told apart from changing it directly.
+- A List or Map is one register that refers to an object in memory. Its type is an
+  index into the module's list of collection types. An element that is a struct or
+  enum consists of several values, its parts, laid out as they would be in
+  registers.
+- Instructions that pass or store a collection move it: the register counts as
+  never written afterwards. `Copy` shares it instead. A shared collection is copied
+  when it is changed, so programs cannot tell. The compiler clears registers it is
+  done with, as one that is left behind would cause such a copy.
+- To change a list inside another one, it is taken out, changed, and put back.
 - Each call has its own registers, which are released when it returns.
 
 ## File format
@@ -30,6 +39,7 @@ Little-endian. Lists and strings start with a u32 length.
 | magic | `CSBC` |
 | version | u16 |
 | source name | string |
+| collection types | list of: tag byte (0 List, 1 Map), key type for a Map, list of part types |
 | constants | list of: tag byte (0 Int, 1 Float, 2 String), then the value |
 | functions | list, see below |
 | entry | u16 function index |
@@ -38,7 +48,8 @@ A function is its name, parameter count (u16), result types, register types,
 argument list (u16 registers), instructions (opcode byte, then operands) and
 debug positions (u32 line, u32 column; one per instruction or none at all).
 
-Type bytes: 1 Int, 2 Float, 3 Bool, 4 String.
+Type bytes: 1 Int, 2 Float, 3 Bool, 4 String, 5 collection, followed by its
+index (u16).
 
 A `cns` build reads only its own format version.
 
@@ -49,7 +60,9 @@ trusts nothing in the file, and checks that:
 
 - every register, constant, function, argument range and jump target exists;
 - every instruction gets operands of the right types;
-- no register is read before it is written, on any path;
+- no register is read before it is written, or after a collection was moved out of
+  it, on any path;
+- no collection is stored in itself, so counting references is enough to free it;
 - execution cannot run past the end of a function;
 - every call matches the signature of the function it calls;
 - the entry function takes and returns nothing.
@@ -61,6 +74,8 @@ handled while running, by traps and limits.
 
 ## Limits
 
-An embedder can set the number of nested calls, total registers, string length
-and a budget. The budget counts calls and backward jumps. Code cannot repeat
-without one of those, so it bounds running time.
+An embedder can set the number of nested calls, total registers, string length,
+memory and a budget. Memory counts everything in strings, lists and maps, and is
+checked before it is allocated. The budget counts calls and backward jumps. Code
+cannot repeat without one of those, and what one instruction does is limited by the
+memory, so together they bound running time.

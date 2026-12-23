@@ -1,0 +1,120 @@
+struct Box { items: List<Int>, label: String }
+struct Node { value: Int, kids: List<Node> }
+struct Opt { list: Option<List<Int>>, n: Int }
+enum Tree { Leaf, Branch(List<Tree>) }
+
+fn next(n: mut Int) -> Int { n += 1; return n }
+fn eat(xs: take List<Int>) -> Int { return xs.len() }
+fn both(xs: List<Int>, n: Int) -> Int { return xs.len() * 10 + n }
+fn first(xs: mut List<Int>, i: mut Int) { i += 1; xs.push(i) }
+fn bump(n: mut Int, i: mut Int) -> Int { n += 100; i += 1; return n }
+fn fill(b: mut Box) { b.items.push(1); b.label += "!" }
+fn swap(b: take Box) -> Box { return Box { items: b.items, label: "swapped" } }
+fn maybe(xs: take List<Int>, yes: Bool) -> Option<List<Int>> {
+    if yes { return Some(xs) }
+    return None
+}
+fn try_it(yes: Bool) -> Option<Int> {
+    var xs = maybe([1, 2, 3], yes)?
+    xs.push(4)
+    return Some(xs.len())
+}
+fn wrong(xs: take List<Int>) -> Result<List<Int>, List<Int>> {
+    if xs.len() > 1 { return Err(xs) }
+    return Ok(xs)
+}
+fn pass(xs: take List<Int>) -> Result<Int, List<Int>> {
+    let ys = wrong(xs)?
+    return Ok(ys.len())
+}
+fn depth(t: Tree) -> Int {
+    return match t {
+        Leaf => 1
+        Branch(kids) => {
+            var best = 0
+            for k in kids { let d = depth(k)
+              if d > best { best = d } }
+            return best + 1
+        }
+    }
+}
+
+fn main() {
+    var xs = [1, 2, 3]
+    // Evaluated from left to right, so the first `xs` is read before it moves.
+    print("a ${both(xs, eat(xs))}")  // expect: a 33
+    xs = [xsn(), 5]
+    print("b ${xs.len()} ${xs[0]}")  // expect: b 2 7
+    xs = [xs[1], xs[0], xs.len()]
+    print("c ${xs[0]} ${xs[1]} ${xs[2]}")  // expect: c 5 7 2
+    var i = 0
+    xs[i] = next(mut i)
+    print("d ${xs[0]} ${xs[1]} ${i}")  // expect: d 1 7 1
+    xs[next(mut i)] += i
+    print("e ${xs[2]}")  // expect: e 4
+    i = 0
+    let r = bump(mut xs[i], mut i)
+    print("f ${r} ${xs[0]} ${xs[1]} ${i}")  // expect: f 101 101 7 1
+    xs[0] = bump(mut xs[0], mut i)
+    print("g ${xs[0]}")  // expect: g 201
+    var b = Box { items: xs, label: "b" }
+    fill(mut b)
+    b = swap(b)
+    print("h ${b.items.len()} ${b.label}")  // expect: h 4 swapped
+    xs = b.items
+    b.items = []
+    print("i ${b.items.len()} ${xs.len()}")  // expect: i 0 4
+    for x in xs { if x == 7 { xs.push(x); continue }
+        if x == 4 { break } }
+    print("j ${xs.len()}")  // expect: j 5
+    match try_it(true) { Some(n) => print("k ${n}")
+       None => print("k none") }
+    // expect: k 4
+    match try_it(false) { Some(n) => print("k ${n}")
+       None => print("k none") }
+    // expect: k none
+    match pass([1, 2]) { Ok(n) => print("ok ${n}")
+       Err(l) => print("err ${l.len()}") }
+    // expect: err 2
+    match pass([1]) { Ok(n) => print("ok ${n}")
+       Err(l) => print("err ${l.len()}") }
+    // expect: ok 1
+    var node = Node { value: 1, kids: [Node { value: 2, kids: [Node { value: 3, kids: [] }] }] }
+    node = node.kids.remove(0)
+    print("l ${node.value} ${node.kids[0].value}")  // expect: l 2 3
+    node.kids[0].kids.push(Node { value: 4, kids: [] })
+    node.kids[0].kids[0].value *= 3
+    print("m ${node.kids[0].kids[0].value}")  // expect: m 12
+    node = copy(node.kids[0])
+    print("n ${node.value}")  // expect: n 3
+    print("o ${depth(Tree.Branch([Tree.Leaf, Tree.Branch([Tree.Leaf])]))}")  // expect: o 3
+    var o = Opt { list: Some([1]), n: 1 }
+    o = Opt { list: match o.list { Some(l) => Some(l)
+       None => None }, n: 2 }
+    match o.list { Some(l) => print("p ${l.len()} ${o.n}")  // expect: p 1 2
+        None => { } }
+    var m: Map<String, Box> = [:]
+    m["a"] = Box { items: [1, 2], label: "A" }
+    m["a"].items[1] = 20
+    m["a"].label += "B"
+    m["b"] = copy(m["a"])
+    m["a"].items.push(3)
+    print("q ${m["a"].items.len()} ${m["b"].items.len()} ${m["b"].items[1]} ${m["b"].label}")  // expect: q 3 2 20 AB
+    match m.get("a") { Some(x) => print("r ${x.label}")  // expect: r AB
+        None => { } }
+    for k, v in m { m.remove(k)
+        print("s ${k} ${v.items.len()} ${m.len()}") }
+    // expect: s a 3 1
+    // expect: s b 2 0
+    let e = copy(m.get("zz"))
+    match e { Some(_) => { }
+      None => print("t none") }  // expect: t none
+    var rows: List<List<Int>> = []
+    for n in 0..3 { rows.push([]); for q in 0..n { rows[n].push(q) } }
+    print("u ${rows[2].len()} ${rows[0].len()}")  // expect: u 2 0
+    let last = rows.pop()
+    match last { Some(l) => print("v ${l.len()} ${rows.len()}")  // expect: v 2 2
+      None => {} }
+    print(rows[2].len())  // expect-trap: R0008
+}
+fn xsn() -> Int { return 7 }

@@ -1,4 +1,4 @@
-use cns_bytecode::Ty;
+use cns_bytecode::{Collection, CollectionIdx, Ty};
 use cns_sema::hir::{Place, Program, Step, Type};
 
 /// Where structs and enums keep their values. Everything inside a value is
@@ -7,9 +7,17 @@ use cns_sema::hir::{Place, Program, Step, Type};
 /// - A struct is its fields in order.
 /// - An enum is an Int telling which variant it is, then room for the values of
 ///   any variant. Variants share slots where the types allow it.
+/// - A List or Map is one slot. Its elements are laid out in the same way, but
+///   in the collection itself.
 pub struct Layouts {
     structs: Vec<Option<StructLayout>>,
     enums: Vec<Option<EnumLayout>>,
+    /// The slot types of all lists, then of all maps.
+    slots: Vec<Ty>,
+    /// What each list holds.
+    lists: Vec<Type>,
+    /// The key and value of each map.
+    maps: Vec<(Type, Type)>,
 }
 
 struct StructLayout {
@@ -30,6 +38,12 @@ impl Layouts {
         let mut layouts = Layouts {
             structs: program.structs.iter().map(|_| None).collect(),
             enums: program.enums.iter().map(|_| None).collect(),
+            // If this wraps, code generation reports that there are too many.
+            slots: (0..program.lists.len() + program.maps.len())
+                .map(|i| Ty::Collection(CollectionIdx(i as u16)))
+                .collect(),
+            lists: program.lists.iter().map(|list| list.item).collect(),
+            maps: program.maps.iter().map(|m| (m.key, m.value)).collect(),
         };
         for id in 0..program.structs.len() {
             layouts.add(Type::Struct(id), program);
@@ -92,9 +106,52 @@ impl Layouts {
             Type::String => &[Ty::Str],
             Type::Struct(id) => &self.structs[id].as_ref().expect("laid out").slots,
             Type::Enum(id) => &self.enums[id].as_ref().expect("laid out").slots,
+            Type::List(id) => &self.slots[id..=id],
+            Type::Map(id) => &self.slots[self.lists.len() + id..][..1],
             Type::Unit => &[],
             Type::Error => unreachable!("a checked program has no unknown types"),
         }
+    }
+
+    /// The types of collection, in the order of their numbers in bytecode.
+    pub fn collections(&self) -> Vec<Collection> {
+        let lists = self.lists.iter();
+        let lists = lists.map(|&item| Collection::List(self.slots(item).to_vec()));
+        let maps = self.maps.iter().map(|&(key, value)| Collection::Map {
+            key: self.slots(key)[0],
+            value: self.slots(value).to_vec(),
+        });
+        lists.chain(maps).collect()
+    }
+
+    pub fn collection(&self, idx: CollectionIdx) -> Type {
+        match idx.idx().checked_sub(self.lists.len()) {
+            Some(map) => Type::Map(map),
+            None => Type::List(idx.idx()),
+        }
+    }
+
+    /// Where part of an element starts within the element, and its type.
+    pub fn element(&self, collection: Type, path: &[Step]) -> (usize, Type) {
+        let item = match collection {
+            Type::List(id) => self.lists[id],
+            Type::Map(id) => self.maps[id].1,
+            _ => unreachable!("only collections have elements"),
+        };
+        self.follow(item, path)
+    }
+
+    /// The types of the lists with the keys and the values of a map.
+    pub fn entries(&self, map: Type) -> (Type, Type) {
+        let Type::Map(id) = map else {
+            unreachable!("only maps have entries");
+        };
+        let list = |item| {
+            let id = self.lists.iter().position(|&known| known == item);
+            Type::List(id.expect("the checker added these"))
+        };
+        let (key, value) = self.maps[id];
+        (list(key), list(value))
     }
 
     /// Where the values of each variant start, and their types.
@@ -119,7 +176,11 @@ impl Layouts {
 
     /// Where a place starts within its variable, and its type.
     pub fn place(&self, variable: Type, place: &Place) -> (usize, Type) {
-        place.path.iter().fold((0, variable), |(start, ty), &step| {
+        self.follow(variable, &place.path)
+    }
+
+    fn follow(&self, ty: Type, path: &[Step]) -> (usize, Type) {
+        path.iter().fold((0, ty), |(start, ty), &step| {
             let (offset, ty) = match step {
                 Step::Field(index) => self.field(ty, index),
                 Step::Payload { variant, index } => self.payload(ty, variant)[index],
@@ -131,7 +192,7 @@ impl Layouts {
     /// True if values of this type are moved rather than copied.
     pub fn moves(&self, ty: Type) -> bool {
         match ty {
-            Type::Struct(_) => true,
+            Type::Struct(_) | Type::List(_) | Type::Map(_) => true,
             Type::Enum(id) => self.enums[id].as_ref().expect("laid out").moves,
             _ => false,
         }

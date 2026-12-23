@@ -1,0 +1,81 @@
+struct User { name: String, tags: List<String> }
+struct Keyed { bad: Map<Float, Int> }      // expect-error: E0333
+struct Tree { kids: List<Tree>, best: Option<Tree> } // expect-error: E0318
+enum Shape { Circle(Float), Dot }
+struct Late { bad: List<Map<Shape, Int>> } // expect-error: E0333
+
+fn read(xs: List<Int>) { }
+fn change(xs: mut List<Int>) { }
+fn change_two(a: mut Int, b: mut Int) { }
+fn rename(user: mut User) { }
+fn mixed(xs: mut List<Int>, first: Int) { }
+
+fn literals() {
+    let a = []                       // expect-error: E0323
+    let b = [:]                      // expect-error: E0323
+    let c = [1, "two"]               // expect-error: E0310
+    let d: List<Float> = [1.0, 2]    // expect-error: E0310
+    let e: Int = []                  // expect-error: E0310
+    let f = ["a": 1, "b": true]      // expect-error: E0310
+    let g = ["a": 1, "a": 2]         // expect-error: E0317
+    let h = [1.5: ""]                // expect-error: E0333
+    let i: List = [1]                // expect-error: E0304
+    let j: Map<Int> = [:]            // expect-error: E0304
+    let k: List<Int> = [1: 2]        // expect-error: E0310
+}
+
+fn elements(xs: List<Int>, users: List<User>, ages: Map<String, Int>) {
+    print(xs["a"])                   // expect-error: E0310
+    print(ages[1])                   // expect-error: E0310
+    print(5[0])                      // expect-error: E0331
+    print(xs)                        // expect-error: E0322
+    print("${ages}")                 // expect-error: E0322
+    print(xs == xs)                  // expect-error: E0313
+    print(xs.len)                    // expect-error: E0316
+    print(users[0].nam)              // expect-error: E0316
+    xs[0] = 1                        // expect-error: E0306
+    xs.push(1)                       // expect-error: E0306
+    users[0].tags.push("x")          // expect-error: E0306
+    [1, 2]                           // expect-error: E0307
+    xs.len()                         // expect-error: E0307
+    let first = users[0]             // expect-error: E0320
+    let found = users.get(0)         // expect-error: E0320
+    let tags = users[0].tags         // expect-error: E0320
+}
+
+fn methods() {
+    var xs = [1, 2]
+    xs.add(3)                        // expect-error: E0316
+    xs.pus(3)                        // expect-error: E0316
+    xs.push()                        // expect-error: E0315
+    xs.push("a")                     // expect-error: E0310
+    xs.push(mut 1)                   // expect-error: E0319
+    [1].push(2)                      // expect-error: E0319
+    5.0.floor()                      // expect-error: E0206
+    let ys = [1]
+    ys.push(2)                       // expect-error: E0306
+    ys.pop()                         // expect-error: E0306
+    change(ys)                       // expect-error: E0319
+    change([1])                      // expect-error: E0319
+    change_two(mut xs[0], mut xs[1]) // expect-error: E0321
+    mixed(mut xs, xs[0])
+    var users: List<User> = []
+    rename(users[0])                 // expect-error: E0319
+}
+
+fn loops(users: List<User>, ages: Map<String, Int>) {
+    for x in 5 { }                   // expect-error: E0332
+    for name in ages { }             // expect-error: E0332
+    for user in users {
+        user.name = "x"              // expect-error: E0306
+        let mine = user              // expect-error: E0320
+    }
+    match users.get(0) {
+        Some(user) => {
+            let mine = user          // expect-error: E0320
+        }
+        None => { }
+    }
+}
+
+fn main() { }

@@ -5,6 +5,7 @@
 //! - `// expect: text`       the next line of output
 //! - `// expect-error: CODE` compile errors on this line (space-separated)
 //! - `// expect-trap: CODE`  the program is stopped on this line
+//! - `// options: ...`        options for `cns run`
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -83,7 +84,11 @@ fn check(path: &Path, scratch: &Path) -> Result<(), String> {
         return Err(format!("does not build:\n{}", text(&built.stderr)));
     }
     for file in [path, &bytecode] {
-        let output = cns(&["run".as_ref(), file]);
+        let mut args: Vec<&Path> = vec!["run".as_ref(), file];
+        for (_, options) in expectations(&source, "options") {
+            args.extend(options.split(' ').map(Path::new));
+        }
+        let output = cns(&args);
         let stderr = text(&output.stderr);
         let expected_exit = if trap.is_some() { 3 } else { 0 };
         if output.status.code() != Some(expected_exit) {

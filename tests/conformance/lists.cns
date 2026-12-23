@@ -1,0 +1,147 @@
+struct User { name: String, age: Int, tags: List<String> }
+
+fn sum(numbers: List<Int>) -> Int {
+    var total = 0
+    for number in numbers {
+        total += number
+    }
+    return total
+}
+
+fn double(numbers: mut List<Int>) {
+    for i in 0..numbers.len() {
+        numbers[i] *= 2
+    }
+}
+
+fn birthday(user: mut User) {
+    user.age += 1
+}
+
+fn oldest(users: List<User>) -> Option<Int> {
+    var best = users.get(0)?.age
+    for user in users {
+        if user.age > best {
+            best = user.age
+        }
+    }
+    return Some(best)
+}
+
+fn show(numbers: List<Int>) {
+    var text = ""
+    for i, number in numbers {
+        if i > 0 {
+            text += ", "
+        }
+        text += to_string(number)
+    }
+    print("[${text}]")
+}
+
+fn main() {
+    var numbers = [3, 1, 2]
+    print(numbers.len())            // expect: 3
+    print(numbers[0] + numbers[2])  // expect: 5
+    numbers.push(10)
+    numbers[1] = 7
+    numbers[1] += 1
+    show(numbers)                   // expect: [3, 8, 2, 10]
+    double(mut numbers)
+    print(sum(numbers))             // expect: 46
+
+    numbers.insert(0, 5)
+    numbers.insert(5, 6)
+    show(numbers)                   // expect: [5, 6, 16, 4, 20, 6]
+    print(numbers.remove(2))        // expect: 16
+    let last = numbers.pop()
+    match last {
+        Some(n) => print("last ${n}")  // expect: last 6
+        None => print("empty")
+    }
+    show(numbers)                   // expect: [5, 6, 4, 20]
+
+    // Copies are independent.
+    let before = copy(numbers)
+    numbers[0] = 100
+    print("${before[0]} ${numbers[0]}")  // expect: 5 100
+
+    // Looking for something that may be missing.
+    for i in 3..5 {
+        match numbers.get(i) {
+            Some(n) => print(n)     // expect: 20
+            None => print("none")   // expect: none
+        }
+    }
+    match numbers.get(-1) {
+        Some(n) => print(n)
+        None => print("none")       // expect: none
+    }
+
+    var empty: List<Int> = []
+    print(empty.len())              // expect: 0
+    print(sum([]))                  // expect: 0
+    match empty.pop() {
+        Some(n) => print(n)
+        None => print("nothing to pop")  // expect: nothing to pop
+    }
+
+    // Lists of structs.
+    var users = [
+        User { name: "Ann", age: 30, tags: [] },
+        User { name: "Bo", age: 41, tags: ["admin"] },
+    ]
+    birthday(mut users[0])
+    users[0].tags.push("new")
+    users[1].name += "b"
+    for user in users {
+        print("${user.name} ${user.age} ${user.tags[0]}")
+    }
+    // expect: Ann 31 new
+    // expect: Bob 41 admin
+    match oldest(users) {
+        Some(age) => print(age)     // expect: 41
+        None => { }
+    }
+    match oldest([]) {
+        Some(age) => print(age)
+        None => print("nobody")     // expect: nobody
+    }
+    let ann = users.remove(0)
+    print("${ann.name} ${users.len()}")  // expect: Ann 1
+
+    // Lists of lists.
+    var grid = [[1, 2], [3, 4]]
+    grid[1][0] = 9
+    grid[0].push(5)
+    double(mut grid[0])
+    for row in grid {
+        show(row)
+    }
+    // expect: [2, 4, 10]
+    // expect: [9, 4]
+    print(grid[1][grid[0].len() - 2])  // expect: 4
+
+    // The loop goes over the list as it was at the start.
+    var growing = [1, 2]
+    for n in growing {
+        growing.push(n * 10)
+    }
+    show(growing)                   // expect: [1, 2, 10, 20]
+
+    for i, name in ["a", "b", "c", "d"] {
+        if name == "b" { continue }
+        if name == "d" { break }
+        print("${i}${name}")
+    }
+    // expect: 0a
+    // expect: 2c
+
+    let many = [
+        1,
+        -2,
+        3
+        + 4,
+    ]
+    show(many)                      // expect: [1, -2, 7]
+}

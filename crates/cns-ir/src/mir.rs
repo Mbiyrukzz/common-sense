@@ -21,7 +21,7 @@ pub struct Body {
 #[derive(Debug)]
 pub struct Block {
     pub stmts: Vec<Stmt>,
-    /// What happens to structs, for the ownership check. Generates no code.
+    /// What happens to values that move, for the ownership check. Generates no code.
     pub events: Vec<Event>,
     pub end: Terminator,
     pub end_span: Span,
@@ -66,6 +66,8 @@ pub struct Stmt {
 #[derive(Debug)]
 pub enum StmtKind {
     Assign(LocalId, Rvalue),
+    /// Frees the collection in a local.
+    Clear(LocalId),
     Print(LocalId),
     /// `results` receives what the function hands back, in order.
     Call {
@@ -73,6 +75,54 @@ pub enum StmtKind {
         args: Vec<LocalId>,
         results: Vec<LocalId>,
     },
+    // These change a collection. Other collections are moved into it.
+    SetPart {
+        to: LocalId,
+        at: LocalId,
+        part: usize,
+        src: LocalId,
+    },
+    Push {
+        list: LocalId,
+        values: Vec<LocalId>,
+    },
+    Insert {
+        list: LocalId,
+        at: LocalId,
+        values: Vec<LocalId>,
+    },
+    Put {
+        map: LocalId,
+        key: LocalId,
+        values: Vec<LocalId>,
+    },
+    Remove {
+        from: LocalId,
+        at: LocalId,
+    },
+}
+
+impl StmtKind {
+    /// True if this moves a collection out of `local`.
+    pub fn moves(&self, local: LocalId) -> bool {
+        match self {
+            StmtKind::Assign(_, Rvalue::Move(src)) => *src == local,
+            StmtKind::Clear(src) | StmtKind::SetPart { src, .. } => *src == local,
+            StmtKind::Call { args, .. } => args.contains(&local),
+            StmtKind::Push { values, .. }
+            | StmtKind::Insert { values, .. }
+            | StmtKind::Put { values, .. } => values.contains(&local),
+            _ => false,
+        }
+    }
+
+    pub fn writes(&self, local: LocalId) -> bool {
+        match self {
+            StmtKind::Assign(dst, _) => *dst == local,
+            StmtKind::Call { results, .. } => results.contains(&local),
+            _ => false,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -82,12 +132,31 @@ pub enum Rvalue {
     Bool(bool),
     Str(String),
     Copy(LocalId),
+    /// Like `Copy`, but the source is not used again until it is written.
+    Move(LocalId),
     Unary(UnOp, LocalId),
     /// Never `Ne`, `Gt`, `Ge`, `And` or `Or`: lowering rewrites those.
     Binary(BinOp, LocalId, LocalId),
     IntToFloat(LocalId),
     FloatToInt(LocalId),
     Format(Vec<LocalId>),
+    /// An empty collection.
+    New,
+    Len(LocalId),
+    /// The position of a key in a collection, or -1.
+    Find(LocalId, LocalId),
+    /// The position of a key in a Map, which has to exist.
+    Locate(LocalId, LocalId),
+    /// Part of the element at a position. If it is a collection, `take` moves
+    /// it out and leaves an empty one.
+    Part {
+        from: LocalId,
+        at: LocalId,
+        part: usize,
+        take: bool,
+    },
+    Keys(LocalId),
+    Values(LocalId),
 }
 
 #[derive(Clone, Debug)]

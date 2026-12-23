@@ -3,14 +3,16 @@
 //! The interpreter contains no unsafe code. It still checks every access, but
 //! verification guarantees those checks never fail.
 
+mod heap;
 mod value;
 
 use std::fmt;
 use std::io::{self, Write};
 use std::rc::Rc;
 
-use cns_bytecode::{ArgsIdx, Const, Function, Instr, Pos, VerifiedModule};
+use cns_bytecode::{ArgsIdx, Collection, Const, Function, Instr, Pos, Ty, VerifiedModule};
 
+use heap::{List, Map, Meter, Object, Text};
 use value::Value;
 
 /// Bounds on what a program may use.
@@ -22,8 +24,12 @@ pub struct Limits {
     pub max_registers: usize,
     /// The longest string a program may build, in bytes.
     pub max_string: usize,
+    /// How many bytes all strings, lists and maps may use together. Counted
+    /// roughly, as the exact size depends on the allocator.
+    pub max_memory: usize,
     /// How many calls and backward jumps may be made in total. This bounds
-    /// running time, since code cannot repeat without one of them.
+    /// running time, since code cannot repeat without one of them, and what a
+    /// single instruction does is bounded by the memory.
     pub budget: Option<u64>,
 }
 
@@ -33,6 +39,7 @@ impl Default for Limits {
             max_calls: 200_000,
             max_registers: 4_000_000,
             max_string: 64 << 20,
+            max_memory: 1 << 30,
             budget: None,
         }
     }
@@ -48,6 +55,9 @@ pub enum TrapKind {
     StringTooLong,
     BudgetSpent,
     Output(io::Error),
+    NoSuchPosition { at: i64, len: usize },
+    NoSuchKey,
+    OutOfMemory,
 }
 
 impl TrapKind {
@@ -60,6 +70,9 @@ impl TrapKind {
             TrapKind::StringTooLong => "R0005",
             TrapKind::BudgetSpent => "R0006",
             TrapKind::Output(_) => "R0007",
+            TrapKind::NoSuchPosition { .. } => "R0008",
+            TrapKind::NoSuchKey => "R0009",
+            TrapKind::OutOfMemory => "R0010",
         }
     }
 }
@@ -74,6 +87,12 @@ impl fmt::Display for TrapKind {
             TrapKind::StringTooLong => "string is too long",
             TrapKind::BudgetSpent => "execution budget is spent",
             TrapKind::Output(error) => return write!(f, "cannot write output: {error}"),
+            TrapKind::NoSuchPosition { at, len } => {
+                let plural = if *len == 1 { "" } else { "s" };
+                return write!(f, "no element {at} in a List of {len} element{plural}");
+            }
+            TrapKind::NoSuchKey => "the Map does not have this key",
+            TrapKind::OutOfMemory => "the program needs more memory than it may use",
         })
     }
 }
@@ -96,9 +115,18 @@ pub struct Location {
 /// Runs a program from its entry function until it finishes or traps.
 pub fn run(module: &VerifiedModule, limits: &Limits, out: &mut dyn Write) -> Result<(), Trap> {
     let module = module.module();
+    let meter = Meter::new(limits.max_memory);
+    let start = |kind| Trap {
+        kind,
+        trace: Vec::new(),
+    };
+    let consts = module.consts.iter().map(|value| constant(value, &meter));
+    let empty = module.collections.iter().map(|ty| empty(ty, &meter));
     let vm = Vm {
         funcs: &module.funcs,
-        consts: module.consts.iter().map(constant).collect(),
+        consts: consts.collect::<Result<_, _>>().map_err(start)?,
+        empty: empty.collect::<Result<_, _>>().map_err(start)?,
+        meter: Rc::clone(&meter),
         limits,
         stack: Vec::new(),
         callers: Vec::new(),
@@ -108,12 +136,20 @@ pub fn run(module: &VerifiedModule, limits: &Limits, out: &mut dyn Write) -> Res
     vm.run(&module.funcs[module.entry.idx()])
 }
 
-fn constant(value: &Const) -> Value {
-    match value {
+fn constant(value: &Const, meter: &Rc<Meter>) -> Result<Value, TrapKind> {
+    Ok(match value {
         Const::Int(n) => Value::Int(*n),
         Const::Float(f) => Value::Float(*f),
-        Const::Str(s) => Value::Str(Rc::new(s.clone())),
-    }
+        Const::Str(s) => Object::Text(Text::new(s.clone(), meter)?).into(),
+    })
+}
+
+fn empty(ty: &Collection, meter: &Rc<Meter>) -> Result<Value, TrapKind> {
+    let width = ty.parts().len();
+    Ok(match ty {
+        Collection::List(_) => Object::List(List::new(width, Vec::new(), meter)?).into(),
+        Collection::Map { .. } => Object::Map(Map::new(width, meter)?).into(),
+    })
 }
 
 /// What to restore when a call returns.
@@ -128,6 +164,10 @@ struct Caller<'m> {
 struct Vm<'m, 'o> {
     funcs: &'m [Function],
     consts: Vec<Value>,
+    /// An empty collection of each type. All new ones start as a copy, which
+    /// allocates nothing until something is added.
+    empty: Vec<Value>,
+    meter: Rc<Meter>,
     limits: &'m Limits,
     /// The registers of every active call, one window after another.
     stack: Vec<Value>,
@@ -151,6 +191,14 @@ impl<'m> Vm<'m, '_> {
         macro_rules! trap {
             ($kind:expr) => {
                 return Err(self.trap($kind, func, pc))
+            };
+        }
+        macro_rules! attempt {
+            ($result:expr) => {
+                match $result {
+                    Ok(value) => value,
+                    Err(kind) => trap!(kind),
+                }
             };
         }
         macro_rules! spend {
@@ -193,6 +241,11 @@ impl<'m> Vm<'m, '_> {
             pc += 1;
             match instr {
                 Instr::Copy { dst, src } => regs[dst.idx()] = regs[src.idx()].clone(),
+                Instr::Move { dst, src } => {
+                    let value = std::mem::take(&mut regs[src.idx()]);
+                    regs[dst.idx()] = value;
+                }
+                Instr::Clear { reg } => regs[reg.idx()] = Value::Empty,
                 Instr::LoadConst { dst, value } => {
                     regs[dst.idx()] = self.consts[value.idx()].clone();
                 }
@@ -260,7 +313,8 @@ impl<'m> Vm<'m, '_> {
                             trap!(TrapKind::StringTooLong);
                         }
                     }
-                    regs[dst.idx()] = Value::Str(Rc::new(text));
+                    let text = attempt!(Text::new(text, &self.meter));
+                    regs[dst.idx()] = Object::Text(text).into();
                 }
 
                 Instr::Jump { to } => jump!(to),
@@ -290,7 +344,7 @@ impl<'m> Vm<'m, '_> {
                         trap!(TrapKind::StackOverflow);
                     }
                     for arg in &func.args[args.idx()..][..callee.params.into()] {
-                        let value = self.stack[base + arg.idx()].clone();
+                        let value = self.stack[base + arg.idx()].give();
                         self.stack.push(value);
                     }
                     self.stack.resize(end, Value::Empty);
@@ -332,6 +386,8 @@ impl<'m> Vm<'m, '_> {
                         trap!(TrapKind::Output(error));
                     }
                 }
+
+                _ => attempt!(collection(instr, func, regs, &self.empty)),
             }
         }
     }
@@ -349,4 +405,110 @@ impl<'m> Vm<'m, '_> {
             .collect();
         Trap { kind, trace }
     }
+}
+
+/// Runs one of the instructions for lists and maps.
+#[inline(always)]
+fn collection(
+    instr: Instr,
+    func: &Function,
+    regs: &mut [Value],
+    empties: &[Value],
+) -> Result<(), TrapKind> {
+    macro_rules! empty {
+        ($reg:expr) => {
+            match func.regs[$reg.idx()] {
+                Ty::Collection(ty) => empties[ty.idx()].clone(),
+                _ => unreachable!("verified to be a collection"),
+            }
+        };
+    }
+    // Changes the collection in a register, using the values in others. It
+    // is taken out meanwhile, as they are all in the same slice.
+    macro_rules! change {
+        ($reg:expr, $change:expr) => {{
+            let mut target = std::mem::take(&mut regs[$reg.idx()]);
+            let result = $change(&mut target);
+            regs[$reg.idx()] = target;
+            result?;
+        }};
+    }
+    match instr {
+        Instr::New { dst } => regs[dst.idx()] = empty!(dst),
+        Instr::Len { dst, src } => {
+            regs[dst.idx()] = Value::Int(regs[src.idx()].len() as i64);
+        }
+        Instr::Find { dst, from, key } => {
+            let found = regs[from.idx()].find(&regs[key.idx()]);
+            regs[dst.idx()] = Value::Int(found.unwrap_or(-1));
+        }
+        Instr::Locate { dst, map, key } => {
+            let Some(at) = regs[map.idx()].find(&regs[key.idx()]) else {
+                return Err(TrapKind::NoSuchKey);
+            };
+            regs[dst.idx()] = Value::Int(at);
+        }
+        Instr::Get {
+            dst,
+            from,
+            at,
+            part,
+        } => {
+            let at = regs[at.idx()].int();
+            regs[dst.idx()] = regs[from.idx()].part(at, part)?.clone();
+        }
+        Instr::Take {
+            dst,
+            from,
+            at,
+            part,
+        } => {
+            let at = regs[at.idx()].int();
+            let part = regs[from.idx()].part_mut(at, part)?;
+            let taken = std::mem::replace(part, empty!(dst));
+            regs[dst.idx()] = taken;
+        }
+        Instr::Set { to, at, part, src } => {
+            let at = regs[at.idx()].int();
+            let value = regs[src.idx()].give();
+            *regs[to.idx()].part_mut(at, part)? = value;
+        }
+        Instr::Push { list, values } => {
+            let count = regs[list.idx()].width();
+            let values = &func.args[values.idx()..][..count];
+            change!(list, |list: &mut Value| list
+                .list_mut()?
+                .push(values.iter().map(|value| regs[value.idx()].give())));
+        }
+        Instr::Insert { list, at, values } => {
+            let count = regs[list.idx()].width();
+            let values = &func.args[values.idx()..][..count];
+            let at = regs[at.idx()].int();
+            change!(list, |list: &mut Value| list
+                .list_mut()?
+                .insert(at, values.iter().map(|value| regs[value.idx()].give())));
+        }
+        Instr::Put { map, key, values } => {
+            let count = regs[map.idx()].width();
+            let values = &func.args[values.idx()..][..count];
+            let key = regs[key.idx()].clone();
+            change!(map, |map: &mut Value| map
+                .map_mut()?
+                .put(&key, values.iter().map(|value| regs[value.idx()].give())));
+        }
+        Instr::Remove { from, at } => {
+            let at = regs[at.idx()].int();
+            regs[from.idx()].remove(at)?;
+        }
+        Instr::Keys { dst, map } => {
+            let keys = regs[map.idx()].map().keys()?;
+            regs[dst.idx()] = Object::List(keys).into();
+        }
+        Instr::Values { dst, map } => {
+            let values = regs[map.idx()].map().values()?;
+            regs[dst.idx()] = Object::List(values).into();
+        }
+        _ => unreachable!("handled by the main loop"),
+    }
+    Ok(())
 }

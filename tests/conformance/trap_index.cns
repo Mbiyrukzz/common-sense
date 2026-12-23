@@ -1,0 +1,5 @@
+fn main() {
+    let numbers = [1, 2, 3]
+    print(numbers[2])  // expect: 3
+    print(numbers[numbers.len()])  // expect-trap: R0008
+}

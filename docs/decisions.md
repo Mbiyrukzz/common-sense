@@ -9,10 +9,10 @@ aside at any point. Functions therefore never split into two kinds.
 **References are not values.** They cannot be stored in structs or returned.
 Parameters are read-only by default, or marked `mut` or `take`. This removes
 lifetime annotations. Shared data uses an explicit `Shared<T>` or ids.
-*Status: implemented for structs, except `Shared<T>`.*
+*Status: implemented, except `Shared<T>`.*
 
-**Structs move; plain values copy.** Copying a struct can be expensive, so it is
-written out as `copy(x)`. Strings never change and share their text, so copying
+**Structs, lists and maps move; plain values copy.** Copying them can be expensive,
+so it is written out as `copy(x)`. Strings never change and share their text, so copying
 one is cheap.
 
 **`mut` is written at the call, `take` is not.** Forgetting that a call changes
@@ -34,7 +34,7 @@ a rejected module instead of undefined behaviour.
 
 **No `unsafe` in the implementation.** To be reconsidered only with measurements.
 
-**Enums move only if a struct is inside.** A status or an `Option<Int>` would be
+**Enums move only if something inside does.** A status or an `Option<Int>` would be
 tedious to use if every read took it away.
 
 **Patterns name parts of the value; they do not take them out.** What happens
@@ -44,10 +44,28 @@ So `match` needs no separate forms for borrowing and taking.
 **A Result cannot be ignored by accident.** That makes `let _ =` the visible
 sign that an error does not matter.
 
+**`list[i]` stops the program, `list.get(i)` gives an Option.** The first is for
+when a missing element is a bug, the second for when it is expected. The same goes
+for maps.
+
+**Methods that change a List or Map are not marked at the call.** Their names say
+so, and there are only four: `push`, `insert`, `pop` and `remove`. Whether methods written in Common Sense need a mark is still open.
+
+**Maps keep the order in which entries were added.** A program then does the same
+thing on every run, which replaying failures depends on.
+
+**A loop goes over the List or Map as it was at the start.** Changing it inside the
+loop is safe and has one meaning. It costs a copy only if it happens.
+
+**Lists and maps count references.** Values cannot contain themselves, so there is
+nothing that only a garbage collector could free, and no pauses.
+
+**All memory for strings, lists and maps is metered.** A program that uses too much
+is stopped, instead of taking the machine down.
+
 ## Next, in order
 
-1. `List` and `Map`, then generics. These bring the first heap values, and with
-   them types that contain themselves.
+1. Generic functions and types, such as `fn first<T>(items: List<T>) -> Option<T>`.
 2. Modules and `common.toml`.
 3. Methods, and text forms for structs and enums.
 4. Untyped registers in the VM: keep numbers as plain 64-bit words and strings in

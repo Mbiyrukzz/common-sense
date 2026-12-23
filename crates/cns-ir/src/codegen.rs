@@ -1,7 +1,8 @@
 use std::collections::HashMap;
 
 use cns_bytecode::{
-    ArgsIdx, Const, ConstIdx, FuncIdx, Function, Instr, MAX_REGS, Module, Pos, Reg, Target, Ty,
+    ArgsIdx, Collection, Const, ConstIdx, FuncIdx, Function, Instr, MAX_REGS, Module, Pos, Reg,
+    Target, Ty,
 };
 use cns_sema::hir::{BinOp, FuncId, LocalId, UnOp};
 use cns_syntax::{Diagnostic, Span};
@@ -10,12 +11,16 @@ use crate::mir::*;
 
 pub fn generate(
     bodies: &[Body],
+    collections: Vec<Collection>,
     main: FuncId,
     source: &str,
     source_name: &str,
 ) -> Result<Module, Diagnostic> {
     if let Some(body) = bodies.get(usize::from(u16::MAX)) {
         return Err(too_large(body, "too many functions"));
+    }
+    if collections.len() > usize::from(u16::MAX) {
+        return Err(too_large(&bodies[main], "too many types of List and Map"));
     }
     let mut consts = Consts::default();
     let lines = Lines::new(source);
@@ -25,6 +30,7 @@ pub fn generate(
         .collect::<Result<_, _>>()?;
     Ok(Module {
         source_name: source_name.to_string(),
+        collections,
         consts: consts.values,
         funcs,
         entry: FuncIdx(main as u16),
@@ -219,6 +225,31 @@ impl Emitter<'_> {
             let instr = match &stmt.kind {
                 StmtKind::Assign(dst, value) => self.rvalue(reg(*dst), value),
                 StmtKind::Print(src) => Instr::Print { src: reg(*src) },
+                StmtKind::Clear(local) => Instr::Clear { reg: reg(*local) },
+                StmtKind::SetPart { to, at, part, src } => Instr::Set {
+                    to: reg(*to),
+                    at: reg(*at),
+                    part: *part as u8,
+                    src: reg(*src),
+                },
+                StmtKind::Push { list, values } => Instr::Push {
+                    list: reg(*list),
+                    values: self.arg_list(values),
+                },
+                StmtKind::Insert { list, at, values } => Instr::Insert {
+                    list: reg(*list),
+                    at: reg(*at),
+                    values: self.arg_list(values),
+                },
+                StmtKind::Put { map, key, values } => Instr::Put {
+                    map: reg(*map),
+                    key: reg(*key),
+                    values: self.arg_list(values),
+                },
+                StmtKind::Remove { from, at } => Instr::Remove {
+                    from: reg(*from),
+                    at: reg(*at),
+                },
                 StmtKind::Call {
                     func,
                     args,
@@ -262,10 +293,18 @@ impl Emitter<'_> {
         if args.is_empty() {
             return ArgsIdx(0);
         }
+        let args = args.iter().map(|&arg| reg(arg));
+        // A long list literal names the same registers over and over.
+        let last = self.args.len().saturating_sub(args.len());
+        let start = if self.args[last..].iter().copied().eq(args.clone()) {
+            last
+        } else {
+            let end = self.args.len();
+            self.args.extend(args);
+            end
+        };
         // May wrap; `function` rejects the result in that case.
-        let start = ArgsIdx(self.args.len() as u16);
-        self.args.extend(args.iter().map(|&arg| reg(arg)));
-        start
+        ArgsIdx(start as u16)
     }
 
     fn rvalue(&mut self, dst: Reg, value: &Rvalue) -> Instr {
@@ -280,6 +319,55 @@ impl Emitter<'_> {
             Rvalue::Copy(src) => Instr::Copy {
                 dst,
                 src: reg(*src),
+            },
+            Rvalue::Move(src) => Instr::Move {
+                dst,
+                src: reg(*src),
+            },
+            Rvalue::New => Instr::New { dst },
+            Rvalue::Len(src) => Instr::Len {
+                dst,
+                src: reg(*src),
+            },
+            Rvalue::Find(from, key) => Instr::Find {
+                dst,
+                from: reg(*from),
+                key: reg(*key),
+            },
+            Rvalue::Locate(map, key) => Instr::Locate {
+                dst,
+                map: reg(*map),
+                key: reg(*key),
+            },
+            Rvalue::Part {
+                from,
+                at,
+                part,
+                take,
+            } => {
+                let (from, at, part) = (reg(*from), reg(*at), *part as u8);
+                match take {
+                    true => Instr::Take {
+                        dst,
+                        from,
+                        at,
+                        part,
+                    },
+                    false => Instr::Get {
+                        dst,
+                        from,
+                        at,
+                        part,
+                    },
+                }
+            }
+            Rvalue::Keys(map) => Instr::Keys {
+                dst,
+                map: reg(*map),
+            },
+            Rvalue::Values(map) => Instr::Values {
+                dst,
+                map: reg(*map),
             },
             Rvalue::Unary(op, src) => {
                 let float = self.body.locals[*src] == Ty::Float;

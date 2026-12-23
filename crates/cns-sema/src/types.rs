@@ -1,11 +1,12 @@
-//! Declarations of structs and enums, and the names and sizes of types.
+//! Declarations of structs and enums, built-in generic types, and the names and
+//! sizes of types.
 
 use std::collections::HashMap;
 
 use cns_syntax::ast::{self, Ident, TypeExpr};
 use cns_syntax::{Diagnostic, Span};
 
-use crate::hir::{Enum, EnumId, EnumKind, Field, Struct, Type, Variant};
+use crate::hir::{Enum, EnumId, EnumKind, Field, List, Map, Struct, Type, Variant};
 use crate::names::closest;
 
 const PRIMITIVES: [(&str, Type); 4] = [
@@ -16,7 +17,12 @@ const PRIMITIVES: [(&str, Type); 4] = [
 ];
 
 /// Built-in types that contain other types, with an example for each.
-const GENERICS: [(&str, &str); 2] = [("Option", "Option<Int>"), ("Result", "Result<Int, String>")];
+const GENERICS: [(&str, &str); 4] = [
+    ("Option", "Option<Int>"),
+    ("Result", "Result<Int, String>"),
+    ("List", "List<Int>"),
+    ("Map", "Map<String, Int>"),
+];
 
 /// The most values a type may hold, counting everything inside it. Each one
 /// can take up a register.
@@ -31,9 +37,19 @@ pub struct Types<'a> {
     pub enums: Vec<Enum>,
     /// Finds the enum for an `Option` or `Result` that was used before.
     instances: HashMap<(EnumKind, Vec<Type>), EnumId>,
+    /// Every type of List and Map in use.
+    pub lists: Vec<List>,
+    pub maps: Vec<Map>,
+    list_ids: HashMap<Type, Type>,
+    map_ids: HashMap<(Type, Type), Type>,
+    /// How many generic types are nested in each generic type.
+    generics: HashMap<Type, usize>,
     sizes: HashMap<Type, Size>,
     /// False while declarations are being read and sizes are not known yet.
     declared: bool,
+    /// What to check once they are, and where each type was written.
+    unmeasured: Vec<(Type, Span)>,
+    unchecked_keys: Vec<(Type, Span)>,
 }
 
 impl<'a> Types<'a> {
@@ -79,8 +95,15 @@ impl<'a> Types<'a> {
             structs: Vec::new(),
             enums: Vec::new(),
             instances: HashMap::new(),
+            lists: Vec::new(),
+            maps: Vec::new(),
+            list_ids: HashMap::new(),
+            map_ids: HashMap::new(),
+            generics: HashMap::new(),
             sizes: HashMap::new(),
             declared: false,
+            unmeasured: Vec::new(),
+            unchecked_keys: Vec::new(),
         };
         // All names are entered before anything is looked up. That also gives
         // the declared enums the first ids, as more are added on the way.
@@ -107,6 +130,13 @@ impl<'a> Types<'a> {
         types.declared = true;
         for (name, ty) in declarations {
             types.measure(ty, name.span, 1, diags);
+        }
+        // Those in a List or Map are not part of what contains it.
+        for (ty, span) in std::mem::take(&mut types.unmeasured) {
+            types.measure(ty, span, 1, diags);
+        }
+        for (ty, span) in std::mem::take(&mut types.unchecked_keys) {
+            types.check_key(ty, span, diags);
         }
         types
     }
@@ -153,9 +183,9 @@ impl<'a> Types<'a> {
         let args: Vec<Type> = ty.args.iter().map(|arg| self.resolve(arg, diags)).collect();
 
         if let Some((_, example)) = GENERICS.iter().find(|(known, _)| *known == name) {
-            let (kind, wanted) = match name {
-                "Option" => (EnumKind::Option, 1),
-                _ => (EnumKind::Result, 2),
+            let wanted = match name {
+                "Option" | "List" => 1,
+                _ => 2,
             };
             if args.len() != wanted {
                 let plural = if wanted == 1 { "" } else { "s" };
@@ -170,7 +200,12 @@ impl<'a> Types<'a> {
                 );
                 return Type::Error;
             }
-            return self.instance(kind, args, ty.span, diags);
+            return match name {
+                "Option" => self.instance(EnumKind::Option, args, ty.span, diags),
+                "Result" => self.instance(EnumKind::Result, args, ty.span, diags),
+                "List" => self.list(args[0], ty.span, diags),
+                _ => self.map(args[0], args[1], ty.span, diags),
+            };
         }
 
         let primitive = PRIMITIVES.iter().find(|(known, _)| *known == name);
@@ -181,7 +216,7 @@ impl<'a> Types<'a> {
             let help = match closest(name, names.chain(self.declared_names())) {
                 Some(similar) => format!("did you mean `{similar}`?"),
                 None => "define it with `struct` or `enum`; the built-in types are \
-                         Int, Float, Bool, String, Option and Result"
+                         Int, Float, Bool, String, Option, Result, List and Map"
                     .to_string(),
             };
             diags.push(
@@ -205,6 +240,85 @@ impl<'a> Types<'a> {
             return Type::Error;
         }
         found
+    }
+
+    /// Notes that `ty` is a generic type with these types in it. Returns false
+    /// after reporting that it is nested too deeply.
+    fn nest(&mut self, ty: Type, args: &[Type], span: Span, diags: &mut Vec<Diagnostic>) -> bool {
+        let depth = |ty: &Type| self.generics.get(ty).copied().unwrap_or(0);
+        let depth = 1 + args.iter().map(depth).max().unwrap_or(0);
+        if depth > MAX_NESTING {
+            diags.push(Diagnostic::new(
+                "E0318",
+                span,
+                format!("type `{}` is too large", self.name(ty)),
+                format!("types can nest {MAX_NESTING} levels"),
+            ));
+            return false;
+        }
+        self.generics.insert(ty, depth);
+        true
+    }
+
+    pub fn list(&mut self, item: Type, span: Span, diags: &mut Vec<Diagnostic>) -> Type {
+        if item == Type::Error {
+            return Type::Error;
+        }
+        if let Some(&known) = self.list_ids.get(&item) {
+            return known;
+        }
+        let ty = Type::List(self.lists.len());
+        let name = format!("List<{}>", self.name(item));
+        self.lists.push(List { name, item });
+        if !self.nest(ty, &[item], span, diags) {
+            return Type::Error;
+        }
+        self.list_ids.insert(item, ty);
+        ty
+    }
+
+    pub fn map(&mut self, key: Type, value: Type, span: Span, diags: &mut Vec<Diagnostic>) -> Type {
+        if key == Type::Error || value == Type::Error {
+            return Type::Error;
+        }
+        if let Some(&known) = self.map_ids.get(&(key, value)) {
+            return known;
+        }
+        if !self.declared {
+            // Whether an enum has values may not be known yet.
+            self.unchecked_keys.push((key, span));
+        } else if !self.check_key(key, span, diags) {
+            return Type::Error;
+        }
+        let ty = Type::Map(self.maps.len());
+        let name = format!("Map<{}, {}>", self.name(key), self.name(value));
+        self.maps.push(Map { name, key, value });
+        if !self.nest(ty, &[key, value], span, diags) {
+            return Type::Error;
+        }
+        self.map_ids.insert((key, value), ty);
+        ty
+    }
+
+    fn check_key(&self, key: Type, span: Span, diags: &mut Vec<Diagnostic>) -> bool {
+        let fits = match key {
+            Type::Int | Type::Bool | Type::String => true,
+            Type::Enum(_) => self.parts(key).is_empty(),
+            _ => false,
+        };
+        if !fits {
+            let key = self.name(key);
+            diags.push(
+                Diagnostic::new(
+                    "E0333",
+                    span,
+                    format!("{key} cannot be the key of a Map"),
+                    format!("the keys are {key}"),
+                )
+                .help("keys can be Int, Bool, String, or an enum without values"),
+            );
+        }
+        fits
     }
 
     /// The `Option` or `Result` with these types in it.
@@ -249,8 +363,12 @@ impl<'a> Types<'a> {
             moves: false,
         });
         let ty = Type::Enum(id);
-        // During declarations, whatever contains this type will measure it.
-        if self.declared && !self.measure(ty, span, 1, diags) {
+        if !self.nest(ty, &key.1, span, diags) {
+            return Type::Error;
+        }
+        if !self.declared {
+            self.unmeasured.push((ty, span));
+        } else if !self.measure(ty, span, 1, diags) {
             return Type::Error;
         }
         self.instances.insert(key, id);
@@ -265,21 +383,26 @@ impl<'a> Types<'a> {
             Type::String => "String",
             Type::Struct(id) => &self.structs[id].name,
             Type::Enum(id) => &self.enums[id].name,
+            Type::List(id) => &self.lists[id].name,
+            Type::Map(id) => &self.maps[id].name,
             Type::Unit => "nothing",
             Type::Error => "unknown",
         }
     }
 
     /// True if storing or passing on a value of this type moves it. That goes
-    /// for structs and everything that contains one; other values are copied.
+    /// for structs, lists, maps, and enums that contain one of these. Other
+    /// values are copied.
     pub fn moves(&self, ty: Type) -> bool {
         match ty {
-            Type::Struct(_) => true,
+            Type::Struct(_) | Type::List(_) | Type::Map(_) => true,
             Type::Enum(id) => self.enums[id].moves,
             _ => false,
         }
     }
 
+    /// The types of the values inside. What is in a List or Map is kept
+    /// elsewhere, so that does not count.
     fn parts(&self, ty: Type) -> Vec<Type> {
         match ty {
             Type::Struct(id) => self.structs[id].fields.iter().map(|f| f.ty).collect(),
@@ -310,6 +433,7 @@ impl<'a> Types<'a> {
         for part in self.parts(ty) {
             if !matches!(part, Type::Struct(_) | Type::Enum(_)) {
                 values += 1;
+                moves |= self.moves(part);
                 continue;
             }
             if depth == MAX_NESTING && !self.sizes.contains_key(&part) {
@@ -336,7 +460,7 @@ impl<'a> Types<'a> {
                             format!("type `{}` contains itself", self.name(part)),
                             "it would never end",
                         )
-                        .help("types that contain themselves are not supported yet"),
+                        .help(format!("put it in a list: `List<{}>`", self.name(part))),
                     );
                     fits = false;
                 }
