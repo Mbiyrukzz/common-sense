@@ -1,0 +1,44 @@
+struct Order {
+    item: String
+    price: Float
+}
+
+enum Problem {
+    NotFound(Int)
+    TooExpensive(Float)
+}
+
+fn find(id: Int) -> Option<Order> {
+    if id == 1 { return Some(Order { item: "Coffee", price: 4.5 }) }
+    if id == 2 { return Some(Order { item: "Laptop", price: 900.0 }) }
+    return None
+}
+
+fn load(id: Int) -> Result<Order, Problem> {
+    return match find(id) {
+        Some(order) => Ok(order)
+        None => Err(Problem.NotFound(id))
+    }
+}
+
+fn pay(id: Int, budget: Float) -> Result<Float, Problem> {
+    // `?` passes the error on to the caller.
+    let order = load(id)?
+    if order.price > budget {
+        return Err(Problem.TooExpensive(order.price - budget))
+    }
+    print("bought ${order.item}")
+    return Ok(budget - order.price)
+}
+
+fn main() {
+    for id in 1..4 {
+        match pay(id, 100.0) {
+            Ok(left) => print("${left} left")
+            Err(problem) => match problem {
+                NotFound(id) => print("no order ${id}")
+                TooExpensive(missing) => print("${missing} short")
+            }
+        }
+    }
+}

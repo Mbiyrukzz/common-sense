@@ -10,8 +10,12 @@ The instruction set is defined in one table in
 - `Call`, `Return` and `Format` name ranges of the function's argument list, so
   values can come from any registers without being moved first.
 - A function can hand back several values. `Call` says which registers get them.
-- There are no struct values. The compiler gives each value in a struct its own
-  register, so making or passing a struct allocates nothing.
+- There are no struct or enum values. The compiler gives each value in a struct
+  its own register, so making or passing one allocates nothing.
+- An enum is an Int register for the variant, counted from 0, and registers for
+  the values. Variants share registers of the same type. Those that a variant
+  does not use are filled with zeros or empty strings, because no register may
+  be read before it is written.
 - A `mut` parameter is passed in, and its final value is handed back. The caller
   stores it in the same registers. Nothing else can reach the variable during the
   call, so this cannot be told apart from changing it directly.

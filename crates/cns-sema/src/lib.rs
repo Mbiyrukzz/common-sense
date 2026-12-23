@@ -1,6 +1,7 @@
 //! Name resolution and type checking: syntax tree in, checked program out.
 
 mod check;
+mod enums;
 pub mod hir;
 mod names;
 mod types;

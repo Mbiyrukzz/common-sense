@@ -1,0 +1,86 @@
+struct Item { id: Int, tag: Option<String> }
+struct Box { item: Option<Item>, other: Int }
+enum Light { Red, Green }
+
+fn set(m: mut Option<Int>, n: Int) -> Int {
+    m = Some(n)
+    return n
+}
+
+// The value from before the call counts, also when reached through `?`.
+fn before(m: mut Option<Int>) -> Option<Int> {
+    return Some(m? * 100 + set(mut m, 7) + m?)
+}
+
+fn tag_of(b: Box) -> Option<String> {
+    // Nested matches keep looking at the same value.
+    return match b.item {
+        Some(item) => match item.tag {
+            Some(tag) => Some("${item.id}:${tag}")
+            None => None
+        }
+        None => None
+    }
+}
+
+fn next(light: Light) -> Light {
+    return match light { Red => Light.Green, Green => Light.Red }
+}
+
+fn change_other(b: mut Box) {
+    match b.item {
+        Some(item) => {
+            // A different field, so `item` is still good.
+            b.other += item.id
+            print("${item.id} ${b.other}")
+        }
+        None => { }
+    }
+}
+
+fn or(value: Option<String>, fallback: String) -> String {
+    return match value { Some(text) => text, None => fallback }
+}
+
+fn main() {
+    var m = Some(2)
+    match before(mut m) {
+        Some(n) => print(n) // expect: 214
+        None => print("none")
+    }
+
+    var b = Box { item: Some(Item { id: 3, tag: Some("x") }), other: 1 }
+    print(or(tag_of(b), "-")) // expect: 3:x
+    change_other(mut b) // expect: 3 4
+    b.item = None
+    print(or(tag_of(b), "-")) // expect: -
+
+    // As a condition and as the end of a range.
+    var light = Light.Red
+    var turns = 0
+    while match light { Red => true, Green => false } {
+        light = next(light)
+        turns += 1
+    }
+    for i in 0..match light { Red => 1, Green => 2 } {
+        turns += 10
+    }
+    if match light { Red => false, _ => true } && turns == 21 {
+        print("ok") // expect: ok
+    }
+
+    // The same variable gets a new value in every turn.
+    for i in 0..3 {
+        let item = Some(Item { id: i, tag: None })
+        match item {
+            Some(found) => {
+                let mine = found
+                if mine.id == 1 { continue }
+                print(mine.id)
+            }
+            None => { }
+        }
+    }
+    // expect: 0
+    // expect: 2
+}

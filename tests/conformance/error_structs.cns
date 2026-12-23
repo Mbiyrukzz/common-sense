@@ -4,8 +4,8 @@ struct Twice { a: Bool }        // expect-error: E0301
 struct Empty { }                // expect-error: E0318
 struct Same { a: Bool, a: Int } // expect-error: E0317
 struct Odd { a: Missing }       // expect-error: E0304
-struct Loop { again: Other }
-struct Other { loop: Loop }     // expect-error: E0318
+struct Loop { again: Other }    // expect-error: E0318
+struct Other { loop: Loop }
 struct Me { me: Me }            // expect-error: E0318
 
 struct P { x: Float, y: Float }
@@ -22,6 +22,7 @@ fn main() {
     print(p)                    // expect-error: E0322
     print("${p}")               // expect-error: E0322
     print(p == p)               // expect-error: E0313
+    p.length()                  // expect-error: E0206
     p.x = 3.0                   // expect-error: E0306
     let f: P = 1                // expect-error: E0310
     let g = P                   // expect-error: E0311

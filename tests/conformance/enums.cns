@@ -1,0 +1,114 @@
+enum Status {
+    Pending
+    Active
+    Closed
+}
+
+enum Payment {
+    Waiting
+    Paid(Float)
+    Failed(String, Int)
+}
+
+struct Order {
+    item: String
+    status: Status
+    payment: Payment
+}
+
+fn describe(payment: Payment) -> String {
+    return match payment {
+        Waiting => "waiting"
+        Paid(amount) => "paid ${amount}"
+        Failed(reason, code) => "failed: ${reason} (${code})"
+    }
+}
+
+fn is_open(status: Status) -> Bool {
+    match status {
+        Closed => return false
+        _ => return true
+    }
+}
+
+fn loud(text: String) -> String {
+    print("made ${text}")
+    return text
+}
+
+fn number(n: Int) -> Int {
+    print("made ${n}")
+    return n
+}
+
+fn main() {
+    print(describe(Payment.Waiting))           // expect: waiting
+    print(describe(Payment.Paid(9.5)))         // expect: paid 9.5
+    print(describe(Payment.Failed("card", 7))) // expect: failed: card (7)
+    print("${is_open(Status.Pending)} ${is_open(Status.Closed)}") // expect: true false
+
+    // Variants without values can be compared.
+    let status = Status.Active
+    print(status == Status.Active) // expect: true
+    print(status != Status.Active) // expect: false
+    print(Status.Pending == status) // expect: false
+
+    // Enums without structs inside are copied.
+    var order = Order { item: "tea", status: status, payment: Payment.Waiting }
+    let before = order.payment
+    order.payment = Payment.Paid(1.0)
+    order.status = Status.Closed
+    print("${describe(before)}, ${describe(order.payment)}") // expect: waiting, paid 1.0
+    print(status == Status.Active) // expect: true
+
+    // Values are evaluated from left to right.
+    let failed = Payment.Failed(loud("x"), number(3))
+    // expect: made x
+    // expect: made 3
+    print(describe(failed)) // expect: failed: x (3)
+
+    // An arm can be a value, a statement or a block.
+    var total = 0.0
+    for i in 0..4 {
+        var payment = Payment.Paid(to_float(i))
+        if i == 2 { payment = Payment.Failed("no", i) }
+        match payment {
+            Paid(amount) => total += amount
+            Failed(_, code) => {
+                let text = "skipped ${code}"
+                print(text) // expect: skipped 2
+                continue
+            }
+            Waiting => { }
+        }
+    }
+    print(total) // expect: 4.0
+
+    // A match is a value anywhere, also around other values.
+    let base = 100
+    let sum = base + match status { Active => 1, _ => 2 } + base
+    print(sum) // expect: 201
+    print("${match status { Pending => "p", Active => "a", Closed => "c" }}!") // expect: a!
+
+    // What a name stands for is a copy, so changing the original is fine.
+    var changing = Payment.Paid(5.0)
+    match changing {
+        Paid(amount) => {
+            changing = Payment.Waiting
+            print("${amount} ${describe(changing)}") // expect: 5.0 waiting
+        }
+        _ => { }
+    }
+
+    // `break` in an arm belongs to the loop around the match.
+    var turns = 0
+    while true {
+        turns += 1
+        let now = Status.Pending
+        match now {
+            Pending => break
+            _ => print("never")
+        }
+    }
+    print(turns) // expect: 1
+}

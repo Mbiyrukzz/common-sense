@@ -18,7 +18,7 @@ pub fn compile(
     source: &str,
     source_name: &str,
 ) -> Result<Module, Vec<Diagnostic>> {
-    let layouts = layout::Layouts::new(&program.structs);
+    let layouts = layout::Layouts::new(program);
     let bodies: Vec<mir::Body> = program
         .funcs
         .iter()

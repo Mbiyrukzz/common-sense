@@ -167,6 +167,11 @@ fn code_at_the_nesting_limits_compiles() {
     assert!(compile(&sum).is_some());
     let nested = (0..45).fold("1".to_string(), |n, _| format!("to_int(to_float({n}))"));
     assert!(compile(&format!("fn main() {{ print({nested}) }}")).is_some());
+    // Blocks inside expressions: each level holds the tallest allowed sum.
+    let blocks = (0..24).fold("let y = 1".to_string(), |inner, _| {
+        format!("let x = match E.A {{ A => {{ {inner}; return }}, B => 1 }}")
+    });
+    assert!(compile(&format!("enum E {{ A, B }} fn main() {{ {blocks} }}")).is_some());
     let arms = "else if false { }".repeat(5_000);
     assert!(compile(&format!("fn main() {{ if true {{ }} {arms} }}")).is_some());
 }
@@ -195,10 +200,37 @@ fn oversized_structs_are_an_error() {
     }
     // The last one closes a circle through all the others.
     let circle = chain.replace("struct S0 { a: Int }", "struct S0 { a: S5000 }");
-    for source in [doubling, chain, circle] {
+    let mut options = "struct S0 { a: Int }\n".to_string();
+    for i in 1..=5_000 {
+        options += &format!("enum S{i} {{ A(Option<S{0}>), B(S{0}) }}\n", i - 1);
+    }
+    for source in [doubling, chain, circle, options] {
         let (tree, diags) = cns_syntax::parse(&(source + "fn main() { }"));
         assert!(diags.is_empty());
         let errors = cns_sema::check(&tree).unwrap_err();
         assert!(errors.iter().all(|e| e.code == "E0318"));
+    }
+}
+
+#[test]
+fn types_that_grow_in_code_are_an_error() {
+    let lets: String = (1..5_000)
+        .map(|i| format!("let v{i} = Some(v{})\n", i - 1))
+        .collect();
+    let source = format!("fn main() {{\nlet v0 = 1\n{lets}\n}}");
+    let (tree, diags) = cns_syntax::parse(&source);
+    assert!(diags.is_empty());
+    let errors = cns_sema::check(&tree).unwrap_err();
+    assert!(errors.iter().all(|e| e.code == "E0318"));
+}
+
+#[test]
+fn deeply_nested_matches_are_an_error_not_a_crash() {
+    let sum = " + 1".repeat(200);
+    for depth in [30, 1_000, 50_000] {
+        let open = format!("print(1{sum} + match E.A {{ A => {{ ").repeat(depth);
+        let source = format!("enum E {{ A }} fn main() {{ {open}");
+        let (_, diags) = cns_syntax::parse(&source);
+        assert!(!diags.is_empty());
     }
 }

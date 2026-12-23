@@ -34,11 +34,22 @@ a rejected module instead of undefined behaviour.
 
 **No `unsafe` in the implementation.** To be reconsidered only with measurements.
 
+**Enums move only if a struct is inside.** A status or an `Option<Int>` would be
+tedious to use if every read took it away.
+
+**Patterns name parts of the value; they do not take them out.** What happens
+to the name decides: looking at it changes nothing, and giving it away moves it.
+So `match` needs no separate forms for borrowing and taking.
+
+**A Result cannot be ignored by accident.** That makes `let _ =` the visible
+sign that an error does not matter.
+
 ## Next, in order
 
-1. Enums, `match`, `Option` and `Result` with `?`.
-2. `List` and `Map`, then generics.
-3. Modules and `common.toml`.
+1. `List` and `Map`, then generics. These bring the first heap values, and with
+   them types that contain themselves.
+2. Modules and `common.toml`.
+3. Methods, and text forms for structs and enums.
 4. Untyped registers in the VM: keep numbers as plain 64-bit words and strings in
    a separate register file. Verification already proves the types, so the
    checks on every access can go without any `unsafe`.

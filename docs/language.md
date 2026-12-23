@@ -4,7 +4,7 @@ Only what is implemented is described here.
 
 ## Programs
 
-A program is one file of functions and structs, in any order. It starts at
+A program is one file of functions, structs and enums, in any order. It starts at
 `fn main()`, which takes no parameters and returns nothing.
 
 ## Types
@@ -39,13 +39,79 @@ user.address.city = "Nairobi"
 Fields are separated by commas or line breaks. A struct value lists every field,
 in any order. In the condition of `if`, `while` or `for` it needs parentheses.
 
-A struct has at least one field, cannot contain itself, holds at most 256 values
-including those inside it, and nests at most 32 levels. Structs have no
-operators and no text form; use their fields.
+Structs have no operators and no text form; use their fields.
+
+## Enums
+
+An enum is one of several variants. Each can come with values of its own.
+
+```
+enum Payment {
+    Pending
+    Paid(Float)
+    Failed(String, Int)
+}
+
+let payment = Payment.Paid(9.5)
+```
+
+If no variant has values, `==` and `!=` work. Enums have no text form.
+
+### match
+
+```
+match payment {
+    Pending => wait()
+    Paid(amount) => total += amount
+    Failed(reason, _) => {
+        print(reason)
+        return
+    }
+}
+
+let text = match payment {
+    Paid(amount) => "paid ${amount}"
+    _ => "not paid"
+}
+```
+
+- Every variant must be handled. `_` handles all others.
+- Arms are separated by commas or line breaks. An arm is an expression, one
+  statement, or a block.
+- Where a `match` gives a value, each arm gives one of the same type, or is a
+  block that leaves with `return`, `break` or `continue`.
+- A pattern names every value of its variant, or uses `_`. Patterns cannot be
+  nested, and `match` works only on enums.
+
+### Option and Result
+
+These are built in, and their variants are written without the enum's name:
+
+| Type | Variants | For |
+|---|---|---|
+| `Option<T>` | `Some(value)`, `None` | a value that may be missing |
+| `Result<T, E>` | `Ok(value)`, `Err(error)` | something that may fail |
+
+`value?` gives the value inside. If there is none, the function returns the
+`None` or `Err` at once, so it must return an Option, or a Result with the same
+error type.
+
+`None`, `Ok` and `Err` need to know their full type from where they are used: a
+declared variable, a parameter, a field or a return type.
+
+A call that returns a Result cannot be used as a statement. Handle the Result,
+or ignore it openly with `let _ = save()`.
+
+## Limits of types
+
+A struct has at least one field and an enum at least one variant. No type can
+contain itself, not even through an Option. A type holds at most 256 values,
+counting everything inside it and every variant, and nests at most 32 levels.
 
 ## Ownership
 
-Every struct has one owner. Storing it in another variable or field, returning
+Every struct has one owner, and so has every enum with a struct somewhere inside,
+such as `Option<User>`. Storing it in another variable or field, returning
 it, or passing it to a `take` parameter moves it, and the old variable can no
 longer be used:
 
@@ -60,7 +126,21 @@ print(user.name)   // error: `user` was moved
 - The compiler follows every path, so moving in only one branch, or in a loop,
   is caught too.
 
-Int, Float, Bool and String are never moved. They are copied when used.
+Everything else is never moved. It is copied when used.
+
+A name for a struct in a `match` pattern refers to that part of the matched
+value:
+
+```
+match maybe_user {
+    Some(user) => print(user.name)   // only looks; maybe_user is still whole
+    None => { }
+}
+```
+
+Moving `user` takes it out of `maybe_user`. Changing `maybe_user` ends `user`,
+which can then no longer be used. The name itself cannot be changed; take the
+value out first with `var mine = user`.
 
 ## Literals
 
@@ -127,12 +207,12 @@ From tightest to loosest:
 
 | Operators | On |
 |---|---|
-| `value.field` | structs |
+| `value.field` `value?` | structs; Option and Result |
 | `-x` `!x` | numbers; `Bool` |
 | `*` `/` `%` | two Ints or two Floats |
 | `+` `-` | the same; `+` also joins Strings |
 | `<` `<=` `>` `>=` | two Ints or two Floats |
-| `==` `!=` | two values of one type, except structs |
+| `==` `!=` | two values of one type, except structs and enums with values |
 | `&&` | Bool; the right side runs only if needed |
 | <code>&#124;&#124;</code> | Bool; the right side runs only if needed |
 
@@ -160,6 +240,5 @@ These stop the program and show the active calls:
 
 ## Reserved words
 
-`enum match trait impl import pub const scope spawn actor unsafe` are set aside
-for later. `async` and `await` are rejected on purpose; see
-[decisions](decisions.md).
+`trait impl import pub const scope spawn actor unsafe` are set aside for later.
+`async` and `await` are rejected on purpose; see [decisions](decisions.md).

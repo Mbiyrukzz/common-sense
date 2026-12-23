@@ -174,9 +174,19 @@ impl<'t> Parser<'t, '_> {
 
     // Items
 
+    /// How many braces were opened since `start` and not closed yet.
+    fn open_braces(&self, start: usize) -> u32 {
+        let passed = self.tokens[start..self.pos].iter();
+        passed.fold(0, |open: u32, token| match token.tok {
+            Tok::LBrace => open + 1,
+            Tok::RBrace => open.saturating_sub(1),
+            _ => open,
+        })
+    }
+
     /// After an error, moves to the next line outside any braces.
     fn skip_item(&mut self, start: usize) {
-        let mut braces = 0u32;
+        let mut braces = self.open_braces(start);
         loop {
             let token = self.token();
             match token.tok {
@@ -332,7 +342,7 @@ impl<'t> Parser<'t, '_> {
 
     /// After an error, moves to the next line that could start a statement.
     fn skip_stmt(&mut self, start: usize) {
-        let mut braces = 0u32;
+        let mut braces = self.open_braces(start);
         loop {
             let token = self.token();
             match token.tok {

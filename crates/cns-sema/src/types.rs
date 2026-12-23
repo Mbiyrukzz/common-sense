@@ -16,10 +16,7 @@ const PRIMITIVES: [(&str, Type); 4] = [
 ];
 
 /// Built-in types that contain other types, with an example for each.
-const GENERICS: [(&str, &str); 2] = [
-    ("Option", "Option<Int>"),
-    ("Result", "Result<Int, String>"),
-];
+const GENERICS: [(&str, &str); 2] = [("Option", "Option<Int>"), ("Result", "Result<Int, String>")];
 
 /// The most values a type may hold, counting everything inside it. Each one
 /// can take up a register.
@@ -85,8 +82,14 @@ impl<'a> Types<'a> {
             sizes: HashMap::new(),
             declared: false,
         };
-        // The declared enums come first, so that their ids are right. Their
-        // variants follow, because reading those may add more enums.
+        // All names are entered before anything is looked up. That also gives
+        // the declared enums the first ids, as more are added on the way.
+        for decl in &program.structs {
+            types.structs.push(Struct {
+                name: decl.name.name.clone(),
+                fields: Vec::new(),
+            });
+        }
         for decl in &program.enums {
             types.enums.push(Enum {
                 name: decl.name.name.clone(),
@@ -95,12 +98,8 @@ impl<'a> Types<'a> {
                 moves: false,
             });
         }
-        for decl in &program.structs {
-            let fields = types.fields(decl, diags);
-            types.structs.push(Struct {
-                name: decl.name.name.clone(),
-                fields,
-            });
+        for (id, decl) in program.structs.iter().enumerate() {
+            types.structs[id].fields = types.fields(decl, diags);
         }
         for (id, decl) in program.enums.iter().enumerate() {
             types.enums[id].variants = types.variants(decl, diags);
@@ -297,13 +296,7 @@ impl<'a> Types<'a> {
     ///
     /// `span` is what to point at, and `depth` is how many types are being
     /// measured, including this one.
-    fn measure(
-        &mut self,
-        ty: Type,
-        span: Span,
-        depth: usize,
-        diags: &mut Vec<Diagnostic>,
-    ) -> bool {
+    fn measure(&mut self, ty: Type, span: Span, depth: usize, diags: &mut Vec<Diagnostic>) -> bool {
         if self.sizes.contains_key(&ty) {
             return true;
         }

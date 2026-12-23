@@ -1,0 +1,495 @@
+//! Making enums, looking inside them with `match`, and `?`.
+
+use std::collections::HashMap;
+
+use cns_syntax::ast::{self, Ident};
+use cns_syntax::{Diagnostic, Span};
+
+use crate::check::{BUILTIN_VARIANTS, Checker, Named, always_leaves, error};
+use crate::hir::*;
+use crate::names::closest;
+
+impl Checker<'_, '_> {
+    pub fn enum_kind(&self, ty: Type) -> Option<EnumKind> {
+        match ty {
+            Type::Enum(id) => Some(self.types.enums[id].kind),
+            _ => None,
+        }
+    }
+
+    /// The first value of a variant, by position.
+    fn payload(&self, ty: Type, variant: usize) -> Option<Type> {
+        match ty {
+            Type::Enum(id) => self.types.enums[id].variants[variant]
+                .payload
+                .first()
+                .copied(),
+            _ => None,
+        }
+    }
+
+    /// True if `==` works on this type. For enums that takes variants without
+    /// values, where comparing which variant it is says everything.
+    pub fn comparable(&self, ty: Type) -> bool {
+        match ty {
+            Type::Struct(_) => false,
+            Type::Enum(id) => {
+                let variants = &self.types.enums[id].variants;
+                variants.iter().all(|variant| variant.payload.is_empty())
+            }
+            _ => true,
+        }
+    }
+
+    /// Suggests how to get from a plain value to an Option or Result, or back.
+    pub fn wrapping_help(&self, expr: &Expr, want: Type) -> Option<String> {
+        if self.payload(want, 0) == Some(expr.ty) {
+            return match self.enum_kind(want)? {
+                EnumKind::Option => Some("wrap it: `Some(...)`".to_string()),
+                EnumKind::Result => Some("wrap it: `Ok(...)`".to_string()),
+                EnumKind::Declared => None,
+            };
+        }
+        let builtin = self.enum_kind(expr.ty)? != EnumKind::Declared;
+        (builtin && self.payload(expr.ty, 0) == Some(want))
+            .then(|| "get the value out with `match` or `?`".to_string())
+    }
+
+    /// If `expr` is the name of an enum, as in `Color.Red`, returns the enum.
+    pub fn enum_named(&self, expr: &ast::Expr) -> Option<EnumId> {
+        let ast::ExprKind::Name(name) = &expr.kind else {
+            return None;
+        };
+        match self.types.declared(name) {
+            Some(Type::Enum(id)) if self.lookup(name).is_none() => Some(id),
+            _ => None,
+        }
+    }
+
+    fn variant_index(&mut self, id: EnumId, name: &Ident) -> Option<usize> {
+        let found = &self.types.enums[id];
+        let index = found.variants.iter().position(|v| v.name == name.name);
+        if index.is_none() {
+            let names = || found.variants.iter().map(|v| v.name.as_str());
+            let help = match closest(&name.name, names()) {
+                Some(similar) => format!("did you mean `{similar}`?"),
+                None => format!("its variants: {}", names().collect::<Vec<_>>().join(", ")),
+            };
+            self.diags.push(
+                Diagnostic::new(
+                    "E0316",
+                    name.span,
+                    format!("{} has no variant `{}`", found.name, name.name),
+                    "unknown variant",
+                )
+                .help(help),
+            );
+        }
+        index
+    }
+
+    /// `Enum.Variant` or `Enum.Variant(values)`.
+    pub fn variant(&mut self, id: EnumId, name: &Ident, args: &[ast::Arg], span: Span) -> Expr {
+        let index = self.variant_index(id, name);
+        let payload = index.map_or(Vec::new(), |i| {
+            self.types.enums[id].variants[i].payload.clone()
+        });
+        let values = self.variant_values(name, args, &payload);
+        let Some(index) = index else {
+            return error(span);
+        };
+        if values.len() != payload.len() {
+            self.wrong_count(name, payload.len(), values.len());
+        }
+        Expr {
+            kind: ExprKind::Variant(index, values),
+            ty: Type::Enum(id),
+            span,
+        }
+    }
+
+    fn variant_values(&mut self, name: &Ident, args: &[ast::Arg], payload: &[Type]) -> Vec<Expr> {
+        let mut values = Vec::new();
+        for (i, arg) in args.iter().enumerate() {
+            let want = payload.get(i).copied();
+            let value = self.value(&arg.expr, want);
+            if arg.mutable {
+                self.not_changed(name, value.span, None);
+            }
+            let value = self.consume(value);
+            if let Some(want) = want {
+                self.expect_type(&value, want, |d| d);
+            }
+            values.push(value);
+        }
+        values
+    }
+
+    fn wrong_count(&mut self, name: &Ident, wanted: usize, given: usize) {
+        let plural = if wanted == 1 { "" } else { "s" };
+        let help = match wanted {
+            0 => format!("write only `{}`", name.name),
+            _ => format!("write `{}({})`", name.name, vec!["_"; wanted].join(", "))
+                .replace("(_", "(...")
+                .replace(", _", ", ..."),
+        };
+        self.diags.push(
+            Diagnostic::new(
+                "E0324",
+                name.span,
+                format!(
+                    "`{}` comes with {wanted} value{plural}, not {given}",
+                    name.name
+                ),
+                "wrong number of values",
+            )
+            .help(help),
+        );
+    }
+
+    pub fn is_builtin_variant(&self, name: &Ident) -> bool {
+        BUILTIN_VARIANTS.contains(&name.name.as_str()) && self.lookup(&name.name).is_none()
+    }
+
+    /// `Some(value)`, `None`, `Ok(value)` or `Err(error)`. Except for `Some`,
+    /// the value alone does not give the whole type, so `want` has to.
+    pub fn builtin_variant(
+        &mut self,
+        name: &Ident,
+        args: &[ast::Arg],
+        want: Option<Type>,
+        span: Span,
+    ) -> Expr {
+        let (kind, index) = match name.name.as_str() {
+            "Some" => (EnumKind::Option, 0),
+            "None" => (EnumKind::Option, 1),
+            "Ok" => (EnumKind::Result, 0),
+            _ => (EnumKind::Result, 1),
+        };
+        let wanted = want.filter(|&ty| self.enum_kind(ty) == Some(kind));
+        let payload = wanted.and_then(|ty| self.payload(ty, index));
+        let payload: Vec<Type> = payload.into_iter().collect();
+        let values = self.variant_values(name, args, &payload);
+
+        let takes = usize::from(name.name != "None");
+        if values.len() != takes {
+            self.wrong_count(name, takes, values.len());
+            return error(span);
+        }
+        let ty = match (wanted, want) {
+            (Some(ty), _) => ty,
+            (None, _) if name.name == "Some" => {
+                self.types
+                    .instance(kind, vec![values[0].ty], span, self.diags)
+            }
+            (None, Some(Type::Error)) => return error(span),
+            (None, Some(other)) => {
+                let other = self.types.name(other);
+                self.diags.push(Diagnostic::new(
+                    "E0310",
+                    span,
+                    format!("expected {other}, found `{}`", name.name),
+                    format!("a different type than {other}"),
+                ));
+                return error(span);
+            }
+            (None, None) => {
+                let example = match kind {
+                    EnumKind::Option => "Option<Int>",
+                    _ => "Result<Int, String>",
+                };
+                self.diags.push(
+                    Diagnostic::new(
+                        "E0323",
+                        span,
+                        format!("the full type of `{}` is not known here", name.name),
+                        "could be several types",
+                    )
+                    .help(format!(
+                        "write the type, as in `let value: {example} = ...`"
+                    )),
+                );
+                return error(span);
+            }
+        };
+        if ty == Type::Error {
+            return error(span);
+        }
+        Expr {
+            kind: ExprKind::Variant(index, values),
+            ty,
+            span,
+        }
+    }
+
+    /// `inner?`
+    pub fn try_expr(&mut self, inner: &ast::Expr, span: Span) -> Expr {
+        let inner = self.value(inner, None);
+        if inner.ty == Type::Error {
+            return error(span);
+        }
+        let name = self.types.name(inner.ty);
+        let kind = self.enum_kind(inner.ty);
+        let Some(kind @ (EnumKind::Option | EnumKind::Result)) = kind else {
+            self.diags.push(Diagnostic::new(
+                "E0325",
+                inner.span,
+                "`?` only works on Option and Result",
+                format!("this is {name}"),
+            ));
+            return error(span);
+        };
+        let fits = self.ret == Type::Error
+            || self.enum_kind(self.ret) == Some(kind)
+                && self.payload(self.ret, 1) == self.payload(inner.ty, 1);
+        if !fits {
+            let (failure, needed) = match self.payload(inner.ty, 1) {
+                Some(ty) => {
+                    let ty = self.types.name(ty);
+                    (format!("a {ty} error"), format!("Result<..., {ty}>"))
+                }
+                None => ("None".to_string(), "Option<...>".to_string()),
+            };
+            self.diags.push(
+                Diagnostic::new(
+                    "E0325",
+                    span,
+                    format!("`?` cannot pass {failure} on from here"),
+                    format!("this function returns {}", self.types.name(self.ret)),
+                )
+                .help(format!(
+                    "handle it with `match`, or make the function return `{needed}`"
+                )),
+            );
+        }
+        let ty = self.payload(inner.ty, 0).unwrap_or(Type::Error);
+        let inner = self.consume(inner);
+        Expr {
+            kind: ExprKind::Try(Box::new(inner)),
+            ty,
+            span,
+        }
+    }
+
+    /// Checks a `match`. As a statement its arms are run for what they do;
+    /// otherwise each arm has to produce a value or leave.
+    pub fn match_expr(
+        &mut self,
+        value: &ast::Expr,
+        arms: &[ast::Arm],
+        want: Option<Type>,
+        statement: bool,
+        span: Span,
+    ) -> Expr {
+        let value = self.value(value, None);
+        let matched = match value.ty {
+            Type::Enum(id) => Some(id),
+            Type::Error => None,
+            _ => {
+                let name = self.types.name(value.ty);
+                self.diags.push(
+                    Diagnostic::new(
+                        "E0327",
+                        value.span,
+                        "`match` only works on enums",
+                        format!("this is {name}"),
+                    )
+                    .help("use `if` to compare values"),
+                );
+                None
+            }
+        };
+        let (place, init) = match value.kind {
+            ExprKind::Place(place) => (place, None),
+            _ => {
+                let name = Ident {
+                    name: "value".to_string(),
+                    span: value.span,
+                };
+                let place = Place {
+                    local: self.new_local(&name, value.ty, Binding::Let),
+                    path: Vec::new(),
+                    alias: None,
+                };
+                (place, Some(value))
+            }
+        };
+
+        let count = matched.map_or(0, |id| self.types.enums[id].variants.len());
+        let mut handled: Vec<Option<Span>> = vec![None; count];
+        let mut handled_rest: Option<Span> = None;
+        let mut result = want.filter(|&ty| ty != Type::Error);
+        let mut checked = Vec::new();
+        for arm in arms {
+            let name = &arm.pattern.name;
+            let rest = name.name == "_";
+            let variant = match matched {
+                Some(id) if !rest => self.variant_index(id, name),
+                _ => None,
+            };
+            let earlier = handled_rest.or(match variant {
+                Some(index) => handled[index],
+                // `_` is of no use once every variant is handled.
+                None if rest && handled.iter().all(Option::is_some) => {
+                    handled.last().copied().flatten()
+                }
+                None => None,
+            });
+            if let Some(earlier) = earlier {
+                self.diags.push(
+                    Diagnostic::new(
+                        "E0328",
+                        name.span,
+                        "this case is never reached",
+                        "already handled",
+                    )
+                    .note(earlier, "by this one"),
+                );
+            }
+            if rest {
+                handled_rest = Some(name.span);
+            } else if let Some(index) = variant {
+                handled[index] = Some(name.span);
+            }
+
+            self.scopes.push(HashMap::new());
+            let (copies, aliases) = self.bind(&arm.pattern, matched.zip(variant), &place);
+            let body = match &arm.body {
+                ast::ArmBody::Value(value) if statement => {
+                    let kind = StmtKind::Expr(self.statement_expr(value));
+                    let span = value.span;
+                    ArmBody::Block(vec![Stmt { kind, span }])
+                }
+                ast::ArmBody::Value(value) => {
+                    let value = self.value(value, result);
+                    let value = self.consume(value);
+                    match result {
+                        Some(ty) => self.expect_type(&value, ty, |d| d),
+                        None => result = Some(value.ty).filter(|&ty| ty != Type::Error),
+                    }
+                    ArmBody::Value(value)
+                }
+                ast::ArmBody::Block(block) => {
+                    let body = self.block(block);
+                    if !statement && !always_leaves(&body) {
+                        self.diags.push(
+                            Diagnostic::new(
+                                "E0329",
+                                block.span,
+                                "this block does not produce a value",
+                                "a value is needed here",
+                            )
+                            .help("write the value without braces, or end the block with `return`"),
+                        );
+                    }
+                    ArmBody::Block(body)
+                }
+            };
+            self.scopes.pop();
+            checked.push(Arm {
+                variant,
+                copies,
+                aliases,
+                body,
+            });
+        }
+
+        if let (Some(id), None) = (matched, handled_rest) {
+            let variants = self.types.enums[id].variants.iter().zip(&handled);
+            let missing: Vec<String> = variants
+                .filter(|(_, handled)| handled.is_none())
+                .map(|(variant, _)| format!("`{}`", variant.name))
+                .collect();
+            if !missing.is_empty() {
+                let end = span.start + "match".len() as u32;
+                self.diags.push(
+                    Diagnostic::new(
+                        "E0330",
+                        Span { end, ..span },
+                        format!("{} is not handled", missing.join(", ")),
+                        "every variant needs a case",
+                    )
+                    .help("add the missing cases, or `_ => ...` for all others"),
+                );
+            }
+        }
+
+        let ty = match result {
+            _ if statement => Type::Unit,
+            Some(ty) => ty,
+            None => {
+                let all_leave = |arm: &Arm| matches!(arm.body, ArmBody::Block(_));
+                if checked.iter().all(all_leave) {
+                    self.diags.push(Diagnostic::new(
+                        "E0329",
+                        span,
+                        "this `match` never produces a value",
+                        "a value is needed here",
+                    ));
+                }
+                Type::Error
+            }
+        };
+        let found = Match {
+            place,
+            init,
+            arms: checked,
+        };
+        Expr {
+            kind: ExprKind::Match(Box::new(found)),
+            ty,
+            span,
+        }
+    }
+
+    /// Names the values of a variant. Those that would be moved stay where they
+    /// are and get an alias, so that only looking at them takes nothing away.
+    fn bind(
+        &mut self,
+        pattern: &ast::Pattern,
+        variant: Option<(EnumId, usize)>,
+        place: &Place,
+    ) -> (Vec<(LocalId, Place)>, Vec<AliasId>) {
+        let payload = variant.map(|(id, i)| self.types.enums[id].variants[i].payload.clone());
+        let count = pattern.bindings.len();
+        let wanted = match &payload {
+            Some(payload) => payload.len(),
+            None if pattern.name.name == "_" => 0,
+            None => count,
+        };
+        if count != wanted {
+            self.wrong_count(&pattern.name, wanted, count);
+        }
+        let mut copies = Vec::new();
+        let mut aliases = Vec::new();
+        for (index, name) in pattern.bindings.iter().enumerate() {
+            let ty = payload.as_ref().and_then(|p| p.get(index).copied());
+            let (Some(ty), Some((_, variant))) = (ty, variant) else {
+                // An error was reported; keep the name known all the same.
+                self.declare(name, Type::Error, Binding::Let);
+                continue;
+            };
+            if name.name == "_" {
+                continue;
+            }
+            let mut part = place.clone();
+            part.path.push(Step::Payload { variant, index });
+            if self.types.moves(ty) {
+                let id = self.aliases.len();
+                part.alias = Some(id);
+                self.aliases.push(Alias {
+                    name: name.name.clone(),
+                    ty,
+                    place: part,
+                    span: name.span,
+                });
+                self.add_name(name, Named::Alias(id));
+                aliases.push(id);
+            } else {
+                let variable = self.declare(name, ty, Binding::Let);
+                copies.push((variable.local, part));
+            }
+        }
+        (copies, aliases)
+    }
+}

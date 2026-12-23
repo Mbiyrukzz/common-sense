@@ -1,0 +1,26 @@
+struct Job { name: String }
+enum State { Idle, Busy(Job) }
+
+fn keep(job: take Job) {}
+fn both(state: mut State, job: Job) {}
+fn reset(state: mut State) { state = State.Idle }
+fn job() -> Job { return Job { name: "j" } }
+
+fn borrowed(state: State) {
+    match state {
+        Busy(job) => keep(job)      // expect-error: E0320
+        Idle => { }
+    }
+}
+
+fn fixed(state: mut State) {
+    match state {
+        Busy(job) => {
+            job.name = "x"          // expect-error: E0306
+            both(mut state, job)    // expect-error: E0321
+        }
+        Idle => { }
+    }
+}
+
+fn main() {}

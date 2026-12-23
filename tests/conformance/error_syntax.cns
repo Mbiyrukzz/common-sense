@@ -9,7 +9,7 @@ fn main() {
 
 fn async() {}           // expect-error: E0201
 
-enum Color {}           // expect-error: E0201
+trait Color {}          // expect-error: E0201
 
 fn later() {
     let x = await thing // expect-error: E0201
@@ -22,8 +22,17 @@ fn marked(mut a: Int) {} // expect-error: E0201
 
 fn more() {
     marked(take a)      // expect-error: E0201
-    a.method()          // expect-error: E0206
     f().x = 1           // expect-error: E0204
     let mut x = 1       // expect-error: E0201
     if Fine { a: 1 }.a == 1 { } // expect-error: E0207
+}
+
+enum Bad { A(, B }       // expect-error: E0201
+
+fn patterns(x: Int) {
+    match x { Some(Ok(a)) => 1 }   // expect-error: E0208
+    match x { Color.Red => 1 }     // expect-error: E0208
+    match x { A -> 1 }             // expect-error: E0201
+    match x { A => 1 B => 2 }      // expect-error: E0201
+    let y: Option<Int = 1          // expect-error: E0201
 }

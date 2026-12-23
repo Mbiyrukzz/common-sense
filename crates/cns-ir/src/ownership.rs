@@ -1,4 +1,5 @@
-//! Finds uses of structs that have been moved away.
+//! Finds uses of values that have been moved away, and of names from a `match`
+//! whose value has since changed.
 //!
 //! Each function is followed along every path, tracking which slots may have
 //! been moved. Working on slots makes moving a single field come out right:
@@ -9,15 +10,15 @@ use std::collections::{BTreeMap, HashSet};
 use cns_sema::hir::LocalId;
 use cns_syntax::Diagnostic;
 
-use crate::mir::{Block, BlockId, Body, Event, EventKind};
+use crate::mir::{BlockId, Body, Event, EventKind};
 
-/// The slots that may have been moved, and by what.
+/// The slots that may no longer be used, and why.
 type Moved<'a> = BTreeMap<LocalId, &'a Event>;
 
 pub fn check(body: &Body) -> Vec<Diagnostic> {
     let blocks = &body.blocks;
-    let moves = |block: &Block| block.events.iter().any(|e| e.kind == EventKind::Move);
-    if !blocks.iter().any(moves) {
+    let ends = |e: &Event| matches!(e.kind, EventKind::Move | EventKind::Change);
+    if !blocks.iter().any(|block| block.events.iter().any(ends)) {
         return Vec::new();
     }
 
@@ -57,7 +58,7 @@ pub fn check(body: &Body) -> Vec<Diagnostic> {
         // Blocks that cannot be reached have no start.
         let Some(mut moved) = start else { continue };
         for event in &block.events {
-            if event.kind != EventKind::Set
+            if matches!(event.kind, EventKind::Use | EventKind::Move)
                 && let Some((_, &by)) = moved.range(event.slots()).next()
             {
                 mistakes.push((event, by));
@@ -78,7 +79,9 @@ pub fn check(body: &Body) -> Vec<Diagnostic> {
 fn apply<'a>(event: &'a Event, moved: &mut Moved<'a>) {
     match event.kind {
         EventKind::Use => {}
-        EventKind::Move => moved.extend(event.slots().map(|slot| (slot, event))),
+        EventKind::Move | EventKind::Change => {
+            moved.extend(event.slots().map(|slot| (slot, event)))
+        }
         EventKind::Set => event.slots().for_each(|slot| {
             moved.remove(&slot);
         }),
@@ -87,6 +90,16 @@ fn apply<'a>(event: &'a Event, moved: &mut Moved<'a>) {
 
 fn report(used: &Event, by: &Event) -> Diagnostic {
     let (name, moved) = (&used.name, &by.name);
+    if by.kind == EventKind::Change {
+        return Diagnostic::new(
+            "E0502",
+            used.span,
+            format!("`{name}` is gone, because `{moved}` was changed"),
+            "used here",
+        )
+        .note(by.span, "changed here")
+        .help(format!("use `{name}` before the change"));
+    }
     let help = format!("to keep it, move a copy instead: `copy({moved})`");
     if used.span == by.span {
         return Diagnostic::new(
@@ -97,11 +110,17 @@ fn report(used: &Event, by: &Event) -> Diagnostic {
         )
         .help(help);
     }
-    // `moved` may be a field of what is used, or the other way around.
-    let message = if moved.len() > name.len() {
+    let inside = |part: &str, whole: &str| {
+        part.strip_prefix(whole)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+    };
+    let message = if inside(name, moved) {
+        format!("`{name}` was moved and can no longer be used")
+    } else if inside(moved, name) || by.count < used.count {
         format!("`{name}` is incomplete, because `{moved}` was moved")
     } else {
-        format!("`{name}` was moved and can no longer be used")
+        // Different names for overlapping values, one of them from a `match`.
+        format!("`{name}` can no longer be used, because `{moved}` was moved")
     };
     Diagnostic::new("E0501", used.span, message, "used here")
         .note(by.span, "moved here")

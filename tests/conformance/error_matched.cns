@@ -1,0 +1,49 @@
+struct Job { name: String }
+enum State { Idle, Busy(Job) }
+
+fn keep(job: take Job) {}
+fn both(state: mut State, job: Job) {}
+fn reset(state: mut State) { state = State.Idle }
+fn job() -> Job { return Job { name: "j" } }
+
+fn main() {
+    var state = State.Busy(job())
+    match state {
+        Busy(job) => keep(job)
+        Idle => { }
+    }
+    match state { _ => { } }        // expect-error: E0501
+
+    state = State.Busy(job())
+    match state {
+        Busy(job) => {
+            keep(job)
+            print(job.name)         // expect-error: E0501
+        }
+        Idle => { }
+    }
+
+    state = State.Busy(job())
+    match state {
+        Busy(job) => {
+            state = State.Idle
+            print(job.name)         // expect-error: E0502
+        }
+        Idle => { }
+    }
+
+    state = State.Busy(job())
+    match state {
+        Busy(job) => {
+            for i in 0..2 {
+                print(job.name)     // expect-error: E0502
+                reset(mut state)
+            }
+        }
+        Idle => { }
+    }
+
+    let a = Some(job())
+    let b = a
+    print(match a { Some(j) => j.name, None => "" }) // expect-error: E0501
+}

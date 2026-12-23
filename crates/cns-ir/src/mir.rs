@@ -30,7 +30,7 @@ pub struct Block {
 #[derive(Debug)]
 pub struct Event {
     pub kind: EventKind,
-    /// The locals involved.
+    /// The locals involved, or `ALIASES` plus the number of an alias.
     pub first: LocalId,
     pub count: usize,
     /// The place as written in the source.
@@ -38,11 +38,17 @@ pub struct Event {
     pub span: Span,
 }
 
+/// Aliases are tracked like locals, but numbered from here on. An alias is
+/// `Set` where the pattern makes it, and gone after a `Change` around it.
+pub const ALIASES: LocalId = 1 << 31;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EventKind {
     Use,
     Move,
     Set,
+    /// The value an alias refers to was replaced.
+    Change,
 }
 
 impl Event {

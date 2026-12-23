@@ -1,0 +1,114 @@
+struct User {
+    name: String
+    age: Int
+}
+
+enum Problem {
+    Missing
+    TooYoung(Int)
+}
+
+fn find(id: Int) -> Option<User> {
+    if id == 0 {
+        return None
+    }
+    return Some(User { name: "user ${id}", age: id * 10 })
+}
+
+fn name_of(id: Int) -> Option<String> {
+    let user = find(id)?
+    return Some(user.name)
+}
+
+fn check(id: Int) -> Result<User, Problem> {
+    let user = match find(id) {
+        Some(user) => user
+        None => return Err(Problem.Missing)
+    }
+    if user.age < 18 {
+        return Err(Problem.TooYoung(user.age))
+    }
+    return Ok(user)
+}
+
+fn age_in(id: Int, years: Int) -> Result<Int, Problem> {
+    return Ok(check(id)?.age + years)
+}
+
+fn show(result: Result<Int, Problem>) {
+    match result {
+        Ok(n) => print("ok ${n}")
+        Err(problem) => match problem {
+            Missing => print("missing")
+            TooYoung(age) => print("too young: ${age}")
+        }
+    }
+}
+
+fn step(n: mut Int, fail: Bool) -> Result<Int, String> {
+    n += 1
+    if fail { return Err("failed at ${n}") }
+    return Ok(n)
+}
+
+fn steps(n: mut Int) -> Result<Int, String> {
+    let first = step(mut n, false)?
+    let second = step(mut n, n == 11)?
+    return Ok(first * 100 + second)
+}
+
+struct Pair { a: Int, b: Int }
+
+// If `?` leaves while the new value is being made, the old one is still whole.
+fn replace(pair: mut Pair, fail: Bool) -> Result<Bool, String> {
+    var n = 7
+    pair = Pair { a: 99, b: step(mut n, fail)? }
+    return Ok(true)
+}
+
+fn text(result: Result<Int, String>) -> String {
+    return match result {
+        Ok(n) => "ok ${n}"
+        Err(e) => "error ${e}"
+    }
+}
+
+fn main() {
+    print(match name_of(4) { Some(name) => name, None => "nobody" }) // expect: user 4
+    print(match name_of(0) { Some(name) => name, None => "nobody" }) // expect: nobody
+
+    show(age_in(3, 5)) // expect: ok 35
+    show(age_in(1, 5)) // expect: too young: 10
+    show(age_in(0, 5)) // expect: missing
+
+    // Changes made before the error are kept.
+    var n = 0
+    print(text(steps(mut n))) // expect: ok 102
+    n = 10
+    print(text(steps(mut n))) // expect: error failed at 12
+    print(n) // expect: 12
+
+    var pair = Pair { a: 1, b: 2 }
+    let _ = replace(mut pair, true)
+    print("${pair.a} ${pair.b}") // expect: 1 2
+    let _ = replace(mut pair, false)
+    print("${pair.a} ${pair.b}") // expect: 99 8
+
+    // The type comes from wherever the value goes.
+    var maybe: Option<Int> = None
+    maybe = Some(3)
+    maybe = None
+    let nested: Option<Option<Int>> = Some(None)
+    match nested {
+        Some(inner) => match inner {
+            Some(_) => print("both")
+            None => print("outer only") // expect: outer only
+        }
+        None => print("none")
+    }
+    let chosen: Result<Int, String> = match maybe {
+        Some(n) => Ok(n)
+        None => Err("none")
+    }
+    print(text(chosen)) // expect: error none
+}

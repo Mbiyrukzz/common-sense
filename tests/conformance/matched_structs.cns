@@ -1,0 +1,96 @@
+struct Job { name: String, tries: Int }
+
+enum State {
+    Idle
+    Running(Job)
+    Done(Job, Bool)
+}
+
+fn job(name: String) -> Job {
+    return Job { name: name, tries: 0 }
+}
+
+fn label(state: State) -> String {
+    // Looking at a struct inside does not take it away.
+    return match state {
+        Idle => "idle"
+        Running(job) => "running ${job.name} ${job.tries}"
+        Done(job, ok) => "done ${job.name} ${ok}"
+    }
+}
+
+// Replaces the value it is looking at.
+fn advance(state: mut State) {
+    match state {
+        Idle => state = State.Running(job("a"))
+        Running(job) => {
+            if job.tries == 1 {
+                state = State.Done(copy(job), true)
+                return
+            }
+            state = State.Running(Job { name: job.name, tries: job.tries + 1 })
+        }
+        Done(_, _) => state = State.Idle
+    }
+}
+
+fn keep(job: take Job) {
+    print("kept ${job.name}")
+}
+
+fn unwrap(state: take State) -> Job {
+    return match state {
+        Idle => job("default")
+        Running(job) => job
+        Done(job, _) => job
+    }
+}
+
+fn main() {
+    var state = State.Idle
+    for i in 0..5 {
+        print(label(state))
+        advance(mut state)
+    }
+    // expect: idle
+    // expect: running a 0
+    // expect: running a 1
+    // expect: done a true
+    // expect: idle
+    print(label(state)) // expect: running a 0
+
+    // A variable's own value can be moved on into its replacement.
+    state = match state {
+        Running(job) => State.Done(job, false)
+        _ => State.Idle
+    }
+    print(label(state)) // expect: done a false
+
+    // Moving the struct out, then giving the variable a new value.
+    match state {
+        Done(job, _) => {
+            keep(job) // expect: kept a
+            state = State.Idle
+        }
+        _ => { }
+    }
+    print(label(state)) // expect: idle
+
+    print(unwrap(State.Running(job("b"))).name) // expect: b
+    print(unwrap(state).name) // expect: default
+
+    let maybe = Some(job("c"))
+    match maybe {
+        Some(found) => {
+            print(found.name) // expect: c
+            var mine = found
+            mine.name = "changed"
+            keep(mine) // expect: kept changed
+        }
+        None => { }
+    }
+
+    // `?` and matches inside struct values, next to values still needed.
+    let pair = State.Done(match Some(job("d")) { Some(j) => j, None => job("e") }, 1 < 2)
+    print(label(pair)) // expect: done d true
+}
