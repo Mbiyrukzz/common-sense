@@ -116,8 +116,13 @@ pub struct Variant {
 pub struct Param {
     pub name: String,
     pub constraints: Vec<Constraint>,
-    /// Types of the kind `Trait`. No two are the same trait.
+    /// Types of the kind `Trait`. No two are the same trait. After those that are
+    /// written come those that they require.
     pub traits: Vec<Type>,
+    /// How many of the traits are written.
+    pub written: usize,
+    /// The constraints that the traits require.
+    pub implied: Vec<Constraint>,
 }
 
 /// What a type has to be able to do to take the place of a parameter.
@@ -149,7 +154,8 @@ impl Constraint {
 
 impl Param {
     pub fn allows(&self, constraint: Constraint) -> bool {
-        self.constraints.iter().any(|c| c.includes(constraint))
+        let mut all = self.constraints.iter().chain(&self.implied);
+        all.any(|c| c.includes(constraint))
     }
 
     /// Numbers and keys never move. Anything else might.

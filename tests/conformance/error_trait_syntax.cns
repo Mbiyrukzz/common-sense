@@ -1,5 +1,5 @@
 trait A {
-    fn a(self) { }                       // expect-error: E0212
+    fn a(self) { let }                   // expect-error: E0201
 }
 
 trait B {
@@ -10,7 +10,7 @@ trait C { fn a() }                       // expect-error: E0212
 
 trait D { fn a<T>(self, x: T) }          // expect-error: E0212
 
-trait E: A { fn a(self) }                // expect-error: E0212
+trait E: { fn a(self) }                  // expect-error: E0201
 
 trait F { x: Int }                       // expect-error: E0201
 

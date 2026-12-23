@@ -6,10 +6,32 @@
 use cns_syntax::ast::{self, Ident, TypeExpr};
 use cns_syntax::{Diagnostic, Span};
 
-use super::{Found, PRIMITIVES, Types, twice};
-use crate::hir::{Constraint, ParamId, Type};
+use std::collections::HashMap;
+
+use super::{Found, Instance, PRIMITIVES, SELF, Types, twice};
+use crate::hir::{Constraint, Param, ParamId, TraitId, Type};
 use crate::methods::TO_STRING;
 use crate::names::closest;
+
+/// How many traits a trait can require, counting those that these require.
+const MAX_REQUIRED: usize = 100;
+
+/// A trait that a declared type has.
+#[derive(Clone, Copy)]
+pub struct Has {
+    pub ty: Type,
+    /// Where it is written, or else the trait that requires it.
+    pub span: Span,
+    /// The trait that is written there, if that is another one.
+    pub by: Option<Type>,
+}
+
+/// What a declared trait requires.
+#[derive(Default)]
+pub struct Requires {
+    traits: Vec<(Type, Span)>,
+    pub constraints: Vec<Constraint>,
+}
 
 /// The built-in constraint that this means, if it is one.
 pub fn builtin_constraint(wanted: &TypeExpr) -> Option<Constraint> {
@@ -32,7 +54,7 @@ impl Types<'_> {
         // Whether a type fits can depend on the parameters that come next.
         let outer = std::mem::replace(&mut self.settling, true);
         for (param, &id) in params.iter().zip(ids) {
-            let mut seen: Vec<(Type, Span)> = Vec::new();
+            let mut seen: Vec<Has> = Vec::new();
             for wanted in &param.constraints {
                 if builtin_constraint(wanted).is_some() {
                     continue;
@@ -44,7 +66,13 @@ impl Types<'_> {
                     }
                 }
             }
-            self.params[id].traits = seen.into_iter().map(|(found, _)| found).collect();
+            let written = seen.len();
+            self.add_required(&mut seen, diags);
+            let all: Vec<Type> = seen.iter().map(|has| has.ty).collect();
+            let param = &mut self.params[id];
+            param.written = written;
+            param.implied = constraints_of(&self.requires, &self.generics, &all);
+            param.traits = all;
         }
         self.settling = outer;
         if self.declared && !outer {
@@ -58,6 +86,7 @@ impl Types<'_> {
         ty: Type,
         traits: &[TypeExpr],
         name: &Ident,
+        declarations: &[(usize, &ast::Trait)],
         diags: &mut Vec<Diagnostic>,
     ) {
         let mut seen = Vec::new();
@@ -76,24 +105,232 @@ impl Types<'_> {
                 self.check_exposed(wanted, name, diags);
             }
         }
+        self.add_required(&mut seen, diags);
+        for has in &seen {
+            if let Some(Type::Trait(id)) = self.declared_type(has.ty) {
+                let mut funcs = declarations[id].1.funcs.iter();
+                if funcs.any(|func| func.has_body && func.name.name == TO_STRING) {
+                    self.with_text.insert(ty);
+                }
+            }
+        }
         self.implemented.insert(ty, seen);
+    }
+
+    /// Notes what a declared trait requires, and adds the parameter for the type
+    /// that has it.
+    pub fn require(&mut self, ty: Type, decl: &ast::Trait, diags: &mut Vec<Diagnostic>) {
+        self.enter(ty);
+        let mut requires = Requires::default();
+        let mut seen = Vec::new();
+        for wanted in &decl.requires {
+            match builtin_constraint(wanted) {
+                Some(Constraint::Number) => {
+                    diags.push(cannot_add(wanted, Constraint::Number));
+                }
+                Some(constraint) => requires.constraints.push(constraint),
+                None => {
+                    if let Some(found) = self.resolve_trait(wanted, diags) {
+                        self.add_trait(&mut seen, found, wanted, diags);
+                        if self.is_public(ty) {
+                            self.check_exposed(wanted, &decl.name, diags);
+                        }
+                    }
+                }
+            }
+        }
+        requires.traits = seen.iter().map(|has| (has.ty, has.span)).collect();
+        self.requires.insert(ty, requires);
+        self.selves.push(self.params.len());
+        self.params.push(Param {
+            name: SELF.to_string(),
+            constraints: Vec::new(),
+            traits: Vec::new(),
+            written: 0,
+            implied: Vec::new(),
+        });
+    }
+
+    /// Checks that what traits require has an end and fits together. After this
+    /// it is known what each type that has a trait can do.
+    pub fn check_required(
+        &mut self,
+        declarations: &[(usize, &ast::Trait)],
+        diags: &mut Vec<Diagnostic>,
+    ) {
+        #[derive(Clone, Copy, PartialEq)]
+        enum State {
+            New,
+            Open,
+            Done,
+        }
+        let mut states = vec![State::New; declarations.len()];
+        for start in 0..declarations.len() {
+            // The traits on the way here, and which requirement of each is next.
+            let mut path = vec![(start, 0)];
+            while let Some((id, next)) = path.last_mut() {
+                let id = *id;
+                if *next == 0 && states[id] == State::Done {
+                    path.pop();
+                    continue;
+                }
+                states[id] = State::Open;
+                let requires = &self.requires[&Type::Trait(id)].traits;
+                let Some(&(wanted, span)) = requires.get(*next) else {
+                    states[id] = State::Done;
+                    path.pop();
+                    continue;
+                };
+                *next += 1;
+                let Some(Type::Trait(wanted)) = self.declared_type(wanted) else {
+                    continue;
+                };
+                match states[wanted] {
+                    State::Done => {}
+                    State::New => path.push((wanted, 0)),
+                    State::Open => {
+                        let name = &declarations[wanted].1.name.name;
+                        let message = format!("trait `{name}` requires itself");
+                        diags.push(Diagnostic::new(
+                            "E0318",
+                            span,
+                            message,
+                            "it would never end",
+                        ));
+                        let at = *next - 1;
+                        *next = at;
+                        let requires = self.requires.get_mut(&Type::Trait(id));
+                        requires.expect("just looked at").traits.remove(at);
+                    }
+                }
+            }
+        }
+
+        let outer = std::mem::replace(&mut self.settling, true);
+        let mut too_much = false;
+        for (id, &(module, decl)) in declarations.iter().enumerate() {
+            self.module = module;
+            let ty = Type::Trait(id);
+            let name = &decl.name;
+            let mut all = vec![ty];
+            all.extend(self.required_by(ty, name.span, diags));
+            // One long chain is one mistake, though every trait in it has this.
+            if all.len() > 1 + MAX_REQUIRED && !std::mem::replace(&mut too_much, true) {
+                let message = format!("trait `{}` requires too much", name.name);
+                let limit = format!("a trait can require {MAX_REQUIRED} others");
+                diags.push(Diagnostic::new("E0318", name.span, message, limit));
+            }
+            let clash = all.iter().enumerate().find_map(|(i, &one)| {
+                let mut others = all[..i].iter().copied();
+                Some((others.find(|&other| self.same_trait(one, other))?, one))
+            });
+            if let Some((one, other)) = clash {
+                let (one, other) = (self.name(one), self.name(other));
+                let message = format!("`{}` requires both `{one}` and `{other}`", name.name);
+                let label = "no type can have a trait twice";
+                diags.push(Diagnostic::new("E0317", name.span, message, label));
+            }
+            let param = &mut self.params[self.selves[id]];
+            param.written = 1;
+            param.implied = constraints_of(&self.requires, &self.generics, &all);
+            param.traits = all;
+        }
+        self.settling = outer;
+    }
+
+    /// The parameter that stands for the type that has this declared trait.
+    pub fn self_param(&self, id: TraitId) -> ParamId {
+        self.selves[id]
+    }
+
+    /// True if this stands for the type that has some trait.
+    pub fn is_self(&self, param: ParamId) -> bool {
+        self.params[param].name == SELF
+    }
+
+    /// Whether a type with the trait `ty` has the trait `other` because of that.
+    pub fn requires(&self, ty: Type, other: Type) -> bool {
+        let Some(Type::Trait(id)) = self.declared_type(ty) else {
+            return false;
+        };
+        let all = &self.params[self.selves[id]].traits;
+        all[1..].iter().any(|&found| self.same_trait(found, other))
+    }
+
+    /// The constraints that a trait itself requires.
+    pub fn constraints(&self, ty: Type) -> Vec<Constraint> {
+        let declared = self.declared_type(ty);
+        let requires = declared.and_then(|ty| self.requires.get(&ty));
+        requires.map_or(Vec::new(), |requires| requires.constraints.clone())
+    }
+
+    /// Everything that a trait requires, directly or not. Stops when
+    /// that is more than `MAX_REQUIRED`.
+    fn required_by(&mut self, ty: Type, span: Span, diags: &mut Vec<Diagnostic>) -> Vec<Type> {
+        let mut all = vec![ty];
+        let mut next = 0;
+        while next < all.len() && all.len() <= 1 + MAX_REQUIRED {
+            let ty = all[next];
+            next += 1;
+            let Some(declared) = self.declared_type(ty) else {
+                continue;
+            };
+            let found = self.given(ty);
+            for (wanted, _) in self.requires[&declared].traits.clone() {
+                let wanted = self.replace(wanted, &found, span, diags);
+                if wanted != Type::Error && !all.contains(&wanted) {
+                    all.push(wanted);
+                }
+            }
+        }
+        all.split_off(1)
+    }
+
+    /// Adds what the traits require to those that are written.
+    fn add_required(&mut self, seen: &mut Vec<Has>, diags: &mut Vec<Diagnostic>) {
+        for i in 0..seen.len() {
+            let Has { ty: by, span, .. } = seen[i];
+            for ty in self.required_by(by, span, diags) {
+                let known = seen.iter().find(|has| self.same_trait(has.ty, ty));
+                let Some(known) = known else {
+                    let by = Some(by);
+                    seen.push(Has { ty, span, by });
+                    continue;
+                };
+                // If it was the same trait that led to both, that was reported.
+                if known.ty != ty && known.span != span {
+                    let message = format!(
+                        "`{}` requires `{}`, but this is also `{}`",
+                        self.name(by),
+                        self.name(ty),
+                        self.name(known.ty)
+                    );
+                    let label = "no type can have a trait twice";
+                    diags.push(
+                        Diagnostic::new("E0317", span, message, label)
+                            .note(known.span, "first one"),
+                    );
+                }
+            }
+        }
     }
 
     /// Adds a trait, unless it is there already. Even with other types in it, a
     /// second one would need methods with the same names.
     fn add_trait(
         &self,
-        seen: &mut Vec<(Type, Span)>,
+        seen: &mut Vec<Has>,
         found: Type,
         wanted: &TypeExpr,
         diags: &mut Vec<Diagnostic>,
     ) {
-        match seen
-            .iter()
-            .find(|(known, _)| self.same_trait(*known, found))
-        {
-            Some(&(_, first)) => diags.push(twice("trait", &wanted.name.name, first)),
-            None => seen.push((found, wanted.span)),
+        match seen.iter().find(|has| self.same_trait(has.ty, found)) {
+            Some(first) => diags.push(twice("trait", &wanted.name.name, first.span)),
+            None => seen.push(Has {
+                ty: found,
+                span: wanted.span,
+                by: None,
+            }),
         }
     }
 
@@ -135,8 +372,8 @@ impl Types<'_> {
         None
     }
 
-    /// The declared types with the traits they say they have.
-    pub fn implementations(&self) -> Vec<(Type, Vec<(Type, Span)>)> {
+    /// The declared types with the traits they have.
+    pub fn implementations(&self) -> Vec<(Type, Vec<Has>)> {
         let all = self.implemented.iter();
         all.map(|(&ty, traits)| (ty, traits.clone())).collect()
     }
@@ -156,11 +393,8 @@ impl Types<'_> {
         }
         let declared = self.declared_type(ty)?;
         let mut traits = self.implemented.get(&declared)?.iter();
-        let &(found, _) = traits.find(|(found, _)| self.same_trait(*found, wanted))?;
-        let given = Found {
-            params: self.own_params(declared).to_vec(),
-            types: self.args(ty).iter().copied().map(Some).collect(),
-        };
+        let found = traits.find(|has| self.same_trait(has.ty, wanted))?.ty;
+        let given = self.given(ty);
         Some(self.replace(found, &given, span, diags))
     }
 
@@ -187,10 +421,7 @@ impl Types<'_> {
             (Some(found), _) => format!("{name} is a `{}`", self.name(found)),
             (None, Type::Param(id)) => {
                 let all = self.requirements(id, None, Some(wanted));
-                format!(
-                    "not every type has this trait; to require it, write `{name}: {all}` where \
-                     it is declared"
-                )
+                format!("not every type has this trait; to require it, write {all}")
             }
             (None, Type::Struct(_) | Type::Enum(_)) if self.declared_type(ty).is_some() => {
                 let keyword = super::keyword(ty);
@@ -214,14 +445,26 @@ impl Types<'_> {
         false
     }
 
-    /// What a parameter asks for, with something added to it, as in
-    /// `Text + Storable`.
+    /// How to write what a parameter asks for, with something added to it, as in
+    /// `T: Text + Storable`.
     pub fn requirements(
         &self,
         param: ParamId,
         constraint: Option<Constraint>,
         added: Option<Type>,
     ) -> String {
+        if let Some(id) = self.selves.iter().position(|&own| own == param) {
+            // The type that has a trait gets it from what the trait requires.
+            let requires = &self.requires[&Type::Trait(id)];
+            let names = Constraint::ALL.iter();
+            let names =
+                names.filter(|(_, c)| Some(*c) == constraint || requires.constraints.contains(c));
+            let names = names.map(|&(name, _)| name.to_string());
+            let traits = requires.traits.iter().map(|&(ty, _)| ty).chain(added);
+            let all: Vec<String> = names.chain(traits.map(|ty| self.name(ty))).collect();
+            let name = self.base_name(Type::Trait(id));
+            return format!("`trait {name}: {}`", all.join(" + "));
+        }
         let param = &self.params[param];
         let kept = |c: &Constraint| Some(*c) == constraint || param.constraints.contains(c);
         let names = Constraint::ALL.iter().filter(|(_, c)| {
@@ -229,9 +472,9 @@ impl Types<'_> {
             kept(c) && (Some(*c) == constraint || !constraint.is_some_and(|n| n.includes(*c)))
         });
         let names = names.map(|&(name, _)| name.to_string());
-        let traits = param.traits.iter().copied().chain(added);
+        let traits = param.traits[..param.written].iter().copied().chain(added);
         let all: Vec<String> = names.chain(traits.map(|ty| self.name(ty))).collect();
-        all.join(" + ")
+        format!("`{}: {}` where it is declared", param.name, all.join(" + "))
     }
 
     /// Learns from the traits of types that are known what other parameters stand
@@ -280,6 +523,30 @@ impl Types<'_> {
         }
         settled
     }
+}
+
+/// The constraints that these traits themselves require.
+fn constraints_of(
+    requires: &HashMap<Type, Requires>,
+    generics: &HashMap<Type, Instance>,
+    traits: &[Type],
+) -> Vec<Constraint> {
+    let mut all = Vec::new();
+    for ty in traits {
+        let declared = match generics.get(ty).map(|instance| instance.generic) {
+            Some(super::Generic::Trait(id)) => Type::Trait(id),
+            _ => *ty,
+        };
+        let constraints = requires
+            .get(&declared)
+            .map(|requires| &requires.constraints);
+        for &constraint in constraints.into_iter().flatten() {
+            if !all.contains(&constraint) {
+                all.push(constraint);
+            }
+        }
+    }
+    all
 }
 
 /// The error for giving a type a built-in constraint as if it were a trait.

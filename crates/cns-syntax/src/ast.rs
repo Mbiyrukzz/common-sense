@@ -76,7 +76,9 @@ pub struct Trait {
     pub public: bool,
     pub name: Ident,
     pub type_params: Vec<TypeParam>,
-    /// All have a receiver, no type parameters, and an empty body.
+    /// The traits and constraints that a type with this trait also has.
+    pub requires: Vec<TypeExpr>,
+    /// All have a receiver and no type parameters.
     pub funcs: Vec<Func>,
 }
 
@@ -129,6 +131,8 @@ pub struct Func {
     pub receiver: Option<Receiver>,
     pub params: Vec<Param>,
     pub ret: Option<TypeExpr>,
+    /// False for a function in a trait that each type has to write itself.
+    pub has_body: bool,
     pub body: Block,
 }
 

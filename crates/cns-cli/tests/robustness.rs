@@ -346,6 +346,14 @@ fn endless_versions_are_an_error() {
                 .to_string(),
             "E0318",
         ),
+        (
+            "trait Go { fn go(self) { A { v: copy(self) }.go() } }
+             struct A<T: Go>: Go { v: T }
+             struct Z: Go { x: Int }
+             fn main() { Z { x: 1 }.go() }"
+                .to_string(),
+            "E0318",
+        ),
         // Few types, but very many ways to combine them.
         (many(""), "E0336"),
         // Fewer versions, but long ones.
@@ -361,6 +369,30 @@ fn endless_versions_are_an_error() {
         );
         assert!(errors.len() < 10, "{source}");
     }
+}
+
+#[test]
+fn traits_can_only_require_so_many_others() {
+    let chain = |count: usize| {
+        let traits: Vec<String> = (0..count)
+            .map(|i| format!("trait T{i}: T{} {{ }}\n", i + 1))
+            .collect();
+        let last = format!("trait T{count} {{ fn go(self) -> Int {{ return 5 }} }}\n");
+        let rest = "struct A: T0 { x: Int }
+                    fn go<T: T0>(x: T) -> Int { return x.go() }
+                    fn main() { print(go(A { x: 1 })) }";
+        traits.concat() + &last + rest
+    };
+    let module = compile(&chain(100)).unwrap();
+    let module = cns_bytecode::verify(module).unwrap();
+    let mut out = Vec::new();
+    cns_vm::run(&module, &Limits::default(), &mut out).unwrap();
+    assert_eq!(out, b"5\n");
+
+    let (tree, diags) = cns_syntax::parse(&chain(5_000));
+    assert!(diags.is_empty());
+    let errors = cns_sema::check(&tree).unwrap_err();
+    assert!(errors[0].code == "E0318" && errors.len() < 10, "{errors:?}");
 }
 
 #[test]

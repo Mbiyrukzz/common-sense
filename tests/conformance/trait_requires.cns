@@ -1,0 +1,120 @@
+// Traits that require other traits and constraints.
+
+trait Keyed { fn key(self) -> String }
+
+trait Saved: Keyed + Text {
+    fn saved(self) -> String { return "${self.key()} = ${self}" }
+}
+
+// More specific, so its `key` is used.
+trait Numbered: Keyed {
+    fn number(self) -> Int
+    fn key(self) -> String { return "#${self.number()}" }
+}
+
+// Only names what belongs together.
+trait Entity: Saved + Numbered { }
+
+struct User: Entity {
+    id: Int
+    name: String
+    fn number(self) -> Int { return self.id }
+    fn to_string(self) -> String { return self.name }
+}
+
+struct Note: Saved + Keyed {
+    text: String
+    fn key(self) -> String { return "note" }
+    fn to_string(self) -> String { return "'${self.text}'" }
+}
+
+fn key_of<T: Keyed>(value: T) -> String { return value.key() }
+fn text_of<T: Text>(value: T) -> String { return "<${value}>" }
+
+// `Entity` is enough for everything it requires.
+fn all<T: Entity>(value: T) -> String {
+    return "${value.key()} ${key_of(value)} ${text_of(value)} ${value} ${value.saved()}"
+}
+fn some<T: Saved>(value: T) -> String { return key_of(value) + text_of(value) }
+
+// Constraints as well: these are plain values that work as keys.
+trait Code: Key + Text {
+    fn level(self) -> Int
+}
+
+enum Status: Code {
+    Ok2
+    Lost
+    fn level(self) -> Int { return if_lost(self == Status.Lost) }
+    fn to_string(self) -> String {
+        return match self {
+            Ok2 => "ok"
+            Lost => "lost"
+        }
+    }
+}
+
+fn if_lost(lost: Bool) -> Int {
+    if lost { return 2 }
+    return 1
+}
+
+fn counts<T: Code>(codes: List<T>) -> Map<T, Int> {
+    var found: Map<T, Int> = [:]
+    for code in codes {
+        let kept = code
+        if found.has(code) { found[code] += code.level() } else { found[kept] = code.level() }
+        if code == kept { found[kept] += 0 }
+    }
+    return found
+}
+
+// With types in them.
+trait Reads<T> { fn read(self) -> T }
+trait Files<K, V>: Reads<List<V>> {
+    fn name(self) -> K
+    fn count(self) -> Int { return self.read().len() }
+}
+
+struct Lines: Files<Int, String> {
+    lines: List<String>
+    fn read(self) -> List<String> { return copy(self.lines) }
+    fn name(self) -> Int { return 7 }
+}
+
+fn first<V, F: Reads<List<V>>>(file: F) -> V { return copy(file.read()[0]) }
+fn named<K: Key, V, F: Files<K, V>>(file: F, extra: List<V>) -> Map<K, V> {
+    return [file.name(): first(file)]
+}
+
+trait Shown: Text {
+    fn title(self) -> String
+    fn to_string(self) -> String { return "** ${self.title()} **" }
+}
+struct Page: Shown {
+    name: String
+    fn title(self) -> String { return self.name }
+}
+
+fn main() {
+    let ann = User { id: 4, name: "Ann" }
+    print(ann.key())                         // expect: #4
+    print(ann.saved())                       // expect: #4 = Ann
+    print(all(ann))                          // expect: #4 #4 <Ann> Ann #4 = Ann
+    print(some(ann))                         // expect: #4<Ann>
+    print(some(Note { text: "hi" }))         // expect: note<'hi'>
+    print(Note { text: "hi" }.saved())       // expect: note = 'hi'
+
+    let found = counts([Status.Lost, Status.Ok2, Status.Lost])
+    for code, count in found { print("${code} ${count}") }
+    // expect: lost 4
+    // expect: ok 1
+
+    let lines = Lines { lines: ["x", "y"] }
+    print(lines.count())                     // expect: 2
+    print(first(lines))                      // expect: x
+    print(named(lines, [])[7])               // expect: x
+
+    print(Page { name: "Home" })             // expect: ** Home **
+    print(text_of(Page { name: "Home" }))    // expect: <** Home **>
+}

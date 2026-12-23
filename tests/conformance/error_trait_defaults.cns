@@ -1,0 +1,68 @@
+// Mistakes in functions that traits give to types, and in what traits require.
+
+trait Named {
+    fn name(self) -> String
+    fn shout(self) -> String { return self.name() + 1 }      // expect-error: E0313
+    fn field(self) -> Int { return self.size }               // expect-error: E0316
+    fn other(self) { self.missing() }                        // expect-error: E0316
+    fn change(self) { self.set() }                           // expect-error: E0306
+    fn set(mut self) { }
+    fn give(self) -> Int { return eat(self) }                // expect-error: E0320
+    fn show(self) { print(self) }                            // expect-error: E0322
+    fn ends(self) -> Int { }                                 // expect-error: E0303
+    fn unknown(self, x: Missing) -> Self { }                 // expect-error: E0304 E0304
+}
+fn eat<T>(value: take T) -> Int { return 1 }
+
+trait A { fn both(self) -> Int { return 1 } }
+trait B { fn both(self) -> Int { return 2 } }
+trait C { fn both(self) -> String { return "" } }
+trait D: A { fn both(self) -> Int { return 3 } }
+trait AB: A + B { }
+
+struct One: A + B { x: Int }                                 // expect-error: E0345
+struct Two: AB { x: Int }                                    // expect-error: E0345
+struct Three: A + B { x: Int, fn both(self) -> Int { return 4 } }
+struct Four: D { x: Int }
+struct Five: D + B { x: Int }                                // expect-error: E0345
+struct Six: A + C { x: Int, fn both(self) -> Int { return 4 } }   // expect-error: E0342
+struct Seven: A { both: Int }                                // expect-error: E0317
+enum Eight: A { both }                                       // expect-error: E0317
+
+trait Wants { fn both(self) -> String }
+struct Nine: Wants + A { x: Int }                            // expect-error: E0342
+
+trait Loop: Loop { }                                         // expect-error: E0318
+trait Ping: Pong { }
+trait Pong: Ping { }                                         // expect-error: E0318
+trait Grow<T>: Grow<List<T>> { fn a(self) -> T }             // expect-error: E0318
+
+trait Get<T> { fn get(self) -> T }
+trait GetInt: Get<Int> { }
+trait GetText: Get<String> { }
+trait Torn: GetInt + GetText { }                             // expect-error: E0317
+struct Ten: GetInt + Get<String> {                           // expect-error: E0317
+    x: Int
+    fn get(self) -> String { return "" }
+}
+fn torn<T: GetInt + GetText>(value: T) { }                   // expect-error: E0317
+
+trait Sum: Number { }                                        // expect-error: E0344
+trait Bad: Named + Named { }                                 // expect-error: E0317
+trait Not: One { }                                           // expect-error: E0304
+trait Lost: Mssing { }                                       // expect-error: E0304
+trait Open<T>: Get<Int> { }                                  // expect-error: E0335
+
+trait Shown: Text { }
+trait Coded: Key { }
+trait Same: Equal { }
+struct Plain: Shown + Coded + Same { x: Int }                // expect-error: E0342 E0342 E0342
+struct Deep: GetInt { x: Int }                               // expect-error: E0342
+
+struct Self { x: Int }                                       // expect-error: E0301
+
+fn main() {
+    print(Four { x: 1 }.both())
+    let text: String = Four { x: 1 }.both()                  // expect-error: E0310
+    Four { x: 1 }.bth()                                      // expect-error: E0316
+}

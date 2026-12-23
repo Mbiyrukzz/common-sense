@@ -320,19 +320,7 @@ impl<'t> Parser<'t, '_> {
         self.advance();
         let name = self.ident("a trait name")?;
         let type_params = self.type_params()?;
-        if self.peek() == &Tok::Colon {
-            let diag = Diagnostic::new(
-                "E0212",
-                self.span(),
-                "a trait cannot ask for other traits",
-                "leave this out",
-            );
-            let help = format!(
-                "ask for all of them where needed, as in `T: {} + Text`",
-                name.name
-            );
-            return self.fail(diag.help(help));
-        }
+        let requires = self.traits()?;
         self.expect(Tok::LBrace)?;
         let mut funcs = Vec::new();
         while self.peek() != &Tok::RBrace {
@@ -343,11 +331,12 @@ impl<'t> Parser<'t, '_> {
             public,
             name,
             type_params,
+            requires,
             funcs,
         })
     }
 
-    /// A function in a trait, which has no body.
+    /// A function in a trait. It can do without a body.
     fn trait_func(&mut self) -> Parse<Func> {
         let start = self.span();
         let wrong = |span, message: &str, label: &str, help: &str| {
@@ -364,16 +353,8 @@ impl<'t> Parser<'t, '_> {
         if self.peek() != &Tok::Fn {
             return self.unexpected("a function");
         }
-        let func = self.func_head(false, true)?;
+        let mut func = self.func_head(false, true)?;
         let name = func.name.span;
-        if self.peek() == &Tok::LBrace {
-            return self.fail(wrong(
-                self.span(),
-                "a function in a trait has no body",
-                "leave this out",
-                "each type with the trait says what the function does",
-            ));
-        }
         if func.receiver.is_none() {
             return self.fail(wrong(
                 name,
@@ -390,7 +371,12 @@ impl<'t> Parser<'t, '_> {
                 "put them after the name of the trait",
             ));
         }
-        self.end_of_field()?;
+        if self.peek() == &Tok::LBrace {
+            func.body = self.block()?;
+            func.has_body = true;
+        } else {
+            self.end_of_field()?;
+        }
         Ok(func)
     }
 
@@ -512,6 +498,7 @@ impl<'t> Parser<'t, '_> {
     fn func(&mut self, public: bool, inside: bool) -> Parse<Func> {
         let mut func = self.func_head(public, inside)?;
         func.body = self.block()?;
+        func.has_body = true;
         Ok(func)
     }
 
@@ -563,6 +550,7 @@ impl<'t> Parser<'t, '_> {
             receiver,
             params,
             ret,
+            has_body: false,
             body,
         })
     }

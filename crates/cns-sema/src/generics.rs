@@ -262,7 +262,7 @@ impl Checker<'_, '_> {
         let settled = |&ty: &Type| ty != Type::Error && !self.types.is_open(ty);
         if signature.own.is_empty() {
             signature.id
-        } else if matches!(signature.of, Some(Type::Trait(_))) {
+        } else if !signature.has_body {
             // Only called in generic code, where it depends on the version.
             0
         } else if types.iter().all(settled) {

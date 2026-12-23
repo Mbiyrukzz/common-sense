@@ -102,8 +102,15 @@ from a `Memory` that is a `Repository<User>`, the compiler knows what is stored.
 would need to be boxed, and its calls looked up. An enum covers the cases where the
 types are known. This can be added later without changing what exists.
 
-**Traits have no default methods and do not ask for other traits.** Both can wait
-until programs show the need.
+**A type that names a trait also has what that trait requires.** Writing `Saved` is enough
+if `Saved` requires `Keyed`. Repeating the rest would add nothing, since a missing
+method is an error anyway.
+
+**Default methods are checked once, as written.** Like other generic code, they know
+nothing about the type except its trait, so a mistake shows up in the trait. If two
+traits offer a body for the same function, the type decides, not the order in which the traits are written.
+Only a trait that requires the other one goes first, because it was written with
+the other in mind.
 
 **Types are not written in calls.** `first<Int>(items)` would be ambiguous with two
 comparisons, and a declared variable says the same.

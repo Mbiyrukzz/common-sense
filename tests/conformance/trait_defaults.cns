@@ -1,0 +1,121 @@
+// Functions that a trait gives to every type that has it.
+
+trait Shape {
+    fn area(self) -> Float
+    fn scale(mut self, by: Float)
+
+    fn is_large(self) -> Bool { return self.area() > 10.0 }
+
+    fn double(mut self) {
+        self.scale(2.0)
+    }
+
+    // Can use other defaults, and itself.
+    fn grow(mut self, times: Int) -> Int {
+        if self.is_large() || times == 0 { return times }
+        self.double()
+        return self.grow(times - 1)
+    }
+
+    fn done(take self) -> String { return "${finish(self)}, large" }
+    fn describe(self) -> String { return "area ${self.area()}" }
+}
+
+fn finish<T: Shape>(shape: take T) -> Float {
+    var last = shape
+    last.double()
+    return last.area()
+}
+
+struct Square: Shape {
+    side: Float
+    fn area(self) -> Float { return self.side * self.side }
+    fn scale(mut self, by: Float) { self.side *= by }
+}
+
+enum Spot: Shape {
+    Dot
+    Disc(Float)
+
+    fn area(self) -> Float {
+        return match self {
+            Dot => 0.0
+            Disc(size) => size
+        }
+    }
+    fn scale(mut self, by: Float) {
+        match self {
+            Dot => { }
+            Disc(size) => self = Spot.Disc(size * by)
+        }
+    }
+    // Written here, so this is used instead.
+    fn describe(self) -> String { return "spot of ${self.area()}" }
+}
+
+struct Twice<T: Shape>: Shape {
+    inner: T
+    fn area(self) -> Float { return self.inner.area() * 2.0 }
+    fn scale(mut self, by: Float) { self.inner.scale(by) }
+}
+
+fn show<T: Shape>(shape: T) { print("${shape.describe()} ${shape.is_large()}") }
+
+// With types of its own, which the default can use.
+trait Source<T> {
+    fn get(self, at: Int) -> Option<T>
+
+    fn get_or(self, at: Int, otherwise: T) -> T {
+        return match self.get(at) {
+            Some(value) => copy(value)
+            None => copy(otherwise)
+        }
+    }
+
+    fn take_from(self, at: Int, count: Int) -> List<T> {
+        var all: List<T> = []
+        for i in at..at + count {
+            match self.get(i) {
+                Some(value) => all.push(copy(value))
+                None => { }
+            }
+        }
+        return all
+    }
+}
+
+struct Numbers: Source<Int> {
+    step: Int
+    fn get(self, at: Int) -> Option<Int> {
+        if at > 3 { return None }
+        return Some(at * self.step)
+    }
+}
+
+struct Items<T>: Source<T> {
+    all: List<T>
+    fn get(self, at: Int) -> Option<T> { return copy(self.all.get(at)) }
+}
+
+fn main() {
+    var square = Square { side: 1.0 }
+    print(square.is_large())                         // expect: false
+    square.double()
+    print(square.side)                               // expect: 2.0
+    print(square.grow(5))                            // expect: 4
+    show(square)                                     // expect: area 16.0 true
+    print(square.done())                             // expect: 64.0, large
+    show(Spot.Disc(3.0))                             // expect: spot of 3.0 false
+    print(Spot.Dot.describe())                       // expect: spot of 0.0
+
+    var both = Twice { inner: Twice { inner: Square { side: 1.0 } } }
+    both.double()
+    print(both.describe())                           // expect: area 16.0
+    show(both)                                       // expect: area 16.0 true
+
+    let numbers = Numbers { step: 5 }
+    print(numbers.get_or(2, 0) + numbers.get_or(9, 1))   // expect: 11
+    print(numbers.take_from(2, 9).len())             // expect: 2
+    let items = Items { all: ["a", "b"] }
+    print(items.get_or(1, "?") + items.get_or(2, "?"))   // expect: b?
+}

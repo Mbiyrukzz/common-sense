@@ -1,0 +1,13 @@
+// A default works with what is private in the file of the trait.
+import log
+
+struct Job: log.Logged {
+    name: String
+    fn title(self) -> String { return self.name }
+}
+
+fn main() {
+    let job = Job { name: "sync" }
+    print(job.line("started"))                   // expect: [sync] started!
+    print(log.twice(job))                        // expect: [sync] once! [sync] more!
+}

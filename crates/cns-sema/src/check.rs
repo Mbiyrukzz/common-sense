@@ -18,6 +18,9 @@ pub struct Signature {
     pub public: bool,
     /// The struct or enum it is in.
     pub of: Option<Type>,
+    /// False for a function in a trait as seen by generic code, where it depends
+    /// on the type what is called.
+    pub has_body: bool,
     /// True if it is called on a value, which is then the first parameter.
     pub has_self: bool,
     /// Not set for a generic function: each version of it has its own.
@@ -47,7 +50,9 @@ pub fn check(program: &Source) -> Result<Program, Vec<Diagnostic>> {
     for (id, &Item { module, of, func }) in all.iter().enumerate() {
         types.module = module;
         let name = &func.name;
-        if let Some((ty, _)) = of {
+        if let Some((Type::Trait(_), _)) = of {
+            // These are found by way of the types that have the trait.
+        } else if let Some((ty, _)) = of {
             // Names that appear twice were reported with the type.
             members.entry((ty, &name.name)).or_insert(id);
         } else if [BUILTINS, BUILTIN_VARIANTS]
@@ -86,11 +91,19 @@ pub fn check(program: &Source) -> Result<Program, Vec<Diagnostic>> {
             }
         }
         own.extend_from_slice(&new);
+        // In a trait, the type that has it is left open as well.
+        let mut this = of.map(|(ty, _)| ty);
+        let mut in_trait = false;
+        if let Some((Type::Trait(id), _)) = of {
+            own.push(types.self_param(id));
+            this = Some(Type::Param(types.self_param(id)));
+            in_trait = true;
+        }
         types.enter_params(&own);
         let public = func.public && of.is_none_or(|(ty, _)| types.is_public(ty));
         types.param_traits(&func.type_params, &new, public.then_some(name), &mut diags);
-        let receiver = func.receiver.as_ref().zip(of);
-        let receiver = receiver.map(|(receiver, (ty, _))| (receiver.mode, ty));
+        let receiver = func.receiver.as_ref().zip(this);
+        let receiver = receiver.map(|(receiver, ty)| (receiver.mode, ty));
         let params = func.params.iter();
         let params = params.map(|p| (p.mode, types.resolve(&p.ty, &mut diags)));
         let params: Vec<(Mode, Type)> = receiver.into_iter().chain(params).collect();
@@ -108,6 +121,7 @@ pub fn check(program: &Source) -> Result<Program, Vec<Diagnostic>> {
         let place = "parameter or the result";
         types.check_used(&func.type_params, &used, place, &mut diags);
         if let Some((_, outer)) = of
+            && !in_trait
             && let Some(param) = types.unused(outer, &used)
         {
             let message = format!("a call to `{}` cannot tell what `{param}` is", name.name);
@@ -123,8 +137,12 @@ pub fn check(program: &Source) -> Result<Program, Vec<Diagnostic>> {
         let is_text = of.is_some() && name.name == TO_STRING;
         let signature = Signature {
             module,
-            public: func.public || is_text,
+            public: match of {
+                Some((ty, _)) if in_trait => types.is_public(ty),
+                _ => func.public || is_text,
+            },
             of: of.map(|(ty, _)| ty),
+            has_body: true,
             has_self: receiver.is_some(),
             id,
             own,
@@ -147,14 +165,22 @@ pub fn check(program: &Source) -> Result<Program, Vec<Diagnostic>> {
         signatures.push(signature);
     }
 
-    declare_traits(
+    let defaults = declare_traits(
         program,
+        &all,
         &mut types,
         &mut members,
         &mut signatures,
         &mut diags,
     );
-    check_traits(program, &mut types, &members, &mut signatures, &mut diags);
+    check_traits(
+        program,
+        &mut types,
+        &defaults,
+        &mut members,
+        &mut signatures,
+        &mut diags,
+    );
 
     for (m, module) in program.modules.iter().enumerate() {
         for import in &module.file.imports {
@@ -236,12 +262,15 @@ pub fn check(program: &Source) -> Result<Program, Vec<Diagnostic>> {
         // Those of the type come before those of the function itself.
         let (outer, inner) = given.split_at(given.len() - func.type_params.len());
         let mut name = with_args(&types, &func.name.name, inner);
-        if let Some(ty) = signature.of {
-            name = format!("{}.{name}", with_args(&types, &types.base_name(ty), outer));
+        match (signature.of, outer.last()) {
+            // The type that has the trait says more than the trait.
+            (Some(Type::Trait(_)), Some(&ty)) => name = format!("{}.{name}", types.name(ty)),
+            (Some(ty), _) => {
+                name = format!("{}.{name}", with_args(&types, &types.base_name(ty), outer));
+            }
+            (None, _) => {}
         }
-        let params = signature.own.iter().zip(&given);
-        let params = params.map(|(&p, &ty)| (types.params[p].name.clone(), ty));
-        types.scope = params.collect();
+        types.enter_args(&signature.own, &given);
         let found = Found {
             params: signature.own.clone(),
             types: given.into_iter().map(Some).collect(),
@@ -294,20 +323,20 @@ pub fn check(program: &Source) -> Result<Program, Vec<Diagnostic>> {
 }
 
 /// A function in the program.
-struct Item<'p> {
+pub struct Item<'p> {
     module: usize,
-    /// The struct or enum it is in, with the parameters of that type.
-    of: Option<(Type, &'p [ast::TypeParam])>,
-    func: &'p ast::Func,
+    /// The struct, enum or trait it is in, with the parameters of that type.
+    pub of: Option<(Type, &'p [ast::TypeParam])>,
+    pub func: &'p ast::Func,
 }
 
 fn functions(program: &Source) -> Vec<Item<'_>> {
     let mut all = Vec::new();
     // Declared types got their ids in this order.
-    let (mut structs, mut enums) = (0, 0);
+    let (mut structs, mut enums, mut traits) = (0, 0, 0);
     for (module, source) in program.modules.iter().enumerate() {
         let mut add = |of, funcs| {
-            let items = <[ast::Func]>::iter(funcs);
+            let items = <[ast::Func]>::iter(funcs).filter(|func| func.has_body);
             all.extend(items.map(|func| Item { module, of, func }));
         };
         add(None, &source.file.funcs);
@@ -321,6 +350,10 @@ fn functions(program: &Source) -> Vec<Item<'_>> {
         for decl in &source.file.enums {
             add(Some((Type::Enum(enums), &decl.type_params)), &decl.funcs);
             enums += 1;
+        }
+        for decl in &source.file.traits {
+            add(Some((Type::Trait(traits), &decl.type_params)), &decl.funcs);
+            traits += 1;
         }
     }
     all
@@ -1336,6 +1369,16 @@ impl<'a> Checker<'a, '_> {
                     "not a field",
                 )
                 .note(base.span, format!("this is {ty}"));
+                if let Type::Param(id) = base.ty {
+                    diag = diag.help(match self.types.is_self(id) {
+                        true => format!(
+                            "a trait only knows its own functions; add one such as \
+                             `fn {}(self)`",
+                            name.name
+                        ),
+                        false => "ask for a trait with a method that gives this".to_string(),
+                    });
+                }
                 if matches!(base.ty, Type::List(_) | Type::Map(_)) {
                     diag = diag.help(format!("to call a method, write `.{}()`", name.name));
                 }

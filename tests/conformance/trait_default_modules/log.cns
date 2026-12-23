@@ -1,0 +1,10 @@
+pub trait Logged {
+    fn title(self) -> String
+    fn line(self, text: String) -> String { return "[${self.title()}] ${mark(text)}" }
+}
+
+fn mark(text: String) -> String { return text + "!" }
+
+pub fn twice<T: Logged>(value: T) -> String {
+    return value.line("once") + " " + value.line("more")
+}

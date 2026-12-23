@@ -6,10 +6,11 @@ use std::collections::HashMap;
 use cns_syntax::ast::{self, Ident, Mode};
 use cns_syntax::{Diagnostic, Program as Source, Span};
 
-use crate::check::{Checker, Signature, error};
+use crate::check::{Checker, Item, Signature, error};
 use crate::hir::*;
 use crate::names::closest;
-use crate::types::{Found, Types, private, twice};
+use crate::types::traits::Has;
+use crate::types::{Types, private, twice};
 
 /// The method that gives the text form of a type.
 pub const TO_STRING: &str = "to_string";
@@ -21,33 +22,54 @@ impl Signature {
     }
 }
 
-/// Adds the functions of all traits, after those that have a body.
+/// The functions with a body in traits, by trait and name.
+pub type Defaults<'p> = HashMap<(Type, &'p str), usize>;
+
+/// Adds the functions of all traits as generic code sees them, after those that
+/// have a body. Returns where to find the bodies of those that have one.
 pub fn declare_traits<'p>(
     program: &'p Source,
+    items: &[Item<'p>],
     types: &mut Types<'p>,
     members: &mut HashMap<(Type, &'p str), usize>,
     signatures: &mut Vec<Signature>,
     diags: &mut Vec<Diagnostic>,
-) {
+) -> Defaults<'p> {
+    let mut defaults: Defaults = HashMap::new();
+    for (index, item) in items.iter().enumerate() {
+        if let Some((of @ Type::Trait(_), _)) = item.of {
+            defaults.entry((of, &item.func.name.name)).or_insert(index);
+        }
+    }
     for (id, (module, decl)) in traits(program).enumerate() {
         let of = Type::Trait(id);
         types.module = module;
         let own = types.own_params(of).to_vec();
         types.enter_params(&own);
-        let mut used = Vec::new();
+        let mut used = types.params[types.self_param(id)].traits[1..].to_vec();
         for func in &decl.funcs {
             let name = &func.name;
             if let Some(&first) = members.get(&(of, name.name.as_str())) {
                 diags.push(twice("function", name, signatures[first].span));
                 continue;
             }
-            let receiver = func.receiver.as_ref().map(|receiver| (receiver.mode, of));
-            let params = func.params.iter();
-            let params = params.map(|p| (p.mode, types.resolve(&p.ty, diags)));
-            let params: Vec<(Mode, Type)> = receiver.into_iter().chain(params).collect();
-            let ret = match &func.ret {
-                Some(ty) => types.resolve(ty, diags),
-                None => Type::Unit,
+            let default = defaults.get(&(of, name.name.as_str()));
+            let default = default.filter(|_| func.has_body);
+            let (params, ret) = if let Some(&index) = default {
+                // Its types were looked at along with its body.
+                let mut params = signatures[index].params.clone();
+                params[0].1 = of;
+                (params, signatures[index].ret)
+            } else {
+                let receiver = func.receiver.as_ref().map(|receiver| (receiver.mode, of));
+                let params = func.params.iter();
+                let params = params.map(|p| (p.mode, types.resolve(&p.ty, diags)));
+                let params: Vec<(Mode, Type)> = receiver.into_iter().chain(params).collect();
+                let ret = match &func.ret {
+                    Some(ty) => types.resolve(ty, diags),
+                    None => Type::Unit,
+                };
+                (params, ret)
             };
             if decl.public {
                 for ty in func.params.iter().map(|param| &param.ty).chain(&func.ret) {
@@ -60,8 +82,8 @@ pub fn declare_traits<'p>(
                 module,
                 public: true,
                 of: Some(of),
+                has_body: false,
                 has_self: true,
-                // It has no body, so there is nothing to call.
                 id: 0,
                 own: own.clone(),
                 params,
@@ -71,12 +93,13 @@ pub fn declare_traits<'p>(
             });
         }
         types.check_used(&decl.type_params, &used, "function", diags);
-        if decl.funcs.is_empty() {
+        if decl.funcs.is_empty() && decl.requires.is_empty() {
             let message = format!("trait `{}` has no functions", decl.name.name);
             let label = "needs at least one function";
             diags.push(Diagnostic::new("E0318", decl.name.span, message, label));
         }
     }
+    defaults
 }
 
 /// All traits in the order of their ids, with their modules.
@@ -85,11 +108,13 @@ fn traits(program: &Source) -> impl Iterator<Item = (usize, &ast::Trait)> {
     modules.flat_map(|(m, module)| module.file.traits.iter().map(move |decl| (m, decl)))
 }
 
-/// Checks that each type has the methods that its traits ask for.
-pub fn check_traits(
-    program: &Source,
+/// Gives each type the functions of its traits that it does not write itself, and
+/// checks that it has everything that its traits ask for.
+pub fn check_traits<'p>(
+    program: &'p Source,
     types: &mut Types,
-    members: &HashMap<(Type, &str), usize>,
+    defaults: &Defaults<'p>,
+    members: &mut HashMap<(Type, &'p str), usize>,
     signatures: &mut [Signature],
     diags: &mut Vec<Diagnostic>,
 ) {
@@ -98,14 +123,18 @@ pub fn check_traits(
         types.module = types.home(ty).unwrap_or_default();
         let own = types.own_params(ty).to_vec();
         types.enter_params(&own);
-        for (wanted, span) in implemented {
+        add_defaults(ty, &implemented, types, defaults, members, diags);
+        for &Has {
+            ty: wanted,
+            span,
+            by,
+        } in &implemented
+        {
             let Some(of @ Type::Trait(id)) = types.declared_type(wanted) else {
                 continue;
             };
-            let found = Found {
-                params: types.own_params(of).to_vec(),
-                types: types.args(wanted).iter().copied().map(Some).collect(),
-            };
+            check_constraints(ty, wanted, span, types, diags);
+            let found = types.given(wanted);
             let mut missing = Vec::new();
             for func in &declarations[id].funcs {
                 let name = func.name.name.as_str();
@@ -116,47 +145,160 @@ pub fn check_traits(
                     *param = types.replace(*param, &found, span, diags);
                 }
                 let ret = types.replace(ret, &found, span, diags);
-                let Some(&given) = members.get(&(ty, name)) else {
-                    missing.push((name, written(types, func, &params, ret)));
+                let Some(&index) = members.get(&(ty, name)) else {
+                    // If there were several to choose from, that was reported.
+                    if !func.has_body {
+                        missing.push((name, written(types, func, &params, ret)));
+                    }
                     continue;
                 };
-                let given = &mut signatures[given];
-                // What a trait asks for can be used by whoever knows the trait.
-                given.public |= types.is_public(of);
-                let all = params.iter().chain(&given.params).map(|&(_, ty)| ty);
-                if all.chain([ret, given.ret]).any(|ty| ty == Type::Error) {
+                let given = &mut signatures[index];
+                let mut now = (given.params.clone(), given.ret);
+                let mut fits = given.has_self;
+                if let Some(from @ Type::Trait(_)) = given.of {
+                    // A default, which this type may have from another trait.
+                    if from == of {
+                        continue;
+                    }
+                    let has = implemented.iter().map(|has| has.ty);
+                    let mut has = has.filter(|&has| types.declared_type(has) == Some(from));
+                    let found = types.given(has.next().unwrap_or(from));
+                    now.0[0].1 = ty;
+                    for (_, param) in &mut now.0[1..] {
+                        *param = types.replace(*param, &found, span, diags);
+                    }
+                    now.1 = types.replace(now.1, &found, span, diags);
+                } else {
+                    // What a trait asks for can be used by whoever knows the trait.
+                    given.public |= types.is_public(of);
+                    fits &= given.own.len() == own.len();
+                }
+                let all = params.iter().chain(&now.0).map(|&(_, ty)| ty);
+                if all.chain([ret, now.1]).any(|ty| ty == Type::Error) {
                     continue;
                 }
-                let same = given.params == params && given.ret == ret;
-                if !same || !given.has_self || given.own.len() != own.len() {
+                if !fits || now != (params.clone(), ret) {
                     let wanted = types.name(wanted);
+                    let message = format!("`{name}` is not what `{wanted}` asks for");
+                    let own = signatures[index].of == Some(ty);
+                    let place = if own { signatures[index].span } else { span };
+                    let label = match own {
+                        true => "declared differently".to_string(),
+                        false => format!("`{name}` comes from another trait"),
+                    };
+                    let diag = Diagnostic::new("E0342", place, message, label);
                     diags.push(
-                        Diagnostic::new(
-                            "E0342",
-                            given.span,
-                            format!("`{name}` is not what `{wanted}` asks for"),
-                            "declared differently",
-                        )
-                        .note(at, "asked for here")
-                        .help(format!("write `{}`", written(types, func, &params, ret))),
+                        diag.note(at, "asked for here")
+                            .help(format!("write `{}`", written(types, func, &params, ret))),
                     );
                 }
             }
             if !missing.is_empty() {
                 let names: Vec<String> = missing.iter().map(|(n, _)| format!("`{n}`")).collect();
                 let heads: Vec<String> = missing.iter().map(|(_, h)| format!("`{h}`")).collect();
-                let (ty, wanted) = (types.base_name(ty), types.name(wanted));
+                let label = asks(wanted, by, types);
+                let ty = types.base_name(ty);
+                let message = format!("`{ty}` has no {}", names.join(", "));
                 diags.push(
-                    Diagnostic::new(
-                        "E0342",
-                        span,
-                        format!("`{ty}` has no {}", names.join(", ")),
-                        format!("`{wanted}` asks for this"),
-                    )
-                    .help(format!("add {}", heads.join(", "))),
+                    Diagnostic::new("E0342", span, message, label)
+                        .help(format!("add {}", heads.join(", "))),
                 );
             }
         }
+    }
+}
+
+/// Says which trait asks for something, and why a type has that trait.
+fn asks(wanted: Type, by: Option<Type>, types: &Types) -> String {
+    let wanted = types.name(wanted);
+    match by {
+        Some(by) => format!(
+            "`{wanted}` asks for this, which `{}` requires",
+            types.name(by)
+        ),
+        None => format!("`{wanted}` asks for this"),
+    }
+}
+
+/// Gives a type the functions that it leaves to its traits.
+fn add_defaults<'p>(
+    ty: Type,
+    implemented: &[Has],
+    types: &Types,
+    defaults: &Defaults<'p>,
+    members: &mut HashMap<(Type, &'p str), usize>,
+    diags: &mut Vec<Diagnostic>,
+) {
+    // Which traits have a function with each name.
+    let mut found: Vec<(&'p str, usize, &Has)> = Vec::new();
+    for has in implemented {
+        let declared = types.declared_type(has.ty);
+        let own = defaults.iter().filter(|((of, _), _)| Some(*of) == declared);
+        found.extend(own.map(|(&(_, name), &index)| (name, index, has)));
+    }
+    found.sort_by_key(|&(name, index, _)| (name, index));
+    for all in found.chunk_by(|a, b| a.0 == b.0) {
+        let name = all[0].0;
+        if members.contains_key(&(ty, name)) {
+            continue;
+        }
+        // A trait knows better than those it requires.
+        let is_last = |has: &Has| {
+            !all.iter()
+                .any(|(.., other)| types.requires(other.ty, has.ty))
+        };
+        let mut last = all.iter().filter(|(.., has)| is_last(has));
+        let (Some(&(_, index, has)), other) = (last.next(), last.next()) else {
+            continue;
+        };
+        if let Some(member) = types.member_named(ty, name) {
+            let message = format!("`{name}` is already a {member}");
+            let label = format!("`{}` has a function with this name", types.name(has.ty));
+            diags.push(Diagnostic::new("E0317", has.span, message, label));
+        }
+        if let Some((.., other)) = other {
+            let (one, two) = (types.name(has.ty), types.name(other.ty));
+            let message = format!("`{one}` and `{two}` both have a `{name}`");
+            let label = "which one is meant?";
+            diags.push(
+                Diagnostic::new("E0345", has.span.to(other.span), message, label)
+                    .help(format!("write `fn {name}` in `{}`", types.base_name(ty))),
+            );
+            continue;
+        }
+        members.insert((ty, name), index);
+    }
+}
+
+/// Checks that a type can do what a trait requires besides other traits.
+fn check_constraints(
+    ty: Type,
+    wanted: Type,
+    span: Span,
+    types: &Types,
+    diags: &mut Vec<Diagnostic>,
+) {
+    for constraint in types.constraints(wanted) {
+        if types.allows(ty, constraint) {
+            continue;
+        }
+        let (ty, wanted) = (types.base_name(ty), types.name(wanted));
+        let (message, help) = match constraint {
+            Constraint::Text => (
+                format!("`{ty}` has no text form, which `{wanted}` requires"),
+                "add `fn to_string(self) -> String`",
+            ),
+            Constraint::Key => (
+                format!("`{ty}` cannot be a key, which `{wanted}` requires"),
+                "of the declared types, only enums without values can",
+            ),
+            _ => (
+                format!("`{ty}` does not work with `==`, which `{wanted}` requires"),
+                "of the declared types, only enums without values do",
+            ),
+        };
+        let label = "asked for here";
+        diags.push(Diagnostic::new("E0342", span, message, label).help(help));
     }
 }
 
@@ -284,7 +426,16 @@ impl<'a> Checker<'a, '_> {
     }
 
     fn private_member(&self, name: &Ident, func: &Signature) -> Diagnostic {
-        private(name, self.types.path(func.module), "fn", func.span)
+        let path = self.types.path(func.module);
+        let mut diag = private(name, path, "fn", func.span);
+        if let Some(of @ Type::Trait(_)) = func.of {
+            let of = self.types.base_name(of);
+            let name = of.rsplit('.').next().unwrap_or_default();
+            diag.help = Some(format!(
+                "it is from `{of}`; to share that, write `pub trait {name}`"
+            ));
+        }
+        diag
     }
 
     /// `base.name(args)` on a value of a type that is `declared` in the program.
@@ -376,8 +527,9 @@ impl<'a> Checker<'a, '_> {
         });
         let known = known.min_by_key(|&(_, &index)| index);
         let help = if let Some((&(known, _), _)) = known {
-            let known = self.types.name(known);
-            format!("`{known}` has it; to require that, write `{ty}: {known}` where it is declared")
+            let all = self.types.requirements(param, None, Some(known));
+            let name = self.types.name(known);
+            format!("`{name}` has it; to require that, write {all}")
         } else if let Some(similar) = closest(&name.name, names.iter().copied()) {
             format!("did you mean `{similar}`?")
         } else if names.is_empty() {
@@ -420,13 +572,10 @@ impl<'a> Checker<'a, '_> {
 
     /// The text form of a struct or enum that has one.
     pub fn text_form(&mut self, value: Expr) -> Expr {
-        let span = value.span;
-        let declared = self.types.declared_type(value.ty);
+        let (ty, span) = (value.ty, value.span);
+        let declared = self.types.declared_type(ty);
         let func = declared.and_then(|declared| self.member(declared, TO_STRING));
-        let types = self.types.args(value.ty).to_vec();
-        let Some((index, func)) =
-            func.filter(|(_, func)| func.gives_text() && func.own.len() == types.len())
-        else {
+        let Some(func) = func.filter(|(_, func)| func.gives_text()) else {
             // Its declaration is wrong, which was reported.
             return error(span);
         };
@@ -434,11 +583,6 @@ impl<'a> Checker<'a, '_> {
             name: TO_STRING.to_string(),
             span,
         };
-        let id = self.function_for(index, types, &name);
-        Expr {
-            kind: ExprKind::Call(id, vec![Arg::Value(value)]),
-            ty: func.ret,
-            span,
-        }
+        self.call_declared(func, &name, Some((value, ty)), &[], None, span)
     }
 }

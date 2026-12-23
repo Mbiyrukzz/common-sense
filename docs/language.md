@@ -327,10 +327,62 @@ print(save(mut note))
 - A struct or enum names its traits after its own name, joined with `+`. It has to have
   each of their methods exactly as the trait declares them, including `mut` and `take`.
 - A type with the right methods does not have a trait by itself; it has to say so.
-- Functions in a trait have `self`, no body and no type parameters.
+- A function in a trait can have [a body](#default-methods), and a trait can
+  [require others](#traits-that-require-others).
+- Functions in a trait have `self`, and no type parameters.
 - Built-in types have no traits, and only the declaration of a type can give it one.
 - A trait is not a type. There is no `List<Storable>` with different types in it; use an
   enum for that.
+
+### Default methods
+
+A function in a trait can have a body. Types with the trait get this function,
+unless they write their own:
+
+```
+trait Shape {
+    fn area(self) -> Float
+    fn is_large(self) -> Bool { return self.area() > 10.0 }
+}
+
+struct Square: Shape {
+    side: Float
+    fn area(self) -> Float { return self.side * self.side }
+}
+
+print(Square { side: 4.0 }.is_large())    // true
+```
+
+The body works for any type with the trait, so it can only use what the trait has or requires,
+and not the fields of a type. If two traits of a type both have a body for the same
+function, the type has to write its own.
+
+### Traits that require others
+
+```
+trait Keyed { fn key(self) -> String }
+
+trait Saved: Keyed + Text {
+    fn line(self) -> String { return "${self.key()} = ${self}" }
+}
+
+struct Note: Saved {
+    text: String
+    fn key(self) -> String { return "note" }
+    fn to_string(self) -> String { return self.text }
+}
+
+print(Note { text: "hi" }.line())         // note = hi
+```
+
+A type that names `Saved` also has `Keyed`, so it needs the functions of both, and
+with `T: Saved` generic code can use both. A trait can also require `Text`, `Key` and
+`Equal`; the last two are only possible for enums without values. A trait can give a body to a
+function of a trait that it requires, and that one is then used. A trait with
+requirements needs no functions of its own. It can require at most 100 others,
+counting those that these require.
+
+### Traits with open types
 
 A trait can leave types open. What they are follows from the type that has the trait:
 
