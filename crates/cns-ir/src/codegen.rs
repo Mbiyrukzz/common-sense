@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 
 use cns_bytecode::{
-    ArgsIdx, Collection, Const, ConstIdx, FuncIdx, Function, Instr, MAX_REGS, Module, Pos, Reg,
-    Target, Ty,
+    ArgsIdx, Collection, Const, ConstIdx, Files, FuncIdx, Function, Instr, MAX_REGS, Module, Pos,
+    Reg, Target, Ty,
 };
 use cns_sema::hir::{BinOp, FuncId, LocalId, UnOp};
 use cns_syntax::{Diagnostic, Source, Sources, Span};
@@ -11,7 +11,7 @@ use crate::mir::*;
 
 pub fn generate(
     bodies: &[Body],
-    collections: Vec<Collection>,
+    collections: Vec<(Option<Ty>, &[Ty])>,
     main: FuncId,
     sources: &Sources,
 ) -> Result<Module, Diagnostic> {
@@ -27,16 +27,34 @@ pub fn generate(
         .iter()
         .map(|body| {
             let source = sources.index(body.name_span);
-            function(body, source, &mut consts, &lines[source])
+            function(body, source, &collections, &mut consts, &lines[source])
         })
         .collect::<Result<_, _>>()?;
     Ok(Module {
         sources: sources.files().iter().map(|s| s.name.clone()).collect(),
-        collections,
+        collections: collections.into_iter().map(collection).collect(),
         consts: consts.values,
         funcs,
         entry: FuncIdx(main as u16),
     })
+}
+
+fn collection((key, parts): (Option<Ty>, &[Ty])) -> Collection {
+    let value = Files::sort(parts.iter().copied());
+    match key {
+        Some(key) => Collection::Map { key, value },
+        None => Collection::List(value),
+    }
+}
+
+/// Numbers registers for these types. Each file has numbers of its own.
+fn number(types: &[Ty]) -> Vec<Reg> {
+    let (mut words, mut objects) = (0.., 0..);
+    let number = |ty: &Ty| match ty.is_object() {
+        true => objects.next().map(Reg::object),
+        false => words.next().map(Reg::word),
+    };
+    types.iter().filter_map(number).collect()
 }
 
 fn too_large(body: &Body, message: &str) -> Diagnostic {
@@ -100,6 +118,7 @@ impl<'s> Lines<'s> {
 fn function(
     body: &Body,
     source: usize,
+    collections: &[(Option<Ty>, &[Ty])],
     consts: &mut Consts,
     lines: &Lines,
 ) -> Result<Function, Diagnostic> {
@@ -110,6 +129,8 @@ fn function(
     let order = reachable(&body.blocks, &next);
     let mut emitter = Emitter {
         body,
+        regs: number(&body.locals),
+        collections,
         consts,
         lines,
         args: Vec::new(),
@@ -131,12 +152,16 @@ fn function(
             *to = Target(address[to.idx()] as u32);
         }
     }
+    let params = Files::sort(body.locals[..body.params].iter().copied()).count();
     Ok(Function {
         name: body.name.clone(),
         source: source as u32,
-        params: body.params as u16,
-        results: body.results.clone(),
-        regs: body.locals.clone(),
+        params: Files {
+            words: params.words as u16,
+            objects: params.objects as u16,
+        },
+        results: Files::sort(body.results.iter().copied()),
+        regs: Files::sort(body.locals.iter().copied()),
         args: emitter.args,
         code: emitter.code,
         debug: emitter.debug,
@@ -212,12 +237,11 @@ fn reachable(blocks: &[Block], next: &[BlockId]) -> Vec<BlockId> {
     order
 }
 
-fn reg(local: LocalId) -> Reg {
-    Reg(local as u16)
-}
-
 struct Emitter<'a> {
     body: &'a Body,
+    /// The register of each local.
+    regs: Vec<Reg>,
+    collections: &'a [(Option<Ty>, &'a [Ty])],
     consts: &'a mut Consts,
     lines: &'a Lines<'a>,
     args: Vec<Reg>,
@@ -226,6 +250,21 @@ struct Emitter<'a> {
 }
 
 impl Emitter<'_> {
+    fn reg(&self, local: LocalId) -> Reg {
+        self.regs[local]
+    }
+
+    /// The number of a part of an element in `from`, among the words or among
+    /// the objects.
+    fn part(&self, from: LocalId, part: usize) -> u8 {
+        let Ty::Collection(idx) = self.body.locals[from] else {
+            unreachable!("only collections have elements");
+        };
+        let (_, parts) = self.collections[idx.idx()];
+        let same = |ty: &&Ty| ty.is_object() == parts[part].is_object();
+        parts[..part].iter().filter(same).count() as u8
+    }
+
     fn emit(&mut self, instr: Instr, span: Span) {
         self.code.push(instr);
         self.debug.push(self.lines.pos(span));
@@ -234,32 +273,38 @@ impl Emitter<'_> {
     fn block(&mut self, block: &Block, end: Terminator, next: Option<BlockId>) {
         for stmt in &block.stmts {
             let instr = match &stmt.kind {
-                StmtKind::Assign(dst, value) => self.rvalue(reg(*dst), value),
-                StmtKind::Print(src) => Instr::Print { src: reg(*src) },
-                StmtKind::Clear(local) => Instr::Clear { reg: reg(*local) },
-                StmtKind::SetPart { to, at, part, src } => Instr::Set {
-                    to: reg(*to),
-                    at: reg(*at),
-                    part: *part as u8,
-                    src: reg(*src),
+                StmtKind::Assign(dst, value) => self.rvalue(self.reg(*dst), value),
+                StmtKind::Print(src) => Instr::Print {
+                    src: self.reg(*src),
                 },
+                StmtKind::Clear(local) => Instr::Clear {
+                    reg: self.reg(*local),
+                },
+                StmtKind::SetPart { to, at, part, src } => {
+                    let part = self.part(*to, *part);
+                    let (to, at, src) = (self.reg(*to), self.reg(*at), self.reg(*src));
+                    match src.is_object() {
+                        true => Instr::SetObject { to, at, part, src },
+                        false => Instr::Set { to, at, part, src },
+                    }
+                }
                 StmtKind::Push { list, values } => Instr::Push {
-                    list: reg(*list),
+                    list: self.reg(*list),
                     values: self.arg_list(values),
                 },
                 StmtKind::Insert { list, at, values } => Instr::Insert {
-                    list: reg(*list),
-                    at: reg(*at),
+                    list: self.reg(*list),
+                    at: self.reg(*at),
                     values: self.arg_list(values),
                 },
                 StmtKind::Put { map, key, values } => Instr::Put {
-                    map: reg(*map),
-                    key: reg(*key),
+                    map: self.reg(*map),
+                    key: self.reg(*key),
                     values: self.arg_list(values),
                 },
                 StmtKind::Remove { from, at } => Instr::Remove {
-                    from: reg(*from),
-                    at: reg(*at),
+                    from: self.reg(*from),
+                    at: self.reg(*at),
                 },
                 StmtKind::Call {
                     func,
@@ -282,7 +327,7 @@ impl Emitter<'_> {
                 }
             }
             Terminator::Branch { cond, yes, no } => {
-                let cond = reg(cond);
+                let cond = self.reg(cond);
                 if next == Some(yes) {
                     self.emit(Instr::JumpIfNot { cond, to: to(no) }, span);
                 } else {
@@ -304,14 +349,21 @@ impl Emitter<'_> {
         if args.is_empty() {
             return ArgsIdx(0);
         }
-        let args = args.iter().map(|&arg| reg(arg));
+        // Words come first.
+        let regs = args.iter().map(|&arg| self.reg(arg));
+        let (mut args, words): (Vec<Reg>, _) = regs.partition(|reg| reg.is_object());
+        args.splice(0..0, words);
+        self.add_args(&args)
+    }
+
+    fn add_args(&mut self, args: &[Reg]) -> ArgsIdx {
         // A long list literal names the same registers over and over.
         let last = self.args.len().saturating_sub(args.len());
-        let start = if self.args[last..].iter().copied().eq(args.clone()) {
+        let start = if self.args[last..] == *args {
             last
         } else {
             let end = self.args.len();
-            self.args.extend(args);
+            self.args.extend_from_slice(args);
             end
         };
         // May wrap; `function` rejects the result in that case.
@@ -326,29 +378,32 @@ impl Emitter<'_> {
             },
             Rvalue::Float(f) => self.constant(dst, Const::Float(*f)),
             Rvalue::Bool(value) => Instr::LoadBool { dst, value: *value },
-            Rvalue::Str(s) => self.constant(dst, Const::Str(s.clone())),
-            Rvalue::Copy(src) => Instr::Copy {
+            Rvalue::Str(s) => Instr::LoadStr {
                 dst,
-                src: reg(*src),
+                value: self.consts.add(Const::Str(s.clone())),
             },
-            Rvalue::Move(src) => Instr::Move {
-                dst,
-                src: reg(*src),
-            },
+            Rvalue::Copy(src) | Rvalue::Move(src) => {
+                let src = self.reg(*src);
+                match (dst.is_object(), value) {
+                    (false, _) => Instr::Copy { dst, src },
+                    (true, Rvalue::Move(_)) => Instr::Move { dst, src },
+                    (true, _) => Instr::Share { dst, src },
+                }
+            }
             Rvalue::New => Instr::New { dst },
             Rvalue::Len(src) => Instr::Len {
                 dst,
-                src: reg(*src),
+                src: self.reg(*src),
             },
             Rvalue::Find(from, key) => Instr::Find {
                 dst,
-                from: reg(*from),
-                key: reg(*key),
+                from: self.reg(*from),
+                key: self.reg(*key),
             },
             Rvalue::Locate(map, key) => Instr::Locate {
                 dst,
-                map: reg(*map),
-                key: reg(*key),
+                map: self.reg(*map),
+                key: self.reg(*key),
             },
             Rvalue::Part {
                 from,
@@ -356,15 +411,22 @@ impl Emitter<'_> {
                 part,
                 take,
             } => {
-                let (from, at, part) = (reg(*from), reg(*at), *part as u8);
-                match take {
-                    true => Instr::Take {
+                let part = self.part(*from, *part);
+                let (from, at) = (self.reg(*from), self.reg(*at));
+                match (dst.is_object(), take) {
+                    (true, true) => Instr::Take {
                         dst,
                         from,
                         at,
                         part,
                     },
-                    false => Instr::Get {
+                    (true, false) => Instr::GetObject {
+                        dst,
+                        from,
+                        at,
+                        part,
+                    },
+                    (false, _) => Instr::Get {
                         dst,
                         from,
                         at,
@@ -374,35 +436,40 @@ impl Emitter<'_> {
             }
             Rvalue::Keys(map) => Instr::Keys {
                 dst,
-                map: reg(*map),
+                map: self.reg(*map),
             },
             Rvalue::Values(map) => Instr::Values {
                 dst,
-                map: reg(*map),
+                map: self.reg(*map),
             },
             Rvalue::Unary(op, src) => {
                 let float = self.body.locals[*src] == Ty::Float;
-                let src = reg(*src);
+                let src = self.reg(*src);
                 match op {
                     UnOp::Not => Instr::Not { dst, src },
                     UnOp::Neg if float => Instr::NegFloat { dst, src },
                     UnOp::Neg => Instr::NegInt { dst, src },
                 }
             }
-            Rvalue::Binary(op, a, b) => binary(*op, self.body.locals[*a], dst, reg(*a), reg(*b)),
+            Rvalue::Binary(op, a, b) => {
+                binary(*op, self.body.locals[*a], dst, self.reg(*a), self.reg(*b))
+            }
             Rvalue::IntToFloat(src) => Instr::IntToFloat {
                 dst,
-                src: reg(*src),
+                src: self.reg(*src),
             },
             Rvalue::FloatToInt(src) => Instr::FloatToInt {
                 dst,
-                src: reg(*src),
+                src: self.reg(*src),
             },
-            Rvalue::Format(parts) => Instr::Format {
-                dst,
-                args: self.arg_list(parts),
-                count: parts.len() as u16,
-            },
+            Rvalue::Format(parts) => {
+                let regs: Vec<Reg> = parts.iter().map(|&part| self.reg(part)).collect();
+                Instr::Format {
+                    dst,
+                    args: self.add_args(&regs),
+                    count: parts.len() as u16,
+                }
+            }
         }
     }
 

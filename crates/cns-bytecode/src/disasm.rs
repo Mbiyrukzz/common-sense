@@ -1,6 +1,6 @@
 use std::fmt::Write;
 
-use crate::{Collection, Const, FuncIdx, Module, Ty};
+use crate::{Collection, Const, Files, FuncIdx, Module, Ty};
 
 /// A readable listing of a module. Works on unverified bytecode too.
 pub fn disassemble(module: &Module) -> String {
@@ -36,10 +36,15 @@ fn write_module(out: &mut String, module: &Module) -> std::fmt::Result {
             writeln!(out, "  from   {source}")?;
         }
         let results = list(&func.results);
-        writeln!(out, "  params {}, returns {results}", func.params)?;
+        let params = func.params;
+        let params = format!("{} words, {} objects", params.words, params.objects);
+        writeln!(out, "  params {params}, returns {results}")?;
         write!(out, "  regs  ")?;
-        for (r, ty) in func.regs.iter().enumerate() {
+        for (r, ty) in func.regs.words.iter().enumerate() {
             write!(out, " r{r}:{ty}")?;
+        }
+        for (o, ty) in func.regs.objects.iter().enumerate() {
+            write!(out, " o{o}:{ty}")?;
         }
         writeln!(out)?;
         if !func.args.is_empty() {
@@ -60,7 +65,7 @@ fn write_module(out: &mut String, module: &Module) -> std::fmt::Result {
     Ok(())
 }
 
-fn list(types: &[Ty]) -> String {
-    let types: Vec<String> = types.iter().map(Ty::to_string).collect();
+fn list(types: &Files<Vec<Ty>>) -> String {
+    let types: Vec<String> = types.iter().map(|ty| ty.to_string()).collect();
     format!("[{}]", types.join(", "))
 }

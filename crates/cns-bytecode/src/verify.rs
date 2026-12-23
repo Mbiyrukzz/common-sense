@@ -4,6 +4,7 @@
 //! A module that passes has these properties, which the VM relies on:
 //! - every index (register, constant, function, argument list, jump) is valid;
 //! - every instruction gets operands of the types it works on;
+//! - each list of types names only words or only objects, as it should;
 //! - no register is read before it has been written, or after its value was
 //!   moved out;
 //! - execution cannot run past the end of a function;
@@ -11,7 +12,9 @@
 
 use std::fmt;
 
-use crate::{ArgsIdx, Collection, Const, Function, Instr, MAX_PARTS, MAX_REGS, Module, Reg, Ty};
+use crate::{
+    ArgsIdx, Collection, Const, Files, Function, Instr, MAX_PARTS, MAX_REGS, Module, Reg, Ty,
+};
 
 /// A module that passed verification. Only [`verify`] can create one.
 #[derive(Debug)]
@@ -55,7 +58,7 @@ pub fn verify(module: Module) -> Result<VerifiedModule, VerifyError> {
         .funcs
         .get(module.entry.idx())
         .ok_or_else(|| entry_error("entry function does not exist"))?;
-    if entry.params != 0 || !entry.results.is_empty() {
+    if entry.params != Files::default() || entry.results.count().total() != 0 {
         return Err(entry_error("entry function has the wrong signature"));
     }
     for func in &module.funcs {
@@ -79,14 +82,20 @@ fn type_exists(module: &Module, ty: Ty) -> bool {
     }
 }
 
+/// True if every type exists and is in the right file.
+fn sorted(module: &Module, types: &Files<Vec<Ty>>) -> bool {
+    let is = |ty: &Ty, object| type_exists(module, *ty) && ty.is_object() == object;
+    types.words.iter().all(|ty| is(ty, false)) && types.objects.iter().all(|ty| is(ty, true))
+}
+
 fn check_collections(module: &Module) -> Result<(), &'static str> {
     for collection in &module.collections {
         let parts = collection.parts();
-        if parts.is_empty() || parts.len() > MAX_PARTS {
+        if !(1..=MAX_PARTS).contains(&parts.count().total()) {
             return Err("collection has a wrong number of parts");
         }
-        if !parts.iter().all(|&ty| type_exists(module, ty)) {
-            return Err("collection of a type that does not exist");
+        if !sorted(module, parts) {
+            return Err("collection of a type that does not exist here");
         }
         if let Collection::Map { key, .. } = collection
             && !matches!(key, Ty::Int | Ty::Bool | Ty::Str)
@@ -111,20 +120,24 @@ impl<'m> Checker<'m> {
         if func.source as usize >= self.module.sources.len() {
             return whole("source file does not exist");
         }
-        if func.regs.len() > MAX_REGS {
+        let count = func.regs.count();
+        if count.total() > MAX_REGS {
             return whole("too many registers");
         }
-        let mut types = func.regs.iter().chain(&func.results);
-        if !types.all(|&ty| type_exists(self.module, ty)) {
-            return whole("uses a type that does not exist");
+        if ![&func.regs, &func.results]
+            .iter()
+            .all(|types| sorted(self.module, types))
+        {
+            return whole("uses a type that does not exist here");
         }
-        if usize::from(func.params) > func.regs.len() {
+        let params = func.params;
+        if usize::from(params.words) > count.words || usize::from(params.objects) > count.objects {
             return whole("more parameters than registers");
         }
         if !func.debug.is_empty() && func.debug.len() != func.code.len() {
             return whole("debug info does not match the code");
         }
-        if func.args.iter().any(|reg| reg.idx() >= func.regs.len()) {
+        if func.args.iter().any(|&reg| func.ty(reg).is_none()) {
             return whole("argument list names a register that does not exist");
         }
         if !func.code.last().is_some_and(|last| last.ends_flow()) {
@@ -138,10 +151,8 @@ impl<'m> Checker<'m> {
     }
 
     fn reg(&self, reg: Reg) -> Result<Ty, String> {
-        match self.func.regs.get(reg.idx()) {
-            Some(&ty) => Ok(ty),
-            None => Err(format!("{reg} does not exist")),
-        }
+        let ty = self.func.ty(reg);
+        ty.ok_or_else(|| format!("{reg} does not exist"))
     }
 
     fn expect(&self, reg: Reg, want: Ty) -> Result<(), String> {
@@ -168,25 +179,40 @@ impl<'m> Checker<'m> {
         }
     }
 
-    fn expect_map(&self, reg: Reg) -> Result<(Ty, &'m [Ty]), String> {
+    fn expect_map(&self, reg: Reg) -> Result<(Ty, &'m Files<Vec<Ty>>), String> {
         match self.collection(reg)? {
             Collection::Map { key, value } => Ok((*key, value)),
             Collection::List(_) => Err(format!("{reg} is a List, expected a Map")),
         }
     }
 
-    fn expect_list_type(&self, reg: Reg) -> Result<&'m [Ty], String> {
+    fn expect_list_type(&self, reg: Reg) -> Result<&'m Files<Vec<Ty>>, String> {
         match self.collection(reg)? {
             Collection::List(parts) => Ok(parts),
             Collection::Map { .. } => Err(format!("{reg} is a Map, expected a List")),
         }
     }
 
-    /// The type of one part of the elements in a collection.
-    fn part(&self, from: Reg, part: u8) -> Result<Ty, String> {
+    /// Checks that `reg` has the type of one part of the elements in a
+    /// collection.
+    fn expect_part(&self, reg: Reg, from: Reg, at: Reg, part: u8) -> Result<(), String> {
+        self.expect(at, Ty::Int)?;
         let parts = self.collection(from)?.parts();
-        let found = parts.get(usize::from(part)).copied();
-        found.ok_or_else(|| format!("elements of {from} have no part {part}"))
+        let (parts, kind) = match reg.is_object() {
+            true => (&parts.objects, "object"),
+            false => (&parts.words, "word"),
+        };
+        match parts.get(usize::from(part)) {
+            Some(&ty) => self.expect(reg, ty),
+            None => Err(format!("elements of {from} have no {kind} {part}")),
+        }
+    }
+
+    fn expect_file(&self, reg: Reg, object: bool) -> Result<(), String> {
+        match reg.is_object() == object {
+            true => Ok(()),
+            false => Err(format!("{reg} is in the wrong file")),
+        }
     }
 
     fn check_types(&self, instr: Instr) -> Result<(), String> {
@@ -198,14 +224,27 @@ impl<'m> Checker<'m> {
             return Err("jump leaves the function".to_string());
         }
         match instr {
-            Copy { dst, src } | Move { dst, src } => self.expect(dst, self.reg(src)?),
-            Clear { reg } => self.reg(reg).map(|_| ()),
-            LoadConst { dst, value } => match self.module.consts.get(value.idx()) {
-                Some(Const::Int(_)) => self.expect(dst, Ty::Int),
-                Some(Const::Float(_)) => self.expect(dst, Ty::Float),
-                Some(Const::Str(_)) => self.expect(dst, Ty::Str),
-                None => Err(format!("{value} does not exist")),
-            },
+            Copy { dst, src } => {
+                self.expect_file(dst, false)?;
+                self.expect(dst, self.reg(src)?)
+            }
+            Share { dst, src } | Move { dst, src } => {
+                self.expect_file(dst, true)?;
+                self.expect(dst, self.reg(src)?)
+            }
+            Clear { reg } => {
+                self.expect_file(reg, true)?;
+                self.reg(reg).map(|_| ())
+            }
+            LoadConst { dst, value } | LoadStr { dst, value } => {
+                self.expect_file(dst, matches!(instr, LoadStr { .. }))?;
+                match self.module.consts.get(value.idx()) {
+                    Some(Const::Int(_)) => self.expect(dst, Ty::Int),
+                    Some(Const::Float(_)) => self.expect(dst, Ty::Float),
+                    Some(Const::Str(_)) => self.expect(dst, Ty::Str),
+                    None => Err(format!("{value} does not exist")),
+                }
+            }
             LoadInt { dst, .. } => self.expect(dst, Ty::Int),
             LoadBool { dst, .. } => self.expect(dst, Ty::Bool),
             AddInt { dst, a, b }
@@ -250,13 +289,14 @@ impl<'m> Checker<'m> {
                     .get(func.idx())
                     .ok_or_else(|| format!("{func} does not exist"))?;
                 self.expect_list(results, &callee.results)?;
-                let args = self.arg_list(args, callee.params.into())?;
+                let words = usize::from(callee.params.words);
+                let args = self.arg_list(args, words + usize::from(callee.params.objects))?;
+                let (words, objects) = args.split_at(words);
                 // Zipping is safe even if the callee is malformed: that is
                 // reported when the callee itself is checked.
-                for (&arg, &want) in args.iter().zip(&callee.regs) {
-                    self.expect(arg, want)?;
-                }
-                Ok(())
+                let words = words.iter().zip(&callee.regs.words);
+                let mut args = words.chain(objects.iter().zip(&callee.regs.objects));
+                args.try_for_each(|(&arg, &want)| self.expect(arg, want))
             }
             Return { values } => self.expect_list(values, &self.func.results),
             Print { src } => self.expect_text(src),
@@ -281,9 +321,15 @@ impl<'m> Checker<'m> {
                 from,
                 at,
                 part,
+            }
+            | GetObject {
+                dst,
+                from,
+                at,
+                part,
             } => {
-                self.expect(at, Ty::Int)?;
-                self.expect(dst, self.part(from, part)?)
+                self.expect_file(dst, matches!(instr, GetObject { .. }))?;
+                self.expect_part(dst, from, at, part)
             }
             Take {
                 dst,
@@ -291,13 +337,12 @@ impl<'m> Checker<'m> {
                 at,
                 part,
             } => {
-                self.expect(at, Ty::Int)?;
                 self.collection(dst)?;
-                self.expect(dst, self.part(from, part)?)
+                self.expect_part(dst, from, at, part)
             }
-            Set { to, at, part, src } => {
-                self.expect(at, Ty::Int)?;
-                self.expect(src, self.part(to, part)?)
+            Set { to, at, part, src } | SetObject { to, at, part, src } => {
+                self.expect_file(src, matches!(instr, SetObject { .. }))?;
+                self.expect_part(src, to, at, part)
             }
             Push { list, values } => self.expect_list(values, self.expect_list_type(list)?),
             Insert { list, at, values } => {
@@ -315,7 +360,7 @@ impl<'m> Checker<'m> {
             }
             Keys { dst, map } => {
                 let (key, _) = self.expect_map(map)?;
-                self.expect_same(dst, self.expect_list_type(dst)?, &[key])
+                self.expect_same(dst, self.expect_list_type(dst)?, &Files::sort([key]))
             }
             Values { dst, map } => {
                 let (_, value) = self.expect_map(map)?;
@@ -332,7 +377,12 @@ impl<'m> Checker<'m> {
         }
     }
 
-    fn expect_same(&self, reg: Reg, parts: &[Ty], want: &[Ty]) -> Result<(), String> {
+    fn expect_same(
+        &self,
+        reg: Reg,
+        parts: &Files<Vec<Ty>>,
+        want: &Files<Vec<Ty>>,
+    ) -> Result<(), String> {
         if parts == want {
             Ok(())
         } else {
@@ -340,11 +390,11 @@ impl<'m> Checker<'m> {
         }
     }
 
-    fn expect_list(&self, start: ArgsIdx, want: &[Ty]) -> Result<(), String> {
-        let regs = self.arg_list(start, want.len())?;
+    fn expect_list(&self, start: ArgsIdx, want: &Files<Vec<Ty>>) -> Result<(), String> {
+        let regs = self.arg_list(start, want.count().total())?;
         regs.iter()
-            .zip(want)
-            .try_for_each(|(&reg, &ty)| self.expect(reg, ty))
+            .zip(want.iter())
+            .try_for_each(|(&reg, ty)| self.expect(reg, ty))
     }
 
     /// What `instr` does with registers.
@@ -356,7 +406,7 @@ impl<'m> Checker<'m> {
         };
         // The values for one element of a collection.
         let element = |reg: Reg, start: ArgsIdx| match self.collection(reg) {
-            Ok(collection) => list(start, collection.parts().len()),
+            Ok(collection) => list(start, collection.parts().count().total()),
             Err(_) => unreachable!("established by `check_types`"),
         };
         let access = |reads, writes| Access {
@@ -365,10 +415,13 @@ impl<'m> Checker<'m> {
             writes,
         };
         match instr {
-            LoadConst { dst, .. } | LoadInt { dst, .. } | LoadBool { dst, .. } | New { dst } => {
-                access(Regs::None, Regs::One([dst]))
-            }
+            LoadConst { dst, .. }
+            | LoadStr { dst, .. }
+            | LoadInt { dst, .. }
+            | LoadBool { dst, .. }
+            | New { dst } => access(Regs::None, Regs::One([dst])),
             Copy { dst, src }
+            | Share { dst, src }
             | NegInt { dst, src }
             | NegFloat { dst, src }
             | Not { dst, src }
@@ -411,6 +464,12 @@ impl<'m> Checker<'m> {
                 at: b,
                 ..
             }
+            | GetObject {
+                dst,
+                from: a,
+                at: b,
+                ..
+            }
             | Take {
                 dst,
                 from: a,
@@ -426,12 +485,17 @@ impl<'m> Checker<'m> {
                 let callee = &self.module.funcs[func.idx()];
                 Access {
                     reads: Regs::None,
-                    moves: list(args, callee.params.into()),
-                    writes: list(results, callee.results.len()),
+                    moves: list(
+                        args,
+                        usize::from(callee.params.words) + usize::from(callee.params.objects),
+                    ),
+                    writes: list(results, callee.results.count().total()),
                 }
             }
             JumpIf { cond, .. } | JumpIfNot { cond, .. } => access(Regs::One([cond]), Regs::None),
-            Return { values } => access(list(values, self.func.results.len()), Regs::None),
+            Return { values } => {
+                access(list(values, self.func.results.count().total()), Regs::None)
+            }
             Print { src } => access(Regs::One([src]), Regs::None),
             Jump { .. } | Clear { .. } => access(Regs::None, Regs::None),
             Move { dst, src } => Access {
@@ -439,7 +503,7 @@ impl<'m> Checker<'m> {
                 moves: Regs::One([src]),
                 writes: Regs::One([dst]),
             },
-            Set { to, at, src, .. } => Access {
+            Set { to, at, src, .. } | SetObject { to, at, src, .. } => Access {
                 reads: Regs::Two([to, at]),
                 moves: Regs::One([src]),
                 writes: Regs::None,
@@ -465,8 +529,15 @@ impl<'m> Checker<'m> {
 
     /// True if `instr` leaves nothing in a register that it moves from.
     fn empties(&self, instr: Instr, reg: Reg) -> bool {
-        matches!(instr, Instr::Move { .. })
-            || matches!(self.func.regs[reg.idx()], Ty::Collection(_))
+        matches!(instr, Instr::Move { .. }) || matches!(self.func.ty(reg), Some(Ty::Collection(_)))
+    }
+
+    /// Which bit stands for a register in a `RegSet`.
+    fn bit(&self, reg: Reg) -> usize {
+        match reg.is_object() {
+            true => self.func.regs.words.len() + reg.o(),
+            false => reg.w(),
+        }
     }
 
     /// Follows every path through the code, tracking which registers have
@@ -479,9 +550,12 @@ impl<'m> Checker<'m> {
             is_target[to.idx()] = true;
         }
 
-        let mut entry = RegSet::new(self.func.regs.len());
-        for param in 0..self.func.params {
-            entry.insert(Reg(param));
+        let mut entry = RegSet::new(self.func.regs.count().total());
+        for param in 0..self.func.params.words {
+            entry.insert(self.bit(Reg::word(param)));
+        }
+        for param in 0..self.func.params.objects {
+            entry.insert(self.bit(Reg::object(param)));
         }
         // What is known at each jump target. These sets only ever shrink, so
         // this reaches a fixed point.
@@ -508,22 +582,22 @@ impl<'m> Checker<'m> {
                 // Moves come first. That way an instruction cannot use the same
                 // collection twice, not even to store it in itself.
                 for &reg in access.moves.slice() {
-                    if !set.contains(reg) {
+                    if !set.contains(self.bit(reg)) {
                         return Err(unwritten(reg));
                     }
                     if self.empties(instr, reg) {
-                        set.remove(reg);
+                        set.remove(self.bit(reg));
                     }
                 }
                 let mut reads = access.reads.slice().iter();
-                if let Some(&reg) = reads.find(|&&reg| !set.contains(reg)) {
+                if let Some(&reg) = reads.find(|&&reg| !set.contains(self.bit(reg))) {
                     return Err(unwritten(reg));
                 }
                 if let Instr::Clear { reg } = instr {
-                    set.remove(reg);
+                    set.remove(self.bit(reg));
                 }
                 for &reg in access.writes.slice() {
-                    set.insert(reg);
+                    set.insert(self.bit(reg));
                 }
                 if let Some(to) = instr.target() {
                     work.push((to.idx(), set.clone()));
@@ -571,16 +645,16 @@ impl RegSet {
         RegSet(vec![0; regs.div_ceil(64)])
     }
 
-    fn insert(&mut self, reg: Reg) {
-        self.0[reg.idx() / 64] |= 1 << (reg.idx() % 64);
+    fn insert(&mut self, bit: usize) {
+        self.0[bit / 64] |= 1 << (bit % 64);
     }
 
-    fn remove(&mut self, reg: Reg) {
-        self.0[reg.idx() / 64] &= !(1 << (reg.idx() % 64));
+    fn remove(&mut self, bit: usize) {
+        self.0[bit / 64] &= !(1 << (bit % 64));
     }
 
-    fn contains(&self, reg: Reg) -> bool {
-        self.0[reg.idx() / 64] & (1 << (reg.idx() % 64)) != 0
+    fn contains(&self, bit: usize) -> bool {
+        self.0[bit / 64] & (1 << (bit % 64)) != 0
     }
 
     /// Keeps what is in both sets. Returns true if that removed anything.
@@ -599,16 +673,18 @@ mod tests {
     use super::*;
     use crate::{CollectionIdx, ConstIdx, FuncIdx, Target, decode, encode};
 
-    const R0: Reg = Reg(0);
-    const R1: Reg = Reg(1);
+    const R0: Reg = Reg::word(0);
+    const R1: Reg = Reg::word(1);
+    const O0: Reg = Reg::object(0);
+    const O1: Reg = Reg::object(1);
 
     fn func(regs: Vec<Ty>, code: Vec<Instr>) -> Function {
         Function {
             name: "main".into(),
             source: 0,
-            params: 0,
-            results: vec![],
-            regs,
+            params: Files::default(),
+            results: Files::default(),
+            regs: Files::sort(regs),
             args: vec![],
             code,
             debug: vec![],
@@ -620,10 +696,10 @@ mod tests {
             sources: vec!["test".into()],
             collections: vec![
                 // A list whose elements can be lists of the same type.
-                Collection::List(vec![Ty::Collection(CollectionIdx(0))]),
+                Collection::List(Files::sort([Ty::Collection(CollectionIdx(0))])),
                 Collection::Map {
                     key: Ty::Str,
-                    value: vec![Ty::Int, Ty::Bool],
+                    value: Files::sort([Ty::Int, Ty::Bool]),
                 },
             ],
             consts: vec![Const::Str("hi".into())],
@@ -646,11 +722,11 @@ mod tests {
     #[test]
     fn accepts_valid_code_and_round_trips() {
         let code = vec![
-            Instr::LoadConst {
-                dst: R0,
+            Instr::LoadStr {
+                dst: O0,
                 value: ConstIdx(0),
             },
-            Instr::Print { src: R0 },
+            Instr::Print { src: O0 },
             Instr::Return { values: ArgsIdx(0) },
         ];
         let module = module(vec![func(vec![Ty::Str], code)]);
@@ -670,8 +746,13 @@ mod tests {
     fn rejects_bad_indices() {
         let ret = Instr::Return { values: ArgsIdx(0) };
         rejects_code(vec![], vec![Instr::Print { src: R0 }, ret], "r0 does not");
-        let load = Instr::LoadConst {
-            dst: R0,
+        rejects_code(
+            vec![Ty::Str],
+            vec![Instr::Print { src: O1 }, ret],
+            "o1 does not",
+        );
+        let load = Instr::LoadStr {
+            dst: O0,
             value: ConstIdx(9),
         };
         rejects_code(vec![Ty::Str], vec![load, ret], "k9 does not exist");
@@ -683,7 +764,7 @@ mod tests {
         };
         rejects_code(vec![], vec![call, ret], "f7 does not exist");
         let format = Instr::Format {
-            dst: R0,
+            dst: O0,
             args: ArgsIdx(u16::MAX),
             count: u16::MAX,
         };
@@ -695,9 +776,58 @@ mod tests {
         let code = vec![
             Instr::LoadInt { dst: R0, value: 1 },
             Instr::Copy { dst: R1, src: R0 },
-            Instr::Return { values: ArgsIdx(0) },
+            RET,
         ];
-        rejects_code(vec![Ty::Int, Ty::Str], code, "r1 is Str, expected Int");
+        rejects_code(vec![Ty::Int, Ty::Float], code, "r1 is Float, expected Int");
+    }
+
+    #[test]
+    fn rejects_registers_in_the_wrong_file() {
+        let map = Ty::Collection(CollectionIdx(1));
+        let regs = vec![Ty::Int, Ty::Int, Ty::Str, Ty::Str, map];
+        let map = Reg::object(2);
+        let (at, part, value) = (R0, 0, ConstIdx(0));
+        for instr in [
+            Instr::Copy { dst: O0, src: O1 },
+            Instr::Share { dst: R0, src: R1 },
+            Instr::Move { dst: R0, src: R1 },
+            Instr::Clear { reg: R0 },
+            Instr::LoadConst { dst: O0, value },
+            Instr::LoadStr { dst: R0, value },
+            Instr::Get {
+                dst: O0,
+                from: map,
+                at,
+                part,
+            },
+            Instr::GetObject {
+                dst: R0,
+                from: map,
+                at,
+                part,
+            },
+            Instr::Set {
+                to: map,
+                at,
+                part,
+                src: O0,
+            },
+            Instr::SetObject {
+                to: map,
+                at,
+                part,
+                src: R0,
+            },
+        ] {
+            rejects_code(regs.clone(), vec![instr, RET], "wrong file");
+        }
+        let mut mixed = func(vec![], vec![RET]);
+        mixed.regs.words = vec![Ty::Str];
+        rejects(module(vec![mixed.clone()]), "does not exist here");
+        mixed.regs = Files::default();
+        mixed.results.objects = vec![Ty::Int];
+        let main = func(vec![], vec![RET]);
+        rejects(module(vec![main, mixed]), "does not exist here");
     }
 
     #[test]
@@ -728,7 +858,7 @@ mod tests {
     #[test]
     fn rejects_calls_that_break_the_signature() {
         let mut callee = func(vec![Ty::Int], vec![Instr::Return { values: ArgsIdx(0) }]);
-        callee.params = 1;
+        callee.params.words = 1;
         let mut caller = func(
             vec![Ty::Int, Ty::Bool],
             vec![
@@ -762,7 +892,7 @@ mod tests {
                 Instr::Return { values: ArgsIdx(0) },
             ],
         );
-        callee.results = vec![Ty::Int, Ty::Bool];
+        callee.results = Files::sort([Ty::Int, Ty::Bool]);
         callee.args = vec![R0, R1];
         let mut caller = func(
             vec![Ty::Int, Ty::Bool],
@@ -798,8 +928,13 @@ mod tests {
     #[test]
     fn rejects_malformed_functions() {
         let mut bad = func(vec![], vec![Instr::Return { values: ArgsIdx(0) }]);
-        bad.params = 1;
+        bad.params.words = 1;
         let main = func(vec![], vec![Instr::Return { values: ArgsIdx(0) }]);
+        rejects(module(vec![main.clone(), bad.clone()]), "more parameters");
+        bad.params = Files {
+            words: 0,
+            objects: 1,
+        };
         rejects(module(vec![main.clone(), bad]), "more parameters");
         let mut bad = module(vec![main]);
         bad.entry = FuncIdx(3);
@@ -819,64 +954,74 @@ mod tests {
     fn collections_can_be_moved_only_once() {
         let new = |dst| Instr::New { dst };
         let push = Instr::Push {
-            list: R0,
+            list: O0,
             values: ArgsIdx(0),
         };
-        let code = vec![new(R0), new(R1), push, RET];
-        let good = with_args(vec![TREE, TREE], vec![R1], code);
+        let code = vec![new(O0), new(O1), push, RET];
+        let good = with_args(vec![TREE, TREE], vec![O1], code);
         assert_eq!(decode(&encode(&good)), Ok(good.clone()));
         assert!(verify(good).is_ok());
 
-        let code = vec![new(R0), new(R1), push, push, RET];
-        rejects(with_args(vec![TREE, TREE], vec![R1], code), "r1 is read");
+        let code = vec![new(O0), new(O1), push, push, RET];
+        rejects(with_args(vec![TREE, TREE], vec![O1], code), "o1 is read");
         // A list inside itself would never be freed.
-        let code = vec![new(R0), push, RET];
-        rejects(with_args(vec![TREE], vec![R0], code), "r0 is read");
+        let code = vec![new(O0), push, RET];
+        rejects(with_args(vec![TREE], vec![O0], code), "o0 is read");
         let code = vec![
-            new(R0),
-            Instr::Clear { reg: R0 },
-            Instr::Len { dst: R1, src: R0 },
+            new(O0),
+            Instr::Clear { reg: O0 },
+            Instr::Len { dst: R0, src: O0 },
             RET,
         ];
-        rejects_code(vec![TREE, Ty::Int], code, "r0 is read");
+        rejects_code(vec![TREE, Ty::Int], code, "o0 is read");
     }
 
     #[test]
     fn a_call_cannot_be_given_the_same_collection_twice() {
         let mut callee = func(vec![TREE, TREE], vec![RET]);
-        callee.params = 2;
+        callee.params.objects = 2;
         let call = Instr::Call {
             func: FuncIdx(1),
             args: ArgsIdx(0),
             results: ArgsIdx(0),
         };
-        let mut main = func(vec![TREE], vec![Instr::New { dst: R0 }, call, RET]);
-        main.args = vec![R0, R0];
-        rejects(module(vec![main, callee]), "r0 is read");
+        let mut main = func(vec![TREE], vec![Instr::New { dst: O0 }, call, RET]);
+        main.args = vec![O0, O0];
+        rejects(module(vec![main, callee]), "o0 is read");
     }
 
     #[test]
     fn rejects_wrong_use_of_collections() {
         let map = Ty::Collection(CollectionIdx(1));
         let get = |part| Instr::Get {
-            dst: R1,
-            from: R0,
-            at: R1,
+            dst: R0,
+            from: O0,
+            at: R0,
             part,
         };
-        rejects_code(vec![map, Ty::Int], vec![get(1), RET], "r1 is Int, expected");
-        rejects_code(vec![map, Ty::Int], vec![get(2), RET], "have no part 2");
-        rejects_code(vec![Ty::Int, Ty::Int], vec![get(0), RET], "a collection");
+        rejects_code(vec![map, Ty::Int], vec![get(1), RET], "r0 is Int, expected");
+        rejects_code(vec![map, Ty::Int], vec![get(2), RET], "have no word 2");
+        let get = |dst, from, part| Instr::GetObject {
+            dst,
+            from,
+            at: R0,
+            part,
+        };
+        let regs = vec![map, Ty::Str, Ty::Int];
+        rejects_code(regs.clone(), vec![get(O1, O0, 0), RET], "have no object 0");
+        rejects_code(regs.clone(), vec![get(O0, O1, 0), RET], "a collection");
+        rejects_code(regs, vec![get(O0, R0, 0), RET], "a collection");
         let take = Instr::Take {
-            dst: R1,
-            from: R0,
-            at: R1,
+            dst: O1,
+            from: O0,
+            at: R0,
             part: 0,
         };
-        rejects_code(vec![map, Ty::Int], vec![take, RET], "a collection");
-        let print = Instr::Print { src: R0 };
+        let regs = vec![map, Ty::Str, Ty::Int];
+        rejects_code(regs, vec![take, RET], "a collection");
+        let print = Instr::Print { src: O0 };
         rejects_code(vec![map], vec![print, RET], "a plain value");
-        let keys = Instr::Keys { dst: R0, map: R1 };
+        let keys = Instr::Keys { dst: O0, map: O1 };
         rejects_code(vec![TREE, map], vec![keys, RET], "of the wrong type");
         let unknown = Ty::Collection(CollectionIdx(9));
         rejects_code(vec![unknown], vec![RET], "type that does not exist");
@@ -889,12 +1034,18 @@ mod tests {
             module.collections.push(collection);
             module
         };
-        rejects(with(Collection::List(vec![])), "wrong number of parts");
+        rejects(
+            with(Collection::List(Files::default())),
+            "wrong number of parts",
+        );
         let unknown = Ty::Collection(CollectionIdx(9));
-        rejects(with(Collection::List(vec![unknown])), "does not exist");
+        rejects(
+            with(Collection::List(Files::sort([unknown]))),
+            "does not exist",
+        );
         let map = Collection::Map {
             key: Ty::Float,
-            value: vec![Ty::Int],
+            value: Files::sort([Ty::Int]),
         };
         rejects(with(map), "cannot be the key");
     }

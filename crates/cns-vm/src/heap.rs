@@ -8,16 +8,19 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use cns_bytecode::{Files, Reg};
+
 use crate::TrapKind;
-use crate::value::{Value, wrong_type};
+use crate::word::Word;
 
 type Result<T> = std::result::Result<T, TrapKind>;
 
-const VALUE: usize = size_of::<Value>();
+/// What a word takes up, and a reference to an object.
+const SLOT: usize = 8;
 /// Roughly what each string, list or map takes up besides its contents.
 const OBJECT: usize = 64;
-/// Roughly what the index of a map takes up per entry.
-const INDEX_ENTRY: usize = 48;
+/// Roughly what a map takes up per entry to find it, besides its values.
+const MAP_ENTRY: usize = 80;
 
 /// Counts the bytes in use by strings, lists and maps.
 #[derive(Debug)]
@@ -57,12 +60,36 @@ impl Meter {
 pub enum Object {
     Text(Text),
     List(List),
-    Map(Map),
+    /// Much larger than the others, which would have to be as large otherwise.
+    Map(Box<Map>),
 }
 
-impl Object {
-    pub fn is_collection(&self) -> bool {
-        !matches!(self, Object::Text(_))
+/// The contents of an object register, or of an object in an element. Nothing
+/// if it was never written, or if its collection was moved out.
+pub type Slot = Option<Rc<Object>>;
+
+#[cold]
+#[inline(never)]
+fn wrong_object() -> ! {
+    unreachable!("verified bytecode used an object as another type")
+}
+
+/// The object in a register that was written.
+#[inline(always)]
+pub fn object(slot: &Slot) -> &Object {
+    match slot {
+        Some(object) => object,
+        None => wrong_object(),
+    }
+}
+
+/// Hands over an object. A list or map is moved out, so that its new owner can
+/// change it without making a copy.
+#[inline(always)]
+pub fn give(slot: &mut Slot) -> Slot {
+    match object(slot) {
+        Object::Text(_) => slot.clone(),
+        _ => slot.take(),
     }
 }
 
@@ -88,110 +115,201 @@ impl Drop for Text {
     }
 }
 
+/// The registers that hold the values for an element.
+pub struct Given<'a> {
+    pub words: &'a [Word],
+    pub objects: &'a mut [Slot],
+    /// Which ones, the words first.
+    pub regs: &'a [Reg],
+}
+
+/// The values of all elements in a collection, one element after another.
+#[derive(Clone, Debug)]
+struct Parts {
+    words: Vec<Word>,
+    objects: Vec<Slot>,
+    /// How many of these each element consists of. `MAX_PARTS` at most.
+    width: Files<u16>,
+}
+
+impl Parts {
+    fn new(width: Files<usize>) -> Parts {
+        Parts {
+            words: Vec::new(),
+            objects: Vec::new(),
+            width: Files {
+                words: width.words as u16,
+                objects: width.objects as u16,
+            },
+        }
+    }
+
+    #[inline(always)]
+    fn width(&self) -> Files<usize> {
+        Files {
+            words: self.width.words.into(),
+            objects: self.width.objects.into(),
+        }
+    }
+
+    /// Adds the values for one element.
+    fn push(&mut self, given: Given) {
+        let (words, objects) = given.regs.split_at(self.width().words);
+        self.words
+            .extend(words.iter().map(|reg| given.words[reg.w()]));
+        let objects = objects.iter().map(|reg| give(&mut given.objects[reg.o()]));
+        self.objects.extend(objects);
+    }
+
+    /// Replaces the values of an element.
+    fn put(&mut self, at: usize, given: Given) {
+        let (words, objects) = given.regs.split_at(self.width().words);
+        let start = at * self.width().words;
+        for (part, reg) in self.words[start..].iter_mut().zip(words) {
+            *part = given.words[reg.w()];
+        }
+        let start = at * self.width().objects;
+        for (part, reg) in self.objects[start..].iter_mut().zip(objects) {
+            *part = give(&mut given.objects[reg.o()]);
+        }
+    }
+
+    fn insert(&mut self, at: usize, given: Given) {
+        let (words, objects) = given.regs.split_at(self.width().words);
+        let start = at * self.width().words;
+        let words = words.iter().map(|reg| given.words[reg.w()]);
+        self.words.splice(start..start, words);
+        let start = at * self.width().objects;
+        let objects = objects.iter().map(|reg| give(&mut given.objects[reg.o()]));
+        self.objects.splice(start..start, objects);
+    }
+
+    fn remove(&mut self, at: usize) {
+        let (words, objects) = (self.width().words, self.width().objects);
+        self.words.drain(at * words..(at + 1) * words);
+        self.objects.drain(at * objects..(at + 1) * objects);
+    }
+
+    /// Copies an element of `from`.
+    fn extend(&mut self, from: &Parts, at: usize) {
+        let (words, objects) = (self.width().words, self.width().objects);
+        self.words.extend(&from.words[at * words..][..words]);
+        let objects = &from.objects[at * objects..][..objects];
+        self.objects.extend_from_slice(objects);
+    }
+
+    fn size(&self) -> usize {
+        (self.words.len() + self.objects.len()) * SLOT
+    }
+
+    /// The same, but with the room for more elements.
+    fn reserved(&self) -> usize {
+        (self.words.capacity() + self.objects.capacity()) * SLOT
+    }
+}
+
 #[derive(Debug)]
 pub struct List {
-    /// The elements one after another, each taking up `width` values.
-    items: Vec<Value>,
-    width: usize,
-    charged: usize,
+    parts: Parts,
+    len: usize,
     meter: Rc<Meter>,
 }
 
 impl List {
-    pub fn new(width: usize, items: Vec<Value>, meter: &Rc<Meter>) -> Result<Self> {
-        let charged = OBJECT + items.capacity() * VALUE;
-        meter.charge(charged)?;
+    pub fn new(width: Files<usize>, meter: &Rc<Meter>) -> Result<Self> {
+        List::with(Parts::new(width), 0, meter)
+    }
+
+    fn with(parts: Parts, len: usize, meter: &Rc<Meter>) -> Result<Self> {
+        meter.charge(OBJECT + parts.reserved())?;
         Ok(List {
-            items,
-            width,
-            charged,
+            parts,
+            len,
             meter: Rc::clone(meter),
         })
     }
 
-    pub fn len(&self) -> usize {
-        self.items.len() / self.width
-    }
-
-    /// Where a part of an element is, if there is such an element.
-    #[inline(always)]
-    fn index(&self, at: i64, part: usize) -> Option<usize> {
-        let start = usize::try_from(at).ok()?.checked_mul(self.width)?;
-        // `part` is below the width, so if the start exists, this does too.
-        (start < self.items.len()).then_some(start + part)
-    }
-
     /// Makes room for one more element.
+    #[inline(always)]
     fn grow(&mut self) -> Result<()> {
-        let needed = self.items.len() + self.width;
-        let capacity = self.items.capacity();
-        if needed > capacity {
-            let wanted = needed.max(capacity * 2).max(4);
-            let extra = (wanted - capacity) * VALUE;
-            self.meter.charge(extra)?;
-            self.charged += extra;
-            self.items.reserve_exact(wanted - self.items.len());
-        }
-        Ok(())
+        let width = self.parts.width();
+        room(&mut self.parts.words, width.words, &self.meter)?;
+        room(&mut self.parts.objects, width.objects, &self.meter)
     }
 
-    pub fn push(&mut self, values: impl Iterator<Item = Value>) -> Result<()> {
+    pub fn push(&mut self, given: Given) -> Result<()> {
         self.grow()?;
-        self.items.extend(values);
+        self.parts.push(given);
+        self.len += 1;
         Ok(())
     }
 
-    pub fn insert(&mut self, at: i64, values: impl Iterator<Item = Value>) -> Result<()> {
+    pub fn insert(&mut self, at: i64, given: Given) -> Result<()> {
         // One past the last element is fine here: that adds it at the end.
-        let len = self.len();
+        let len = self.len;
         let Some(at) = usize::try_from(at).ok().filter(|&at| at <= len) else {
             return Err(TrapKind::NoSuchPosition { at, len });
         };
         self.grow()?;
-        let start = at * self.width;
-        self.items.splice(start..start, values);
+        self.parts.insert(at, given);
+        self.len += 1;
         Ok(())
     }
 }
 
+/// Makes room for `more` items, and pays for it.
+#[inline(always)]
+fn room<T>(items: &mut Vec<T>, more: usize, meter: &Meter) -> Result<()> {
+    let needed = items.len() + more;
+    let capacity = items.capacity();
+    if needed > capacity {
+        let wanted = needed.max(capacity * 2).max(4);
+        meter.charge((wanted - capacity) * SLOT)?;
+        items.reserve_exact(wanted - items.len());
+    }
+    Ok(())
+}
+
 impl Drop for List {
     fn drop(&mut self) {
-        self.meter.refund(self.charged);
-        release(std::mem::take(&mut self.items));
+        // Only `room` changes how much is reserved, and it pays for that.
+        self.meter.refund(OBJECT + self.parts.reserved());
+        release(std::mem::take(&mut self.parts.objects));
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-enum Key {
-    Int(i64),
-    Bool(bool),
-    Text(TextKey),
-}
-
-/// A string, compared by its contents.
+/// The key of an entry. A string is compared by its contents.
 #[derive(Clone, Debug)]
-struct TextKey(Value);
-
-impl PartialEq for TextKey {
-    fn eq(&self, other: &Self) -> bool {
-        self.0.str() == other.0.str()
-    }
-}
-
-impl Eq for TextKey {}
-
-impl std::hash::Hash for TextKey {
-    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        self.0.str().hash(state);
-    }
+pub enum Key {
+    Word(Word),
+    Text(Rc<Object>),
 }
 
 impl Key {
-    fn new(value: &Value) -> Key {
-        match value {
-            Value::Int(n) => Key::Int(*n),
-            Value::Bool(b) => Key::Bool(*b),
-            text => Key::Text(TextKey(text.clone())),
+    fn text(&self) -> Option<&str> {
+        match self {
+            Key::Word(_) => None,
+            Key::Text(text) => Some(text.str()),
+        }
+    }
+}
+
+impl PartialEq for Key {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Key::Word(a), Key::Word(b)) => a == b,
+            _ => self.text() == other.text(),
+        }
+    }
+}
+
+impl Eq for Key {}
+
+impl std::hash::Hash for Key {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        match self {
+            Key::Word(word) => word.hash(state),
+            Key::Text(text) => text.str().hash(state),
         }
     }
 }
@@ -202,250 +320,206 @@ impl Key {
 pub struct Map {
     /// Where to find the entry of each key.
     index: HashMap<Key, usize>,
-    /// The entries one after another: the key, then `width` values. In the
-    /// place of a removed entry, everything is `Empty`.
-    entries: Vec<Value>,
-    width: usize,
+    /// The key of each entry. A removed entry leaves a gap, with no key.
+    keys: Vec<Option<Key>>,
+    /// The values of each entry. In a gap, these mean nothing.
+    parts: Parts,
     charged: usize,
     meter: Rc<Meter>,
 }
 
 impl Map {
-    pub fn new(width: usize, meter: &Rc<Meter>) -> Result<Self> {
+    pub fn new(width: Files<usize>, meter: &Rc<Meter>) -> Result<Self> {
         meter.charge(OBJECT)?;
         Ok(Map {
             index: HashMap::new(),
-            entries: Vec::new(),
-            width,
+            keys: Vec::new(),
+            parts: Parts::new(width),
             charged: OBJECT,
             meter: Rc::clone(meter),
         })
     }
 
-    pub fn len(&self) -> usize {
-        self.index.len()
-    }
-
-    /// How many values each entry takes up.
-    fn stride(&self) -> usize {
-        1 + self.width
-    }
-
-    pub fn find(&self, key: &Value) -> Option<usize> {
-        self.index.get(&Key::new(key)).copied()
-    }
-
-    fn index(&self, at: i64, part: usize) -> Option<usize> {
-        let start = usize::try_from(at).ok()?.checked_mul(self.stride())?;
-        let key = self.entries.get(start)?;
-        (!matches!(key, Value::Empty)).then_some(start + 1 + part)
+    pub fn find(&self, key: &Key) -> Option<usize> {
+        self.index.get(key).copied()
     }
 
     fn entry_size(&self) -> usize {
         // Twice the entry itself, as vectors reserve room to grow.
-        2 * self.stride() * VALUE + INDEX_ENTRY
+        2 * self.parts.width().total() * SLOT + MAP_ENTRY
     }
 
-    pub fn put(&mut self, key: &Value, values: impl Iterator<Item = Value>) -> Result<()> {
-        if let Some(at) = self.find(key) {
-            let start = at * self.stride() + 1;
-            for (slot, value) in self.entries[start..].iter_mut().zip(values) {
-                *slot = value;
-            }
+    pub fn put(&mut self, key: Key, given: Given) -> Result<()> {
+        if let Some(at) = self.find(&key) {
+            self.parts.put(at, given);
             return Ok(());
         }
         let size = self.entry_size();
         self.meter.charge(size)?;
         self.charged += size;
-        let at = self.entries.len() / self.stride();
-        self.index.insert(Key::new(key), at);
-        self.entries.push(key.clone());
-        self.entries.extend(values);
+        self.index.insert(key.clone(), self.keys.len());
+        self.keys.push(Some(key));
+        self.parts.push(given);
         Ok(())
     }
 
     fn remove(&mut self, at: usize) {
-        let start = at * self.stride();
-        self.index.remove(&Key::new(&self.entries[start]));
-        let end = start + self.stride();
-        self.entries[start..end].fill_with(|| Value::Empty);
+        if let Some(key) = self.keys[at].take() {
+            self.index.remove(&key);
+        }
+        let width = self.parts.width().objects;
+        self.parts.objects[at * width..][..width].fill(None);
         // Closing the gap at once would take long for a large map. Waiting
         // until half of it is gaps keeps the average cost of removing low.
-        if self.entries.len() > 2 * self.stride() * self.len() + 16 {
+        if self.keys.len() > 2 * self.index.len() + 16 {
             self.close_gaps();
         }
     }
 
     fn close_gaps(&mut self) {
-        let old = self.entries.len() / self.stride();
-        let mut kept = Vec::with_capacity(self.len() * self.stride());
-        for entry in self.entries.chunks_exact_mut(1 + self.width) {
-            if matches!(entry[0], Value::Empty) {
+        let old = std::mem::take(&mut self.keys);
+        let mut parts = Parts::new(self.parts.width());
+        let freed = (old.len() - self.index.len()) * self.entry_size();
+        for (at, key) in old.into_iter().enumerate() {
+            let Some(key) = key else {
                 continue;
+            };
+            if let Some(known) = self.index.get_mut(&key) {
+                *known = self.keys.len();
             }
-            let at = kept.len() / (1 + self.width);
-            if let Some(known) = self.index.get_mut(&Key::new(&entry[0])) {
-                *known = at;
-            }
-            kept.extend(entry.iter_mut().map(std::mem::take));
+            self.keys.push(Some(key));
+            parts.extend(&self.parts, at);
         }
-        self.entries = kept;
-        let freed = (old - self.len()) * self.entry_size();
+        self.parts = parts;
         self.charged -= freed;
         self.meter.refund(freed);
     }
 
-    fn live(&self) -> impl Iterator<Item = &[Value]> {
-        let entries = self.entries.chunks_exact(self.stride());
-        entries.filter(|entry| !matches!(entry[0], Value::Empty))
+    /// The position and key of each entry.
+    fn live(&self) -> impl Iterator<Item = (usize, &Key)> {
+        let keys = self.keys.iter().enumerate();
+        keys.filter_map(|(at, key)| Some((at, key.as_ref()?)))
     }
 
-    pub fn keys(&self) -> Result<List> {
-        self.list(1, |entry| &entry[..1])
+    /// Fails if there is no memory for a list with this many slots per entry.
+    fn check_list(&self, width: usize) -> Result<()> {
+        self.meter.check(self.index.len() * width * SLOT)
+    }
+
+    /// `width` is that of a list with keys.
+    pub fn keys(&self, width: Files<usize>) -> Result<List> {
+        self.check_list(1)?;
+        let mut parts = Parts::new(width);
+        for (_, key) in self.live() {
+            match key {
+                Key::Word(word) => parts.words.push(*word),
+                Key::Text(text) => parts.objects.push(Some(Rc::clone(text))),
+            }
+        }
+        List::with(parts, self.index.len(), &self.meter)
     }
 
     pub fn values(&self) -> Result<List> {
-        self.list(self.width, |entry| &entry[1..])
-    }
-
-    /// A list with some of the values of each entry.
-    fn list(&self, width: usize, pick: impl Fn(&[Value]) -> &[Value]) -> Result<List> {
-        let count = self.len() * width;
-        self.meter.check(count * VALUE)?;
-        let mut items = Vec::with_capacity(count);
-        for entry in self.live() {
-            items.extend_from_slice(pick(entry));
+        self.check_list(self.parts.width().total())?;
+        let mut parts = Parts::new(self.parts.width());
+        for (at, _) in self.live() {
+            parts.extend(&self.parts, at);
         }
-        List::new(width, items, &self.meter)
+        List::with(parts, self.index.len(), &self.meter)
     }
 }
 
 impl Drop for Map {
     fn drop(&mut self) {
         self.meter.refund(self.charged);
-        release(std::mem::take(&mut self.entries));
+        release(std::mem::take(&mut self.parts.objects));
     }
 }
 
-/// Frees values without recursion: lists can be nested deeper than the native
+/// Frees objects without recursion: lists can be nested deeper than the native
 /// stack can go.
-fn release(mut values: Vec<Value>) {
-    let nested = |value: &Value| matches!(value, Value::Object(o) if o.is_collection());
-    if !values.iter().any(nested) {
+fn release(mut objects: Vec<Slot>) {
+    let nested = |slot: &Slot| matches!(slot.as_deref(), Some(Object::List(_) | Object::Map(_)));
+    if !objects.iter().any(nested) {
         return;
     }
-    while let Some(value) = values.pop() {
+    while let Some(slot) = objects.pop() {
         // What is still in use elsewhere is only counted down. The rest gives
         // up its contents first, so that dropping it does not come back here
         // with anything left to do.
-        if let Value::Object(object) = value
-            && let Some(mut object) = Rc::into_inner(object)
-        {
-            match &mut object {
-                Object::List(list) => values.append(&mut list.items),
-                Object::Map(map) => values.append(&mut map.entries),
-                Object::Text(_) => {}
-            }
+        match slot.and_then(Rc::into_inner) {
+            Some(Object::List(mut list)) => objects.append(&mut list.parts.objects),
+            Some(Object::Map(mut map)) => objects.append(&mut map.parts.objects),
+            Some(Object::Text(_)) | None => {}
         }
     }
 }
 
-impl From<Object> for Value {
+impl From<Object> for Slot {
     fn from(object: Object) -> Self {
-        Value::Object(Rc::new(object))
+        Some(Rc::new(object))
     }
 }
 
-/// What the instructions for strings, lists and maps do.
-impl Value {
-    fn object(&self) -> &Object {
-        match self {
-            Value::Object(object) => object,
-            other => wrong_type(other),
-        }
-    }
-
-    /// The list or map for changing it. If it is shared, it is replaced by a
-    /// copy first.
-    fn own(&mut self) -> Result<&mut Object> {
-        let Value::Object(object) = self else {
-            wrong_type(self);
-        };
-        if Rc::get_mut(object).is_none() {
-            let copy = match &**object {
-                Object::List(list) => {
-                    list.meter.check(list.items.len() * VALUE)?;
-                    Object::List(List::new(list.width, list.items.clone(), &list.meter)?)
-                }
-                Object::Map(map) => {
-                    map.meter.charge(map.charged)?;
-                    Object::Map(Map {
-                        index: map.index.clone(),
-                        entries: map.entries.clone(),
-                        width: map.width,
-                        charged: map.charged,
-                        meter: Rc::clone(&map.meter),
-                    })
-                }
-                Object::Text(_) => unreachable!("strings never change"),
-            };
-            *object = Rc::new(copy);
-        }
-        Ok(Rc::get_mut(object).expect("nothing else refers to it"))
-    }
-
+/// What the instructions for strings, lists and maps read.
+impl Object {
     pub fn str(&self) -> &str {
-        match self.object() {
+        match self {
             Object::Text(text) => &text.text,
-            _ => wrong_type(self),
+            _ => wrong_object(),
         }
     }
 
     pub fn map(&self) -> &Map {
-        match self.object() {
+        match self {
             Object::Map(map) => map,
-            _ => wrong_type(self),
-        }
-    }
-
-    pub fn list_mut(&mut self) -> Result<&mut List> {
-        match self.own()? {
-            Object::List(list) => Ok(list),
-            _ => unreachable!("verified to be a list"),
-        }
-    }
-
-    pub fn map_mut(&mut self) -> Result<&mut Map> {
-        match self.own()? {
-            Object::Map(map) => Ok(map),
-            _ => unreachable!("verified to be a map"),
-        }
-    }
-
-    /// How many values each element takes up. For a map that leaves out the key.
-    pub fn width(&self) -> usize {
-        match self.object() {
-            Object::List(list) => list.width,
-            Object::Map(map) => map.width,
-            Object::Text(_) => wrong_type(self),
+            _ => wrong_object(),
         }
     }
 
     pub fn len(&self) -> usize {
-        match self.object() {
-            Object::List(list) => list.len(),
-            Object::Map(map) => map.len(),
-            Object::Text(_) => wrong_type(self),
+        match self {
+            Object::List(list) => list.len,
+            Object::Map(map) => map.index.len(),
+            Object::Text(_) => wrong_object(),
         }
     }
 
-    /// The position of a key. For a list, the key is the position.
-    pub fn find(&self, key: &Value) -> Option<i64> {
-        match self.object() {
-            Object::List(list) => Some(key.int()).filter(|&at| list.index(at, 0).is_some()),
-            // No collection comes close to that many elements.
-            Object::Map(map) => map.find(key).map(|at| at as i64),
-            Object::Text(_) => wrong_type(self),
+    /// How many values each element takes up. For a map that leaves out the key.
+    pub fn width(&self) -> Files<usize> {
+        self.parts().width()
+    }
+
+    /// True if there is an element at this position.
+    #[inline(always)]
+    pub fn has(&self, at: i64) -> bool {
+        match self {
+            // Below zero, this becomes larger than any length.
+            Object::List(list) => (at as u64) < list.len as u64,
+            Object::Map(map) => {
+                let at = usize::try_from(at).ok();
+                at.and_then(|at| map.keys.get(at))
+                    .is_some_and(Option::is_some)
+            }
+            Object::Text(_) => wrong_object(),
+        }
+    }
+
+    #[inline(always)]
+    fn parts(&self) -> &Parts {
+        match self {
+            Object::List(list) => &list.parts,
+            Object::Map(map) => &map.parts,
+            Object::Text(_) => wrong_object(),
+        }
+    }
+
+    /// Fails unless there is an element at this position.
+    #[inline(always)]
+    fn check(&self, at: i64) -> Result<usize> {
+        match self.has(at) {
+            true => Ok(at as usize),
+            false => Err(self.no_position(at)),
         }
     }
 
@@ -458,78 +532,177 @@ impl Value {
     }
 
     #[inline(always)]
-    pub fn part(&self, at: i64, part: u8) -> Result<&Value> {
-        let found = match self.object() {
-            Object::List(list) => list.index(at, part.into()).map(|i| &list.items[i]),
-            Object::Map(map) => map.index(at, part.into()).map(|i| &map.entries[i]),
-            Object::Text(_) => wrong_type(self),
-        };
-        found.ok_or_else(|| self.no_position(at))
+    pub fn word(&self, at: i64, part: u8) -> Result<Word> {
+        let at = self.check(at)?;
+        let parts = self.parts();
+        Ok(parts.words[at * parts.width().words + usize::from(part)])
     }
 
-    pub fn part_mut(&mut self, at: i64, part: u8) -> Result<&mut Value> {
-        // Checked first, so that a mistake does not make a copy.
-        self.part(at, part)?;
-        Ok(match self.own()? {
-            Object::List(list) => &mut list.items[at as usize * list.width + usize::from(part)],
-            Object::Map(map) => {
-                let start = at as usize * map.stride();
-                &mut map.entries[start + 1 + usize::from(part)]
-            }
-            Object::Text(_) => unreachable!("strings never change"),
-        })
+    #[inline(always)]
+    pub fn object(&self, at: i64, part: u8) -> Result<&Slot> {
+        let at = self.check(at)?;
+        let parts = self.parts();
+        Ok(&parts.objects[at * parts.width().objects + usize::from(part)])
     }
+}
 
-    pub fn remove(&mut self, at: i64) -> Result<()> {
-        self.part(at, 0)?;
-        match self.own()? {
-            Object::List(list) => {
-                let start = at as usize * list.width;
-                list.items.drain(start..start + list.width);
-            }
-            Object::Map(map) => map.remove(at as usize),
-            Object::Text(_) => unreachable!("strings never change"),
+/// The list or map in a register, for changing it. If it is shared, it is
+/// replaced by a copy first.
+#[inline(always)]
+fn own(slot: &mut Slot) -> Result<&mut Object> {
+    let Some(object) = slot else { wrong_object() };
+    if Rc::get_mut(object).is_none() {
+        *object = Rc::new(copy(object)?);
+    }
+    Ok(Rc::get_mut(object).expect("nothing else refers to it"))
+}
+
+#[cold]
+#[inline(never)]
+fn copy(object: &Object) -> Result<Object> {
+    Ok(match object {
+        Object::List(list) => {
+            list.meter.check(list.parts.size())?;
+            Object::List(List::with(list.parts.clone(), list.len, &list.meter)?)
         }
-        Ok(())
+        Object::Map(map) => {
+            map.meter.charge(map.charged)?;
+            Object::Map(Box::new(Map {
+                index: map.index.clone(),
+                keys: map.keys.clone(),
+                parts: map.parts.clone(),
+                charged: map.charged,
+                meter: Rc::clone(&map.meter),
+            }))
+        }
+        Object::Text(_) => unreachable!("strings never change"),
+    })
+}
+
+pub fn list_mut(slot: &mut Slot) -> Result<&mut List> {
+    match own(slot)? {
+        Object::List(list) => Ok(list),
+        _ => wrong_object(),
     }
+}
+
+pub fn map_mut(slot: &mut Slot) -> Result<&mut Map> {
+    match own(slot)? {
+        Object::Map(map) => Ok(map),
+        _ => wrong_object(),
+    }
+}
+
+/// The parts of a collection for changing the element at a position.
+#[inline(always)]
+fn parts_mut(slot: &mut Slot, at: i64) -> Result<(&mut Parts, usize)> {
+    // Checked first, so that a mistake does not make a copy.
+    let at = object(slot).check(at)?;
+    let parts = match own(slot)? {
+        Object::List(list) => &mut list.parts,
+        Object::Map(map) => &mut map.parts,
+        Object::Text(_) => wrong_object(),
+    };
+    Ok((parts, at))
+}
+
+#[inline(always)]
+pub fn word_mut(slot: &mut Slot, at: i64, part: u8) -> Result<&mut Word> {
+    let (parts, at) = parts_mut(slot, at)?;
+    let start = at * parts.width().words;
+    Ok(&mut parts.words[start + usize::from(part)])
+}
+
+#[inline(always)]
+pub fn object_mut(slot: &mut Slot, at: i64, part: u8) -> Result<&mut Slot> {
+    let (parts, at) = parts_mut(slot, at)?;
+    let start = at * parts.width().objects;
+    Ok(&mut parts.objects[start + usize::from(part)])
+}
+
+pub fn remove(slot: &mut Slot, at: i64) -> Result<()> {
+    let at = object(slot).check(at)?;
+    match own(slot)? {
+        Object::List(list) => {
+            list.parts.remove(at);
+            list.len -= 1;
+        }
+        Object::Map(map) => map.remove(at),
+        Object::Text(_) => wrong_object(),
+    }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn text(s: &str, meter: &Rc<Meter>) -> Value {
-        Object::Text(Text::new(s.to_string(), meter).unwrap()).into()
+    const WORD: Files<usize> = Files {
+        words: 1,
+        objects: 0,
+    };
+    const OBJECT: Files<usize> = Files {
+        words: 0,
+        objects: 1,
+    };
+
+    const FIRST_WORD: &[Reg] = &[Reg::word(0)];
+    const FIRST_OBJECT: &[Reg] = &[Reg::object(0)];
+
+    fn word(word: impl Into<Word>) -> [Word; 1] {
+        [word.into()]
     }
 
-    fn list(items: Vec<Value>, meter: &Rc<Meter>) -> Value {
-        Object::List(List::new(1, items, meter).unwrap()).into()
+    fn words(words: &[Word]) -> Given<'_> {
+        Given {
+            words,
+            objects: &mut [],
+            regs: FIRST_WORD,
+        }
+    }
+
+    fn objects(objects: &mut [Slot; 1]) -> Given<'_> {
+        Given {
+            words: &[],
+            objects,
+            regs: FIRST_OBJECT,
+        }
+    }
+
+    fn key(n: i64) -> Key {
+        Key::Word(n.into())
+    }
+
+    fn find(map: &Slot, n: i64) -> Option<usize> {
+        object(map).map().find(&key(n))
     }
 
     #[test]
     fn everything_is_paid_back() {
         let meter = Meter::new(1 << 20);
         {
-            let mut a = list(vec![], &meter);
+            let mut a: Slot = Object::List(List::new(OBJECT, &meter).unwrap()).into();
             for i in 0..100 {
-                let item = text(&"x".repeat(i), &meter);
-                a.list_mut().unwrap().push([item].into_iter()).unwrap();
+                let text = Object::Text(Text::new("x".repeat(i), &meter).unwrap());
+                let given = &mut [text.into()];
+                list_mut(&mut a).unwrap().push(objects(given)).unwrap();
             }
             let mut b = a.clone();
-            b.remove(5).unwrap();
-            assert_eq!((a.len(), b.len()), (100, 99));
+            remove(&mut b, 5).unwrap();
+            assert_eq!((object(&a).len(), object(&b).len()), (100, 99));
 
-            let mut map = Value::from(Object::Map(Map::new(1, &meter).unwrap()));
+            let mut map: Slot = Object::Map(Box::new(Map::new(OBJECT, &meter).unwrap())).into();
             for i in 0..100 {
-                let entry = [a.clone()].into_iter();
-                map.map_mut().unwrap().put(&Value::Int(i), entry).unwrap();
+                let given = &mut [a.clone()];
+                let map = map_mut(&mut map).unwrap();
+                map.put(key(i), objects(given)).unwrap();
             }
             let shared = map.clone();
             for i in 0..90 {
-                let at = map.find(&Value::Int(i)).unwrap();
-                map.remove(at).unwrap();
+                let at = find(&map, i).unwrap();
+                remove(&mut map, at as i64).unwrap();
             }
-            assert_eq!((map.len(), shared.len()), (10, 100));
+            assert_eq!((object(&map).len(), object(&shared).len()), (10, 100));
             assert!(meter.used.get() > 10_000);
         }
         assert_eq!(meter.used.get(), 0);
@@ -538,37 +711,96 @@ mod tests {
     #[test]
     fn maps_keep_their_order_when_entries_are_removed() {
         let meter = Meter::new(1 << 20);
-        let mut map = Map::new(1, &meter).unwrap();
+        let mut map = Map::new(WORD, &meter).unwrap();
         for i in 0..1_000 {
-            map.put(&Value::Int(i), [Value::Int(-i)].into_iter())
-                .unwrap();
+            map.put(key(i), words(&word(-i))).unwrap();
         }
         for i in (0..1_000).filter(|i| i % 7 != 0) {
-            map.remove(map.find(&Value::Int(i)).unwrap());
+            map.remove(map.find(&key(i)).unwrap());
         }
-        let numbers = |list: List| list.items.iter().map(Value::int).collect::<Vec<_>>();
+        let numbers = |list: List| -> Vec<i64> {
+            assert_eq!(list.len, list.parts.words.len());
+            list.parts.words.iter().map(|word| word.int()).collect()
+        };
         let expected: Vec<i64> = (0..1_000).step_by(7).collect();
-        assert_eq!(numbers(map.keys().unwrap()), expected);
+        assert_eq!(numbers(map.keys(WORD).unwrap()), expected);
         let expected: Vec<i64> = expected.iter().map(|n| -n).collect();
         assert_eq!(numbers(map.values().unwrap()), expected);
-        assert_eq!(map.find(&Value::Int(1)), None);
+        assert_eq!(map.find(&key(1)), None);
+        let map = Object::Map(Box::new(map));
         for i in (0..1_000).step_by(7) {
-            let at = map.find(&Value::Int(i)).unwrap();
-            assert_eq!(map.entries[at * 2 + 1].int(), -i);
+            let at = map.map().find(&key(i)).unwrap();
+            assert_eq!(map.word(at as i64, 0).unwrap().int(), -i);
         }
+    }
+
+    #[test]
+    fn elements_with_words_and_objects_stay_together() {
+        let meter = Meter::new(1 << 20);
+        let width = Files {
+            words: 2,
+            objects: 1,
+        };
+        let regs = [Reg::word(1), Reg::word(0), Reg::object(0)];
+        let mut list: Slot = Object::List(List::new(width, &meter).unwrap()).into();
+        let mut map: Slot = Object::Map(Box::new(Map::new(width, &meter).unwrap())).into();
+        for i in 0..10_i64 {
+            let text = Object::Text(Text::new(i.to_string(), &meter).unwrap());
+            let given = |change: &mut dyn FnMut(Given)| {
+                change(Given {
+                    words: &[(i * 2).into(), i.into()],
+                    objects: &mut [text_of(&text, &meter)],
+                    regs: &regs,
+                });
+            };
+            // The last one ends up first.
+            given(&mut |given| list_mut(&mut list).unwrap().insert(0, given).unwrap());
+            given(&mut |given| map_mut(&mut map).unwrap().put(key(i), given).unwrap());
+        }
+        remove(&mut list, 3).unwrap();
+        remove(&mut map, 3).unwrap();
+        let values = Object::List(object(&map).map().values().unwrap());
+        for (from, expected) in [
+            (object(&list), [9, 8, 7, 5, 4, 3, 2, 1, 0]),
+            (&values, [0, 1, 2, 4, 5, 6, 7, 8, 9]),
+        ] {
+            assert_eq!(from.len(), 9);
+            assert!(!from.has(9) && !from.has(-1));
+            for (at, n) in (0..).zip(expected) {
+                assert_eq!(from.word(at, 0).unwrap().int(), n);
+                assert_eq!(from.word(at, 1).unwrap().int(), n * 2);
+                let text = object(from.object(at, 0).unwrap());
+                assert_eq!(text.str(), n.to_string());
+            }
+        }
+        assert!(!object(&map).has(3) && object(&map).has(9));
+    }
+
+    fn text_of(text: &Object, meter: &Rc<Meter>) -> Slot {
+        Object::Text(Text::new(text.str().to_string(), meter).unwrap()).into()
+    }
+
+    /// Each string takes up as much as the largest of these.
+    #[test]
+    #[cfg(target_pointer_width = "64")]
+    fn objects_stay_small() {
+        assert!(size_of::<Object>() <= 72);
     }
 
     #[test]
     fn deep_nesting_is_freed_without_recursion() {
         let meter = Meter::new(usize::MAX);
-        let mut value = list(vec![], &meter);
+        let mut value: Slot = Object::List(List::new(OBJECT, &meter).unwrap()).into();
         for i in 0..1_000_000 {
+            let given = &mut [value];
             value = if i % 2 == 0 {
-                list(vec![value], &meter)
+                let mut list = List::new(OBJECT, &meter).unwrap();
+                list.push(objects(given)).unwrap();
+                Object::List(list).into()
             } else {
-                let mut map = Map::new(1, &meter).unwrap();
-                map.put(&Value::Int(0), [value].into_iter()).unwrap();
-                Object::Map(map).into()
+                let mut map = Map::new(OBJECT, &meter).unwrap();
+                map.put(key(0), objects(given)).unwrap();
+                Object::Map(Box::new(map)).into()
             };
         }
         drop(value);
@@ -578,17 +810,14 @@ mod tests {
     #[test]
     fn the_limit_holds() {
         let meter = Meter::new(1_000);
-        let mut a = list(vec![], &meter);
+        let mut list = List::new(WORD, &meter).unwrap();
         let error = loop {
-            let pushed = a
-                .list_mut()
-                .and_then(|a| a.push([Value::Int(1)].into_iter()));
-            if let Err(error) = pushed {
+            if let Err(error) = list.push(words(&word(1))) {
                 break error;
             }
         };
         assert!(matches!(error, TrapKind::OutOfMemory));
-        assert!(a.len() >= 16);
+        assert!(list.len >= 32);
         assert!(Text::new("x".repeat(1_000), &meter).is_err());
     }
 }

@@ -15,7 +15,44 @@ pub use format::{DecodeError, MAGIC, VERSION, decode, encode};
 pub use instr::{ArgsIdx, CollectionIdx, ConstIdx, FuncIdx, Instr, Reg, Target};
 pub use verify::{VerifiedModule, VerifyError, verify};
 
-/// Most registers a function may have.
+/// Something for words, and the same for objects.
+///
+/// Numbers and Bools are words: 64 bits that mean nothing by themselves.
+/// Strings, lists and maps are objects in memory. They are kept apart, so that
+/// words can be copied and overwritten without looking at them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Files<T> {
+    pub words: T,
+    pub objects: T,
+}
+
+impl Files<Vec<Ty>> {
+    /// Sorts types by file, but otherwise keeps their order.
+    pub fn sort(types: impl IntoIterator<Item = Ty>) -> Self {
+        let (objects, words) = types.into_iter().partition(|ty| ty.is_object());
+        Files { words, objects }
+    }
+
+    /// The words, then the objects.
+    pub fn iter(&self) -> impl Iterator<Item = Ty> {
+        self.words.iter().chain(&self.objects).copied()
+    }
+
+    pub fn count(&self) -> Files<usize> {
+        Files {
+            words: self.words.len(),
+            objects: self.objects.len(),
+        }
+    }
+}
+
+impl Files<usize> {
+    pub fn total(self) -> usize {
+        self.words + self.objects
+    }
+}
+
+/// Most registers a function may have, words and objects together.
 pub const MAX_REGS: usize = 4096;
 
 /// Most values one element of a collection may consist of.
@@ -31,6 +68,12 @@ pub enum Ty {
     Collection(CollectionIdx),
 }
 
+impl Ty {
+    pub fn is_object(self) -> bool {
+        matches!(self, Ty::Str | Ty::Collection(_))
+    }
+}
+
 impl fmt::Display for Ty {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -44,14 +87,14 @@ impl fmt::Display for Ty {
 /// several values.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Collection {
-    List(Vec<Ty>),
-    Map { key: Ty, value: Vec<Ty> },
+    List(Files<Vec<Ty>>),
+    Map { key: Ty, value: Files<Vec<Ty>> },
 }
 
 impl Collection {
     /// The types of the values that make up one element. For a Map this leaves
     /// out the key.
-    pub fn parts(&self) -> &[Ty] {
+    pub fn parts(&self) -> &Files<Vec<Ty>> {
         match self {
             Collection::List(parts) | Collection::Map { value: parts, .. } => parts,
         }
@@ -77,18 +120,29 @@ pub struct Function {
     pub name: String,
     /// The file it was written in: an index into `Module::sources`.
     pub source: u32,
-    /// The first `params` registers receive the arguments.
-    pub params: u16,
+    /// The first registers in each file receive the arguments: this many.
+    pub params: Files<u16>,
     /// The types of the values handed back to the caller.
-    pub results: Vec<Ty>,
+    pub results: Files<Vec<Ty>>,
     /// The type of each register. It never changes.
-    pub regs: Vec<Ty>,
+    pub regs: Files<Vec<Ty>>,
     /// Register lists for `Call`, `Return` and others, which refer to ranges of
     /// it.
     pub args: Vec<Reg>,
     pub code: Vec<Instr>,
     /// One position per instruction, or empty if there is no debug info.
     pub debug: Vec<Pos>,
+}
+
+impl Function {
+    /// The type of a register, if there is such a register.
+    pub fn ty(&self, reg: Reg) -> Option<Ty> {
+        match reg.is_object() {
+            true => self.regs.objects.get(reg.o()),
+            false => self.regs.words.get(reg.w()),
+        }
+        .copied()
+    }
 }
 
 /// Bytecode that has not been checked. The VM only accepts the

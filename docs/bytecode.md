@@ -1,4 +1,4 @@
-# CSBC and CSVM, version 4
+# CSBC and CSVM, version 5
 
 The instruction set is defined in one table in
 `crates/cns-bytecode/src/instr.rs`. This document covers what the table does not.
@@ -6,9 +6,15 @@ The instruction set is defined in one table in
 ## Model
 
 - Each function has up to 4096 typed registers. A register's type never changes.
-- The first registers hold the arguments.
+- There are two files of registers, each numbered from 0. Words, `r0` and up, hold
+  an Int, Float or Bool as 64 plain bits. Objects, `o0` and up, refer to a String,
+  List or Map in memory. An instruction works on one file or the other, so the VM
+  never has to find out what a register holds, and overwriting a word frees
+  nothing.
+- The first registers of each file hold the arguments.
 - `Call`, `Return` and `Format` name ranges of the function's argument list, so
-  values can come from any registers without being moved first.
+  values can come from any registers without being moved first. Words come before
+  objects there, except for `Format`, which needs them in the order of the text.
 - A function can hand back several values. `Call` says which registers get them.
 - There are no struct or enum values. The compiler gives each value in a struct
   its own register, so making or passing one allocates nothing.
@@ -19,12 +25,12 @@ The instruction set is defined in one table in
 - A `mut` parameter is passed in, and its final value is handed back. The caller
   stores it in the same registers. Nothing else can reach the variable during the
   call, so this cannot be told apart from changing it directly.
-- A List or Map is one register that refers to an object in memory. Its type is an
-  index into the module's list of collection types. An element that is a struct or
-  enum consists of several values, its parts, laid out as they would be in
-  registers.
+- The type of a List or Map is an index into the module's list of collection types.
+  An element that is a struct or enum consists of several values, its parts. The
+  words of all elements are stored in one piece and the objects in another, so a
+  list of numbers is a plain array.
 - Instructions that pass or store a collection move it: the register counts as
-  never written afterwards. `Copy` shares it instead. A shared collection is copied
+  never written afterwards. `Share` shares it instead. A shared collection is copied
   when it is changed, so programs cannot tell. The compiler clears registers it is
   done with, as one that is left behind would cause such a copy.
 - To change a list inside another one, it is taken out, changed, and put back.
@@ -39,14 +45,18 @@ Little-endian. Lists and strings start with a u32 length.
 | magic | `CSBC` |
 | version | u16 |
 | source files | list of names |
-| collection types | list of: tag byte (0 List, 1 Map), key type for a Map, list of part types |
+| collection types | list of: tag byte (0 List, 1 Map), key type for a Map, part types |
 | constants | list of: tag byte (0 Int, 1 Float, 2 String), then the value |
 | functions | list, see below |
 | entry | u16 function index |
 
-A function is its name, source file (u32 index), parameter count (u16), result types, register types,
-argument list (u16 registers), instructions (opcode byte, then operands) and
-debug positions (u32 line, u32 column; one per instruction or none at all).
+A function is its name, source file (u32 index), number of parameters (u16 words,
+u16 objects), result types, register types, argument list (registers),
+instructions (opcode byte, then operands) and debug positions (u32 line, u32
+column; one per instruction or none at all).
+
+Part, result and register types are two lists each: those of the words, then those
+of the objects. A register is a u16, with the highest bit set for an object.
 
 Type bytes: 1 Int, 2 Float, 3 Bool, 4 String, 5 collection, followed by its
 index (u16).
@@ -60,7 +70,7 @@ trusts nothing in the file, and checks that:
 
 - every register, constant, function, source file, argument range and jump target
   exists;
-- every instruction gets operands of the right types;
+- every instruction gets operands of the right types, in the right file;
 - no register is read before it is written, or after a collection was moved out of
   it, on any path;
 - no collection is stored in itself, so counting references is enough to free it;
@@ -69,6 +79,12 @@ trusts nothing in the file, and checks that:
 - the entry function takes and returns nothing.
 
 `cns` verifies code it has just compiled as well.
+
+The VM relies on this. A word does not say whether it is an Int, a Float or a Bool,
+so a mistake in the verifier could make a program calculate with the wrong thing.
+It could not corrupt memory, as the VM has no `unsafe` code. To find such mistakes,
+builds with debug assertions, which the tests use, do keep the type of each word and
+stop if it is wrong.
 
 Verified code can still overflow, divide by zero, or run forever. Those are
 handled while running, by traps and limits.

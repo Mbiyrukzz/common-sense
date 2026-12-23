@@ -64,11 +64,55 @@ impl Operand for bool {
     }
 }
 
-index!(
-    /// A register of the current function.
-    Reg(u16),
-    "r"
-);
+/// A register of the current function: a word, or an object if the highest bit
+/// is set. Both are counted from 0.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Reg(u16);
+
+impl Reg {
+    const OBJECT: u16 = 1 << 15;
+
+    pub const fn word(index: u16) -> Reg {
+        Reg(index)
+    }
+
+    pub const fn object(index: u16) -> Reg {
+        Reg(index | Self::OBJECT)
+    }
+
+    pub fn is_object(self) -> bool {
+        self.0 & Self::OBJECT != 0
+    }
+
+    /// The number of a word register. Too large for any if this is an object.
+    #[inline(always)]
+    pub fn w(self) -> usize {
+        self.0.into()
+    }
+
+    /// The number of an object register.
+    #[inline(always)]
+    pub fn o(self) -> usize {
+        (self.0 & !Self::OBJECT).into()
+    }
+}
+
+impl fmt::Display for Reg {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let prefix = if self.is_object() { 'o' } else { 'r' };
+        write!(f, "{prefix}{}", self.o())
+    }
+}
+
+impl Operand for Reg {
+    fn write(self, out: &mut Vec<u8>) {
+        self.0.write(out);
+    }
+    fn read(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        Operand::read(r).map(Reg)
+    }
+}
+
 index!(
     /// An index into `Module::consts`.
     ConstIdx(u32),
@@ -137,16 +181,20 @@ macro_rules! instructions {
 }
 
 instructions! {
-    /// `dst = src`
+    /// `dst = src`, for words.
     0x01 Copy { dst: Reg, src: Reg }
+    /// An Int or Float.
     0x02 LoadConst { dst: Reg, value: ConstIdx }
     /// An Int small enough to fit in the instruction.
     0x03 LoadInt { dst: Reg, value: i32 }
     0x04 LoadBool { dst: Reg, value: bool }
-    /// Like `Copy`, but `src` counts as never written afterwards.
-    0x05 Move { dst: Reg, src: Reg }
-    /// Frees what a register holds. It counts as never written afterwards.
-    0x06 Clear { reg: Reg }
+    0x05 LoadStr { dst: Reg, value: ConstIdx }
+    /// Makes `dst` refer to the same object as `src`.
+    0x06 Share { dst: Reg, src: Reg }
+    /// Like `Share`, but `src` counts as never written afterwards.
+    0x07 Move { dst: Reg, src: Reg }
+    /// Frees the object in a register. It counts as never written afterwards.
+    0x08 Clear { reg: Reg }
 
     // Int arithmetic stops the program on overflow and division by zero.
     0x10 AddInt { dst: Reg, a: Reg, b: Reg }
@@ -184,16 +232,18 @@ instructions! {
     0x52 JumpIfNot { cond: Reg, to: Target }
     /// Collections among the arguments are moved, as with `Move`.
     ///
-    /// The callee's signature gives the length of both lists. Results are
-    /// written in order, so if a register is listed twice, the last one stays.
+    /// The callee's signature gives the length of both lists, in which words
+    /// come before objects. Results are written in order, so if a register is
+    /// listed twice, the last one stays.
     0x53 Call { func: FuncIdx, args: ArgsIdx, results: ArgsIdx }
     0x54 Return { values: ArgsIdx }
 
     0x60 Print { src: Reg }
 
     // Lists and maps. `at` is the position of an element, counted from 0, and
-    // `part` is one of the values that make up each element. Collections that
-    // are stored in another one are moved there, as with `Move`.
+    // `part` is one of the words or one of the objects that make up each
+    // element. Collections that are stored in another one are moved there, as
+    // with `Move`.
 
     /// An empty List or Map, depending on the type of `dst`.
     0x70 New { dst: Reg }
@@ -204,21 +254,23 @@ instructions! {
     /// Like `Find`, but stops the program if a Map does not have the key.
     0x73 Locate { dst: Reg, map: Reg, key: Reg }
     0x74 Get { dst: Reg, from: Reg, at: Reg, part: u8 }
+    0x75 GetObject { dst: Reg, from: Reg, at: Reg, part: u8 }
     /// Takes a collection out of an element and leaves an empty one there.
-    0x75 Take { dst: Reg, from: Reg, at: Reg, part: u8 }
-    0x76 Set { to: Reg, at: Reg, part: u8, src: Reg }
+    0x76 Take { dst: Reg, from: Reg, at: Reg, part: u8 }
+    0x77 Set { to: Reg, at: Reg, part: u8, src: Reg }
+    0x78 SetObject { to: Reg, at: Reg, part: u8, src: Reg }
     /// Adds an element at the end. The type of the List gives the number of
     /// values.
-    0x77 Push { list: Reg, values: ArgsIdx }
+    0x79 Push { list: Reg, values: ArgsIdx }
     /// Adds an element before the one at `at`.
-    0x78 Insert { list: Reg, at: Reg, values: ArgsIdx }
+    0x7a Insert { list: Reg, at: Reg, values: ArgsIdx }
     /// Adds an entry to a Map, or replaces the one with the same key.
-    0x79 Put { map: Reg, key: Reg, values: ArgsIdx }
-    0x7a Remove { from: Reg, at: Reg }
+    0x7b Put { map: Reg, key: Reg, values: ArgsIdx }
+    0x7c Remove { from: Reg, at: Reg }
     /// The keys of a Map as a List, in the order they were added.
-    0x7b Keys { dst: Reg, map: Reg }
+    0x7d Keys { dst: Reg, map: Reg }
     /// The values of a Map as a List, in the same order.
-    0x7c Values { dst: Reg, map: Reg }
+    0x7e Values { dst: Reg, map: Reg }
 }
 
 impl Instr {

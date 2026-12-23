@@ -4,11 +4,11 @@
 use std::fmt;
 
 use crate::instr::Operand;
-use crate::{Collection, CollectionIdx, Const, FuncIdx, Function, Instr, Module, Pos, Ty};
+use crate::{Collection, CollectionIdx, Const, Files, FuncIdx, Function, Instr, Module, Pos, Ty};
 
 pub const MAGIC: [u8; 4] = *b"CSBC";
 /// Changes whenever the encoding or an instruction's meaning changes.
-pub const VERSION: u16 = 4;
+pub const VERSION: u16 = 5;
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct DecodeError {
@@ -37,7 +37,7 @@ pub fn encode(module: &Module) -> Vec<u8> {
                 write_ty(out, key);
             }
         }
-        write_list(out, collection.parts(), write_ty);
+        write_types(out, collection.parts());
     });
     write_list(&mut out, &module.consts, |out, value| match value {
         Const::Int(n) => {
@@ -56,9 +56,10 @@ pub fn encode(module: &Module) -> Vec<u8> {
     write_list(&mut out, &module.funcs, |out, func| {
         write_str(out, &func.name);
         func.source.write(out);
-        func.params.write(out);
-        write_list(out, &func.results, write_ty);
-        write_list(out, &func.regs, write_ty);
+        func.params.words.write(out);
+        func.params.objects.write(out);
+        write_types(out, &func.results);
+        write_types(out, &func.regs);
         write_list(out, &func.args, |out, reg| reg.write(out));
         write_list(out, &func.code, |out, instr| instr.write(out));
         write_list(out, &func.debug, |out, pos| {
@@ -84,10 +85,10 @@ pub fn decode(bytes: &[u8]) -> Result<Module, DecodeError> {
         sources: r.list(Reader::string)?,
         collections: r.list(|r| {
             Ok(match r.u8()? {
-                0 => Collection::List(r.list(read_ty)?),
+                0 => Collection::List(read_types(r)?),
                 1 => Collection::Map {
                     key: read_ty(r)?,
-                    value: r.list(read_ty)?,
+                    value: read_types(r)?,
                 },
                 _ => return Err(r.error("unknown collection type")),
             })
@@ -104,9 +105,12 @@ pub fn decode(bytes: &[u8]) -> Result<Module, DecodeError> {
             Ok(Function {
                 name: r.string()?,
                 source: Operand::read(r)?,
-                params: Operand::read(r)?,
-                results: r.list(read_ty)?,
-                regs: r.list(read_ty)?,
+                params: Files {
+                    words: Operand::read(r)?,
+                    objects: Operand::read(r)?,
+                },
+                results: read_types(r)?,
+                regs: read_types(r)?,
                 args: r.list(Operand::read)?,
                 code: r.list(Instr::read)?,
                 debug: r.list(|r| {
@@ -158,6 +162,18 @@ fn read_ty(r: &mut Reader<'_>) -> Result<Ty, DecodeError> {
         4 => Ty::Str,
         5 => Ty::Collection(CollectionIdx::read(r)?),
         _ => return Err(r.error("unknown type")),
+    })
+}
+
+fn write_types(out: &mut Vec<u8>, types: &Files<Vec<Ty>>) {
+    write_list(out, &types.words, write_ty);
+    write_list(out, &types.objects, write_ty);
+}
+
+fn read_types(r: &mut Reader<'_>) -> Result<Files<Vec<Ty>>, DecodeError> {
+    Ok(Files {
+        words: r.list(read_ty)?,
+        objects: r.list(read_ty)?,
     })
 }
 

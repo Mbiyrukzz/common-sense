@@ -469,10 +469,10 @@ fn run_without_room_for_a_copy(body: &str) -> Result<(), String> {
     );
     let module = compile(&source).unwrap_or_else(|| panic!("does not compile: {body}"));
     let module = cns_bytecode::verify(module).unwrap();
-    // The list has room for 16,384 values of 16 bytes: 262 kB. Copying the
-    // 10,000 in use takes another 160 kB.
+    // The list has room for 16,384 values of 8 bytes: 131 kB. Copying the
+    // 10,000 in use takes another 80 kB.
     let limits = Limits {
-        max_memory: 380_000,
+        max_memory: 190_000,
         ..Limits::default()
     };
     let result = cns_vm::run(&module, &limits, &mut std::io::sink());

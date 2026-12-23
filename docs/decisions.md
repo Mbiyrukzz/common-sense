@@ -154,14 +154,17 @@ while forbidding them would.
 something among the files of a package only. That can be added when packages get large
 enough to need it.
 
+**Numbers and objects have registers of their own.** Verification proves the type of
+every register, so a number needs no tag saying what it is, and nothing has to be
+freed when it is overwritten. That made programs 1.1 to 1.8 times as fast, and lists of
+numbers half as large, without any `unsafe`. The price is that a mistake in the
+verifier can go unnoticed for numbers, which is why the tests run with tags.
+
 ## Next, in order
 
-1. Untyped registers in the VM: keep numbers as plain 64-bit words and strings in
-   a separate register file. Verification already proves the types, so the
-   checks on every access can go without any `unsafe`.
-2. Tasks: `scope`, `spawn`, channels, deadlines. The scheduler takes a seed, the
+1. Tasks: `scope`, `spawn`, channels, deadlines. The scheduler takes a seed, the
    clock and network can be simulated, and any failure can be replayed.
-3. Effects (`net`, `fs`), inferred per function and enforced per package.
-4. HTTP and databases.
+2. Effects (`net`, `fs`), inferred per function and enforced per package.
+3. HTTP and databases.
 
 A JIT comes after these, using Cranelift.

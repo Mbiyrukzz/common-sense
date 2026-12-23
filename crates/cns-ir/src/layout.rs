@@ -1,4 +1,4 @@
-use cns_bytecode::{Collection, CollectionIdx, Ty};
+use cns_bytecode::{CollectionIdx, Ty};
 use cns_sema::hir::{Place, Program, Step, Type};
 
 /// Where structs and enums keep their values. Everything inside a value is
@@ -138,15 +138,16 @@ impl Layouts {
         }
     }
 
-    /// The types of collection, in the order of their numbers in bytecode.
-    pub fn collections(&self) -> Vec<Collection> {
+    /// What the types of collection hold, in the order of their numbers in
+    /// bytecode: the key if it is a map, and the slots of an element.
+    pub fn collections(&self) -> Vec<(Option<Ty>, &[Ty])> {
         let used = self.order[..self.closed].iter();
         used.map(|&ty| match ty {
-            Type::List(id) => Collection::List(self.slots(self.lists[id]).to_vec()),
-            Type::Map(id) => Collection::Map {
-                key: self.slots(self.maps[id].0)[0],
-                value: self.slots(self.maps[id].1).to_vec(),
-            },
+            Type::List(id) => (None, self.slots(self.lists[id])),
+            Type::Map(id) => {
+                let (key, value) = self.maps[id];
+                (Some(self.slots(key)[0]), self.slots(value))
+            }
             _ => unreachable!("only collections have a number"),
         })
         .collect()
