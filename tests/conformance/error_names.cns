@@ -1,0 +1,17 @@
+fn print() {}               // expect-error: E0301
+fn twice() {}
+fn twice() {}               // expect-error: E0301
+
+fn main() {
+    let count = 1
+    print(cuont)            // expect-error: E0311
+    missing()               // expect-error: E0311
+    count = 2               // expect-error: E0306
+    count()                 // expect-error: E0314
+    let count = 3           // expect-error: E0305
+    let f = twice           // expect-error: E0311
+    let y: Decimal = 1      // expect-error: E0304
+    if true { let inner = 1 }
+    print(inner)            // expect-error: E0311
+    break                   // expect-error: E0309
+}

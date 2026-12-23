@@ -1,0 +1,6 @@
+fn main() {
+    var s = "x"
+    while true {
+        s = s + s // expect-trap: R0005
+    }
+}

@@ -1,0 +1,29 @@
+fn main() {
+    let a = 1
+    if true {
+        // An inner block may reuse a name, and starts from the outer value.
+        let a = a + 1
+        print(a) // expect: 2
+    }
+    print(a) // expect: 1
+
+    var n = 10
+    n += 5
+    n -= 3
+    n *= 4
+    n /= 5
+    n %= 6
+    print(n) // expect: 3
+
+    let copy = n
+    n = 99
+    print(copy) // expect: 3
+
+    var text: String = "a"
+    text += "b"
+    text = "${text}${text}"
+    print(text) // expect: abab
+
+    let one = 1; let two = 2;
+    print(one + two) // expect: 3
+}

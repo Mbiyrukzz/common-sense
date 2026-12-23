@@ -1,0 +1,26 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace.dependencies]
+cns-syntax = { path = "crates/cns-syntax" }
+cns-sema = { path = "crates/cns-sema" }
+cns-ir = { path = "crates/cns-ir" }
+cns-bytecode = { path = "crates/cns-bytecode" }
+cns-vm = { path = "crates/cns-vm" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+# The tests run many programs; light optimization makes that several times faster.
+[profile.dev]
+opt-level = 1
+
+[profile.release]
+lto = "fat"
+codegen-units = 1

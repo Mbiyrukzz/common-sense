@@ -1,0 +1,13 @@
+[package]
+name = "cns-ir"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+cns-syntax.workspace = true
+cns-sema.workspace = true
+cns-bytecode.workspace = true

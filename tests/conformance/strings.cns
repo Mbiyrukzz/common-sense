@@ -1,0 +1,11 @@
+fn main() {
+    let name = "Common Sense"
+    print("Hello, ${name}!")          // expect: Hello, Common Sense!
+    print("${1 + 1} ${2.5} ${true}")  // expect: 2 2.5 true
+    print("${"nested ${name}"}")      // expect: nested Common Sense
+    print("a" + "b" + "c")            // expect: abc
+    print(to_string(42) + "!")        // expect: 42!
+    print("quote \" slash \\ \${name} $5") // expect: quote " slash \ ${name} $5
+    print("héllo ✓")                  // expect: héllo ✓
+    print("[${""}]")                  // expect: []
+}

@@ -1,0 +1,16 @@
+fn main() {
+    let = 5             // expect-error: E0201
+    let ok = 1
+    print(1 2)          // expect-error: E0201
+    if ok = 1 { }       // expect-error: E0201
+    1 < 2 < 3           // expect-error: E0205
+    f(1) = 2            // expect-error: E0204
+}
+
+fn async() {}           // expect-error: E0201
+
+struct User {}          // expect-error: E0201
+
+fn later() {
+    let x = await thing // expect-error: E0201
+}

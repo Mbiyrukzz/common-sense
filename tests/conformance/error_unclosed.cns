@@ -1,0 +1,2 @@
+fn main() { // expect-error: E0203
+    print(1)

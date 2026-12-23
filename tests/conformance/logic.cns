@@ -1,0 +1,36 @@
+fn loud(name: String, value: Bool) -> Bool {
+    print(name)
+    return value
+}
+
+fn main() {
+    // The right side runs only when it matters.
+    print(loud("a", false) && loud("b", true))
+    // expect: a
+    // expect: false
+    print(loud("c", true) || loud("d", true))
+    // expect: c
+    // expect: true
+    print(loud("e", true) && loud("f", false))
+    // expect: e
+    // expect: f
+    // expect: false
+
+    // `&&` binds tighter than `||`.
+    print(true || false && false) // expect: true
+
+    // The variable being assigned is also read.
+    var x = true
+    let y = true
+    let z = false
+    x = y && x
+    print(x) // expect: true
+    x = z || (y && x)
+    print(x) // expect: true
+    x = !x || x
+    print(x) // expect: true
+
+    if !(z || !y) && 1 != 2 {
+        print("in") // expect: in
+    }
+}

@@ -1,0 +1,35 @@
+fn wants(n: Int) -> Int {
+    return n
+}
+
+fn no_return(n: Int) -> Int {
+    if n > 0 { return 1 }
+}                           // expect-error: E0303
+
+fn nothing() {
+    return 1                // expect-error: E0308
+}
+
+fn something() -> Int {
+    return                  // expect-error: E0308
+}
+
+fn leaves_loop() -> Int {
+    while true { break }
+}                           // expect-error: E0303
+
+fn main() {
+    let a: Int = "text"     // expect-error: E0310
+    let b = 1 + 2.0         // expect-error: E0313
+    let c = "n: " + 1       // expect-error: E0313
+    wants("text")           // expect-error: E0310
+    wants(1, 2)             // expect-error: E0315
+    if 1 { }                // expect-error: E0310
+    let d = nothing()       // expect-error: E0312
+    1 + 2                   // expect-error: E0307
+    let e = !1              // expect-error: E0313
+    for i in 0..1.5 { }     // expect-error: E0310
+    // One mistake is reported once, not at every use.
+    let f = unknown         // expect-error: E0311
+    print(f + 1)
+}

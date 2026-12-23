@@ -1,0 +1,13 @@
+fn main() {
+    let nan = 0.0 / 0.0
+    print("${1 < 2} ${2 < 1} ${2 <= 2}")   // expect: true false true
+    print("${1 > 2} ${2 > 1} ${2 >= 3}")   // expect: false true false
+    print("${1 == 1} ${1 != 1}")           // expect: true false
+    print("${1.5 < 2.5} ${1.5 >= 2.5}")    // expect: true false
+    print("${nan == nan} ${nan != nan}")   // expect: false true
+    print("${nan < 1.0} ${nan >= 1.0}")    // expect: false false
+    print("a" == "a")                      // expect: true
+    print("a" != "a")                      // expect: false
+    print(true == false)                   // expect: false
+    print(!true != true)                   // expect: true
+}

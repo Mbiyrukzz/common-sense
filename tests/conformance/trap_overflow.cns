@@ -1,0 +1,5 @@
+fn main() {
+    print("before") // expect: before
+    let max = 9223372036854775807
+    print(max + 1) // expect-trap: R0001
+}

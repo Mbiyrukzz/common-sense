@@ -1,0 +1,11 @@
+[package]
+name = "cns-vm"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+cns-bytecode.workspace = true

@@ -1,0 +1,84 @@
+fn classify(n: Int) -> String {
+    if n < 0 {
+        return "negative"
+    } else if n == 0 {
+        return "zero"
+    } else {
+        return "positive"
+    }
+}
+
+fn first_multiple(of: Int, above: Int) -> Int {
+    var n = above + 1
+    while true {
+        if n % of == 0 {
+            return n
+        }
+        n += 1
+    }
+}
+
+fn main() {
+    print(classify(-5)) // expect: negative
+    print(classify(0))  // expect: zero
+    print(classify(5))  // expect: positive
+    print(first_multiple(7, 50)) // expect: 56
+
+    var sum = 0
+    for i in 0..10 {
+        if i == 3 { continue }
+        if i == 6 { break }
+        sum += i
+    }
+    print(sum) // expect: 12
+
+    // The end is excluded, and is evaluated once.
+    var end = 3
+    for i in 0..end {
+        end = 100
+        print(i)
+    }
+    // expect: 0
+    // expect: 1
+    // expect: 2
+    for i in 5..0 {
+        print("never")
+    }
+
+    // Reaching the largest Int does not overflow the loop.
+    for i in 9223372036854775805..9223372036854775807 {
+        print(i)
+    }
+    // expect: 9223372036854775805
+    // expect: 9223372036854775806
+
+    // `continue` in the inner loop leaves the outer one alone.
+    var steps = 0
+    for a in 0..3 {
+        for b in 0..3 {
+            if b == 1 { continue }
+            steps += 1
+        }
+    }
+    print(steps) // expect: 6
+
+    empty_loops(3)
+    while false {}
+    while true {
+        break
+        print("never")
+    }
+    return
+    print("never")
+}
+
+// Loops with nothing in them.
+fn empty_loops(n: Int) {
+    for i in 0..n { }
+    while n < 0 { }
+    while true {
+        if n > 0 { } else { }
+        while true { break }
+        if true { return }
+    }
+}

@@ -1,0 +1,380 @@
+use crate::{Diagnostic, Span};
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Tok {
+    Ident(String),
+    Int(u64),
+    Float(f64),
+    Str(Vec<StrTok>),
+    Fn,
+    Let,
+    Var,
+    Return,
+    If,
+    Else,
+    While,
+    For,
+    In,
+    Break,
+    Continue,
+    True,
+    False,
+    LParen,
+    RParen,
+    LBrace,
+    RBrace,
+    Comma,
+    Colon,
+    Semi,
+    Arrow,
+    DotDot,
+    Assign,
+    PlusAssign,
+    MinusAssign,
+    StarAssign,
+    SlashAssign,
+    PercentAssign,
+    Plus,
+    Minus,
+    Star,
+    Slash,
+    Percent,
+    EqEq,
+    NotEq,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    AndAnd,
+    OrOr,
+    Bang,
+    Eof,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum StrTok {
+    Text(String),
+    /// The tokens inside `${...}`, ending with `Eof`.
+    Hole(Vec<Token>),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Token {
+    pub tok: Tok,
+    pub span: Span,
+    /// True if a line break separates this token from the previous one.
+    pub newline: bool,
+}
+
+/// How deeply strings may nest inside `${...}` holes.
+const MAX_STRING_NESTING: u32 = 8;
+
+pub fn lex(src: &str, diags: &mut Vec<Diagnostic>) -> Vec<Token> {
+    let mut lexer = Lexer {
+        src,
+        pos: 0,
+        nesting: 0,
+        diags,
+    };
+    lexer.tokens(None).0
+}
+
+struct Lexer<'s, 'd> {
+    src: &'s str,
+    pos: usize,
+    nesting: u32,
+    diags: &'d mut Vec<Diagnostic>,
+}
+
+impl Lexer<'_, '_> {
+    fn peek(&self) -> Option<char> {
+        self.src[self.pos..].chars().next()
+    }
+
+    fn byte(&self, ahead: usize) -> u8 {
+        *self.src.as_bytes().get(self.pos + ahead).unwrap_or(&0)
+    }
+
+    fn take_while(&mut self, pred: impl Fn(char) -> bool) -> &str {
+        let start = self.pos;
+        while let Some(c) = self.peek().filter(|&c| pred(c)) {
+            self.pos += c.len_utf8();
+        }
+        &self.src[start..self.pos]
+    }
+
+    /// Lexes to the end of the file or, when `hole` is the span of a `${`, to
+    /// its closing brace. The flag is false if that brace is missing.
+    fn tokens(&mut self, hole: Option<Span>) -> (Vec<Token>, bool) {
+        let mut out = Vec::new();
+        let mut newline = false;
+        let mut braces = 0u32;
+        let closed = loop {
+            let start = self.pos;
+            let Some(c) = self.peek() else {
+                break hole.is_none();
+            };
+            if c == '\n' {
+                if hole.is_some() {
+                    break false;
+                }
+                newline = true;
+                self.pos += 1;
+                continue;
+            }
+            // Some editors put a byte order mark at the start of a file.
+            if c.is_whitespace() || (c == '\u{feff}' && start == 0) {
+                self.pos += c.len_utf8();
+                continue;
+            }
+            if self.src[self.pos..].starts_with("//") {
+                self.take_while(|c| c != '\n');
+                continue;
+            }
+            if hole.is_some() {
+                match c {
+                    '{' => braces += 1,
+                    '}' if braces == 0 => break true,
+                    '}' => braces -= 1,
+                    _ => {}
+                }
+            }
+            if let Some(tok) = self.token(c) {
+                out.push(Token {
+                    tok,
+                    span: Span::new(start, self.pos),
+                    newline: std::mem::take(&mut newline),
+                });
+            }
+        };
+        if let (Some(open), false) = (hole, closed) {
+            self.diags.push(Diagnostic::new(
+                "E0102",
+                open,
+                "unclosed `${` in string",
+                "this needs a matching `}` on the same line",
+            ));
+        }
+        out.push(Token {
+            tok: Tok::Eof,
+            span: Span::new(self.pos, self.pos),
+            newline: true,
+        });
+        (out, closed)
+    }
+
+    /// Lexes one token starting with `c`, or reports an error and skips it.
+    fn token(&mut self, c: char) -> Option<Tok> {
+        if c.is_ascii_digit() {
+            return self.number();
+        }
+        if c == '"' {
+            return Some(self.string());
+        }
+        if c.is_alphabetic() || c == '_' {
+            let word = self.take_while(|c| c.is_alphanumeric() || c == '_');
+            return Some(keyword(word).unwrap_or_else(|| Tok::Ident(word.to_string())));
+        }
+
+        let two = match (self.byte(0), self.byte(1)) {
+            (b'-', b'>') => Some(Tok::Arrow),
+            (b'.', b'.') => Some(Tok::DotDot),
+            (b'+', b'=') => Some(Tok::PlusAssign),
+            (b'-', b'=') => Some(Tok::MinusAssign),
+            (b'*', b'=') => Some(Tok::StarAssign),
+            (b'/', b'=') => Some(Tok::SlashAssign),
+            (b'%', b'=') => Some(Tok::PercentAssign),
+            (b'=', b'=') => Some(Tok::EqEq),
+            (b'!', b'=') => Some(Tok::NotEq),
+            (b'<', b'=') => Some(Tok::Le),
+            (b'>', b'=') => Some(Tok::Ge),
+            (b'&', b'&') => Some(Tok::AndAnd),
+            (b'|', b'|') => Some(Tok::OrOr),
+            _ => None,
+        };
+        if two.is_some() {
+            self.pos += 2;
+            return two;
+        }
+
+        let start = self.pos;
+        self.pos += c.len_utf8();
+        Some(match c {
+            '(' => Tok::LParen,
+            ')' => Tok::RParen,
+            '{' => Tok::LBrace,
+            '}' => Tok::RBrace,
+            ',' => Tok::Comma,
+            ':' => Tok::Colon,
+            ';' => Tok::Semi,
+            '=' => Tok::Assign,
+            '+' => Tok::Plus,
+            '-' => Tok::Minus,
+            '*' => Tok::Star,
+            '/' => Tok::Slash,
+            '%' => Tok::Percent,
+            '<' => Tok::Lt,
+            '>' => Tok::Gt,
+            '!' => Tok::Bang,
+            _ => {
+                let mut diag = Diagnostic::new(
+                    "E0101",
+                    Span::new(start, self.pos),
+                    format!("unexpected character `{}`", c.escape_debug()),
+                    "not part of the language",
+                );
+                if c == '&' || c == '|' {
+                    diag = diag.help(format!("logical operators are doubled: `{c}{c}`"));
+                } else if c == '\'' {
+                    diag = diag.help("strings use double quotes");
+                }
+                self.diags.push(diag);
+                return None;
+            }
+        })
+    }
+
+    fn number(&mut self) -> Option<Tok> {
+        let start = self.pos;
+        let digit = |c: char| c.is_ascii_digit() || c == '_';
+        let hex = self.byte(0) == b'0' && self.byte(1) == b'x';
+        let mut float = false;
+        if hex {
+            self.pos += 2;
+        } else {
+            self.take_while(digit);
+            // `1..5` is a range, so a point only belongs to the number when a
+            // digit follows it.
+            if self.byte(0) == b'.' && self.byte(1).is_ascii_digit() {
+                float = true;
+                self.pos += 1;
+                self.take_while(digit);
+            }
+            let sign = usize::from(matches!(self.byte(1), b'+' | b'-'));
+            if matches!(self.byte(0), b'e' | b'E') && self.byte(1 + sign).is_ascii_digit() {
+                float = true;
+                self.pos += 1 + sign;
+                self.take_while(digit);
+            }
+        }
+        // Swallow anything glued on, so `12abc` is one error and not two tokens.
+        self.take_while(|c| c.is_alphanumeric() || c == '_');
+
+        let text = self.src[start..self.pos].replace('_', "");
+        let parsed = if hex {
+            u64::from_str_radix(&text[2..], 16).ok().map(Tok::Int)
+        } else if float {
+            text.parse()
+                .ok()
+                .filter(|f: &f64| f.is_finite())
+                .map(Tok::Float)
+        } else {
+            text.parse().ok().map(Tok::Int)
+        };
+        if parsed.is_none() {
+            self.diags.push(Diagnostic::new(
+                "E0103",
+                Span::new(start, self.pos),
+                "invalid number",
+                "malformed or too large",
+            ));
+        }
+        // Still yield a number, so the parser does not report a second error.
+        Some(parsed.unwrap_or(Tok::Int(0)))
+    }
+
+    fn string(&mut self) -> Tok {
+        let start = self.pos;
+        self.pos += 1;
+        let mut parts = Vec::new();
+        let mut text = String::new();
+        loop {
+            let at = self.pos;
+            let c = match self.peek() {
+                None | Some('\n') => {
+                    self.diags.push(Diagnostic::new(
+                        "E0104",
+                        Span::new(start, self.pos),
+                        "unterminated string",
+                        "this string needs a closing `\"` on the same line",
+                    ));
+                    break;
+                }
+                Some(c) => c,
+            };
+            self.pos += c.len_utf8();
+            match c {
+                '"' => break,
+                '\\' => {
+                    let escape = self.peek().filter(|&c| c != '\n');
+                    self.pos += escape.map_or(0, char::len_utf8);
+                    match escape {
+                        Some('n') => text.push('\n'),
+                        Some('t') => text.push('\t'),
+                        Some('r') => text.push('\r'),
+                        Some('0') => text.push('\0'),
+                        Some(c @ ('"' | '\\' | '$')) => text.push(c),
+                        _ => self.diags.push(
+                            Diagnostic::new(
+                                "E0105",
+                                Span::new(at, self.pos),
+                                "unknown escape sequence",
+                                "not a valid escape",
+                            )
+                            .help("valid escapes: \\n \\t \\r \\0 \\\" \\\\ \\$"),
+                        ),
+                    }
+                }
+                '$' if self.byte(0) == b'{' => {
+                    self.pos += 1;
+                    let open = Span::new(at, self.pos);
+                    if self.nesting == MAX_STRING_NESTING {
+                        self.diags.push(Diagnostic::new(
+                            "E0106",
+                            open,
+                            "strings are nested too deeply",
+                            "move this into a variable",
+                        ));
+                        self.take_while(|c| c != '\n');
+                        break;
+                    }
+                    if !text.is_empty() {
+                        parts.push(StrTok::Text(std::mem::take(&mut text)));
+                    }
+                    self.nesting += 1;
+                    let (tokens, closed) = self.tokens(Some(open));
+                    self.nesting -= 1;
+                    parts.push(StrTok::Hole(tokens));
+                    if !closed {
+                        break;
+                    }
+                    self.pos += 1;
+                }
+                c => text.push(c),
+            }
+        }
+        if !text.is_empty() || parts.is_empty() {
+            parts.push(StrTok::Text(text));
+        }
+        Tok::Str(parts)
+    }
+}
+
+fn keyword(word: &str) -> Option<Tok> {
+    Some(match word {
+        "fn" => Tok::Fn,
+        "let" => Tok::Let,
+        "var" => Tok::Var,
+        "return" => Tok::Return,
+        "if" => Tok::If,
+        "else" => Tok::Else,
+        "while" => Tok::While,
+        "for" => Tok::For,
+        "in" => Tok::In,
+        "break" => Tok::Break,
+        "continue" => Tok::Continue,
+        "true" => Tok::True,
+        "false" => Tok::False,
+        _ => return None,
+    })
+}

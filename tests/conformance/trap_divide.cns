@@ -1,0 +1,7 @@
+fn half(n: Int, by: Int) -> Int {
+    return n / by // expect-trap: R0002
+}
+
+fn main() {
+    print(half(1, 0))
+}

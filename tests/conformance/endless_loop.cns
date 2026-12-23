@@ -1,0 +1,9 @@
+// `spin` never ends, so it is compiled and verified but not called.
+fn spin() {
+    while true { }
+}
+
+fn main() {
+    if 1 > 2 { spin() }
+    print("ok") // expect: ok
+}

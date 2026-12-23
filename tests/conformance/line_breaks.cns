@@ -1,0 +1,21 @@
+fn add(
+    a: Int,
+    b: Int,
+) -> Int {
+    return a
+        + b
+}
+
+fn main() {
+    let ok = true
+        && 1 < 2
+    print(ok) // expect: true
+    print(add(
+        1,
+        2,
+    )) // expect: 3
+    // A leading minus starts a new statement, except inside parentheses.
+    let n = (5
+        - 3)
+    print(n) // expect: 2
+}

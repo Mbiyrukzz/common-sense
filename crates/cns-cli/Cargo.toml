@@ -1,0 +1,20 @@
+[package]
+name = "cns-cli"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+cns-syntax.workspace = true
+cns-sema.workspace = true
+cns-ir.workspace = true
+cns-bytecode.workspace = true
+cns-vm.workspace = true
+ariadne = "0.6.0"
+
+[[bin]]
+name = "cns"
+path = "src/main.rs"
