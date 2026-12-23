@@ -1261,8 +1261,11 @@ impl<'a> Checker<'a, '_> {
             return error(expr.span);
         }
         if let Type::Struct(id) = expr.ty {
-            let first = self.types.structs[id].fields.first();
-            let first = first.map_or("name", |field| &field.name);
+            let mut fields = self.types.structs[id].fields.iter();
+            let first = fields.find(|field| self.types.can_use(expr.ty, field));
+            let show = first.map_or(String::new(), |field| {
+                format!("show a field, such as `.{}`, or ", field.name)
+            });
             self.diags.push(
                 Diagnostic::new(
                     "E0322",
@@ -1271,8 +1274,7 @@ impl<'a> Checker<'a, '_> {
                     "cannot be shown",
                 )
                 .help(format!(
-                    "show a field, such as `.{first}`, or give the type a \
-                     `fn to_string(self) -> String`"
+                    "{show}give the type a `fn to_string(self) -> String`"
                 )),
             );
             return error(expr.span);
@@ -1338,7 +1340,14 @@ impl<'a> Checker<'a, '_> {
             }
             return error(span);
         };
-        let ty = self.types.structs[id].fields[index].ty;
+        let field = &self.types.structs[id].fields[index];
+        if let Some(declared) = field.private
+            && !self.types.can_use(base.ty, field)
+        {
+            self.private_field(base.ty, name, declared);
+            return error(span);
+        }
+        let ty = field.ty;
         if ty == Type::Error {
             return error(span);
         }
@@ -1356,16 +1365,68 @@ impl<'a> Checker<'a, '_> {
         Expr { kind, ty, span }
     }
 
+    /// Reports that another module uses a private field.
+    fn private_field(&mut self, ty: Type, name: &Ident, declared: Span) {
+        let path = self.types.home(ty).map_or("", |home| self.types.path(home));
+        let methods = self.types.declared_type(ty);
+        let methods = methods.map_or(Vec::new(), |ty| self.member_names(ty, true));
+        let help = match methods.is_empty() {
+            true => format!(
+                "add a `pub` method for this to `{}`",
+                self.types.base_name(ty)
+            ),
+            false => format!("use its methods: {}", methods.join(", ")),
+        };
+        self.diags.push(
+            Diagnostic::new(
+                "E0338",
+                name.span,
+                format!("`{}` is private to `{path}`", name.name),
+                "not for other modules",
+            )
+            .note(declared, "marked with `private`")
+            .help(help),
+        );
+    }
+
+    /// Reports that another module makes a struct that has a private field.
+    fn private_struct(&mut self, ty: Type, name: &Path, field: &str, declared: Span) {
+        let functions = self.member_names(ty, false);
+        let help = match functions.is_empty() {
+            true => format!("add a `pub` function to `{name}` that makes one"),
+            false => {
+                let calls = functions.iter().map(|func| format!("`{name}.{func}(...)`"));
+                format!("use {}", calls.collect::<Vec<_>>().join(" or "))
+            }
+        };
+        self.diags.push(
+            Diagnostic::new(
+                "E0338",
+                name.span(),
+                format!("`{name}` cannot be made here, because `{field}` is private"),
+                "only its own file can do this",
+            )
+            .note(declared, "marked with `private`")
+            .help(help),
+        );
+    }
+
     fn field_index(&mut self, id: StructId, name: &Ident) -> Option<usize> {
         let fields = &self.types.structs[id].fields;
         let index = fields.iter().position(|field| field.name == name.name);
         if index.is_none() {
-            let names = || fields.iter().map(|field| field.name.as_str());
+            let ty = Type::Struct(id);
+            let names = || {
+                let fields = fields.iter();
+                let fields = fields.filter(|field| self.types.can_use(ty, field));
+                fields.map(|field| field.name.as_str())
+            };
             let help = match closest(&name.name, names()) {
                 Some(similar) => format!("did you mean `{similar}`?"),
+                None if names().next().is_none() => "all its fields are private".to_string(),
                 None => format!("its fields: {}", names().collect::<Vec<_>>().join(", ")),
             };
-            let ty = self.types.name(Type::Struct(id));
+            let ty = self.types.name(ty);
             self.diags.push(
                 Diagnostic::new(
                     "E0316",
@@ -1400,6 +1461,13 @@ impl<'a> Checker<'a, '_> {
         if let Some(want) = want {
             self.types.learn(declared, want, &mut found);
         }
+        let mut hidden = self.types.structs[id].fields.iter();
+        let hidden = hidden.find(|field| !self.types.can_use(declared, field));
+        let hidden = hidden.and_then(|field| Some((field.name.clone(), field.private?)));
+        let is_hidden = hidden.is_some();
+        if let Some((field, at)) = hidden {
+            self.private_struct(declared, name, &field, at);
+        }
         let before = self.diags.len();
         let indexes = fields.iter().map(|(field, _)| self.field_index(id, field));
         let indexes: Vec<Option<usize>> = indexes.collect();
@@ -1426,7 +1494,8 @@ impl<'a> Checker<'a, '_> {
             .filter(|(_, given)| given.is_none())
             .map(|(field, _)| format!("`{}`", field.name))
             .collect();
-        if !missing.is_empty() {
+        // A struct that cannot be made here was reported as a whole.
+        if !missing.is_empty() && !is_hidden {
             self.diags.push(Diagnostic::new(
                 "E0317",
                 name.span(),
@@ -1434,7 +1503,7 @@ impl<'a> Checker<'a, '_> {
                 "every field needs a value",
             ));
         }
-        let reported = failed || self.diags.len() > before;
+        let reported = failed || is_hidden || self.diags.len() > before;
         let ty = self.complete(declared, &found, &name.to_string(), reported, span);
         Expr {
             kind: ExprKind::Struct(values),

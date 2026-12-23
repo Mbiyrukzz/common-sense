@@ -1,0 +1,41 @@
+// A private field can have a private type.
+enum Entry {
+    Deposit(Int)
+}
+
+pub struct Account {
+    owner: String
+    private entries: List<Entry>, private closed: Bool
+
+    pub fn new(owner: String) -> Account {
+        return Account { owner: owner, entries: [], closed: false }
+    }
+
+    pub fn deposit(mut self, amount: Int) { self.entries.push(Entry.Deposit(amount)) }
+
+    pub fn balance(self) -> Int {
+        var sum = 0
+        for entry in self.entries {
+            match entry { Deposit(amount) => sum += amount }
+        }
+        return sum
+    }
+
+    fn to_string(self) -> String { return "${self.owner} has ${self.balance()}" }
+}
+
+pub struct Box<T> {
+    private value: T
+
+    pub fn of(value: take T) -> Box<T> { return Box { value: value } }
+    pub fn get(self) -> T { return copy(self.value) }
+    pub fn replace(mut self, value: take T) { self.value = value }
+}
+
+pub fn open<T>(box: Box<T>) -> T { return copy(box.value) }
+
+pub fn total(accounts: List<Account>) -> Int {
+    var sum = 0
+    for account in accounts { sum += account.balance() }
+    return sum
+}

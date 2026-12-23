@@ -29,7 +29,7 @@ impl<'a> Checker<'a, '_> {
 
     /// The names of the functions in a type that can be called from here, either
     /// on a value or on the type.
-    fn member_names(&self, declared: Type, on_value: bool) -> Vec<&'a str> {
+    pub fn member_names(&self, declared: Type, on_value: bool) -> Vec<&'a str> {
         let members = self.members.iter().filter(|&(&(ty, _), &index)| {
             let found = &self.signatures[index];
             ty == declared && found.has_self == on_value && self.can_use(found)
@@ -181,8 +181,8 @@ impl<'a> Checker<'a, '_> {
 
     fn has_field(&self, ty: Type, name: &str) -> bool {
         let Type::Struct(id) = ty else { return false };
-        let fields = &self.types.structs[id].fields;
-        fields.iter().any(|field| field.name == name)
+        let mut fields = self.types.structs[id].fields.iter();
+        fields.any(|field| field.name == name && self.types.can_use(ty, field))
     }
 
     /// Checks the value that a method is called on. Changing it needs no mark,

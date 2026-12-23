@@ -97,6 +97,8 @@ pub struct Struct {
 
 #[derive(Debug)]
 pub struct Field {
+    /// True if only this file can use it, even if the struct is `pub`.
+    pub private: bool,
     pub name: Ident,
     pub ty: TypeExpr,
 }

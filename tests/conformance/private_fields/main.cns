@@ -1,0 +1,30 @@
+// Fields that only the file of the struct can use.
+import bank
+
+// In the same file, `private` makes no difference.
+struct Wallet {
+    private account: bank.Account
+    coins: Int
+}
+
+fn main() {
+    var ann = bank.Account.new("Ann")
+    ann.deposit(50)
+    print(ann.owner)                         // expect: Ann
+    ann.owner = "Anna"
+    print(ann)                               // expect: Anna has 50
+    print(ann.balance())                     // expect: 50
+
+    // The whole value can still be copied, stored and moved.
+    var wallet = Wallet { account: copy(ann), coins: 3 }
+    wallet.account.deposit(1)
+    print("${wallet.account}, ${wallet.coins}")    // expect: Anna has 51, 3
+    let accounts = [ann, wallet.account]
+    print(bank.total(accounts))              // expect: 101
+
+    // Generic code from the other file works on private fields for any type.
+    var box = bank.Box.of(wallet.coins)
+    box.replace(4)
+    print(box.get() + bank.open(box))        // expect: 8
+    print(bank.open(bank.Box.of("x")))       // expect: x
+}

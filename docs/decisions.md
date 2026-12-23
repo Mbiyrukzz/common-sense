@@ -98,8 +98,13 @@ would only repeat that, and could disagree with it.
 **Private unless marked `pub`.** Using something from another file is then a choice
 of whoever wrote it. The fields of a `pub` struct are `pub` too, since most structs
 in a backend only carry data. Functions in a type are private unless marked, like
-other functions. Fields that only their own file may touch are possible now that
-there are methods, but how to mark them is still open.
+other functions.
+
+**Fields are hidden with `private`.** The few fields that need protection are the ones
+worth pointing out, so those are marked and not all the others. It hides them from other files,
+not from other code in the same file, because the file is the unit that is
+private everywhere else. A struct with such a field can only be made in its own file,
+so its functions can make sure that every value of it is valid.
 
 **Import paths start at `src`.** The same module has the same path everywhere, and
 moving a file does not change what it imports.
@@ -109,8 +114,7 @@ so that a setting without effect is noticed.
 
 ## Next, in order
 
-1. Fields that only their own file may touch, and `trait` for constraints defined in
-   programs.
+1. `trait`, for constraints defined in programs.
 2. Packages from other folders, as `[dependencies]` in `common.toml`.
 3. Untyped registers in the VM: keep numbers as plain 64-bit words and strings in
    a separate register file. Verification already proves the types, so the

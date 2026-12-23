@@ -1,0 +1,19 @@
+struct Secret { value: Int }
+
+pub struct Account {
+    owner: String
+    private balance: Int
+    private secret: Secret
+    shown: Secret                                           // expect-error: E0339
+
+    pub fn new(owner: String) -> Account {
+        return Account { owner: owner, balance: 0, secret: Secret { value: 1 }, shown: Secret { value: 1 } }
+    }
+    pub fn rename(mut self, owner: String) { self.owner = owner }
+}
+
+pub struct Box<T> { private value: T }
+
+pub struct Bare { private value: Int }
+
+pub fn bare() -> Bare { return Bare { value: 1 } }

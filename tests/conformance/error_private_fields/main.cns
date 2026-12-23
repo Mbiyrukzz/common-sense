@@ -1,0 +1,32 @@
+import bank
+
+struct Local { private value: Int }
+
+fn peek<T>(box: bank.Box<T>) -> T { return copy(box.value) }   // expect-error: E0338
+
+fn main() {
+    let local = Local { value: 1 }
+    print(local.value)
+
+    var ann = bank.Account.new("Ann")
+    print(ann.balance)                                      // expect-error: E0338
+    ann.balance = 5                                         // expect-error: E0338
+    ann.balance += 5                                        // expect-error: E0338
+    ann.owner.length = 5                                    // expect-error: E0316
+    let taken = ann.balance                                 // expect-error: E0338
+    var all = [ann]
+    all[0].balance = 1                                      // expect-error: E0338
+    print(ann.balanse)                                      // expect-error: E0316
+    print(ann.balance())                                    // expect-error: E0316
+    print(ann)                                              // expect-error: E0322
+
+    let a = bank.Account { owner: "Bo", balance: 1 }        // expect-error: E0338
+    let b = bank.Account { owner: "Bo" }                    // expect-error: E0338
+    let c = bank.Account { owner: 1, balance: "x" }         // expect-error: E0338 E0310 E0310
+    let d = bank.Box { value: None }                        // expect-error: E0338 E0323
+    let e = bank.Box { }                                    // expect-error: E0338
+    let f = bank.Bare { value: 1 }                          // expect-error: E0338
+    print(bank.bare().value)                                // expect-error: E0338
+    print(bank.bare().other)                                // expect-error: E0316
+    print(bank.bare())                                      // expect-error: E0322
+}

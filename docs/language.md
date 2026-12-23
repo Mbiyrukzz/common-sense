@@ -340,8 +340,9 @@ pub fn new(name: String) -> User { return User { name: check(name) } }
 fn check(name: String) -> String { return name }    // only for this file
 ```
 
-The fields and variants of a `pub` type can be used as well. What is `pub` cannot
-have a private type in its fields, variants, parameters or result.
+The fields and variants of a `pub` type can be used as well, except for fields
+marked with `private`. What is `pub` cannot have a private type in its fields,
+variants, parameters or result. A `private` field can have one.
 
 Functions in a type are private as well unless they are marked with `pub`. Only
 `to_string` can be used wherever the type can.
@@ -353,6 +354,24 @@ pub struct User {
     pub fn rename(mut self, name: String) { self.name = check(name) }
 }
 ```
+
+A field marked with `private` can only be used in the file of its struct:
+
+```
+pub struct Account {
+    owner: String
+    private balance: Int
+
+    pub fn new(owner: String) -> Account { return Account { owner: owner, balance: 0 } }
+    pub fn balance_now(self) -> Int { return self.balance }
+}
+```
+
+Other files cannot read or change `balance`. They cannot write
+`bank.Account { ... }` either, since that needs a value for every field, so they have to
+call a function such as `bank.Account.new("Ann")`. They can still copy, store and pass
+on the whole value. All code in the file of the struct can use the field, not only
+its methods.
 
 ### common.toml
 

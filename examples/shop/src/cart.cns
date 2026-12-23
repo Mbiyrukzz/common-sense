@@ -1,7 +1,7 @@
 import data/products
 
 pub struct Cart {
-    lines: List<Line>
+    private lines: List<Line>
 
     pub fn new() -> Cart {
         return Cart { lines: [] }
@@ -38,7 +38,7 @@ pub struct Cart {
     }
 }
 
-pub struct Line {
+struct Line {
     product: products.Product
     amount: Int
 

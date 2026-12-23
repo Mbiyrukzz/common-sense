@@ -1,0 +1,23 @@
+private struct A { x: Int }                 // expect-error: E0201
+
+struct B {
+    x: Int
+    private fn a(self) { }                  // expect-error: E0201
+}
+
+enum C {
+    One
+    private Two                             // expect-error: E0201
+}
+
+struct D {
+    pub private x: Int                      // expect-error: E0201
+}
+
+struct E {
+    private pub x: Int                      // expect-error: E0201
+}
+
+fn main() {
+    let private = 1                         // expect-error: E0201
+}

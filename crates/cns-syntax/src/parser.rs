@@ -145,6 +145,8 @@ impl<'t> Parser<'t, '_> {
             diag = diag.help("this goes before the type, as in `user: mut User`");
         } else if self.peek() == &Tok::This && wanted == "a parameter name" {
             diag = diag.help("`self` goes first, as in `fn rename(mut self, name: String)`");
+        } else if self.peek() == &Tok::Private && wanted == "a function, struct or enum" {
+            diag = diag.help("leave this out: only what is marked with `pub` is not private");
         } else if self.peek() == &Tok::Mut && wanted == "a variable name" {
             diag = diag.help("a variable that can change is declared with `var`");
         }
@@ -252,14 +254,15 @@ impl<'t> Parser<'t, '_> {
         let mut fields = Vec::new();
         let mut funcs = Vec::new();
         while self.peek() != &Tok::RBrace {
-            if let Some(func) = self.inner_func("the fields")? {
+            if let Some(func) = self.inner_func(true)? {
                 funcs.push(func);
                 continue;
             }
+            let private = self.eat(&Tok::Private);
             let name = self.ident("a field name")?;
             self.expect(Tok::Colon)?;
             let ty = self.ty()?;
-            fields.push(Field { name, ty });
+            fields.push(Field { private, name, ty });
             self.end_of_field()?;
         }
         self.advance();
@@ -280,7 +283,7 @@ impl<'t> Parser<'t, '_> {
         let mut variants = Vec::new();
         let mut funcs = Vec::new();
         while self.peek() != &Tok::RBrace {
-            if let Some(func) = self.inner_func("the variants")? {
+            if let Some(func) = self.inner_func(false)? {
                 funcs.push(func);
                 continue;
             }
@@ -308,11 +311,29 @@ impl<'t> Parser<'t, '_> {
         })
     }
 
-    /// A function in a struct or enum, if there is one here. `members` is what
-    /// else could be here.
-    fn inner_func(&mut self, members: &str) -> Parse<Option<Func>> {
+    /// A function in a struct or enum, if there is one here.
+    fn inner_func(&mut self, in_struct: bool) -> Parse<Option<Func>> {
         let public = self.peek() == &Tok::Pub;
         let keyword = self.span();
+        if self.peek() == &Tok::Private {
+            // There is at least the end of the code after it.
+            let is_func = self.tokens[self.pos + 1].tok == Tok::Fn;
+            let (message, help) = if is_func {
+                (
+                    "functions are not marked with `private`",
+                    "they are private unless marked with `pub`",
+                )
+            } else if !in_struct {
+                (
+                    "variants cannot be private",
+                    "a `match` has to be able to handle every variant",
+                )
+            } else {
+                return Ok(None);
+            };
+            let diag = Diagnostic::new("E0201", keyword, message, "leave this out");
+            return self.fail(diag.help(help));
+        }
         if public {
             self.advance();
         }
@@ -326,7 +347,12 @@ impl<'t> Parser<'t, '_> {
                 "only functions are marked with `pub` in here",
                 "leave this out",
             );
-            return self.fail(diag.help(format!("{members} of a `pub` type are always `pub`")));
+            return self.fail(diag.help(match in_struct {
+                true => {
+                    "the fields of a `pub` struct are `pub`, except those marked with `private`"
+                }
+                false => "the variants of a `pub` enum are always `pub`",
+            }));
         }
         Ok(None)
     }
@@ -1150,6 +1176,7 @@ fn describe(tok: &Tok) -> String {
         Tok::Continue => "`continue`",
         Tok::Import => "`import`",
         Tok::Pub => "`pub`",
+        Tok::Private => "`private`",
         Tok::This => "`self`",
         Tok::True => "`true`",
         Tok::False => "`false`",

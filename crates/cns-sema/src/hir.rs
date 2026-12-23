@@ -64,6 +64,9 @@ pub struct Struct {
 #[derive(Debug)]
 pub struct Field {
     pub name: String,
+    /// For a field that only the file of the struct can use: where it is
+    /// declared.
+    pub private: Option<Span>,
     pub ty: Type,
 }
 

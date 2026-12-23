@@ -258,8 +258,12 @@ impl<'a> Types<'a> {
             types.check_used(&decl.type_params, &used, "field", diags);
             types.structs[id].fields = fields;
             if decl.public {
-                for field in &decl.fields {
+                for field in decl.fields.iter().filter(|field| !field.private) {
+                    let before = diags.len();
                     types.check_exposed(&field.ty, &decl.name, diags);
+                    for help in diags[before..].iter_mut().filter_map(|d| d.help.as_mut()) {
+                        help.push_str(", or mark the field with `private`");
+                    }
                 }
             }
         }
@@ -340,6 +344,16 @@ impl<'a> Types<'a> {
         self.generics
             .get(&ty)
             .map_or(&[], |instance| &instance.args)
+    }
+
+    /// The module that a struct or enum is declared in.
+    pub fn home(&self, ty: Type) -> Option<usize> {
+        Some(self.homes.get(&self.declared_type(ty)?)?.module)
+    }
+
+    /// True if the current module can use this field of a struct.
+    pub fn can_use(&self, ty: Type, field: &Field) -> bool {
+        field.private.is_none() || self.home(ty) == Some(self.module)
     }
 
     /// Whether other modules can use a declared type.
@@ -472,6 +486,7 @@ impl<'a> Types<'a> {
             .iter()
             .map(|field| Field {
                 name: field.name.name.clone(),
+                private: field.private.then_some(field.name.span),
                 ty: self.resolve(&field.ty, diags),
             })
             .collect()
@@ -900,10 +915,10 @@ impl<'a> Types<'a> {
             match (ty, generic) {
                 (Type::Struct(new), Generic::Struct(id)) => {
                     for i in 0..self.structs[id].fields.len() {
-                        let Field { name, ty } = &self.structs[id].fields[i];
-                        let (name, ty) = (name.clone(), *ty);
+                        let field = &self.structs[id].fields[i];
+                        let (name, private, ty) = (field.name.clone(), field.private, field.ty);
                         let ty = self.replace(ty, &found, span, diags);
-                        self.structs[new].fields.push(Field { name, ty });
+                        self.structs[new].fields.push(Field { name, private, ty });
                     }
                 }
                 (Type::Enum(new), Generic::Enum(id)) => {
