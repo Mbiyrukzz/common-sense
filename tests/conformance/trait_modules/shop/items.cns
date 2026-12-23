@@ -1,0 +1,7 @@
+import store
+
+pub struct Item: store.Storable {
+    private name: String
+    pub fn new(name: String) -> Item { return Item { name: name } }
+    fn key(self) -> String { return "item ${self.name}" }
+}

@@ -133,6 +133,7 @@ impl Layouts {
             // that there is something to keep track of.
             Type::Param(_) => &[Ty::Int],
             Type::Unit => &[],
+            Type::Trait(_) => unreachable!("no value has a trait as its type"),
             Type::Error => unreachable!("a checked program has no unknown types"),
         }
     }

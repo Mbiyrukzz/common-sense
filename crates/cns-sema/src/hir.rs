@@ -14,6 +14,8 @@ pub type ListId = usize;
 pub type MapId = usize;
 /// Index into `Program::params`.
 pub type ParamId = usize;
+/// The number of a trait, or of one with certain types in it.
+pub type TraitId = usize;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Type {
@@ -27,6 +29,8 @@ pub enum Type {
     Map(MapId),
     /// A type that a generic function or type leaves open.
     Param(ParamId),
+    /// Only for what a type parameter asks for. No value has this type.
+    Trait(TraitId),
     /// The result of a function that returns nothing.
     Unit,
     /// Stands in for a type that could not be determined, so that one mistake
@@ -112,6 +116,8 @@ pub struct Variant {
 pub struct Param {
     pub name: String,
     pub constraints: Vec<Constraint>,
+    /// Types of the kind `Trait`. No two are the same trait.
+    pub traits: Vec<Type>,
 }
 
 /// What a type has to be able to do to take the place of a parameter.

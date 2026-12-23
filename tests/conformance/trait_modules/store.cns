@@ -1,0 +1,10 @@
+pub trait Storable {
+    fn key(self) -> String
+}
+
+pub fn save<T: Storable>(value: T) -> String { return "saved ${value.key()}" }
+
+pub struct Box<T: Storable> {
+    value: T
+    pub fn label(self) -> String { return "[${self.value.key()}]" }
+}

@@ -84,7 +84,26 @@ what a type must be able to do has to be written down.
 
 **Four constraints, built in.** `Equal`, `Key`, `Number` and `Text` cover what the
 operators do. A type written in Common Sense can have `Text`, by way of `to_string`.
-Constraints defined in programs wait for `trait`.
+Anything else is a trait.
+
+**A type says which traits it has.** Methods with the right names are not enough, because
+they may mean something else. A missing method is then an error at the type, once,
+and not at every use. `Text` is the exception: `to_string` can mean only one thing.
+
+**Traits are given in the declaration of a type.** There is no `impl` block, so everything
+about a type is in one place, and two files cannot disagree about it. The price is
+that a type from another package, or a built-in one, has to be put in a struct to
+give it a trait.
+
+**A type has each trait once.** The types in a generic trait can then be worked out:
+from a `Memory` that is a `Repository<User>`, the compiler knows what is stored.
+
+**Traits are not types.** A value with a type that is only known when the program runs
+would need to be boxed, and its calls looked up. An enum covers the cases where the
+types are known. This can be added later without changing what exists.
+
+**Traits have no default methods and do not ask for other traits.** Both can wait
+until programs show the need.
 
 **Types are not written in calls.** `first<Int>(items)` would be ambiguous with two
 comparisons, and a declared variable says the same.
@@ -114,14 +133,13 @@ so that a setting without effect is noticed.
 
 ## Next, in order
 
-1. `trait`, for constraints defined in programs.
-2. Packages from other folders, as `[dependencies]` in `common.toml`.
-3. Untyped registers in the VM: keep numbers as plain 64-bit words and strings in
+1. Packages from other folders, as `[dependencies]` in `common.toml`.
+2. Untyped registers in the VM: keep numbers as plain 64-bit words and strings in
    a separate register file. Verification already proves the types, so the
    checks on every access can go without any `unsafe`.
-4. Tasks: `scope`, `spawn`, channels, deadlines. The scheduler takes a seed, the
+3. Tasks: `scope`, `spawn`, channels, deadlines. The scheduler takes a seed, the
    clock and network can be simulated, and any failure can be replayed.
-5. Effects (`net`, `fs`), inferred per function and enforced per package.
-6. HTTP and databases.
+4. Effects (`net`, `fs`), inferred per function and enforced per package.
+5. HTTP and databases.
 
 A JIT comes after these, using Cranelift.

@@ -4,7 +4,7 @@ Only what is implemented is described here.
 
 ## Programs
 
-A program consists of functions, structs and enums, in any order. It starts at
+A program consists of functions, structs, enums and [traits](#traits), in any order. It starts at
 `fn main()`, which takes no parameters and returns nothing. It can be one file, or
 be spread over several [modules](#modules).
 
@@ -288,13 +288,76 @@ fn largest<T: Number>(items: List<T>, start: T) -> T {
 }
 ```
 
-Several are joined with `+`, as in `<T: Key + Text>`. Values of a type with `Key`
+Others can be defined as [traits](#traits). Several are joined with `+`, as in
+`<T: Key + Text>`. Values of a type with `Key`
 or `Number` do not move. A literal such as `0` is an Int, not a `T`, so a function
 like this takes its starting value as a parameter.
 
 A mistake in generic code is reported there, not where the code is used. Every
 type parameter must appear in a field, a variant, a function's parameters or its
-result.
+result, or in a trait that such a parameter asks for.
+
+## Traits
+
+A trait is a set of methods that a type can have. Generic code can ask for it:
+
+```
+trait Storable {
+    fn key(self) -> String
+    fn touch(mut self)
+}
+
+struct Note: Storable {
+    text: String
+    changes: Int
+
+    fn key(self) -> String { return "note-${self.text}" }
+    fn touch(mut self) { self.changes += 1 }
+}
+
+fn save<T: Storable>(item: mut T) -> String {
+    item.touch()
+    return item.key()
+}
+
+var note = Note { text: "hi", changes: 0 }
+print(save(mut note))
+```
+
+- A struct or enum names its traits after its own name, joined with `+`. It has to have
+  each of their methods exactly as the trait declares them, including `mut` and `take`.
+- A type with the right methods does not have a trait by itself; it has to say so.
+- Functions in a trait have `self`, no body and no type parameters.
+- Built-in types have no traits, and only the declaration of a type can give it one.
+- A trait is not a type. There is no `List<Storable>` with different types in it; use an
+  enum for that.
+
+A trait can leave types open. What they are follows from the type that has the trait:
+
+```
+trait Repository<T> {
+    fn find(self, id: Int) -> Option<T>
+}
+
+struct Names: Repository<String> {
+    all: List<String>
+    fn find(self, id: Int) -> Option<String> { return self.all.get(id) }
+}
+
+fn find_or<T, R: Repository<T>>(repo: R, id: Int, otherwise: T) -> T {
+    return match repo.find(id) {
+        Some(value) => copy(value)
+        None => copy(otherwise)
+    }
+}
+
+print(find_or(Names { all: ["Ann"] }, 3, "nobody"))    // T is String
+```
+
+A type can have a trait only once, so not both `Repository<Int>` and
+`Repository<String>`. To ask for a method that takes another value of the same type,
+write `trait Ordered<T> { fn before(self, other: T) -> Bool }` and
+`fn sort<T: Ordered<T>>(items: mut List<T>)`.
 
 ## Modules
 
@@ -344,8 +407,9 @@ The fields and variants of a `pub` type can be used as well, except for fields
 marked with `private`. What is `pub` cannot have a private type in its fields,
 variants, parameters or result. A `private` field can have one.
 
-Functions in a type are private as well unless they are marked with `pub`. Only
-`to_string` can be used wherever the type can.
+Functions in a type are private as well unless they are marked with `pub`. The
+exceptions are `to_string` and the methods that a `pub` trait of the type asks for, which can be used
+wherever the type can. The functions in a `pub` trait are always `pub`.
 
 ```
 pub struct User {
@@ -562,5 +626,5 @@ These stop the program and show the active calls:
 ## Reserved words
 
 `self` is only for [methods](#methods).
-`trait impl const scope spawn actor unsafe` are set aside for later.
-`async` and `await` are rejected on purpose; see [decisions](decisions.md).
+`const scope spawn actor unsafe` are set aside for later.
+`impl`, `async` and `await` are rejected on purpose; see [decisions](decisions.md).

@@ -1,0 +1,96 @@
+// Mistakes with traits.
+
+trait Named {
+    fn name(self) -> String
+    fn rename(mut self, to: String)
+}
+
+trait Maker<T> { fn make(self, count: Int) -> List<T> }
+
+struct None1: Named { x: Int }                            // expect-error: E0342
+
+struct Half: Named {                                      // expect-error: E0342
+    x: Int
+    fn name(self) -> String { return "" }
+}
+
+struct Wrong: Named + Maker<Int> {
+    x: Int
+    fn name(self) -> Int { return 1 }                     // expect-error: E0342
+    fn rename(self, to: String) { }                       // expect-error: E0342
+    fn make(self, count: Int) -> List<String> { return [] }   // expect-error: E0342
+}
+
+struct Static: Named {
+    x: Int
+    fn name() -> String { return "" }                     // expect-error: E0342
+    fn rename(mut self, to: take String) { }              // expect-error: E0342
+}
+
+struct More<T>: Maker<T> {
+    x: T
+    fn make(self, count: Int, extra: Int) -> List<T> { return [] }   // expect-error: E0342
+}
+
+struct Good: Named + Maker<Int> {
+    x: Int
+    fn name(self) -> String { return "good" }
+    fn rename(mut self, to: String) { }
+    fn make(self, count: Int) -> List<Int> { return [count] }
+}
+
+struct Twice: Named + Named {                             // expect-error: E0317
+    x: Int
+    fn name(self) -> String { return "" }
+    fn rename(mut self, to: String) { }
+}
+struct Text1: Text { x: Int }                             // expect-error: E0344
+struct Key1: Key { x: Int }                               // expect-error: E0344
+struct Not: Good { x: Int }                               // expect-error: E0304
+struct Unknown: Nmaed { x: Int }                          // expect-error: E0304
+struct Count: Maker { x: Int }                            // expect-error: E0304
+struct Value { x: Named }                                 // expect-error: E0343
+
+trait Empty { }                                           // expect-error: E0318
+trait Unused<T> { fn a(self) }                            // expect-error: E0335
+trait Same { fn a(self), fn a(self) }                     // expect-error: E0317
+trait Key { fn a(self) }                                  // expect-error: E0301
+trait Good { fn a(self) }                                 // expect-error: E0301
+trait Int { fn a(self) }                                  // expect-error: E0301
+
+fn show<T: Named>(value: T) -> String { return value.name() }
+fn ints<T: Maker<Int>>(value: T) { }
+fn made<T, M: Maker<T>>(maker: M, wanted: T) { }
+fn takes(value: Named) { }                                // expect-error: E0343
+fn lists(value: List<Maker<Int>>) { }                     // expect-error: E0343
+fn missing<T>(value: T) { value.name() }                  // expect-error: E0206
+fn other<T: Named>(value: T) { value.nmae() }             // expect-error: E0316
+fn changes<T: Named>(value: T) { value.rename("x") }      // expect-error: E0306
+fn passes<T>(value: T) { show(value) }                    // expect-error: E0334
+fn field<T: Named>(value: T) { print(value.x) }           // expect-error: E0316
+fn twice<T: Maker<Int> + Maker<Bool>>(value: T) { }       // expect-error: E0317
+fn text<T: Named>(value: T) { print(value) }              // expect-error: E0322
+fn unused<T: Maker<U>, U>() { }                           // expect-error: E0335 E0335
+
+struct Holder<T: Named> { value: T }
+
+struct Strings: Maker<String> {
+    x: Int
+    fn make(self, count: Int) -> List<String> { return [] }
+}
+
+fn main() {
+    let good = Good { x: 1 }
+    show(good)
+    show(5)                                               // expect-error: E0334
+    show([good])                                          // expect-error: E0334
+    show(Strings { x: 1 })                                // expect-error: E0334
+    ints(Strings { x: 1 })                                // expect-error: E0334
+    made(Strings { x: 1 }, 5)                             // expect-error: E0334
+    made(good, 5)
+    made(5, 5)                                            // expect-error: E0334
+    let holder = Holder { value: 5 }                      // expect-error: E0334
+    let named: Holder<Strings> = Holder { value: Strings { x: 1 } }   // expect-error: E0334
+    print(Named)                                          // expect-error: E0311
+    Named.name()                                          // expect-error: E0340
+}

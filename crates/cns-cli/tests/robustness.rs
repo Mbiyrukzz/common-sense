@@ -336,6 +336,16 @@ fn endless_versions_are_an_error() {
                 .to_string(),
             "E0318",
         ),
+        (
+            "trait Go { fn go(self) }
+             struct A<T: Go>: Go { v: T
+                 fn go(self) { A { v: copy(self) }.go() } }
+             struct Z: Go { x: Int
+                 fn go(self) { } }
+             fn main() { A { v: Z { x: 1 } }.go() }"
+                .to_string(),
+            "E0318",
+        ),
         // Few types, but very many ways to combine them.
         (many(""), "E0336"),
         // Fewer versions, but long ones.

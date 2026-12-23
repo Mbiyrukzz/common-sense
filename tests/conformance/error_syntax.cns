@@ -9,7 +9,7 @@ fn main() {
 
 fn async() {}           // expect-error: E0201
 
-trait Color {}          // expect-error: E0201
+const Color {}          // expect-error: E0201
 
 fn later() {
     let x = await thing // expect-error: E0201

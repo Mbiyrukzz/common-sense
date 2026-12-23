@@ -1,0 +1,56 @@
+// Code that works with any place to keep things, as long as it has the methods.
+
+trait Repository<T> {
+    fn find(self, id: Int) -> Option<T>
+    fn save(mut self, id: Int, value: take T)
+}
+
+struct User {
+    name: String
+    visits: Int
+
+    fn to_string(self) -> String {
+        return "${self.name} (${self.visits} visits)"
+    }
+}
+
+// Keeps users in memory. One that uses a database would have the same methods.
+struct Memory: Repository<User> {
+    private users: Map<Int, User>
+
+    fn new() -> Memory {
+        return Memory { users: [:] }
+    }
+
+    fn find(self, id: Int) -> Option<User> {
+        return copy(self.users.get(id))
+    }
+
+    fn save(mut self, id: Int, value: take User) {
+        self.users[id] = value
+    }
+}
+
+fn visit<R: Repository<User>>(users: mut R, id: Int) -> Result<User, String> {
+    match users.find(id) {
+        Some(found) => {
+            var user = found
+            user.visits += 1
+            users.save(id, copy(user))
+            return Ok(user)
+        }
+        None => return Err("no user ${id}")
+    }
+}
+
+fn main() {
+    var users = Memory.new()
+    users.save(1, User { name: "Ann", visits: 0 })
+
+    for id in [1, 2, 1] {
+        match visit(mut users, id) {
+            Ok(user) => print(user)
+            Err(problem) => print(problem)
+        }
+    }
+}

@@ -94,6 +94,7 @@ impl Checker<'_, '_> {
     ) -> Vec<Expr> {
         let mut checked: Vec<Option<Expr>> = values.iter().map(|_| None).collect();
         let mut later = Vec::new();
+        self.learn_traits(values, found);
         for (i, &(expr, pattern)) in values.iter().enumerate() {
             let known = pattern.is_none_or(|ty| self.types.is_known(ty, found));
             if !known && self.leaves_open(expr) {
@@ -105,13 +106,22 @@ impl Checker<'_, '_> {
         if let Some((pattern, wanted)) = result {
             self.types.learn(pattern, wanted, found);
         }
+        self.learn_traits(values, found);
         while !later.is_empty() {
             let known = |&i: &usize| values[i].1.is_none_or(|ty| self.types.is_known(ty, found));
             let next = later.iter().position(known).unwrap_or(0);
             let i = later.remove(next);
             checked[i] = Some(self.infer_from(values[i].0, values[i].1, found));
+            self.learn_traits(values, found);
         }
         checked.into_iter().flatten().collect()
+    }
+
+    fn learn_traits(&mut self, values: &[(&ast::Expr, Option<Type>)], found: &mut Found) {
+        let span = values
+            .first()
+            .map_or(Span::default(), |(expr, _)| expr.span);
+        self.types.learn_traits(found, span, self.diags);
     }
 
     fn infer_from(&mut self, expr: &ast::Expr, pattern: Option<Type>, found: &mut Found) -> Expr {
@@ -206,10 +216,7 @@ impl Checker<'_, '_> {
         }
         let settled = parts.filter(|(value, _)| !self.leaves_open(value));
         let settled: Vec<Type> = settled.map(|(_, ty)| ty).collect();
-        !params.iter().all(|&param| {
-            let mut settled = settled.iter();
-            settled.any(|&ty| self.types.mentions(ty, Type::Param(param)))
-        })
+        self.types.settled_by(params, &settled).len() < params.len()
     }
 
     /// The type of a new struct or enum, where `declared` is the type as it was
@@ -255,6 +262,9 @@ impl Checker<'_, '_> {
         let settled = |&ty: &Type| ty != Type::Error && !self.types.is_open(ty);
         if signature.own.is_empty() {
             signature.id
+        } else if matches!(signature.of, Some(Type::Trait(_))) {
+            // Only called in generic code, where it depends on the version.
+            0
         } else if types.iter().all(settled) {
             self.version(index, types, name)
         } else {
@@ -263,12 +273,13 @@ impl Checker<'_, '_> {
         }
     }
 
-    /// Calls a declared function. A method also gets the value it is called on.
+    /// Calls a declared function. A method also gets the value it is called on,
+    /// and its type, or the trait that the method is from.
     pub fn call_declared(
         &mut self,
         (index, signature): (usize, &Signature),
         name: &Ident,
-        receiver: Option<Expr>,
+        receiver: Option<(Expr, Type)>,
         args: &[ast::Arg],
         want: Option<Type>,
         span: Span,
@@ -276,8 +287,8 @@ impl Checker<'_, '_> {
         let mut found = Found::new(&signature.own);
         let (this, declared) = signature.params.split_at(usize::from(receiver.is_some()));
         let receiver = receiver.zip(this.first());
-        if let &Some((ref value, &(_, ty))) = &receiver {
-            self.types.learn(ty, value.ty, &mut found);
+        if let &Some(((_, given), &(_, ty))) = &receiver {
+            self.types.learn(ty, given, &mut found);
         }
         let params = declared.iter().map(|&(_, ty)| Some(ty));
         let params = params.chain(std::iter::repeat(None));
@@ -290,7 +301,7 @@ impl Checker<'_, '_> {
         let failed = values.iter().any(|value| value.ty == Type::Error);
         let mut checked = Vec::new();
         if self.check_arg_count(name, args.len(), declared.len(), Some(defined)) {
-            if let Some((value, &(mode, _))) = receiver {
+            if let Some(((value, _), &(mode, _))) = receiver {
                 checked.push(self.receiver(name, value, mode));
             }
             for ((value, arg), &(mode, ty)) in values.into_iter().zip(args).zip(declared) {
@@ -312,16 +323,11 @@ impl Checker<'_, '_> {
             return crate::check::error(span);
         }
         let types: Vec<Type> = found.types.iter().copied().flatten().collect();
-        let fits = types.iter().zip(&signature.own).all(|(&ty, &param)| {
-            let constraints = self.types.params[param].constraints.iter();
-            let broken = constraints.copied().find(|&c| !self.types.allows(ty, c));
-            if let Some(constraint) = broken {
-                let diag = self.types.not_allowed(ty, constraint, param, name.span);
-                self.diags.push(diag.note(defined, "function defined here"));
+        let before = self.diags.len();
+        if !self.types.check_args(&found, name.span, self.diags) {
+            for diag in &mut self.diags[before..] {
+                *diag = diag.clone().note(defined, "function defined here");
             }
-            broken.is_none()
-        });
-        if !fits {
             return crate::check::error(span);
         }
         let ret = self.types.replace(signature.ret, &found, span, self.diags);

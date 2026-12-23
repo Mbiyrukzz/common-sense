@@ -1,0 +1,25 @@
+trait A {
+    fn a(self) { }                       // expect-error: E0212
+}
+
+trait B {
+    pub fn a(self)                       // expect-error: E0212
+}
+
+trait C { fn a() }                       // expect-error: E0212
+
+trait D { fn a<T>(self, x: T) }          // expect-error: E0212
+
+trait E: A { fn a(self) }                // expect-error: E0212
+
+trait F { x: Int }                       // expect-error: E0201
+
+trait G { fn a(self) fn b(self) }        // expect-error: E0201
+
+struct H: { x: Int }                     // expect-error: E0201
+
+struct I: A + { x: Int }                 // expect-error: E0201
+
+impl A { }                               // expect-error: E0201
+
+fn main() { }

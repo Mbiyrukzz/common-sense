@@ -7,11 +7,14 @@ use cns_syntax::ast::{self, Ident, Path, TypeExpr};
 use cns_syntax::{Diagnostic, Program, Span};
 
 use crate::hir::{
-    Constraint, Enum, EnumId, EnumKind, Field, List, Map, Param, ParamId, Struct, StructId, Type,
-    Variant,
+    Constraint, Enum, EnumId, EnumKind, Field, List, Map, Param, ParamId, Struct, StructId,
+    TraitId, Type, Variant,
 };
 use crate::methods::TO_STRING;
 use crate::names::closest;
+
+pub mod traits;
+use traits::builtin_constraint;
 
 const PRIMITIVES: [(&str, Type); 4] = [
     ("Int", Type::Int),
@@ -39,6 +42,7 @@ pub enum Generic {
     /// parameters in it, such as `Pair<A, B>`.
     Struct(StructId),
     Enum(EnumId),
+    Trait(TraitId),
 }
 
 /// The most values a type may hold, counting everything inside it. Each one
@@ -54,7 +58,7 @@ const MAX_WEIGHT: usize = 200;
 const MAX_GENERICS: usize = 10_000;
 
 pub struct Types<'a> {
-    /// The declared structs and enums, by module and name.
+    /// The declared structs, enums and traits, by module and name.
     ids: HashMap<(usize, &'a str), Type>,
     homes: HashMap<Type, Home>,
     /// For each module, what it calls the modules it imports.
@@ -75,6 +79,10 @@ pub struct Types<'a> {
     pub params: Vec<Param>,
     /// The parameters of each declared struct or enum that has any.
     own_params: HashMap<Type, Vec<ParamId>>,
+    /// How many traits there are, counting each version of a generic one in use.
+    traits: usize,
+    /// The traits that each declared struct or enum says it has, and where.
+    implemented: HashMap<Type, Vec<(Type, Span)>>,
     /// The declared types with a `to_string` method.
     with_text: HashSet<Type>,
     /// What the type parameters around the current code stand for.
@@ -94,7 +102,7 @@ pub struct Types<'a> {
     unchecked: Vec<Requirement>,
 }
 
-/// Where a struct or enum is declared.
+/// Where a struct, enum or trait is declared.
 struct Home {
     module: usize,
     name: Ident,
@@ -111,13 +119,12 @@ struct Instance {
     open: bool,
 }
 
-/// A constraint on a type that takes the place of a parameter.
-struct Requirement {
-    ty: Type,
-    constraint: Constraint,
-    /// Missing for the key of a Map.
-    param: Option<ParamId>,
-    span: Span,
+/// What the types in a generic type have to be able to do.
+enum Requirement {
+    /// This is the key of a Map.
+    Key(Type, Span),
+    /// These take the place of the parameters of a declared type.
+    Args(Generic, Vec<Type>, Span),
 }
 
 /// What is known about type parameters while looking at how they are used.
@@ -149,22 +156,38 @@ impl<'a> Types<'a> {
         let enums = modules().flat_map(|(m, module)| module.file.enums.iter().map(move |e| (m, e)));
         let enums: Vec<(usize, &ast::Enum)> = enums.collect();
 
+        let traits =
+            modules().flat_map(|(m, module)| module.file.traits.iter().map(move |t| (m, t)));
+        let traits: Vec<(usize, &ast::Trait)> = traits.collect();
+
         let struct_names = structs.iter().enumerate();
         let struct_names = struct_names
             .map(|(id, &(module, decl))| (module, &decl.name, decl.public, Type::Struct(id)));
         let enum_names = enums.iter().enumerate();
         let enum_names = enum_names
             .map(|(id, &(module, decl))| (module, &decl.name, decl.public, Type::Enum(id)));
+        let trait_names = traits.iter().enumerate();
+        let trait_names = trait_names
+            .map(|(id, &(module, decl))| (module, &decl.name, decl.public, Type::Trait(id)));
         let mut declarations: Vec<(usize, &Ident, bool, Type)> =
-            struct_names.chain(enum_names).collect();
+            struct_names.chain(enum_names).chain(trait_names).collect();
         declarations.sort_by_key(|(_, name, ..)| name.span.start);
 
         let mut ids: HashMap<(usize, &str), Type> = HashMap::new();
         let mut homes: HashMap<Type, Home> = HashMap::new();
         for &(module, name, public, ty) in &declarations {
             let key = (module, name.name.as_str());
+            let constraint = Constraint::ALL.iter().any(|(known, _)| *known == name.name);
             if is_builtin(&name.name) {
                 diags.push(builtin_name(name));
+            } else if constraint && matches!(ty, Type::Trait(_)) {
+                let message = format!("`{}` is a built-in constraint", name.name);
+                diags.push(Diagnostic::new(
+                    "E0301",
+                    name.span,
+                    message,
+                    "choose another name",
+                ));
             } else if let Some(first) = ids.get(&key) {
                 diags.push(
                     Diagnostic::new(
@@ -220,6 +243,8 @@ impl<'a> Types<'a> {
             maps: Vec::new(),
             params: Vec::new(),
             own_params: HashMap::new(),
+            traits: traits.len(),
+            implemented: HashMap::new(),
             with_text: HashSet::new(),
             scope: HashMap::new(),
             instances: HashMap::new(),
@@ -249,6 +274,30 @@ impl<'a> Types<'a> {
                 variants: Vec::new(),
                 moves: false,
             });
+        }
+        for (id, &(module, decl)) in traits.iter().enumerate() {
+            types.module = module;
+            types.own(Type::Trait(id), &decl.type_params, diags);
+        }
+        // Then what the parameters ask for, and which types have it.
+        for (id, &(module, decl)) in structs.iter().enumerate() {
+            let ty = Type::Struct(id);
+            types.own_traits(module, ty, &decl.type_params, &decl.name, diags);
+            types.implement(ty, &decl.traits, &decl.name, diags);
+        }
+        for (id, &(module, decl)) in enums.iter().enumerate() {
+            let ty = Type::Enum(id);
+            types.own_traits(module, ty, &decl.type_params, &decl.name, diags);
+            types.implement(ty, &decl.traits, &decl.name, diags);
+        }
+        for (id, &(module, decl)) in traits.iter().enumerate() {
+            types.own_traits(
+                module,
+                Type::Trait(id),
+                &decl.type_params,
+                &decl.name,
+                diags,
+            );
         }
         for (id, &(module, decl)) in structs.iter().enumerate() {
             types.module = module;
@@ -287,6 +336,9 @@ impl<'a> Types<'a> {
         // not reported again for each of its versions.
         declarations.sort_by_key(|(.., ty)| !types.own_params.contains_key(ty));
         for (module, name, _, ty) in declarations {
+            if let Type::Trait(_) = ty {
+                continue;
+            }
             types.module = module;
             if !types.measure(ty, name.span, 1, diags)
                 && let Some(instance) = types.generics.get(&ty)
@@ -308,7 +360,8 @@ impl<'a> Types<'a> {
         let generic = match ty {
             Type::Struct(id) => Generic::Struct(id),
             Type::Enum(id) => Generic::Enum(id),
-            _ => unreachable!("only structs and enums are declared"),
+            Type::Trait(id) => Generic::Trait(id),
+            _ => unreachable!("only structs, enums and traits are declared"),
         };
         let instance = Instance {
             generic,
@@ -328,13 +381,31 @@ impl<'a> Types<'a> {
         }
     }
 
-    /// The declared struct or enum that a type is, without what is in its
+    /// Notes the traits that the parameters of a declared type ask for, and enters
+    /// these parameters.
+    fn own_traits(
+        &mut self,
+        module: usize,
+        ty: Type,
+        params: &[ast::TypeParam],
+        name: &Ident,
+        diags: &mut Vec<Diagnostic>,
+    ) {
+        self.module = module;
+        self.enter(ty);
+        let own = self.own_params(ty).to_vec();
+        let by = self.is_public(ty).then_some(name);
+        self.param_traits(params, &own, by, diags);
+    }
+
+    /// The declared struct, enum or trait that a type is, without what is in its
     /// parameters. There is none for built-in types.
     pub fn declared_type(&self, ty: Type) -> Option<Type> {
         match (self.generics.get(&ty).map(|instance| instance.generic), ty) {
             (Some(Generic::Struct(id)), _) => Some(Type::Struct(id)),
             (Some(Generic::Enum(id)), _) => Some(Type::Enum(id)),
-            (None, Type::Struct(_) | Type::Enum(_)) => Some(ty),
+            (Some(Generic::Trait(id)), _) => Some(Type::Trait(id)),
+            (None, Type::Struct(_) | Type::Enum(_) | Type::Trait(_)) => Some(ty),
             _ => None,
         }
     }
@@ -372,11 +443,13 @@ impl<'a> Types<'a> {
         self.scope = params.iter().map(named).collect();
     }
 
-    /// The parameters of a declared struct or enum.
+    /// The parameters of a declared struct, enum or trait.
     pub fn own_params(&self, ty: Type) -> &[ParamId] {
         self.own_params.get(&ty).map_or(&[], Vec::as_slice)
     }
 
+    /// Adds type parameters. The traits they ask for can name any of them, so
+    /// `param_traits` looks at those afterwards.
     pub fn declare_params(
         &mut self,
         params: &[ast::TypeParam],
@@ -399,34 +472,12 @@ impl<'a> Types<'a> {
             if let Some(first) = seen.insert(&name.name, name.span) {
                 diags.push(twice("type parameter", name, first));
             }
-            let mut constraints = Vec::new();
-            for wanted in &param.constraints {
-                let known = Constraint::ALL
-                    .iter()
-                    .find(|(name, _)| *name == wanted.name);
-                if let Some(&(_, constraint)) = known {
-                    constraints.push(constraint);
-                    continue;
-                }
-                let names = || Constraint::ALL.iter().map(|&(name, _)| name);
-                let help = match closest(&wanted.name, names()) {
-                    Some(similar) => format!("did you mean `{similar}`?"),
-                    None => format!("there are: {}", names().collect::<Vec<_>>().join(", ")),
-                };
-                diags.push(
-                    Diagnostic::new(
-                        "E0304",
-                        wanted.span,
-                        format!("unknown constraint `{}`", wanted.name),
-                        "not something a type can be limited to",
-                    )
-                    .help(help),
-                );
-            }
+            let constraints = param.constraints.iter().filter_map(builtin_constraint);
             ids.push(self.params.len());
             self.params.push(Param {
                 name: name.name.clone(),
-                constraints,
+                constraints: constraints.collect(),
+                traits: Vec::new(),
             });
         }
         ids
@@ -443,12 +494,7 @@ impl<'a> Types<'a> {
     ) {
         for param in params {
             let name = &param.name;
-            if is_builtin(&name.name) {
-                // Means the built-in type, which was reported.
-                continue;
-            }
-            let ty = self.scope[&name.name];
-            if !types.iter().any(|&used| self.mentions(used, ty)) && !types.contains(&Type::Error) {
+            if self.is_unused(name, types) {
                 diags.push(Diagnostic::new(
                     "E0335",
                     name.span,
@@ -462,13 +508,23 @@ impl<'a> Types<'a> {
     /// The name of a parameter that is in none of these types, if there is one.
     /// They have to be in scope.
     pub fn unused<'p>(&self, params: &'p [ast::TypeParam], types: &[Type]) -> Option<&'p str> {
-        let names = params.iter().map(|param| param.name.name.as_str());
-        let mut names = names.filter(|name| !is_builtin(name) && !types.contains(&Type::Error));
-        names.find(|&name| {
-            !types
-                .iter()
-                .any(|&used| self.mentions(used, self.scope[name]))
-        })
+        let unused = params.iter().find(|p| self.is_unused(&p.name, types));
+        unused.map(|param| param.name.name.as_str())
+    }
+
+    fn is_unused(&self, param: &Ident, types: &[Type]) -> bool {
+        // A name of a built-in type means that type, which was reported.
+        if is_builtin(&param.name) || types.contains(&Type::Error) {
+            return false;
+        }
+        let all = self.scope.values().filter_map(|&ty| match ty {
+            Type::Param(id) => Some(id),
+            _ => None,
+        });
+        let settled = self.settled_by(&all.collect::<Vec<_>>(), types);
+        !settled
+            .iter()
+            .any(|&id| Type::Param(id) == self.scope[&param.name])
     }
 
     pub fn mentions(&self, ty: Type, wanted: Type) -> bool {
@@ -508,7 +564,7 @@ impl<'a> Types<'a> {
             .collect()
     }
 
-    /// The struct or enum with this name in the current module.
+    /// The struct, enum or trait with this name in the current module.
     pub fn declared(&self, name: &str) -> Option<Type> {
         self.ids.get(&(self.module, name)).copied()
     }
@@ -636,7 +692,30 @@ impl<'a> Types<'a> {
         }
     }
 
+    /// The type that is written here.
     pub fn resolve(&mut self, ty: &TypeExpr, diags: &mut Vec<Diagnostic>) -> Type {
+        let found = self.resolve_any(ty, diags);
+        if let Type::Trait(_) = found {
+            let name = self.name(found);
+            diags.push(
+                Diagnostic::new(
+                    "E0343",
+                    ty.span,
+                    format!("`{name}` is a trait, not a type"),
+                    "values cannot have this type",
+                )
+                .help(format!(
+                    "to take any type with this trait, use a type parameter: \
+                     `fn name<T: {name}>(value: T)`"
+                )),
+            );
+            return Type::Error;
+        }
+        found
+    }
+
+    /// The type or trait that is written here.
+    fn resolve_any(&mut self, ty: &TypeExpr, diags: &mut Vec<Diagnostic>) -> Type {
         let name = ty.name.to_string();
         let name = name.as_str();
         let args: Vec<Type> = ty.args.iter().map(|arg| self.resolve(arg, diags)).collect();
@@ -795,29 +874,24 @@ impl<'a> Types<'a> {
                 self.structs.push(Struct { fields: Vec::new() });
                 Type::Struct(self.structs.len() - 1)
             }
+            Generic::Trait(_) => {
+                self.traits += 1;
+                Type::Trait(self.traits - 1)
+            }
         };
         match generic {
             Generic::List => {}
-            Generic::Map => self.unchecked.push(Requirement {
-                ty: args[0],
-                constraint: Constraint::Key,
-                param: None,
-                span,
-            }),
+            Generic::Map => self.unchecked.push(Requirement::Key(args[0], span)),
             Generic::Option | Generic::Result => self.unmeasured.push((ty, span)),
             Generic::Struct(_) | Generic::Enum(_) => {
                 self.unfilled.push((ty, span));
                 self.unmeasured.push((ty, span));
-                for (param, &ty) in self.declared_params(generic).to_vec().into_iter().zip(args) {
-                    let constraints = self.params[param].constraints.iter();
-                    let required = constraints.map(|&constraint| Requirement {
-                        ty,
-                        constraint,
-                        param: Some(param),
-                        span,
-                    });
-                    self.unchecked.extend(required);
-                }
+                self.unchecked
+                    .push(Requirement::Args(generic, args.clone(), span));
+            }
+            Generic::Trait(_) => {
+                self.unchecked
+                    .push(Requirement::Args(generic, args.clone(), span));
             }
         }
         self.generics.insert(ty, instance);
@@ -832,6 +906,7 @@ impl<'a> Types<'a> {
         match generic {
             Generic::Struct(id) => self.own_params(Type::Struct(id)),
             Generic::Enum(id) => self.own_params(Type::Enum(id)),
+            Generic::Trait(id) => self.own_params(Type::Trait(id)),
             _ => &[],
         }
     }
@@ -890,12 +965,19 @@ impl<'a> Types<'a> {
     fn settle(&mut self, diags: &mut Vec<Diagnostic>) -> bool {
         let before = diags.len();
         self.settling = true;
-        self.fill(diags);
-        for (ty, span) in std::mem::take(&mut self.unmeasured) {
-            self.measure(ty, span, 1, diags);
-        }
-        for requirement in std::mem::take(&mut self.unchecked) {
-            self.check_requirement(&requirement, diags);
+        loop {
+            self.fill(diags);
+            for (ty, span) in std::mem::take(&mut self.unmeasured) {
+                self.measure(ty, span, 1, diags);
+            }
+            let requirements = std::mem::take(&mut self.unchecked);
+            if requirements.is_empty() {
+                break;
+            }
+            // Looking at traits can lead to further new types.
+            for requirement in requirements {
+                self.check_requirement(requirement, diags);
+            }
         }
         self.settling = false;
         diags.len() == before
@@ -1027,30 +1109,45 @@ impl<'a> Types<'a> {
     /// If `ty` is a parameter: how to say that it needs a constraint.
     pub fn constraint_help(&self, ty: Type, needed: Constraint) -> Option<String> {
         let Type::Param(id) = ty else { return None };
-        let param = &self.params[id];
-        let kept = |c: &Constraint| *c == needed || param.constraints.contains(c);
-        let names = Constraint::ALL.iter();
-        let names = names.filter(|(_, c)| kept(c) && (*c == needed || !needed.includes(*c)));
-        let names: Vec<&str> = names.map(|&(name, _)| name).collect();
         Some(format!(
             "not every type allows this; to require it, write `{}: {}` where it is declared",
-            param.name,
-            names.join(" + "),
+            self.params[id].name,
+            self.requirements(id, Some(needed), None),
         ))
     }
 
-    fn check_requirement(&self, required: &Requirement, diags: &mut Vec<Diagnostic>) {
-        let &Requirement {
-            ty,
-            constraint,
-            param,
-            span,
-        } = required;
-        if self.allows(ty, constraint) {
-            return;
+    /// Checks that types can take the place of parameters.
+    pub fn check_args(&mut self, found: &Found, span: Span, diags: &mut Vec<Diagnostic>) -> bool {
+        let mut fits = true;
+        for (&param, ty) in found.params.iter().zip(&found.types) {
+            let Some(ty) = *ty else { continue };
+            let constraints = self.params[param].constraints.iter();
+            let broken = constraints.copied().find(|&c| !self.allows(ty, c));
+            if let Some(constraint) = broken {
+                diags.push(self.not_allowed(ty, constraint, param, span));
+                fits = false;
+            }
+            for wanted in self.params[param].traits.clone() {
+                let wanted = self.replace(wanted, found, span, diags);
+                fits &= self.check_trait(ty, wanted, param, span, diags);
+            }
         }
-        if let Some(param) = param {
-            diags.push(self.not_allowed(ty, constraint, param, span));
+        fits
+    }
+
+    fn check_requirement(&mut self, required: Requirement, diags: &mut Vec<Diagnostic>) {
+        let (ty, span) = match required {
+            Requirement::Key(ty, span) => (ty, span),
+            Requirement::Args(generic, args, span) => {
+                let found = Found {
+                    params: self.declared_params(generic).to_vec(),
+                    types: args.into_iter().map(Some).collect(),
+                };
+                self.check_args(&found, span, diags);
+                return;
+            }
+        };
+        if self.allows(ty, Constraint::Key) {
             return;
         }
         let name = self.name(ty);
@@ -1119,7 +1216,7 @@ impl<'a> Types<'a> {
             Type::Param(id) => self.params[id].name.clone(),
             Type::Unit => "nothing".to_string(),
             Type::Error => "unknown".to_string(),
-            Type::Struct(_) | Type::Enum(_) => self.home_name(ty),
+            Type::Struct(_) | Type::Enum(_) | Type::Trait(_) => self.home_name(ty),
             Type::List(_) | Type::Map(_) => unreachable!("these are generic"),
         }
     }
@@ -1136,6 +1233,7 @@ impl<'a> Types<'a> {
         match generic {
             Generic::Struct(id) => self.home_name(Type::Struct(id)),
             Generic::Enum(id) => self.home_name(Type::Enum(id)),
+            Generic::Trait(id) => self.home_name(Type::Trait(id)),
             _ => {
                 let builtin = GENERICS.iter().find(|(_, known, _)| *known == generic);
                 builtin.map_or(String::new(), |(name, ..)| name.to_string())
@@ -1283,6 +1381,7 @@ impl<'a> Types<'a> {
 fn keyword(ty: Type) -> &'static str {
     match ty {
         Type::Enum(_) => "enum",
+        Type::Trait(_) => "trait",
         _ => "struct",
     }
 }

@@ -1,0 +1,22 @@
+import store
+
+struct A: store.Secret { x: Int }                        // expect-error: E0338
+struct B: store.Missing { x: Int }                       // expect-error: E0304
+struct C: stroe.Storable { x: Int }                      // expect-error: E0337
+
+struct Hidden { x: Int }
+trait Inner { fn inner(self) }
+
+pub fn asks<T: Inner>(value: T) { }                      // expect-error: E0339
+pub struct Wide<T: Inner> { value: T }                   // expect-error: E0339
+pub trait Shows { fn show(self) -> Hidden }              // expect-error: E0339
+pub struct D: store.Maker<Hidden> {                      // expect-error: E0339
+    x: Int
+    fn make(self) -> Hidden { return Hidden { x: 1 } }
+}
+
+fn main() {
+    store.Storable                                       // expect-error: E0311
+    store.Storable.key()                                 // expect-error: E0340
+    print(store.Thing { x: 1 }.other())                  // expect-error: E0338
+}

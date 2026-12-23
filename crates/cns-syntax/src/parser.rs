@@ -14,9 +14,7 @@ const MAX_DEPTH: u32 = 100;
 const MAX_HEIGHT: u32 = 250;
 
 /// Words set aside for features that do not exist yet.
-const RESERVED: &[&str] = &[
-    "trait", "impl", "const", "scope", "spawn", "actor", "unsafe",
-];
+const RESERVED: &[&str] = &["const", "scope", "spawn", "actor", "unsafe"];
 
 /// Marks that an error was already added to the diagnostics.
 struct Reported;
@@ -39,16 +37,19 @@ pub fn parse(tokens: &[Token], diags: &mut Vec<Diagnostic>) -> File {
             let File {
                 structs,
                 enums,
+                traits,
                 funcs,
                 ..
             } = &file;
-            let late = !(structs.is_empty() && enums.is_empty() && funcs.is_empty());
+            let types = structs.len() + enums.len() + traits.len();
+            let late = types + funcs.len() > 0;
             p.import(late).map(|i| file.imports.push(i))
         } else {
             let public = p.eat(&Tok::Pub);
             match p.peek() {
                 Tok::Struct => p.structure(public).map(|s| file.structs.push(s)),
                 Tok::Enum => p.enumeration(public).map(|e| file.enums.push(e)),
+                Tok::Trait => p.trait_item(public).map(|t| file.traits.push(t)),
                 _ => p.func(public, false).map(|f| file.funcs.push(f)),
             }
         };
@@ -145,7 +146,7 @@ impl<'t> Parser<'t, '_> {
             diag = diag.help("this goes before the type, as in `user: mut User`");
         } else if self.peek() == &Tok::This && wanted == "a parameter name" {
             diag = diag.help("`self` goes first, as in `fn rename(mut self, name: String)`");
-        } else if self.peek() == &Tok::Private && wanted == "a function, struct or enum" {
+        } else if self.peek() == &Tok::Private && wanted == "a function, struct, enum or trait" {
             diag = diag.help("leave this out: only what is marked with `pub` is not private");
         } else if self.peek() == &Tok::Mut && wanted == "a variable name" {
             diag = diag.help("a variable that can change is declared with `var`");
@@ -250,6 +251,7 @@ impl<'t> Parser<'t, '_> {
         self.advance();
         let name = self.ident("a struct name")?;
         let type_params = self.type_params()?;
+        let traits = self.traits()?;
         self.expect(Tok::LBrace)?;
         let mut fields = Vec::new();
         let mut funcs = Vec::new();
@@ -270,6 +272,7 @@ impl<'t> Parser<'t, '_> {
             public,
             name,
             type_params,
+            traits,
             fields,
             funcs,
         })
@@ -279,6 +282,7 @@ impl<'t> Parser<'t, '_> {
         self.advance();
         let name = self.ident("an enum name")?;
         let type_params = self.type_params()?;
+        let traits = self.traits()?;
         self.expect(Tok::LBrace)?;
         let mut variants = Vec::new();
         let mut funcs = Vec::new();
@@ -306,9 +310,105 @@ impl<'t> Parser<'t, '_> {
             public,
             name,
             type_params,
+            traits,
             variants,
             funcs,
         })
+    }
+
+    fn trait_item(&mut self, public: bool) -> Parse<Trait> {
+        self.advance();
+        let name = self.ident("a trait name")?;
+        let type_params = self.type_params()?;
+        if self.peek() == &Tok::Colon {
+            let diag = Diagnostic::new(
+                "E0212",
+                self.span(),
+                "a trait cannot ask for other traits",
+                "leave this out",
+            );
+            let help = format!(
+                "ask for all of them where needed, as in `T: {} + Text`",
+                name.name
+            );
+            return self.fail(diag.help(help));
+        }
+        self.expect(Tok::LBrace)?;
+        let mut funcs = Vec::new();
+        while self.peek() != &Tok::RBrace {
+            funcs.push(self.trait_func()?);
+        }
+        self.advance();
+        Ok(Trait {
+            public,
+            name,
+            type_params,
+            funcs,
+        })
+    }
+
+    /// A function in a trait, which has no body.
+    fn trait_func(&mut self) -> Parse<Func> {
+        let start = self.span();
+        let wrong = |span, message: &str, label: &str, help: &str| {
+            Diagnostic::new("E0212", span, message, label).help(help)
+        };
+        if self.peek() == &Tok::Pub {
+            return self.fail(wrong(
+                start,
+                "functions in a trait are not marked with `pub`",
+                "leave this out",
+                "they can be used wherever the trait can",
+            ));
+        }
+        if self.peek() != &Tok::Fn {
+            return self.unexpected("a function");
+        }
+        let func = self.func_head(false, true)?;
+        let name = func.name.span;
+        if self.peek() == &Tok::LBrace {
+            return self.fail(wrong(
+                self.span(),
+                "a function in a trait has no body",
+                "leave this out",
+                "each type with the trait says what the function does",
+            ));
+        }
+        if func.receiver.is_none() {
+            return self.fail(wrong(
+                name,
+                "a function in a trait needs `self`",
+                "cannot be called on a value",
+                "write `self`, `mut self` or `take self` as the first parameter",
+            ));
+        }
+        if !func.type_params.is_empty() {
+            return self.fail(wrong(
+                name,
+                "a function in a trait cannot have type parameters",
+                "has its own",
+                "put them after the name of the trait",
+            ));
+        }
+        self.end_of_field()?;
+        Ok(func)
+    }
+
+    /// `: Storable + Repository<User>` after the name of a type, if present.
+    fn traits(&mut self) -> Parse<Vec<TypeExpr>> {
+        let mut traits = Vec::new();
+        if self.eat(&Tok::Colon) {
+            loop {
+                if !matches!(self.peek(), Tok::Ident(_)) {
+                    return self.unexpected("a trait");
+                }
+                traits.push(self.ty()?);
+                if !self.eat(&Tok::Plus) {
+                    break;
+                }
+            }
+        }
+        Ok(traits)
     }
 
     /// A function in a struct or enum, if there is one here.
@@ -365,13 +465,7 @@ impl<'t> Parser<'t, '_> {
         }
         loop {
             let name = self.ident("a name for the type")?;
-            let mut constraints = Vec::new();
-            if self.eat(&Tok::Colon) {
-                constraints.push(self.ident("what the type can do")?);
-                while self.eat(&Tok::Plus) {
-                    constraints.push(self.ident("what the type can do")?);
-                }
-            }
+            let constraints = self.traits()?;
             params.push(TypeParam { name, constraints });
             if !self.eat(&Tok::Comma) || self.peek() == &Tok::Gt {
                 break;
@@ -415,10 +509,17 @@ impl<'t> Parser<'t, '_> {
         }
     }
 
-    /// `inside` tells that this is in a struct or enum.
     fn func(&mut self, public: bool, inside: bool) -> Parse<Func> {
+        let mut func = self.func_head(public, inside)?;
+        func.body = self.block()?;
+        Ok(func)
+    }
+
+    /// Everything up to the body, which is left empty. `inside` tells that this
+    /// is in a struct, enum or trait.
+    fn func_head(&mut self, public: bool, inside: bool) -> Parse<Func> {
         if self.peek() != &Tok::Fn {
-            return self.unexpected("a function, struct or enum");
+            return self.unexpected("a function, struct, enum or trait");
         }
         self.advance();
         let name = self.ident("a function name")?;
@@ -451,7 +552,10 @@ impl<'t> Parser<'t, '_> {
         } else {
             None
         };
-        let body = self.block()?;
+        let body = Block {
+            stmts: Vec::new(),
+            span: self.prev_span(),
+        };
         Ok(Func {
             public,
             name,
@@ -818,7 +922,8 @@ impl<'t> Parser<'t, '_> {
                     name: name.clone(),
                 };
                 if self.starts_struct(&path)? {
-                    return self.struct_value(path);
+                    expr = self.struct_value(path)?;
+                    continue;
                 }
             }
             let base = Box::new(expr);
@@ -1147,6 +1252,13 @@ fn word_help(word: &str) -> Option<String> {
             "Common Sense has no `{word}`: any function may wait, and only its own task is paused"
         ));
     }
+    if word == "impl" {
+        return Some(
+            "Common Sense has no `impl`: methods go inside the type, and its traits after its \
+             name, as in `struct User: Storable { ... }`"
+                .to_string(),
+        );
+    }
     RESERVED
         .contains(&word)
         .then(|| format!("`{word}` is reserved for a feature that is not implemented yet"))
@@ -1176,6 +1288,7 @@ fn describe(tok: &Tok) -> String {
         Tok::Continue => "`continue`",
         Tok::Import => "`import`",
         Tok::Pub => "`pub`",
+        Tok::Trait => "`trait`",
         Tok::Private => "`private`",
         Tok::This => "`self`",
         Tok::True => "`true`",

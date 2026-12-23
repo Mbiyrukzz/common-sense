@@ -1,0 +1,32 @@
+// Traits from other files, and types from other files that have them.
+import store
+import shop/items as i
+
+struct Local: store.Storable {
+    value: Int
+    fn key(self) -> String { return "local ${self.value}" }
+}
+
+trait Private { fn hidden(self) -> Int }
+
+pub struct Both: Private + store.Storable {
+    value: Int
+    fn hidden(self) -> Int { return self.value }
+    fn key(self) -> String { return "both" }
+}
+
+fn use_hidden<T: Private + store.Storable>(value: T) -> String {
+    return "${value.hidden()} ${store.save(value)}"
+}
+
+fn main() {
+    print(store.save(Local { value: 1 }))        // expect: saved local 1
+    print(store.save(i.Item.new("tea")))         // expect: saved item tea
+    // What a `pub` trait asks for can be used without `pub`.
+    print(i.Item.new("tea").key())               // expect: item tea
+    print(use_hidden(Both { value: 4 }))         // expect: 4 saved both
+
+    let box = store.Box { value: i.Item.new("cake") }
+    print(box.label())                           // expect: [item cake]
+    print(store.Box { value: i.Item.new("pie") }.label())    // expect: [item pie]
+}

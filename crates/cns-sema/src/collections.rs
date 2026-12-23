@@ -194,6 +194,9 @@ impl Checker<'_, '_> {
         if let Some(declared) = self.types.declared_type(base.ty) {
             return self.declared_method(base, declared, name, args, want, span);
         }
+        if let Type::Param(id) = base.ty {
+            return self.param_method(base, id, name, args, want, span);
+        }
         let methods = match base.ty {
             Type::List(_) => LIST_METHODS,
             Type::Map(_) => MAP_METHODS,

@@ -1,0 +1,104 @@
+// Traits with types in them, which are found by way of the type that has the trait.
+
+trait Repository<T> {
+    fn find(self, id: Int) -> Option<T>
+    fn save(mut self, id: Int, value: take T)
+    fn close(take self) -> List<T>
+}
+
+struct User { name: String }
+
+struct Memory: Repository<User> {
+    users: Map<Int, User>
+
+    fn find(self, id: Int) -> Option<User> { return copy(self.users.get(id)) }
+    fn save(mut self, id: Int, value: take User) { self.users[id] = value }
+    fn close(take self) -> List<User> { return self.users.values() }
+}
+
+struct Store<T>: Repository<T> {
+    items: List<T>
+
+    fn find(self, id: Int) -> Option<T> { return copy(self.items.get(id)) }
+    fn save(mut self, id: Int, value: take T) { self.items.insert(id, value) }
+    fn close(take self) -> List<T> { return self.items }
+}
+
+// `T` follows from what `R` is a repository of.
+fn first<T, R: Repository<T>>(repo: R, otherwise: T) -> T {
+    return match repo.find(0) {
+        Some(value) => copy(value)
+        None => copy(otherwise)
+    }
+}
+
+fn both<R: Repository<T>, T>(repo: mut R, value: T) -> Int {
+    repo.save(0, copy(value))
+    repo.save(1, copy(value))
+    return copy(repo).close().len()
+}
+
+fn find<T, R: Repository<T>>(repo: R) -> Option<T> { return repo.find(0) }
+
+fn count<T, R: Repository<List<T>>>(repo: R, extra: List<T>) -> Int {
+    var sum = extra.len()
+    match repo.find(0) {
+        Some(list) => sum += list.len()
+        None => { }
+    }
+    return sum
+}
+
+fn name<R: Repository<User>>(repo: R) -> String {
+    return match repo.find(0) {
+        Some(user) => user.name
+        None => "nobody"
+    }
+}
+
+struct Service<T, R: Repository<T>> {
+    repo: R
+    calls: Int
+
+    fn new(repo: take R) -> Service<T, R> { return Service { repo: repo, calls: 0 } }
+
+    fn add(mut self, value: take T) {
+        self.repo.save(self.calls, value)
+        self.calls += 1
+    }
+
+    fn get(self, id: Int) -> Option<T> { return self.repo.find(id) }
+}
+
+fn main() {
+    var memory = Memory { users: [:] }
+    print(name(memory))                                       // expect: nobody
+    print(both(mut memory, User { name: "Ann" }))             // expect: 2
+    print(name(memory))                                       // expect: Ann
+    print(first(memory, User { name: "?" }).name)             // expect: Ann
+    match find(memory) {
+        Some(user) => print(user.name)                        // expect: Ann
+        None => print("?")
+    }
+
+    var numbers = Store { items: [5] }
+    print(first(numbers, 0))                                  // expect: 5
+    print(both(mut numbers, 7))                               // expect: 3
+    print(first(numbers, 0))                                  // expect: 7
+    let empty: Store<Int> = Store { items: [] }
+    print(first(empty, 9))                                    // expect: 9
+    print(name(Store { items: [User { name: "Bo" }] }))       // expect: Bo
+
+    // The type of an empty list follows as well.
+    print(count(Store { items: [["a", "b"]] }, []))           // expect: 2
+
+    var service = Service.new(memory)
+    service.add(User { name: "Cy" })
+    match service.get(0) {
+        Some(user) => print(user.name)                        // expect: Cy
+        None => print("?")
+    }
+    var other = Service.new(Store { items: ["x"] })
+    other.add("y")
+    print(other.repo.items.len())                             // expect: 2
+}

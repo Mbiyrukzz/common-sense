@@ -1,0 +1,129 @@
+// Traits: methods that generic code can ask for.
+
+trait Shape {
+    fn area(self) -> Float
+    fn scale(mut self, by: Float), fn name(self) -> String
+}
+
+trait Keyed { fn key(self) -> String }
+
+struct Square: Shape + Keyed {
+    side: Float
+
+    fn area(self) -> Float { return self.side * self.side }
+    fn scale(mut self, by: Float) { self.side *= by }
+    fn name(self) -> String { return "square" }
+    fn key(self) -> String { return "s${self.side}" }
+    fn extra(self) -> Int { return 1 }
+}
+
+enum Round: Shape {
+    Circle(Float)
+    Dot
+
+    fn area(self) -> Float {
+        return match self {
+            Circle(r) => 3.0 * r * r
+            Dot => 0.0
+        }
+    }
+    fn scale(mut self, by: Float) {
+        match self {
+            Circle(r) => self = Round.Circle(r * by)
+            Dot => { }
+        }
+    }
+    fn name(self) -> String { return "round" }
+}
+
+struct Pair<A: Shape, B: Shape>: Shape {
+    a: A
+    b: B
+
+    fn area(self) -> Float { return self.a.area() + self.b.area() }
+    fn scale(mut self, by: Float) {
+        self.a.scale(by)
+        self.b.scale(by)
+    }
+    fn name(self) -> String { return "${self.a.name()}+${self.b.name()}" }
+}
+
+fn total<T: Shape>(shapes: List<T>) -> Float {
+    var sum = 0.0
+    for shape in shapes { sum += shape.area() }
+    return sum
+}
+
+fn doubled<T: Shape>(shape: take T) -> T {
+    var changed = shape
+    changed.scale(2.0)
+    return changed
+}
+
+fn grow<T: Shape>(shapes: mut List<T>) {
+    for i in 0..shapes.len() { shapes[i].scale(10.0) }
+}
+
+fn describe<T: Shape + Keyed>(shape: T) -> String {
+    return "${shape.name()} ${shape.key()}"
+}
+
+fn through<T: Shape + Keyed>(shape: T) -> String { return describe(shape) + small(shape) }
+fn small<T: Shape>(shape: T) -> String { return if_small(shape.area()) }
+fn if_small(area: Float) -> String {
+    if area < 10.0 { return " small" }
+    return " large"
+}
+
+// A type parameter can be asked to work with values of its own type.
+trait Ordered<T> { fn before(self, other: T) -> Bool }
+
+struct Version: Ordered<Version> {
+    major: Int
+    minor: Int
+
+    fn before(self, other: Version) -> Bool {
+        if self.major != other.major { return self.major < other.major }
+        return self.minor < other.minor
+    }
+    fn to_string(self) -> String { return "${self.major}.${self.minor}" }
+}
+
+struct Down<T: Ordered<T>>: Ordered<Down<T>> {
+    value: T
+    fn before(self, other: Down<T>) -> Bool { return other.value.before(self.value) }
+}
+
+fn least<T: Ordered<T>>(items: List<T>) -> Option<T> {
+    if items.len() == 0 { return None }
+    var best = 0
+    for i, item in items {
+        if item.before(items[best]) { best = i }
+    }
+    return Some(copy(items[best]))
+}
+
+fn main() {
+    let square = Square { side: 2.0 }
+    print(total([square, Square { side: 3.0 }]))             // expect: 13.0
+    print(total([Round.Circle(1.0), Round.Dot]))             // expect: 3.0
+    print(doubled(Square { side: 2.0 }).area())              // expect: 16.0
+    var pair = doubled(Pair { a: Square { side: 1.0 }, b: Round.Circle(1.0) })
+    print(pair.area())                                       // expect: 16.0
+    print(pair.name())                                       // expect: square+round
+    var pairs = [pair]
+    grow(mut pairs)
+    print(total(pairs))                                      // expect: 1600.0
+    print(describe(Square { side: 2.5 }))                    // expect: square s2.5
+    print(through(Square { side: 2.5 }))                     // expect: square s2.5 small
+
+    let versions = [Version { major: 1, minor: 4 }, Version { major: 1, minor: 2 }]
+    match least(versions) {
+        Some(version) => print(version)                      // expect: 1.2
+        None => print("?")
+    }
+    match least([Down { value: copy(versions[0]) }, Down { value: copy(versions[1]) }]) {
+        Some(down) => print(down.value)                      // expect: 1.4
+        None => print("?")
+    }
+}

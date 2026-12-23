@@ -6,6 +6,7 @@ pub struct File {
     pub imports: Vec<Import>,
     pub structs: Vec<Struct>,
     pub enums: Vec<Enum>,
+    pub traits: Vec<Trait>,
     pub funcs: Vec<Func>,
 }
 
@@ -60,12 +61,23 @@ pub struct TypeExpr {
     pub span: Span,
 }
 
-/// A type that is left open, such as `T` or `T: Key + Text`.
+/// A type that is left open, such as `T` or `T: Key + Storable`.
 #[derive(Debug)]
 pub struct TypeParam {
     pub name: Ident,
-    /// What the type has to be able to do.
-    pub constraints: Vec<Ident>,
+    /// What the type has to be able to do: built-in constraints and traits.
+    pub constraints: Vec<TypeExpr>,
+}
+
+/// A set of methods that a type can have.
+#[derive(Debug)]
+pub struct Trait {
+    /// True if other modules can use it.
+    pub public: bool,
+    pub name: Ident,
+    pub type_params: Vec<TypeParam>,
+    /// All have a receiver, no type parameters, and an empty body.
+    pub funcs: Vec<Func>,
 }
 
 #[derive(Debug)]
@@ -74,6 +86,8 @@ pub struct Enum {
     pub public: bool,
     pub name: Ident,
     pub type_params: Vec<TypeParam>,
+    /// What is written after the name, as in `enum Shape: Storable`.
+    pub traits: Vec<TypeExpr>,
     pub variants: Vec<Variant>,
     pub funcs: Vec<Func>,
 }
@@ -91,6 +105,8 @@ pub struct Struct {
     pub public: bool,
     pub name: Ident,
     pub type_params: Vec<TypeParam>,
+    /// What is written after the name, as in `struct User: Storable`.
+    pub traits: Vec<TypeExpr>,
     pub fields: Vec<Field>,
     pub funcs: Vec<Func>,
 }

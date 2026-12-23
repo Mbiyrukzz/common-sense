@@ -1,0 +1,11 @@
+trait Secret { fn secret(self) }
+
+pub trait Storable { fn key(self) -> String }
+
+pub trait Maker<T> { fn make(self) -> T }
+
+pub struct Thing: Storable {
+    x: Int
+    fn key(self) -> String { return "" }
+    fn other(self) -> Int { return 1 }
+}

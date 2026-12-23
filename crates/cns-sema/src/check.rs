@@ -5,7 +5,7 @@ use cns_syntax::{Diagnostic, Program as Source, Span};
 
 use crate::generics::{Request, Versions};
 use crate::hir::*;
-use crate::methods::TO_STRING;
+use crate::methods::{TO_STRING, check_traits, declare_traits};
 use crate::names::closest;
 use crate::types::{Found, Types, name_taken, private, twice};
 
@@ -85,8 +85,10 @@ pub fn check(program: &Source) -> Result<Program, Vec<Diagnostic>> {
                 }
             }
         }
-        own.extend(new);
+        own.extend_from_slice(&new);
         types.enter_params(&own);
+        let public = func.public && of.is_none_or(|(ty, _)| types.is_public(ty));
+        types.param_traits(&func.type_params, &new, public.then_some(name), &mut diags);
         let receiver = func.receiver.as_ref().zip(of);
         let receiver = receiver.map(|(receiver, (ty, _))| (receiver.mode, ty));
         let params = func.params.iter();
@@ -96,7 +98,7 @@ pub fn check(program: &Source) -> Result<Program, Vec<Diagnostic>> {
             Some(ty) => types.resolve(ty, &mut diags),
             None => Type::Unit,
         };
-        if func.public && of.is_none_or(|(ty, _)| types.is_public(ty)) {
+        if public {
             let exposed = func.params.iter().map(|param| &param.ty).chain(&func.ret);
             for ty in exposed {
                 types.check_exposed(ty, name, &mut diags);
@@ -144,6 +146,15 @@ pub fn check(program: &Source) -> Result<Program, Vec<Diagnostic>> {
         }
         signatures.push(signature);
     }
+
+    declare_traits(
+        program,
+        &mut types,
+        &mut members,
+        &mut signatures,
+        &mut diags,
+    );
+    check_traits(program, &mut types, &members, &mut signatures, &mut diags);
 
     for (m, module) in program.modules.iter().enumerate() {
         for import in &module.file.imports {
@@ -451,6 +462,7 @@ impl<'a> Checker<'a, '_> {
                     "is an enum",
                     Some(format!("name one of its variants: `{full}.Variant`")),
                 ),
+                Some(Type::Trait(_)) => ("is a trait", None),
                 Some(_) => (
                     "is a struct",
                     Some(format!("to make one, write `{full} {{ ... }}`")),
@@ -871,6 +883,8 @@ impl<'a> Checker<'a, '_> {
                     "this is a module; use something in it, as in `{}.name`",
                     name.name
                 ));
+            } else if let Some(Type::Trait(_)) = self.types.declared(&name.name) {
+                diag = diag.help("this is a trait, which has no values".to_string());
             } else if self.types.declared(&name.name).is_some() {
                 diag = diag.help(format!(
                     "to make a struct, write `{0} {{ ... }}`, or `({0} {{ ... }})` in a condition",
