@@ -108,6 +108,9 @@ impl<'m> Checker<'m> {
     fn check(&self) -> Check {
         let func = self.func;
         let whole = |message: &str| Err((None, message.to_string()));
+        if func.source as usize >= self.module.sources.len() {
+            return whole("source file does not exist");
+        }
         if func.regs.len() > MAX_REGS {
             return whole("too many registers");
         }
@@ -602,6 +605,7 @@ mod tests {
     fn func(regs: Vec<Ty>, code: Vec<Instr>) -> Function {
         Function {
             name: "main".into(),
+            source: 0,
             params: 0,
             results: vec![],
             regs,
@@ -613,7 +617,7 @@ mod tests {
 
     fn module(funcs: Vec<Function>) -> Module {
         Module {
-            source_name: "test".into(),
+            sources: vec!["test".into()],
             collections: vec![
                 // A list whose elements can be lists of the same type.
                 Collection::List(vec![Ty::Collection(CollectionIdx(0))]),
@@ -652,6 +656,14 @@ mod tests {
         let module = module(vec![func(vec![Ty::Str], code)]);
         assert_eq!(decode(&encode(&module)), Ok(module.clone()));
         assert!(verify(module).is_ok());
+    }
+
+    #[test]
+    fn rejects_an_unknown_source_file() {
+        let mut lost = func(vec![], vec![Instr::Return { values: ArgsIdx(0) }]);
+        lost.source = 1;
+        let error = verify(module(vec![lost])).unwrap_err();
+        assert!(error.message.contains("source file"), "{}", error.message);
     }
 
     #[test]

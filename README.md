@@ -26,10 +26,13 @@ cargo build --release
 
 | Command | Does |
 |---|---|
-| `cns run file` | Runs a `.cns` source or `.csbc` bytecode file |
-| `cns check file` | Reports errors without running |
-| `cns build file [-o out]` | Compiles to bytecode |
-| `cns disasm file` | Shows the bytecode |
+| `cns run [file]` | Runs a `.cns` source or `.csbc` bytecode file |
+| `cns check [file]` | Reports errors without running |
+| `cns build [file] [-o out]` | Compiles to bytecode |
+| `cns disasm [file]` | Shows the bytecode |
+
+Without a file, these work on the project in the current folder: the one with a
+`common.toml`, which starts at `src/main.cns`. `examples/shop` is one.
 
 Exit codes: 0 success, 1 the code has errors, 2 `cns` was misused or could not
 read a file, 3 the program was stopped while running.
@@ -38,7 +41,7 @@ read a file, 3 the program was stopped while running.
 
 | Crate | Job |
 |---|---|
-| `cns-syntax` | Lexer, parser, syntax tree, diagnostics |
+| `cns-syntax` | Lexer, parser, syntax tree, finding modules, diagnostics |
 | `cns-sema` | Names and types |
 | `cns-ir` | Control-flow graph (MIR), ownership check, bytecode generation |
 | `cns-bytecode` | Bytecode format, verifier, disassembler |

@@ -3,8 +3,8 @@
 
 use std::collections::{HashMap, HashSet};
 
-use cns_syntax::ast::{self, Ident, TypeExpr};
-use cns_syntax::{Diagnostic, Span};
+use cns_syntax::ast::{self, Ident, Path, TypeExpr};
+use cns_syntax::{Diagnostic, Program, Span};
 
 use crate::hir::{
     Constraint, Enum, EnumId, EnumKind, Field, List, Map, Param, ParamId, Struct, StructId, Type,
@@ -53,7 +53,15 @@ const MAX_WEIGHT: usize = 200;
 const MAX_GENERICS: usize = 10_000;
 
 pub struct Types<'a> {
-    ids: HashMap<&'a str, Type>,
+    /// The declared structs and enums, by module and name.
+    ids: HashMap<(usize, &'a str), Type>,
+    homes: HashMap<Type, Home>,
+    /// For each module, what it calls the modules it imports.
+    imports: Vec<HashMap<&'a str, usize>>,
+    /// For each module, such as `shop/orders`.
+    paths: Vec<&'a str>,
+    /// The module that the current code is in.
+    pub module: usize,
     /// The declared structs, then every version of a generic one in use.
     pub structs: Vec<Struct>,
     /// The declared enums, then every `Option`, `Result` and version of a
@@ -81,6 +89,13 @@ pub struct Types<'a> {
     unfilled: Vec<(Type, Span)>,
     unmeasured: Vec<(Type, Span)>,
     unchecked: Vec<Requirement>,
+}
+
+/// Where a struct or enum is declared.
+struct Home {
+    module: usize,
+    name: Ident,
+    public: bool,
 }
 
 /// A generic type with certain types in it.
@@ -123,20 +138,31 @@ impl Found {
 }
 
 impl<'a> Types<'a> {
-    pub fn declare(program: &'a ast::Program, diags: &mut Vec<Diagnostic>) -> Self {
-        let structs = program.structs.iter().map(|decl| &decl.name);
-        let structs = structs.enumerate().map(|(id, n)| (n, Type::Struct(id)));
-        let enums = program.enums.iter().map(|decl| &decl.name);
-        let enums = enums.enumerate().map(|(id, n)| (n, Type::Enum(id)));
-        let mut declarations: Vec<(&Ident, Type)> = structs.chain(enums).collect();
-        declarations.sort_by_key(|(name, _)| name.span.start);
+    pub fn declare(program: &'a Program, diags: &mut Vec<Diagnostic>) -> Self {
+        let modules = || program.modules.iter().enumerate();
+        let structs =
+            modules().flat_map(|(m, module)| module.file.structs.iter().map(move |s| (m, s)));
+        let structs: Vec<(usize, &ast::Struct)> = structs.collect();
+        let enums = modules().flat_map(|(m, module)| module.file.enums.iter().map(move |e| (m, e)));
+        let enums: Vec<(usize, &ast::Enum)> = enums.collect();
 
-        let mut ids = HashMap::new();
-        let mut spans: HashMap<&str, Span> = HashMap::new();
-        for &(name, ty) in &declarations {
+        let struct_names = structs.iter().enumerate();
+        let struct_names = struct_names
+            .map(|(id, &(module, decl))| (module, &decl.name, decl.public, Type::Struct(id)));
+        let enum_names = enums.iter().enumerate();
+        let enum_names = enum_names
+            .map(|(id, &(module, decl))| (module, &decl.name, decl.public, Type::Enum(id)));
+        let mut declarations: Vec<(usize, &Ident, bool, Type)> =
+            struct_names.chain(enum_names).collect();
+        declarations.sort_by_key(|(_, name, ..)| name.span.start);
+
+        let mut ids: HashMap<(usize, &str), Type> = HashMap::new();
+        let mut homes: HashMap<Type, Home> = HashMap::new();
+        for &(module, name, public, ty) in &declarations {
+            let key = (module, name.name.as_str());
             if is_builtin(&name.name) {
                 diags.push(builtin_name(name));
-            } else if let Some(&first) = spans.get(name.name.as_str()) {
+            } else if let Some(first) = ids.get(&key) {
                 diags.push(
                     Diagnostic::new(
                         "E0301",
@@ -144,16 +170,47 @@ impl<'a> Types<'a> {
                         format!("type `{}` is defined twice", name.name),
                         "second definition",
                     )
-                    .note(first, "first definition"),
+                    .note(homes[first].name.span, "first definition"),
                 );
             } else {
-                ids.insert(name.name.as_str(), ty);
-                spans.insert(&name.name, name.span);
+                ids.insert(key, ty);
             }
+            let name = name.clone();
+            let home = Home {
+                module,
+                name,
+                public,
+            };
+            homes.insert(ty, home);
         }
+
+        let imports = modules().map(|(m, module)| {
+            let mut names: HashMap<&str, usize> = HashMap::new();
+            let mut spans: HashMap<&str, Span> = HashMap::new();
+            for (import, &target) in module.file.imports.iter().zip(&module.imports) {
+                let name = &import.name;
+                let first = spans.get(name.name.as_str()).copied();
+                let first = first.or_else(|| {
+                    let ty = ids.get(&(m, name.name.as_str()))?;
+                    Some(homes[ty].name.span)
+                });
+                if let Some(first) = first {
+                    diags.push(name_taken(name, first));
+                    continue;
+                }
+                spans.insert(&name.name, name.span);
+                names.insert(&name.name, target);
+            }
+            names
+        });
+        let imports = imports.collect();
 
         let mut types = Types {
             ids,
+            homes,
+            imports,
+            paths: program.modules.iter().map(|m| m.path.as_str()).collect(),
+            module: 0,
             structs: Vec::new(),
             enums: Vec::new(),
             lists: Vec::new(),
@@ -173,43 +230,54 @@ impl<'a> Types<'a> {
         };
         // All names are entered before anything is looked up. That also gives
         // the declared types the first ids, as more are added on the way.
-        for (id, decl) in program.structs.iter().enumerate() {
-            let name = types.own(Type::Struct(id), &decl.name, &decl.type_params, diags);
-            types.structs.push(Struct {
-                name,
-                fields: Vec::new(),
-            });
+        for (id, &(module, decl)) in structs.iter().enumerate() {
+            types.module = module;
+            types.own(Type::Struct(id), &decl.type_params, diags);
+            types.structs.push(Struct { fields: Vec::new() });
         }
-        for (id, decl) in program.enums.iter().enumerate() {
-            let name = types.own(Type::Enum(id), &decl.name, &decl.type_params, diags);
+        for (id, &(module, decl)) in enums.iter().enumerate() {
+            types.module = module;
+            types.own(Type::Enum(id), &decl.type_params, diags);
             types.enums.push(Enum {
-                name,
                 kind: EnumKind::Declared,
                 variants: Vec::new(),
                 moves: false,
             });
         }
-        for (id, decl) in program.structs.iter().enumerate() {
+        for (id, &(module, decl)) in structs.iter().enumerate() {
+            types.module = module;
             types.enter(Type::Struct(id));
             let fields = types.fields(decl, diags);
             let used: Vec<Type> = fields.iter().map(|field| field.ty).collect();
             types.check_used(&decl.type_params, &used, "field", diags);
             types.structs[id].fields = fields;
+            if decl.public {
+                for field in &decl.fields {
+                    types.check_exposed(&field.ty, &decl.name, diags);
+                }
+            }
         }
-        for (id, decl) in program.enums.iter().enumerate() {
+        for (id, &(module, decl)) in enums.iter().enumerate() {
+            types.module = module;
             types.enter(Type::Enum(id));
             let variants = types.variants(decl, diags);
             let used: Vec<Type> = variants.iter().flat_map(|v| v.payload.clone()).collect();
             types.check_used(&decl.type_params, &used, "variant", diags);
             types.enums[id].variants = variants;
+            if decl.public {
+                for ty in decl.variants.iter().flat_map(|variant| &variant.payload) {
+                    types.check_exposed(ty, &decl.name, diags);
+                }
+            }
         }
         types.scope.clear();
         types.declared = true;
         types.fill(diags);
         // Generic ones go first. If there is something wrong with one, that is
         // not reported again for each of its versions.
-        declarations.sort_by_key(|(_, ty)| !types.own_params.contains_key(ty));
-        for (name, ty) in declarations {
+        declarations.sort_by_key(|(.., ty)| !types.own_params.contains_key(ty));
+        for (module, name, _, ty) in declarations {
+            types.module = module;
             if !types.measure(ty, name.span, 1, diags)
                 && let Some(instance) = types.generics.get(&ty)
             {
@@ -220,16 +288,10 @@ impl<'a> Types<'a> {
         types
     }
 
-    /// Enters the parameters of a declared type. Returns its full name.
-    fn own(
-        &mut self,
-        ty: Type,
-        name: &Ident,
-        params: &[ast::TypeParam],
-        diags: &mut Vec<Diagnostic>,
-    ) -> String {
+    /// Enters the parameters of a declared type.
+    fn own(&mut self, ty: Type, params: &[ast::TypeParam], diags: &mut Vec<Diagnostic>) {
         if params.is_empty() {
-            return name.name.clone();
+            return;
         }
         let own = self.declare_params(params, diags);
         let args: Vec<Type> = own.iter().map(|&id| Type::Param(id)).collect();
@@ -238,8 +300,6 @@ impl<'a> Types<'a> {
             Type::Enum(id) => Generic::Enum(id),
             _ => unreachable!("only structs and enums are declared"),
         };
-        let names: Vec<&str> = params.iter().map(|p| p.name.name.as_str()).collect();
-        let full = format!("{}<{}>", name.name, names.join(", "));
         let instance = Instance {
             generic,
             args: args.clone(),
@@ -250,7 +310,6 @@ impl<'a> Types<'a> {
         self.generics.insert(ty, instance);
         self.instances.insert((generic, args), ty);
         self.own_params.insert(ty, own);
-        full
     }
 
     /// Makes the names of a declared type's parameters known.
@@ -280,7 +339,7 @@ impl<'a> Types<'a> {
             let name = &param.name;
             if is_builtin(&name.name) {
                 diags.push(builtin_name(name));
-            } else if self.ids.contains_key(name.name.as_str()) {
+            } else if self.declared(&name.name).is_some() {
                 diags.push(Diagnostic::new(
                     "E0301",
                     name.span,
@@ -387,25 +446,151 @@ impl<'a> Types<'a> {
             .collect()
     }
 
-    /// The struct or enum with this name.
+    /// The struct or enum with this name in the current module.
     pub fn declared(&self, name: &str) -> Option<Type> {
-        self.ids.get(name).copied()
+        self.ids.get(&(self.module, name)).copied()
     }
 
     pub fn declared_names(&self) -> impl Iterator<Item = &'a str> + '_ {
-        self.ids.keys().copied()
+        let ids = self.ids.keys();
+        ids.filter(|(module, _)| *module == self.module)
+            .map(|&(_, name)| name)
+    }
+
+    /// The module that is imported under this name.
+    pub fn imported(&self, name: &str) -> Option<usize> {
+        self.imports[self.module].get(name).copied()
+    }
+
+    /// Where a module is, such as `shop/orders`.
+    pub fn path(&self, module: usize) -> &'a str {
+        self.paths[module]
+    }
+
+    /// The struct or enum that a path means, if there is one that may be used.
+    pub fn at_path(&self, path: &Path) -> Option<Type> {
+        let Some(module) = &path.module else {
+            return self.declared(&path.name.name);
+        };
+        self.public_type(self.imported(&module.name)?, &path.name.name)
+    }
+
+    /// The struct or enum in another module, if it may be used.
+    pub fn public_type(&self, module: usize, name: &str) -> Option<Type> {
+        let ty = *self.ids.get(&(module, name))?;
+        self.homes[&ty].public.then_some(ty)
+    }
+
+    /// Says why `at_path` found nothing in another module.
+    fn not_at_path(&self, module: &Ident, name: &Ident) -> Diagnostic {
+        let Some(index) = self.imported(&module.name) else {
+            return self.unknown_module(module);
+        };
+        if let Some(diag) = self.private_type(index, name) {
+            return diag;
+        }
+        let message = format!("module `{}` has no type `{}`", module.name, name.name);
+        let mut diag = Diagnostic::new("E0304", name.span, message, "not a type");
+        if let Some(similar) = closest(&name.name, self.public_types(index)) {
+            diag = diag.help(format!("did you mean `{}.{similar}`?", module.name));
+        }
+        diag
+    }
+
+    /// The error for a struct value with a name that is not a struct.
+    pub fn unknown_struct(&self, path: &Path) -> Diagnostic {
+        if let Some(module) = &path.module
+            && self.at_path(path).is_none()
+        {
+            return self.not_at_path(module, &path.name);
+        }
+        let mut diag = Diagnostic::new(
+            "E0304",
+            path.span(),
+            format!("unknown struct `{path}`"),
+            "not defined",
+        );
+        if path.module.is_none()
+            && let Some(similar) = closest(&path.name.name, self.declared_names())
+        {
+            diag = diag.help(format!("did you mean `{similar}`?"));
+        }
+        diag
+    }
+
+    /// The error for using a type of another module, if there is one with this
+    /// name that is private.
+    pub fn private_type(&self, module: usize, name: &Ident) -> Option<Diagnostic> {
+        let ty = self.ids.get(&(module, name.name.as_str()))?;
+        let home = &self.homes[ty];
+        (!home.public).then(|| private(name, self.path(module), keyword(*ty), home.name.span))
+    }
+
+    pub fn public_types(&self, module: usize) -> impl Iterator<Item = &'a str> + '_ {
+        let ids = self.ids.iter();
+        let ids = ids.filter(move |((m, _), ty)| *m == module && self.homes[ty].public);
+        ids.map(|(&(_, name), _)| name)
+    }
+
+    pub fn unknown_module(&self, name: &Ident) -> Diagnostic {
+        let known = self.imports[self.module].keys().copied();
+        let help = match closest(&name.name, known) {
+            Some(similar) => format!("did you mean `{similar}`?"),
+            None => format!("import it at the top of the file: `import {}`", name.name),
+        };
+        Diagnostic::new(
+            "E0337",
+            name.span,
+            format!("unknown module `{}`", name.name),
+            "not imported",
+        )
+        .help(help)
+    }
+
+    /// Reports private types in something that other modules can use.
+    pub fn check_exposed(&self, ty: &TypeExpr, by: &Ident, diags: &mut Vec<Diagnostic>) {
+        for arg in &ty.args {
+            self.check_exposed(arg, by, diags);
+        }
+        let name = &ty.name.name.name;
+        if ty.name.module.is_some() || self.scope.contains_key(name) {
+            return;
+        }
+        let Some(found) = self.declared(name) else {
+            return;
+        };
+        let home = &self.homes[&found];
+        if !home.public {
+            diags.push(
+                Diagnostic::new(
+                    "E0339",
+                    ty.name.span(),
+                    format!("`{}` is `pub`, but `{name}` is private", by.name),
+                    "other modules cannot use this type",
+                )
+                .note(home.name.span, "not declared with `pub`")
+                .help(format!("write `pub {} {name}`", keyword(found))),
+            );
+        }
     }
 
     pub fn resolve(&mut self, ty: &TypeExpr, diags: &mut Vec<Diagnostic>) -> Type {
-        let name = ty.name.name.as_str();
+        let name = ty.name.to_string();
+        let name = name.as_str();
         let args: Vec<Type> = ty.args.iter().map(|arg| self.resolve(arg, diags)).collect();
 
+        if let Some(module) = &ty.name.module
+            && self.at_path(&ty.name).is_none()
+        {
+            diags.push(self.not_at_path(module, &ty.name.name));
+            return Type::Error;
+        }
         let builtin = GENERICS.iter().find(|(known, ..)| *known == name);
         let primitive = PRIMITIVES.iter().find(|(known, _)| *known == name);
         let found = primitive
             .map(|&(_, ty)| ty)
             .or_else(|| self.scope.get(name).copied())
-            .or_else(|| self.declared(name));
+            .or_else(|| self.at_path(&ty.name));
         let (generic, wanted, example) = match (builtin, found) {
             (Some(&(_, generic, example)), _) => {
                 let wanted = match generic {
@@ -418,7 +603,7 @@ impl<'a> Types<'a> {
                 0 => (None, 0, String::new()),
                 wanted => {
                     let generic = self.generics[&found].generic;
-                    (Some(generic), wanted, self.name(found).to_string())
+                    (Some(generic), wanted, self.name(found))
                 }
             },
             (None, None) => {
@@ -433,7 +618,7 @@ impl<'a> Types<'a> {
                 diags.push(
                     Diagnostic::new(
                         "E0304",
-                        ty.name.span,
+                        ty.name.span(),
                         format!("unknown type `{name}`"),
                         "not a type",
                     )
@@ -498,20 +683,11 @@ impl<'a> Types<'a> {
             return known;
         }
         let args = &key.1;
-        let base = match generic {
-            Generic::Struct(id) => self.structs[id].name.split('<').next(),
-            Generic::Enum(id) => self.enums[id].name.split('<').next(),
-            _ => GENERICS.iter().find(|g| g.1 == generic).map(|g| g.0),
-        };
-        let base = base.unwrap_or_default();
-        let Some(instance) = self.instance(generic, args, base, span, diags) else {
+        let Some(instance) = self.instance(generic, args, span, diags) else {
             return Type::Error;
         };
-        let names: Vec<&str> = args.iter().map(|&ty| self.name(ty)).collect();
-        let name = format!("{base}<{}>", names.join(", "));
 
         let new_enum = |kind, variants: Vec<(&str, Vec<Type>)>| Enum {
-            name: name.clone(),
             kind,
             variants: variants
                 .into_iter()
@@ -525,7 +701,6 @@ impl<'a> Types<'a> {
         let ty = match generic {
             Generic::List => {
                 self.lists.push(List {
-                    name,
                     item: args[0],
                     is_open: instance.open,
                 });
@@ -533,7 +708,6 @@ impl<'a> Types<'a> {
             }
             Generic::Map => {
                 self.maps.push(Map {
-                    name,
                     key: args[0],
                     value: args[1],
                     is_open: instance.open,
@@ -556,10 +730,7 @@ impl<'a> Types<'a> {
                 Type::Enum(self.enums.len() - 1)
             }
             Generic::Struct(_) => {
-                self.structs.push(Struct {
-                    name,
-                    fields: Vec::new(),
-                });
+                self.structs.push(Struct { fields: Vec::new() });
                 Type::Struct(self.structs.len() - 1)
             }
         };
@@ -610,7 +781,6 @@ impl<'a> Types<'a> {
         &self,
         generic: Generic,
         args: &[Type],
-        name: &str,
         span: Span,
         diags: &mut Vec<Diagnostic>,
     ) -> Option<Instance> {
@@ -645,7 +815,10 @@ impl<'a> Types<'a> {
         };
         // The same place can lead to very many of these.
         if !diags.iter().any(|d| d.code == "E0318" && d.span == span) {
-            let message = format!("this makes a type `{name}<...>` that is too large");
+            let message = format!(
+                "this makes a type `{}<...>` that is too large",
+                self.base(generic)
+            );
             diags.push(Diagnostic::new("E0318", span, message, limit));
         }
         None
@@ -862,20 +1035,63 @@ impl<'a> Types<'a> {
         .help(help)
     }
 
-    pub fn name(&self, ty: Type) -> &str {
-        match ty {
-            Type::Int => "Int",
-            Type::Float => "Float",
-            Type::Bool => "Bool",
-            Type::String => "String",
-            Type::Struct(id) => &self.structs[id].name,
-            Type::Enum(id) => &self.enums[id].name,
-            Type::List(id) => &self.lists[id].name,
-            Type::Map(id) => &self.maps[id].name,
-            Type::Param(id) => &self.params[id].name,
-            Type::Unit => "nothing",
-            Type::Error => "unknown",
+    /// A type as the current module would write it.
+    pub fn name(&self, ty: Type) -> String {
+        if let Some(instance) = self.generics.get(&ty) {
+            let args = instance.args.iter().map(|&arg| self.name(arg));
+            let args: Vec<String> = args.collect();
+            return format!("{}<{}>", self.base(instance.generic), args.join(", "));
         }
+        match ty {
+            Type::Int => "Int".to_string(),
+            Type::Float => "Float".to_string(),
+            Type::Bool => "Bool".to_string(),
+            Type::String => "String".to_string(),
+            Type::Param(id) => self.params[id].name.clone(),
+            Type::Unit => "nothing".to_string(),
+            Type::Error => "unknown".to_string(),
+            Type::Struct(_) | Type::Enum(_) => self.home_name(ty),
+            Type::List(_) | Type::Map(_) => unreachable!("these are generic"),
+        }
+    }
+
+    /// The name of a type without the types it was given.
+    pub fn base_name(&self, ty: Type) -> String {
+        match self.generics.get(&ty) {
+            Some(instance) => self.base(instance.generic),
+            None => self.name(ty),
+        }
+    }
+
+    fn base(&self, generic: Generic) -> String {
+        match generic {
+            Generic::Struct(id) => self.home_name(Type::Struct(id)),
+            Generic::Enum(id) => self.home_name(Type::Enum(id)),
+            _ => {
+                let builtin = GENERICS.iter().find(|(_, known, _)| *known == generic);
+                builtin.map_or(String::new(), |(name, ..)| name.to_string())
+            }
+        }
+    }
+
+    /// The name of a declared type, with its module if that is another one.
+    fn home_name(&self, declared: Type) -> String {
+        let home = &self.homes[&declared];
+        let name = &home.name.name;
+        if home.module == self.module {
+            return name.clone();
+        }
+        let imports = self.imports[self.module].iter();
+        let imports = imports.filter(|&(_, &module)| module == home.module);
+        let module = match imports.map(|(&name, _)| name).min() {
+            Some(module) => module,
+            None => self
+                .path(home.module)
+                .rsplit('/')
+                .next()
+                .unwrap_or_default(),
+        };
+        format!("{module}.{name}")
     }
 
     /// True if storing or passing on a value of this type moves it. That goes
@@ -992,6 +1208,38 @@ impl<'a> Types<'a> {
         self.sizes.insert(ty, size);
         fits
     }
+}
+
+/// What a declaration of this type starts with.
+fn keyword(ty: Type) -> &'static str {
+    match ty {
+        Type::Enum(_) => "enum",
+        _ => "struct",
+    }
+}
+
+/// The error for using something of another module that is not `pub`.
+pub fn private(name: &Ident, path: &str, keyword: &str, defined: Span) -> Diagnostic {
+    Diagnostic::new(
+        "E0338",
+        name.span,
+        format!("`{}` is private to `{path}`", name.name),
+        "not for other modules",
+    )
+    .note(defined, "not declared with `pub`")
+    .help(format!("to share it, write `pub {keyword} {}`", name.name))
+}
+
+/// The error for an import with a name that already means something.
+pub fn name_taken(name: &Ident, first: Span) -> Diagnostic {
+    Diagnostic::new(
+        "E0301",
+        name.span,
+        format!("`{}` is already defined in this file", name.name),
+        "also the name of a module",
+    )
+    .note(first, "first definition")
+    .help("give the module another name, as in `import shop/orders as o`")
 }
 
 fn is_builtin(name: &str) -> bool {

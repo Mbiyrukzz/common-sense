@@ -58,7 +58,6 @@ pub struct Program {
 
 #[derive(Debug)]
 pub struct Struct {
-    pub name: String,
     pub fields: Vec<Field>,
 }
 
@@ -70,7 +69,6 @@ pub struct Field {
 
 #[derive(Debug)]
 pub struct Enum {
-    pub name: String,
     pub kind: EnumKind,
     /// `Option` and `Result` have their successful variant first.
     pub variants: Vec<Variant>,
@@ -80,7 +78,6 @@ pub struct Enum {
 
 #[derive(Debug)]
 pub struct List {
-    pub name: String,
     pub item: Type,
     /// True if it contains a parameter, so that no value has this type.
     pub is_open: bool,
@@ -88,7 +85,6 @@ pub struct List {
 
 #[derive(Debug)]
 pub struct Map {
-    pub name: String,
     /// Int, Bool, String, or an enum without values.
     pub key: Type,
     pub value: Type,

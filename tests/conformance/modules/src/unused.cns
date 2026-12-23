@@ -1,0 +1,2 @@
+// Only `main.cns` starts the program, so this is a function like any other.
+fn main(n: Int) -> Int { return n }

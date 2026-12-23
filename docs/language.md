@@ -4,8 +4,9 @@ Only what is implemented is described here.
 
 ## Programs
 
-A program is one file of functions, structs and enums, in any order. It starts at
-`fn main()`, which takes no parameters and returns nothing.
+A program consists of functions, structs and enums, in any order. It starts at
+`fn main()`, which takes no parameters and returns nothing. It can be one file, or
+be spread over several [modules](#modules).
 
 ## Types
 
@@ -207,13 +208,78 @@ A mistake in generic code is reported there, not where the code is used. Every
 type parameter must appear in a field, a variant, a function's parameters or its
 result.
 
+## Modules
+
+Each file is a module. Its name is where the file is, without `.cns`:
+
+```
+my-api/
+    common.toml
+    src/
+        main.cns          the program starts at `main` in here
+        users.cns         import users
+        shop/orders.cns   import shop/orders
+```
+
+```
+import users
+import shop/orders
+import shop/old_orders as old
+
+fn main() {
+    let ann = users.new("Ann")
+    var order = orders.Order { user: ann, status: orders.Status.Open }
+    orders.pay(mut order, 5.0)
+    let all: List<orders.Order> = [order]
+}
+```
+
+- Imports go at the top of a file. A path always starts at `src`, also in files
+  that are in a folder themselves.
+- What a module contains is written after its name: the last part of the path, or
+  the name given with `as`. A variable with the same name hides the module.
+- Names of modules consist of `a` to `z`, digits and `_`. `std` is set aside for
+  the standard library.
+- Files can import each other.
+
+Other modules can use only what is declared with `pub`:
+
+```
+pub struct User { name: String }
+
+pub fn new(name: String) -> User { return User { name: check(name) } }
+
+fn check(name: String) -> String { return name }    // only for this file
+```
+
+The fields and variants of a `pub` type can be used as well. What is `pub` cannot
+have a private type in its fields, variants, parameters or result.
+
+### common.toml
+
+This file marks the folder of a project:
+
+```
+[package]
+name = "my-api"
+version = "0.1.0"
+```
+
+The name consists of `a` to `z`, digits and `-`. The version may be left out.
+
+In a project, `cns run`, `cns check` and `cns build` need no file name. `cns check`
+then covers every file in `src`, including those that nothing imports yet. `cns build`
+writes `my-api.csbc` next to `common.toml`.
+
+Without a project, `cns run main.cns` finds modules next to `main.cns`.
+
 ## Limits of types
 
 A struct has at least one field and an enum at least one variant. A type can
 contain itself only by way of a List or Map, as in
 `struct Folder { folders: List<Folder> }`. A type holds at most 256 values,
 counting everything inside it and every variant, and nests at most 32 levels.
-What is in a List or Map does not count.
+What is in a List or Map does not count. A program has at most 64 MiB of source.
 
 A type written with all its parts, such as `Map<String, List<Int>>`, nests at most
 32 levels and names at most 200 types. A program uses at most 10,000 different
@@ -377,5 +443,5 @@ These stop the program and show the active calls:
 
 ## Reserved words
 
-`trait impl import pub const scope spawn actor unsafe` are set aside for later.
+`trait impl const scope spawn actor unsafe` are set aside for later.
 `async` and `await` are rejected on purpose; see [decisions](decisions.md).

@@ -1,7 +1,9 @@
 use crate::Span;
 
+/// What one source file contains.
 #[derive(Debug, Default)]
-pub struct Program {
+pub struct File {
+    pub imports: Vec<Import>,
     pub structs: Vec<Struct>,
     pub enums: Vec<Enum>,
     pub funcs: Vec<Func>,
@@ -13,10 +15,47 @@ pub struct Ident {
     pub span: Span,
 }
 
+/// `import shop/orders` or `import shop/orders as o`.
+#[derive(Debug)]
+pub struct Import {
+    /// Such as `shop/orders`.
+    pub path: String,
+    /// Where the path is written.
+    pub span: Span,
+    /// What the module is called in this file: the last part of the path, or
+    /// the name after `as`.
+    pub name: Ident,
+}
+
+/// A name, or a name in another module, such as `orders.Order`.
+#[derive(Clone, Debug)]
+pub struct Path {
+    pub module: Option<Ident>,
+    pub name: Ident,
+}
+
+impl Path {
+    pub fn span(&self) -> Span {
+        match &self.module {
+            Some(module) => module.span.to(self.name.span),
+            None => self.name.span,
+        }
+    }
+}
+
+impl std::fmt::Display for Path {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if let Some(module) = &self.module {
+            write!(f, "{}.", module.name)?;
+        }
+        f.write_str(&self.name.name)
+    }
+}
+
 /// A type as written, such as `Int` or `Option<User>`.
 #[derive(Debug)]
 pub struct TypeExpr {
-    pub name: Ident,
+    pub name: Path,
     pub args: Vec<TypeExpr>,
     pub span: Span,
 }
@@ -31,6 +70,8 @@ pub struct TypeParam {
 
 #[derive(Debug)]
 pub struct Enum {
+    /// True if other modules can use it.
+    pub public: bool,
     pub name: Ident,
     pub type_params: Vec<TypeParam>,
     pub variants: Vec<Variant>,
@@ -45,6 +86,8 @@ pub struct Variant {
 
 #[derive(Debug)]
 pub struct Struct {
+    /// True if other modules can use it.
+    pub public: bool,
     pub name: Ident,
     pub type_params: Vec<TypeParam>,
     pub fields: Vec<Field>,
@@ -58,6 +101,8 @@ pub struct Field {
 
 #[derive(Debug)]
 pub struct Func {
+    /// True if other modules can use it.
+    pub public: bool,
     pub name: Ident,
     pub type_params: Vec<TypeParam>,
     pub params: Vec<Param>,
@@ -190,7 +235,7 @@ pub enum ExprKind {
     Map(Vec<(Expr, Expr)>),
     /// `Name { field: value, ... }`
     Struct {
-        name: Ident,
+        name: Path,
         fields: Vec<(Ident, Expr)>,
     },
 }

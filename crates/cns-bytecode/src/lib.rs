@@ -75,6 +75,8 @@ pub struct Pos {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Function {
     pub name: String,
+    /// The file it was written in: an index into `Module::sources`.
+    pub source: u32,
     /// The first `params` registers receive the arguments.
     pub params: u16,
     /// The types of the values handed back to the caller.
@@ -93,7 +95,8 @@ pub struct Function {
 /// [`VerifiedModule`] that [`verify`] makes from it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Module {
-    pub source_name: String,
+    /// The names of the source files.
+    pub sources: Vec<String>,
     pub collections: Vec<Collection>,
     pub consts: Vec<Const>,
     pub funcs: Vec<Function>,

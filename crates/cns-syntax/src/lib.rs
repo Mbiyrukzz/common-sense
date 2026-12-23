@@ -1,19 +1,25 @@
-//! Source text to syntax tree: lexer, parser, AST and the diagnostic type
-//! shared by every compiler stage.
+//! Source text to syntax tree: lexer, parser, AST, the files of a program, and
+//! the diagnostic type shared by every compiler stage.
 
 pub mod ast;
 pub mod diag;
 mod lexer;
+mod modules;
 mod parser;
+mod source;
 
 pub use diag::{Diagnostic, Span};
+pub use modules::{Missing, Module, Program, Text, load};
+pub use source::{MAX_SOURCE, Source, Sources};
 
-/// Parses a source file. The tree is only meaningful if no diagnostics are
-/// returned alongside it.
-pub fn parse(source: &str) -> (ast::Program, Vec<Diagnostic>) {
-    let mut diags = Vec::new();
-    let tokens = lexer::lex(source, &mut diags);
-    let program = parser::parse(&tokens, &mut diags);
-    diags.sort_by_key(|d| d.span.start);
-    (program, diags)
+/// Parses a program that is a single piece of text. The program is only
+/// meaningful if no diagnostics are returned alongside it.
+pub fn parse(source: &str) -> (Program, Vec<Diagnostic>) {
+    let text = ("main.cns".to_string(), source.to_string());
+    load("main", text, Vec::new(), &mut |_| {
+        Err(Missing {
+            label: "there are no other files".to_string(),
+            help: None,
+        })
+    })
 }

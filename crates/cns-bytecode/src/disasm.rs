@@ -11,7 +11,6 @@ pub fn disassemble(module: &Module) -> String {
 }
 
 fn write_module(out: &mut String, module: &Module) -> std::fmt::Result {
-    writeln!(out, "; {}", module.source_name)?;
     for (i, collection) in module.collections.iter().enumerate() {
         let parts = list(collection.parts());
         match collection {
@@ -33,6 +32,9 @@ fn write_module(out: &mut String, module: &Module) -> std::fmt::Result {
             ""
         };
         writeln!(out, "\nf{i} {}{entry}", func.name)?;
+        if let Some(source) = module.sources.get(func.source as usize) {
+            writeln!(out, "  from   {source}")?;
+        }
         let results = list(&func.results);
         writeln!(out, "  params {}, returns {results}", func.params)?;
         write!(out, "  regs  ")?;

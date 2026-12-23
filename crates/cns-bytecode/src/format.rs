@@ -8,7 +8,7 @@ use crate::{Collection, CollectionIdx, Const, FuncIdx, Function, Instr, Module, 
 
 pub const MAGIC: [u8; 4] = *b"CSBC";
 /// Changes whenever the encoding or an instruction's meaning changes.
-pub const VERSION: u16 = 3;
+pub const VERSION: u16 = 4;
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct DecodeError {
@@ -28,7 +28,7 @@ impl std::error::Error for DecodeError {}
 pub fn encode(module: &Module) -> Vec<u8> {
     let mut out = MAGIC.to_vec();
     VERSION.write(&mut out);
-    write_str(&mut out, &module.source_name);
+    write_list(&mut out, &module.sources, |out, name| write_str(out, name));
     write_list(&mut out, &module.collections, |out, collection| {
         match collection {
             Collection::List(_) => out.push(0),
@@ -55,6 +55,7 @@ pub fn encode(module: &Module) -> Vec<u8> {
     });
     write_list(&mut out, &module.funcs, |out, func| {
         write_str(out, &func.name);
+        func.source.write(out);
         func.params.write(out);
         write_list(out, &func.results, write_ty);
         write_list(out, &func.regs, write_ty);
@@ -80,7 +81,7 @@ pub fn decode(bytes: &[u8]) -> Result<Module, DecodeError> {
         return Err(r.error("made by a different version of cns; rebuild it from source"));
     }
     let module = Module {
-        source_name: r.string()?,
+        sources: r.list(Reader::string)?,
         collections: r.list(|r| {
             Ok(match r.u8()? {
                 0 => Collection::List(r.list(read_ty)?),
@@ -102,6 +103,7 @@ pub fn decode(bytes: &[u8]) -> Result<Module, DecodeError> {
         funcs: r.list(|r| {
             Ok(Function {
                 name: r.string()?,
+                source: Operand::read(r)?,
                 params: Operand::read(r)?,
                 results: r.list(read_ty)?,
                 regs: r.list(read_ty)?,

@@ -15,14 +15,14 @@ const MAX_HEIGHT: u32 = 250;
 
 /// Words set aside for features that do not exist yet.
 const RESERVED: &[&str] = &[
-    "trait", "impl", "import", "pub", "const", "scope", "spawn", "actor", "unsafe",
+    "trait", "impl", "const", "scope", "spawn", "actor", "unsafe",
 ];
 
 /// Marks that an error was already added to the diagnostics.
 struct Reported;
 type Parse<T> = Result<T, Reported>;
 
-pub fn parse(tokens: &[Token], diags: &mut Vec<Diagnostic>) -> Program {
+pub fn parse(tokens: &[Token], diags: &mut Vec<Diagnostic>) -> File {
     let mut p = Parser {
         tokens,
         pos: 0,
@@ -32,13 +32,25 @@ pub fn parse(tokens: &[Token], diags: &mut Vec<Diagnostic>) -> Program {
         tallest: 0,
         diags,
     };
-    let mut program = Program::default();
+    let mut file = File::default();
     while p.peek() != &Tok::Eof {
         let start = p.pos;
-        let item = match p.peek() {
-            Tok::Struct => p.structure().map(|s| program.structs.push(s)),
-            Tok::Enum => p.enumeration().map(|e| program.enums.push(e)),
-            _ => p.func().map(|f| program.funcs.push(f)),
+        let item = if p.peek() == &Tok::Import {
+            let File {
+                structs,
+                enums,
+                funcs,
+                ..
+            } = &file;
+            let late = !(structs.is_empty() && enums.is_empty() && funcs.is_empty());
+            p.import(late).map(|i| file.imports.push(i))
+        } else {
+            let public = p.eat(&Tok::Pub);
+            match p.peek() {
+                Tok::Struct => p.structure(public).map(|s| file.structs.push(s)),
+                Tok::Enum => p.enumeration(public).map(|e| file.enums.push(e)),
+                _ => p.func(public).map(|f| file.funcs.push(f)),
+            }
         };
         match item {
             Ok(()) => {}
@@ -48,7 +60,7 @@ pub fn parse(tokens: &[Token], diags: &mut Vec<Diagnostic>) -> Program {
             }
         }
     }
-    program
+    file
 }
 
 struct Parser<'t, 'd> {
@@ -201,7 +213,36 @@ impl<'t> Parser<'t, '_> {
         }
     }
 
-    fn structure(&mut self) -> Parse<Struct> {
+    /// `import shop/orders as o`. This is `late` if something was defined before it.
+    fn import(&mut self, late: bool) -> Parse<Import> {
+        let keyword = self.advance().span;
+        let first = self.ident("the name of a module")?;
+        let mut path = first.name.clone();
+        let mut span = first.span;
+        let mut name = first;
+        while self.eat(&Tok::Slash) {
+            name = self.ident("the name of a module")?;
+            path.push('/');
+            path.push_str(&name.name);
+            span = span.to(name.span);
+        }
+        if self.peek() == &Tok::Ident("as".to_string()) && !self.token().newline {
+            self.advance();
+            name = self.ident("a name for the module")?;
+        }
+        self.end_of_stmt()?;
+        if late {
+            self.diags.push(Diagnostic::new(
+                "E0210",
+                keyword,
+                "imports go at the top of the file",
+                "move this up",
+            ));
+        }
+        Ok(Import { path, span, name })
+    }
+
+    fn structure(&mut self, public: bool) -> Parse<Struct> {
         self.advance();
         let name = self.ident("a struct name")?;
         let type_params = self.type_params()?;
@@ -216,13 +257,14 @@ impl<'t> Parser<'t, '_> {
         }
         self.advance();
         Ok(Struct {
+            public,
             name,
             type_params,
             fields,
         })
     }
 
-    fn enumeration(&mut self) -> Parse<Enum> {
+    fn enumeration(&mut self, public: bool) -> Parse<Enum> {
         self.advance();
         let name = self.ident("an enum name")?;
         let type_params = self.type_params()?;
@@ -245,6 +287,7 @@ impl<'t> Parser<'t, '_> {
         }
         self.advance();
         Ok(Enum {
+            public,
             name,
             type_params,
             variants,
@@ -277,8 +320,15 @@ impl<'t> Parser<'t, '_> {
 
     fn ty(&mut self) -> Parse<TypeExpr> {
         self.nested(|p| {
-            let name = p.ident("a type")?;
-            let mut span = name.span;
+            let mut name = Path {
+                module: None,
+                name: p.ident("a type")?,
+            };
+            if p.eat(&Tok::Dot) {
+                let inner = p.ident("the name of a type")?;
+                name.module = Some(std::mem::replace(&mut name.name, inner));
+            }
+            let mut span = name.span();
             let mut args = Vec::new();
             if p.eat(&Tok::Lt) {
                 loop {
@@ -302,7 +352,7 @@ impl<'t> Parser<'t, '_> {
         }
     }
 
-    fn func(&mut self) -> Parse<Func> {
+    fn func(&mut self, public: bool) -> Parse<Func> {
         if self.peek() != &Tok::Fn {
             return self.unexpected("a function, struct or enum");
         }
@@ -336,6 +386,7 @@ impl<'t> Parser<'t, '_> {
         };
         let body = self.block()?;
         Ok(Func {
+            public,
             name,
             type_params,
             params,
@@ -595,7 +646,7 @@ impl<'t> Parser<'t, '_> {
                 // `first<Int>(items)` looks like two comparisons.
                 let types = next.tok == Tok::Gt
                     && matches!(&left.kind, ExprKind::Binary(BinOp::Lt, name, _)
-                        if matches!(name.kind, ExprKind::Name(_)));
+                        if matches!(name.kind, ExprKind::Name(_) | ExprKind::Field { .. }));
                 let help = if types {
                     "types are not written here; they follow from the values that are used"
                 } else {
@@ -656,6 +707,18 @@ impl<'t> Parser<'t, '_> {
                 return Ok(expr);
             }
             let name = self.ident("a field name")?;
+            if let ExprKind::Name(module) = &expr.kind {
+                let path = Path {
+                    module: Some(Ident {
+                        name: module.clone(),
+                        span: expr.span,
+                    }),
+                    name: name.clone(),
+                };
+                if self.starts_struct(&path)? {
+                    return self.struct_value(path);
+                }
+            }
             let base = Box::new(expr);
             let next = self.token();
             expr = if next.tok == Tok::LParen && !next.newline {
@@ -781,28 +844,38 @@ impl<'t> Parser<'t, '_> {
             self.advance();
             return self.call(name);
         }
-        if next.tok == Tok::LBrace && !next.newline {
-            if !self.header {
-                self.advance();
-                return self.struct_value(name);
-            }
-            // No statement starts with `name:`, so this was not meant as a body.
-            if let [_, first, second, ..] = &self.tokens[self.pos..]
-                && matches!(first.tok, Tok::Ident(_))
-                && second.tok == Tok::Colon
-            {
-                let diag = Diagnostic::new(
-                    "E0207",
-                    name.span,
-                    "a struct value needs parentheses here",
-                    "`{` starts the body of the statement",
-                )
-                .help(format!("write `({} {{ ... }})`", name.name));
-                return self.fail(diag);
-            }
+        let path = Path { module: None, name };
+        if self.starts_struct(&path)? {
+            return self.struct_value(path);
         }
-        let span = name.span;
-        self.node(ExprKind::Name(name.name), span, 1)
+        let span = path.name.span;
+        self.node(ExprKind::Name(path.name.name), span, 1)
+    }
+
+    /// True if the values for the struct `path` come next.
+    fn starts_struct(&mut self, path: &Path) -> Parse<bool> {
+        let next = self.token();
+        if next.tok != Tok::LBrace || next.newline {
+            return Ok(false);
+        }
+        if !self.header {
+            return Ok(true);
+        }
+        // No statement starts with `name:`, so this was not meant as a body.
+        if let [_, first, second, ..] = &self.tokens[self.pos..]
+            && matches!(first.tok, Tok::Ident(_))
+            && second.tok == Tok::Colon
+        {
+            let diag = Diagnostic::new(
+                "E0207",
+                path.span(),
+                "a struct value needs parentheses here",
+                "`{` starts the body of the statement",
+            )
+            .help(format!("write `({path} {{ ... }})`"));
+            return self.fail(diag);
+        }
+        Ok(false)
     }
 
     fn call(&mut self, name: Ident) -> Parse<Expr> {
@@ -908,7 +981,8 @@ impl<'t> Parser<'t, '_> {
         Ok(Pattern { name, bindings })
     }
 
-    fn struct_value(&mut self, name: Ident) -> Parse<Expr> {
+    fn struct_value(&mut self, name: Path) -> Parse<Expr> {
+        self.advance();
         let mut height = 1;
         let fields = self.enclosed(0, |p| {
             let mut fields = Vec::new();
@@ -923,7 +997,7 @@ impl<'t> Parser<'t, '_> {
             Ok(fields)
         })?;
         let close = self.expect(Tok::RBrace)?;
-        let span = name.span.to(close);
+        let span = name.span().to(close);
         self.node(ExprKind::Struct { name, fields }, span, height)
     }
 
@@ -997,6 +1071,8 @@ fn describe(tok: &Tok) -> String {
         Tok::In => "`in`",
         Tok::Break => "`break`",
         Tok::Continue => "`continue`",
+        Tok::Import => "`import`",
+        Tok::Pub => "`pub`",
         Tok::True => "`true`",
         Tok::False => "`false`",
         Tok::LParen => "`(`",

@@ -1,0 +1,20 @@
+// The path starts at `src`, not at this folder.
+import users
+import shop/prices
+
+pub enum Status { Open, Paid(Float) }
+
+pub struct Order {
+    user: users.User
+    status: Status
+    items: List<String>
+}
+
+pub fn pay(order: mut Order, amount: Float) {
+    order.status = Status.Paid(prices.with_tax(amount))
+}
+
+pub fn count(orders: List<Order>) -> Int { return helper(orders.len()) }
+
+// Not `pub`, so `main.cns` can have a `helper` of its own.
+fn helper(n: Int) -> Int { return n }

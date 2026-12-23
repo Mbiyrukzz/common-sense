@@ -5,7 +5,7 @@ use cns_bytecode::{
     Target, Ty,
 };
 use cns_sema::hir::{BinOp, FuncId, LocalId, UnOp};
-use cns_syntax::{Diagnostic, Span};
+use cns_syntax::{Diagnostic, Source, Sources, Span};
 
 use crate::mir::*;
 
@@ -13,8 +13,7 @@ pub fn generate(
     bodies: &[Body],
     collections: Vec<Collection>,
     main: FuncId,
-    source: &str,
-    source_name: &str,
+    sources: &Sources,
 ) -> Result<Module, Diagnostic> {
     if let Some(body) = bodies.get(usize::from(u16::MAX)) {
         return Err(too_large(body, "too many functions"));
@@ -23,13 +22,16 @@ pub fn generate(
         return Err(too_large(&bodies[main], "too many types of List and Map"));
     }
     let mut consts = Consts::default();
-    let lines = Lines::new(source);
+    let lines: Vec<Lines> = sources.files().iter().map(Lines::new).collect();
     let funcs = bodies
         .iter()
-        .map(|body| function(body, &mut consts, &lines))
+        .map(|body| {
+            let source = sources.index(body.name_span);
+            function(body, source, &mut consts, &lines[source])
+        })
         .collect::<Result<_, _>>()?;
     Ok(Module {
-        source_name: source_name.to_string(),
+        sources: sources.files().iter().map(|s| s.name.clone()).collect(),
         collections,
         consts: consts.values,
         funcs,
@@ -66,15 +68,15 @@ impl Consts {
     }
 }
 
-/// Turns byte offsets into line and column numbers.
+/// Turns positions in a file into line and column numbers.
 struct Lines<'s> {
-    source: &'s str,
+    source: &'s Source,
     starts: Vec<usize>,
 }
 
 impl<'s> Lines<'s> {
-    fn new(source: &'s str) -> Self {
-        let breaks = source.match_indices('\n').map(|(i, _)| i + 1);
+    fn new(source: &'s Source) -> Self {
+        let breaks = source.text.match_indices('\n').map(|(i, _)| i + 1);
         Lines {
             source,
             starts: std::iter::once(0).chain(breaks).collect(),
@@ -82,9 +84,12 @@ impl<'s> Lines<'s> {
     }
 
     fn pos(&self, span: Span) -> Pos {
-        let offset = span.start as usize;
+        let offset = (span.start - self.source.start) as usize;
         let line = self.starts.partition_point(|&start| start <= offset);
-        let column = self.source[self.starts[line - 1]..offset].chars().count() + 1;
+        let column = self.source.text[self.starts[line - 1]..offset]
+            .chars()
+            .count()
+            + 1;
         Pos {
             line: line as u32,
             col: column as u32,
@@ -92,7 +97,12 @@ impl<'s> Lines<'s> {
     }
 }
 
-fn function(body: &Body, consts: &mut Consts, lines: &Lines) -> Result<Function, Diagnostic> {
+fn function(
+    body: &Body,
+    source: usize,
+    consts: &mut Consts,
+    lines: &Lines,
+) -> Result<Function, Diagnostic> {
     if body.locals.len() > MAX_REGS {
         return Err(too_large(body, "function has too many variables"));
     }
@@ -123,6 +133,7 @@ fn function(body: &Body, consts: &mut Consts, lines: &Lines) -> Result<Function,
     }
     Ok(Function {
         name: body.name.clone(),
+        source: source as u32,
         params: body.params as u16,
         results: body.results.clone(),
         regs: body.locals.clone(),

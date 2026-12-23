@@ -1,0 +1,10 @@
+import users
+
+pub enum Status { Open, Paid(Float) }
+struct Secret { x: Int }
+pub struct Order { user: users.User, status: Status }
+pub struct Open { secret: List<Secret> } // expect-error: E0339
+pub enum Either { A(Int, Secret) }       // expect-error: E0339
+pub fn pay(order: mut Order) { }
+pub fn leak(s: Secret) -> Option<Secret> { return None } // expect-error: E0339 E0339
+fn secret() -> Secret { return Secret { x: 1 } }

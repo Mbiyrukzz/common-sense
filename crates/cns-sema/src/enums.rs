@@ -43,13 +43,19 @@ impl Checker<'_, '_> {
             .then(|| "get the value out with `match` or `?`".to_string())
     }
 
-    /// If `expr` is the name of an enum, as in `Color.Red`, returns the enum.
+    /// If `expr` is the name of an enum, as in `Color.Red` or
+    /// `paint.Color.Red`, returns the enum.
     pub fn enum_named(&self, expr: &ast::Expr) -> Option<EnumId> {
-        let ast::ExprKind::Name(name) = &expr.kind else {
-            return None;
+        let found = match &expr.kind {
+            ast::ExprKind::Name(name) if self.lookup(name).is_none() => self.types.declared(name),
+            ast::ExprKind::Field { base, name } => {
+                let (_, module) = self.module_named(base)?;
+                self.types.public_type(module, &name.name)
+            }
+            _ => None,
         };
-        match self.types.declared(name) {
-            Some(Type::Enum(id)) if self.lookup(name).is_none() => Some(id),
+        match found {
+            Some(Type::Enum(id)) => Some(id),
             _ => None,
         }
     }
@@ -67,7 +73,11 @@ impl Checker<'_, '_> {
                 Diagnostic::new(
                     "E0316",
                     name.span,
-                    format!("{} has no variant `{}`", found.name, name.name),
+                    format!(
+                        "{} has no variant `{}`",
+                        self.types.name(Type::Enum(id)),
+                        name.name
+                    ),
                     "unknown variant",
                 )
                 .help(help),
@@ -119,8 +129,7 @@ impl Checker<'_, '_> {
         }
         let failed = values.iter().any(|value| value.ty == Type::Error);
         let reported = failed || self.diags.len() > before;
-        let base = self.types.name(declared).split('<').next();
-        let what = format!("{}.{}", base.unwrap_or_default(), name.name);
+        let what = format!("{}.{}", self.types.base_name(declared), name.name);
         let ty = self.complete(declared, &found, &what, reported, span);
         Expr {
             kind: ExprKind::Variant(index, values),

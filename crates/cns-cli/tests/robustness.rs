@@ -20,26 +20,61 @@ impl Random {
     }
 }
 
-fn programs() -> Vec<String> {
+/// The files of a program, by where they are: first `main`, then others such as
+/// `shop/orders`.
+type Files = Vec<(String, String)>;
+
+/// Every program in `tests/conformance`. Those with several files are folders.
+fn programs() -> Vec<Files> {
+    fn add(files: &mut Files, folder: &Path, prefix: &str) {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            let name = path.file_stem().unwrap().to_str().unwrap();
+            if path.is_dir() {
+                add(files, &path, &format!("{prefix}{name}/"));
+            } else if path.extension().is_some_and(|ext| ext == "cns") {
+                let source = std::fs::read_to_string(&path).unwrap();
+                files.push((format!("{prefix}{name}"), source));
+            }
+        }
+    }
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/conformance");
-    let mut paths: Vec<_> = std::fs::read_dir(dir)
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .collect();
+    let entries = std::fs::read_dir(dir).unwrap();
+    let mut paths: Vec<_> = entries.map(|entry| entry.unwrap().path()).collect();
     paths.sort();
-    paths
-        .iter()
-        .map(|path| std::fs::read_to_string(path).unwrap())
-        .collect()
+    let read = |path: std::path::PathBuf| {
+        let mut files = Files::new();
+        if path.is_file() {
+            files.push(("main".to_string(), std::fs::read_to_string(path).unwrap()));
+        } else if path.join("src").is_dir() {
+            add(&mut files, &path.join("src"), "");
+        } else {
+            add(&mut files, &path, "");
+        }
+        files.sort_by_key(|(path, _)| (path != "main", path.clone()));
+        files
+    };
+    paths.into_iter().map(read).collect()
 }
 
 fn compile(source: &str) -> Option<cns_bytecode::Module> {
-    let (tree, diags) = cns_syntax::parse(source);
+    compile_files(&[("main".to_string(), source.to_string())])
+}
+
+fn compile_files(files: &[(String, String)]) -> Option<cns_bytecode::Module> {
+    let mut find = |path: &str| {
+        let found = files.iter().find(|(known, _)| known == path);
+        found.cloned().ok_or(cns_syntax::Missing {
+            label: String::new(),
+            help: None,
+        })
+    };
+    let (tree, diags) = cns_syntax::load("main", files[0].clone(), Vec::new(), &mut find);
     if !diags.is_empty() {
         return None;
     }
     let program = cns_sema::check(&tree).ok()?;
-    cns_ir::compile(&program, source, "test").ok()
+    cns_ir::compile(&program, &tree.sources).ok()
 }
 
 fn tight_limits() -> Limits {
@@ -54,16 +89,19 @@ fn tight_limits() -> Limits {
 
 /// Runs `test` on every program, spread over the available cores, and returns
 /// the sum of the results. Each program gets its own fixed random seed.
-fn for_each_program(seed: u64, test: impl Fn(&str, Random) -> usize + Sync) -> usize {
-    let programs: Vec<(u64, String)> = (1..).zip(programs()).collect();
+fn for_each_program(
+    seed: u64,
+    test: impl Fn(&[(String, String)], Random) -> usize + Sync,
+) -> usize {
+    let programs: Vec<(u64, Files)> = (1..).zip(programs()).collect();
     let workers = std::thread::available_parallelism().map_or(1, usize::from);
     let next = std::sync::atomic::AtomicUsize::new(0);
     let work = || {
         let mut sum = 0;
-        while let Some((i, source)) =
+        while let Some((i, files)) =
             programs.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
         {
-            sum += test(source, Random(seed * i));
+            sum += test(files, Random(seed * i));
         }
         sum
     };
@@ -77,8 +115,8 @@ fn for_each_program(seed: u64, test: impl Fn(&str, Random) -> usize + Sync) -> u
 /// The VM panics if it ever meets a value the verifier should have ruled out.
 #[test]
 fn damaged_bytecode_never_crashes() {
-    let ran = for_each_program(0x5eed, |source, mut random| {
-        let Some(module) = compile(source) else {
+    let ran = for_each_program(0x5eed, |files, mut random| {
+        let Some(module) = compile_files(files) else {
             return 0;
         };
         let original = cns_bytecode::encode(&module);
@@ -112,11 +150,13 @@ fn damaged_bytecode_never_crashes() {
 /// Whatever the compiler accepts, the verifier must accept as well.
 #[test]
 fn damaged_source_never_crashes() {
-    let compiled = for_each_program(0xc0de, |source, mut random| {
-        let original: Vec<char> = source.chars().collect();
+    let compiled = for_each_program(0xc0de, |files, mut random| {
+        let originals = files.iter().map(|(_, source)| source.chars().collect());
+        let originals: Vec<Vec<char>> = originals.collect();
         let mut compiled = 0;
         for _ in 0..1_500 {
-            let mut chars = original.clone();
+            let damaged = random.below(originals.len());
+            let mut chars = originals[damaged].clone();
             for _ in 0..=random.below(3) {
                 let from = random.below(chars.len());
                 let to = random.below(chars.len());
@@ -130,11 +170,12 @@ fn damaged_source_never_crashes() {
                     }
                 }
             }
-            let source: String = chars.into_iter().collect();
-            if let Some(module) = compile(&source) {
+            let mut files = files.to_vec();
+            files[damaged].1 = chars.into_iter().collect();
+            if let Some(module) = compile_files(&files) {
                 compiled += 1;
                 let module = cns_bytecode::verify(module)
-                    .unwrap_or_else(|e| panic!("compiler produced bad code: {e}\n{source}"));
+                    .unwrap_or_else(|e| panic!("compiler produced bad code: {e}\n{files:?}"));
                 let _ = cns_vm::run(&module, &tight_limits(), &mut std::io::sink());
             }
         }
@@ -192,7 +233,7 @@ fn oversized_functions_are_an_error() {
     let source = format!("fn main() {{\n{vars}\n}}");
     let (tree, _) = cns_syntax::parse(&source);
     let program = cns_sema::check(&tree).unwrap();
-    let error = cns_ir::compile(&program, &source, "test").unwrap_err();
+    let error = cns_ir::compile(&program, &tree.sources).unwrap_err();
     assert_eq!(error[0].code, "E0401");
 }
 
@@ -303,6 +344,36 @@ fn endless_versions_are_an_error() {
         );
         assert!(errors.len() < 10, "{source}");
     }
+}
+
+#[test]
+fn very_many_modules_are_no_problem() {
+    // Each one imports the next, and the last one the first.
+    let count = 20_000;
+    let mut find = |path: &str| {
+        let i: usize = path[1..].parse().unwrap();
+        let next = if i == count { 1 } else { i + 1 };
+        let value = if i == count {
+            "1".to_string()
+        } else {
+            format!("m{next}.f()")
+        };
+        let text = format!("import m{next}\npub fn f() -> Int {{ return {value} }}");
+        Ok((path.to_string(), text))
+    };
+    let main = "import m1\nfn main() { print(m1.f()) }".to_string();
+    let (tree, diags) = cns_syntax::load("main", ("main".to_string(), main), Vec::new(), &mut find);
+    assert!(diags.is_empty());
+    let program = cns_sema::check(&tree).unwrap();
+    let module = cns_ir::compile(&program, &tree.sources).unwrap();
+    let module = cns_bytecode::verify(module).unwrap();
+    let mut out = Vec::new();
+    let limits = Limits {
+        max_calls: count + 10,
+        ..Limits::default()
+    };
+    cns_vm::run(&module, &limits, &mut out).unwrap();
+    assert_eq!(out, b"1\n");
 }
 
 #[test]

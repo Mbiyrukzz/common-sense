@@ -10,7 +10,7 @@ use std::fmt;
 use std::io::{self, Write};
 use std::rc::Rc;
 
-use cns_bytecode::{ArgsIdx, Collection, Const, Function, Instr, Pos, Ty, VerifiedModule};
+use cns_bytecode::{ArgsIdx, Collection, Const, Function, Instr, Module, Pos, Ty, VerifiedModule};
 
 use heap::{List, Map, Meter, Object, Text};
 use value::Value;
@@ -108,6 +108,8 @@ pub struct Trap {
 #[derive(Debug)]
 pub struct Location {
     pub func: String,
+    /// The name of the file the function is in.
+    pub source: String,
     /// Missing if the bytecode has no debug info.
     pub pos: Option<Pos>,
 }
@@ -134,6 +136,29 @@ pub fn run(module: &VerifiedModule, limits: &Limits, out: &mut dyn Write) -> Res
         out,
     };
     vm.run(&module.funcs[module.entry.idx()])
+        .map_err(|stop| stop.trap(module))
+}
+
+/// Like a `Trap`, but with the active calls as the VM knows them.
+struct Stop<'m> {
+    kind: TrapKind,
+    /// Each function, and the instruction after the one it is at.
+    calls: Vec<(&'m Function, usize)>,
+}
+
+impl Stop<'_> {
+    fn trap(self, module: &Module) -> Trap {
+        let calls = self.calls.into_iter();
+        let trace = calls.map(|(func, pc)| Location {
+            func: func.name.clone(),
+            source: module.sources[func.source as usize].clone(),
+            pos: func.debug.get(pc - 1).copied(),
+        });
+        Trap {
+            kind: self.kind,
+            trace: trace.collect(),
+        }
+    }
 }
 
 fn constant(value: &Const, meter: &Rc<Meter>) -> Result<Value, TrapKind> {
@@ -177,7 +202,7 @@ struct Vm<'m, 'o> {
 }
 
 impl<'m> Vm<'m, '_> {
-    fn run(mut self, entry: &'m Function) -> Result<(), Trap> {
+    fn run(mut self, entry: &'m Function) -> Result<(), Stop<'m>> {
         // The state every instruction needs is kept in local variables, which
         // the compiler can hold in machine registers.
         let mut func = entry;
@@ -190,7 +215,7 @@ impl<'m> Vm<'m, '_> {
 
         macro_rules! trap {
             ($kind:expr) => {
-                return Err(self.trap($kind, func, pc))
+                return Err(self.stop($kind, func, pc))
             };
         }
         macro_rules! attempt {
@@ -393,17 +418,10 @@ impl<'m> Vm<'m, '_> {
     }
 
     #[cold]
-    fn trap(&self, kind: TrapKind, func: &Function, pc: usize) -> Trap {
+    fn stop(&self, kind: TrapKind, func: &'m Function, pc: usize) -> Stop<'m> {
         let callers = self.callers.iter().rev().map(|c| (c.func, c.pc));
-        let trace = std::iter::once((func, pc))
-            .chain(callers)
-            .map(|(func, pc)| Location {
-                func: func.name.clone(),
-                // `pc` has already moved past the instruction in question.
-                pos: func.debug.get(pc - 1).copied(),
-            })
-            .collect();
-        Trap { kind, trace }
+        let calls = std::iter::once((func, pc)).chain(callers).collect();
+        Stop { kind, calls }
     }
 }
 

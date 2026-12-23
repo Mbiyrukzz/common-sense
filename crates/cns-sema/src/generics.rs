@@ -133,17 +133,15 @@ impl Checker<'_, '_> {
                 if self.is_builtin_variant(name) {
                     return name.name != "Some" || args.into_iter().any(|a| self.leaves_open(a));
                 }
-                self.signature(name).is_some_and(|(_, signature)| {
-                    let places = signature.params.iter().map(|&(_, ty)| ty);
-                    self.parts_leave_open(&signature.own, args.zip(places))
-                })
+                let func = self.signature(name);
+                func.is_some_and(|(_, func)| self.call_leaves_open(func, args))
             }
             ast::ExprKind::List(items) => items.iter().all(|item| self.leaves_open(item)),
             ast::ExprKind::Map(entries) => entries
                 .iter()
                 .all(|(key, value)| self.leaves_open(key) || self.leaves_open(value)),
             ast::ExprKind::Struct { name, fields } => {
-                let Some(ty @ Type::Struct(id)) = self.types.declared(&name.name) else {
+                let Some(ty @ Type::Struct(id)) = self.types.at_path(name) else {
                     return false;
                 };
                 let known = &self.types.structs[id].fields;
@@ -154,6 +152,11 @@ impl Checker<'_, '_> {
                 self.parts_leave_open(self.types.own_params(ty), parts)
             }
             ast::ExprKind::MethodCall { base, name, args } => {
+                if let Some((_, module)) = self.module_named(base) {
+                    let func = self.signature_in(module, &name.name);
+                    let args = args.iter().map(|arg| &arg.expr);
+                    return func.is_some_and(|(_, func)| self.call_leaves_open(func, args));
+                }
                 self.variant_leaves_open(base, name, args)
             }
             ast::ExprKind::Field { base, name } => self.variant_leaves_open(base, name, &[]),
@@ -163,6 +166,15 @@ impl Checker<'_, '_> {
             }),
             _ => false,
         }
+    }
+
+    fn call_leaves_open<'e>(
+        &self,
+        func: &Signature,
+        args: impl Iterator<Item = &'e ast::Expr>,
+    ) -> bool {
+        let places = func.params.iter().map(|&(_, ty)| ty);
+        self.parts_leave_open(&func.own, args.zip(places))
     }
 
     fn variant_leaves_open(&self, base: &ast::Expr, name: &Ident, args: &[ast::Arg]) -> bool {

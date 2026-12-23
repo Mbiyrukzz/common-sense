@@ -22,6 +22,8 @@ pub enum Tok {
     In,
     Break,
     Continue,
+    Import,
+    Pub,
     True,
     False,
     LParen,
@@ -79,9 +81,11 @@ pub struct Token {
 /// How deeply strings may nest inside `${...}` holes.
 const MAX_STRING_NESTING: u32 = 8;
 
-pub fn lex(src: &str, diags: &mut Vec<Diagnostic>) -> Vec<Token> {
+/// `base` is the position that the text starts at.
+pub fn lex(src: &str, base: u32, diags: &mut Vec<Diagnostic>) -> Vec<Token> {
     let mut lexer = Lexer {
         src,
+        base: base as usize,
         pos: 0,
         nesting: 0,
         diags,
@@ -91,12 +95,18 @@ pub fn lex(src: &str, diags: &mut Vec<Diagnostic>) -> Vec<Token> {
 
 struct Lexer<'s, 'd> {
     src: &'s str,
+    base: usize,
+    /// Counted from the start of `src`.
     pos: usize,
     nesting: u32,
     diags: &'d mut Vec<Diagnostic>,
 }
 
 impl Lexer<'_, '_> {
+    fn span(&self, start: usize, end: usize) -> Span {
+        Span::new(self.base + start, self.base + end)
+    }
+
     fn peek(&self) -> Option<char> {
         self.src[self.pos..].chars().next()
     }
@@ -152,7 +162,7 @@ impl Lexer<'_, '_> {
             if let Some(tok) = self.token(c) {
                 out.push(Token {
                     tok,
-                    span: Span::new(start, self.pos),
+                    span: self.span(start, self.pos),
                     newline: std::mem::take(&mut newline),
                 });
             }
@@ -167,7 +177,7 @@ impl Lexer<'_, '_> {
         }
         out.push(Token {
             tok: Tok::Eof,
-            span: Span::new(self.pos, self.pos),
+            span: self.span(self.pos, self.pos),
             newline: true,
         });
         (out, closed)
@@ -234,7 +244,7 @@ impl Lexer<'_, '_> {
             _ => {
                 let mut diag = Diagnostic::new(
                     "E0101",
-                    Span::new(start, self.pos),
+                    self.span(start, self.pos),
                     format!("unexpected character `{}`", c.escape_debug()),
                     "not part of the language",
                 );
@@ -294,7 +304,7 @@ impl Lexer<'_, '_> {
         if parsed.is_none() {
             self.diags.push(Diagnostic::new(
                 "E0103",
-                Span::new(start, self.pos),
+                self.span(start, self.pos),
                 "invalid number",
                 "malformed or too large",
             ));
@@ -314,7 +324,7 @@ impl Lexer<'_, '_> {
                 None | Some('\n') => {
                     self.diags.push(Diagnostic::new(
                         "E0104",
-                        Span::new(start, self.pos),
+                        self.span(start, self.pos),
                         "unterminated string",
                         "this string needs a closing `\"` on the same line",
                     ));
@@ -337,7 +347,7 @@ impl Lexer<'_, '_> {
                         _ => self.diags.push(
                             Diagnostic::new(
                                 "E0105",
-                                Span::new(at, self.pos),
+                                self.span(at, self.pos),
                                 "unknown escape sequence",
                                 "not a valid escape",
                             )
@@ -347,7 +357,7 @@ impl Lexer<'_, '_> {
                 }
                 '$' if self.byte(0) == b'{' => {
                     self.pos += 1;
-                    let open = Span::new(at, self.pos);
+                    let open = self.span(at, self.pos);
                     if self.nesting == MAX_STRING_NESTING {
                         self.diags.push(Diagnostic::new(
                             "E0106",
@@ -398,6 +408,8 @@ fn keyword(word: &str) -> Option<Tok> {
         "in" => Tok::In,
         "break" => Tok::Break,
         "continue" => Tok::Continue,
+        "import" => Tok::Import,
+        "pub" => Tok::Pub,
         "true" => Tok::True,
         "false" => Tok::False,
         _ => return None,

@@ -10,15 +10,11 @@ mod ownership;
 
 use cns_bytecode::Module;
 use cns_sema::hir;
-use cns_syntax::Diagnostic;
+use cns_syntax::{Diagnostic, Sources};
 
 /// Compiles a checked program. This fails if a value is used after it was
 /// moved, or if the program is too large for the bytecode format.
-pub fn compile(
-    program: &hir::Program,
-    source: &str,
-    source_name: &str,
-) -> Result<Module, Vec<Diagnostic>> {
+pub fn compile(program: &hir::Program, sources: &Sources) -> Result<Module, Vec<Diagnostic>> {
     let layouts = layout::Layouts::new(program);
     let lower = |func| lower::lower(program, &layouts, func);
     let bodies: Vec<mir::Body> = program.funcs.iter().map(lower).collect();
@@ -37,6 +33,5 @@ pub fn compile(
         return Err(mistakes);
     }
     let collections = layouts.collections();
-    codegen::generate(&bodies, collections, program.main, source, source_name)
-        .map_err(|diag| vec![diag])
+    codegen::generate(&bodies, collections, program.main, sources).map_err(|diag| vec![diag])
 }

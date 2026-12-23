@@ -1,0 +1,6 @@
+import lists
+
+fn main() {
+    print(lists.at([1, 2], 1))   // expect: 2
+    print(lists.at([1, 2], 2))
+}

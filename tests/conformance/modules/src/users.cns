@@ -1,0 +1,5 @@
+pub struct User { name: String }
+
+pub fn new(name: String) -> User { return User { name: name } }
+
+pub fn name(user: User) -> String { return user.name }

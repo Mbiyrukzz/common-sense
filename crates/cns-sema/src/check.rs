@@ -1,18 +1,20 @@
 use std::collections::HashMap;
 
-use cns_syntax::ast::{self, BinOp, Ident, UnOp};
-use cns_syntax::{Diagnostic, Span};
+use cns_syntax::ast::{self, BinOp, Ident, Path, UnOp};
+use cns_syntax::{Diagnostic, Program as Source, Span};
 
 use crate::generics::{Request, Versions};
 use crate::hir::*;
 use crate::names::closest;
-use crate::types::{Found, Types, twice};
+use crate::types::{Found, Types, name_taken, private, twice};
 
 const BUILTINS: &[&str] = &["print", "to_string", "to_int", "to_float", "copy"];
 /// Variants of the built-in enums, which are written without the enum's name.
 pub const BUILTIN_VARIANTS: &[&str] = &["Some", "None", "Ok", "Err"];
 
 pub struct Signature {
+    pub module: usize,
+    pub public: bool,
     /// Not set for a generic function: each version of it has its own.
     pub id: FuncId,
     /// The type parameters of a generic function.
@@ -25,15 +27,19 @@ pub struct Signature {
 }
 
 /// Checks a parsed program, returning every error found.
-pub fn check(program: &ast::Program) -> Result<Program, Vec<Diagnostic>> {
+pub fn check(program: &Source) -> Result<Program, Vec<Diagnostic>> {
     let mut diags = Vec::new();
     let mut types = Types::declare(program, &mut diags);
-    // Positions in `program.funcs` and `signatures`.
-    let mut ids: HashMap<&str, usize> = HashMap::new();
+    let modules = program.modules.iter().enumerate();
+    let all = modules.flat_map(|(m, module)| module.file.funcs.iter().map(move |f| (m, f)));
+    let all: Vec<(usize, &ast::Func)> = all.collect();
+    // Positions in `all` and `signatures`, by module and name.
+    let mut ids: HashMap<(usize, &str), usize> = HashMap::new();
     let mut signatures = Vec::new();
     let mut plain = 0;
 
-    for (id, func) in program.funcs.iter().enumerate() {
+    for (id, &(module, func)) in all.iter().enumerate() {
+        types.module = module;
         let name = &func.name;
         if [BUILTINS, BUILTIN_VARIANTS]
             .concat()
@@ -45,7 +51,7 @@ pub fn check(program: &ast::Program) -> Result<Program, Vec<Diagnostic>> {
                 format!("`{}` is a built-in function", name.name),
                 "choose another name",
             ));
-        } else if let Some(&first) = ids.get(name.name.as_str()) {
+        } else if let Some(&first) = ids.get(&(module, name.name.as_str())) {
             let first: &Signature = &signatures[first];
             diags.push(
                 Diagnostic::new(
@@ -57,7 +63,7 @@ pub fn check(program: &ast::Program) -> Result<Program, Vec<Diagnostic>> {
                 .note(first.span, "first definition"),
             );
         } else {
-            ids.insert(&name.name, id);
+            ids.insert((module, &name.name), id);
         }
         let own = types.declare_params(&func.type_params, &mut diags);
         types.enter_params(&own);
@@ -68,12 +74,20 @@ pub fn check(program: &ast::Program) -> Result<Program, Vec<Diagnostic>> {
             Some(ty) => types.resolve(ty, &mut diags),
             None => Type::Unit,
         };
+        if func.public {
+            let exposed = func.params.iter().map(|param| &param.ty).chain(&func.ret);
+            for ty in exposed {
+                types.check_exposed(ty, name, &mut diags);
+            }
+        }
         let used: Vec<Type> = params.iter().map(|&(_, ty)| ty).chain([ret]).collect();
         let place = "parameter or the result";
         types.check_used(&func.type_params, &used, place, &mut diags);
         let id = plain;
         plain += usize::from(own.is_empty());
         signatures.push(Signature {
+            module,
+            public: func.public,
             id,
             own,
             params,
@@ -83,7 +97,15 @@ pub fn check(program: &ast::Program) -> Result<Program, Vec<Diagnostic>> {
         });
     }
 
-    let main = ids.get("main").copied();
+    for (m, module) in program.modules.iter().enumerate() {
+        for import in &module.file.imports {
+            if let Some(&func) = ids.get(&(m, import.name.name.as_str())) {
+                diags.push(name_taken(&import.name, signatures[func].span));
+            }
+        }
+    }
+
+    let main = ids.get(&(0, "main")).copied();
     match main {
         None => diags.push(
             Diagnostic::new(
@@ -111,7 +133,8 @@ pub fn check(program: &ast::Program) -> Result<Program, Vec<Diagnostic>> {
     let mut versions = Versions::new(plain);
     let mut funcs = Vec::new();
     let mut generic = Vec::new();
-    for (func, signature) in program.funcs.iter().zip(&signatures) {
+    for (&(module, func), signature) in all.iter().zip(&signatures) {
+        types.module = module;
         types.enter_params(&signature.own);
         let checker = Checker {
             types: &mut types,
@@ -144,8 +167,9 @@ pub fn check(program: &ast::Program) -> Result<Program, Vec<Diagnostic>> {
             types: given,
             origin,
         } = request;
-        let (func, signature) = (&program.funcs[func], &signatures[func]);
-        let names: Vec<&str> = given.iter().map(|&ty| types.name(ty)).collect();
+        let (func, signature) = (all[func].1, &signatures[func]);
+        types.module = signature.module;
+        let names: Vec<String> = given.iter().map(|&ty| types.name(ty)).collect();
         let name = format!("{}<{}>", func.name.name, names.join(", "));
         let params = func.type_params.iter().zip(&given);
         types.scope = params.map(|(p, &ty)| (p.name.name.clone(), ty)).collect();
@@ -229,7 +253,7 @@ pub enum Named {
 
 pub struct Checker<'a, 'p> {
     pub types: &'a mut Types<'p>,
-    ids: &'a HashMap<&'p str, usize>,
+    ids: &'a HashMap<(usize, &'p str), usize>,
     pub signatures: &'a [Signature],
     pub versions: &'a mut Versions,
     /// If this is a version of a generic function: the call that led to it.
@@ -282,10 +306,97 @@ impl<'a> Checker<'a, '_> {
 
     /// The declared function that a call to `name` means, and its position.
     pub fn signature(&self, name: &Ident) -> Option<(usize, &'a Signature)> {
-        let index = *self.ids.get(name.name.as_str())?;
+        if self.lookup(&name.name).is_some() {
+            return None;
+        }
+        self.signature_in(self.types.module, &name.name)
+    }
+
+    pub fn signature_in(&self, module: usize, name: &str) -> Option<(usize, &'a Signature)> {
+        let index = *self.ids.get(&(module, name))?;
         let signatures = self.signatures;
-        let known = self.lookup(&name.name).is_none();
-        known.then(|| (index, &signatures[index]))
+        Some((index, &signatures[index]))
+    }
+
+    /// If `expr` is the name of a module, as in `orders.total()`, returns the
+    /// name and the module.
+    pub fn module_named(&self, expr: &ast::Expr) -> Option<(Ident, usize)> {
+        let ast::ExprKind::Name(name) = &expr.kind else {
+            return None;
+        };
+        let module = self.types.imported(name)?;
+        let name = Ident {
+            name: name.clone(),
+            span: expr.span,
+        };
+        self.lookup(&name.name).is_none().then_some((name, module))
+    }
+
+    /// Says why `name` cannot be used from a module, for a `call` or otherwise.
+    fn not_in_module(&mut self, module: &Ident, index: usize, name: &Ident, call: bool) -> Expr {
+        let full = format!("{}.{}", module.name, name.name);
+        let func = self.signature_in(index, &name.name).map(|(_, found)| found);
+        let ty = self.types.public_type(index, &name.name);
+        let diag = if let Some(func) = func.filter(|func| !func.public) {
+            private(name, self.types.path(index), "fn", func.span)
+        } else if let Some(diag) = self.types.private_type(index, name) {
+            diag
+        } else {
+            let (what, help) = match ty {
+                Some(Type::Enum(_)) => (
+                    "is an enum",
+                    Some(format!("name one of its variants: `{full}.Variant`")),
+                ),
+                Some(_) => (
+                    "is a struct",
+                    Some(format!("to make one, write `{full} {{ ... }}`")),
+                ),
+                None if func.is_some() => (
+                    "is a function",
+                    Some(format!("to call it, write `{full}(...)`")),
+                ),
+                None => {
+                    let ids = self.ids.iter();
+                    let funcs =
+                        ids.filter(|&(&(m, _), &f)| m == index && self.signatures[f].public);
+                    let names = funcs.map(|(&(_, name), _)| name);
+                    let similar = closest(&name.name, names.chain(self.types.public_types(index)));
+                    let help = similar.map(|s| format!("did you mean `{}.{s}`?", module.name));
+                    ("", help)
+                }
+            };
+            let message = match (what, call) {
+                ("", true) => format!("module `{}` has no function `{}`", module.name, name.name),
+                ("", false) => format!("module `{}` has no `{}`", module.name, name.name),
+                (_, true) => format!("`{full}` {what}, not a function"),
+                (_, false) => format!("`{full}` {what}, not a value"),
+            };
+            let mut diag = Diagnostic::new("E0311", name.span, message, "cannot be used here");
+            diag.help = help;
+            diag
+        };
+        self.diags.push(diag);
+        error(name.span)
+    }
+
+    /// Adds advice to an error about `expr.name` or `expr.name()`, if it looks
+    /// like `expr` was meant to be a module.
+    fn suggest_module(&mut self, base: &ast::Expr, name: &Ident, before: usize) {
+        let ast::ExprKind::Name(module) = &base.kind else {
+            return;
+        };
+        let hidden = self.lookup(module).is_some() && self.types.imported(module).is_some();
+        for diag in &mut self.diags[before..] {
+            if hidden && diag.span == name.span {
+                diag.help = Some(format!(
+                    "`{module}` is a variable here, which hides the module; rename one of them"
+                ));
+            } else if diag.code == "E0311" && diag.span == base.span && diag.help.is_none() {
+                diag.help = Some(format!(
+                    "to use a module, import it at the top of the file: `import {module}`"
+                ));
+            }
+        }
     }
 
     /// Adds a variable without giving it a name in scope.
@@ -551,7 +662,12 @@ impl<'a> Checker<'a, '_> {
         let does_something = matches!(
             expr.kind,
             ast::ExprKind::Call { .. } | ast::ExprKind::Try(_)
-        ) || matches!(checked.kind, ExprKind::Method { on, .. } if on.changes());
+        ) || match checked.kind {
+            // Written like a method if the function is in another module.
+            ExprKind::Call(..) => true,
+            ExprKind::Method { on, .. } => on.changes(),
+            _ => false,
+        };
         if !does_something && checked.ty != Type::Error {
             self.diags.push(
                 Diagnostic::new(
@@ -637,6 +753,11 @@ impl<'a> Checker<'a, '_> {
                 diag = diag.help(format!("to call the function, write `{}(...)`", name.name));
             } else if let Some(Type::Enum(_)) = self.types.declared(&name.name) {
                 diag = diag.help(format!("name one of its variants: `{}.Variant`", name.name));
+            } else if self.types.imported(&name.name).is_some() {
+                diag = diag.help(format!(
+                    "this is a module; use something in it, as in `{}.name`",
+                    name.name
+                ));
             } else if self.types.declared(&name.name).is_some() {
                 diag = diag.help(format!(
                     "to make a struct, write `{0} {{ ... }}`, or `({0} {{ ... }})` in a condition",
@@ -654,7 +775,7 @@ impl<'a> Checker<'a, '_> {
     }
 
     fn is_function(&self, name: &str) -> bool {
-        BUILTINS.contains(&name) || self.ids.contains_key(name)
+        BUILTINS.contains(&name) || self.ids.contains_key(&(self.types.module, name))
     }
 
     /// Checks an expression that has to produce a value.
@@ -738,8 +859,21 @@ impl<'a> Checker<'a, '_> {
                 if let Some(id) = self.enum_named(base) {
                     return self.variant(id, name, args, want, span);
                 }
-                let base = self.value(base, None);
-                return self.method(base, name, args, span);
+                if let Some((module, index)) = self.module_named(base) {
+                    let func = self.signature_in(index, &name.name);
+                    if let Some(func) = func.filter(|(_, func)| func.public) {
+                        return self.call_declared(func, name, args, want, span);
+                    }
+                    for arg in args {
+                        self.value(&arg.expr, None);
+                    }
+                    return self.not_in_module(&module, index, name, true);
+                }
+                let before = self.diags.len();
+                let value = self.value(base, None);
+                let result = self.method(value, name, args, span);
+                self.suggest_module(base, name, before);
+                return result;
             }
             ast::ExprKind::Index { base, key } => {
                 let base = self.value(base, None);
@@ -755,8 +889,14 @@ impl<'a> Checker<'a, '_> {
                 if let Some(id) = self.enum_named(base) {
                     return self.variant(id, name, &[], want, span);
                 }
-                let base = self.value(base, None);
-                return self.field(base, name, span);
+                if let Some((module, index)) = self.module_named(base) {
+                    return self.not_in_module(&module, index, name, false);
+                }
+                let before = self.diags.len();
+                let value = self.value(base, None);
+                let result = self.field(value, name, span);
+                self.suggest_module(base, name, before);
+                return result;
             }
             ast::ExprKind::Struct { name, fields } => {
                 return self.struct_value(name, fields, want, span);
@@ -1081,7 +1221,7 @@ impl<'a> Checker<'a, '_> {
                 Some(similar) => format!("did you mean `{similar}`?"),
                 None => format!("its fields: {}", names().collect::<Vec<_>>().join(", ")),
             };
-            let ty = &self.types.structs[id].name;
+            let ty = self.types.name(Type::Struct(id));
             self.diags.push(
                 Diagnostic::new(
                     "E0316",
@@ -1097,22 +1237,13 @@ impl<'a> Checker<'a, '_> {
 
     fn struct_value(
         &mut self,
-        name: &Ident,
+        name: &Path,
         fields: &[(Ident, ast::Expr)],
         want: Option<Type>,
         span: Span,
     ) -> Expr {
-        let Some(Type::Struct(id)) = self.types.declared(&name.name) else {
-            let mut diag = Diagnostic::new(
-                "E0304",
-                name.span,
-                format!("unknown struct `{}`", name.name),
-                "not defined",
-            );
-            if let Some(similar) = closest(&name.name, self.types.declared_names()) {
-                diag = diag.help(format!("did you mean `{similar}`?"));
-            }
-            self.diags.push(diag);
+        let Some(Type::Struct(id)) = self.types.at_path(name) else {
+            self.diags.push(self.types.unknown_struct(name));
             for (_, value) in fields {
                 self.value(value, None);
             }
@@ -1154,13 +1285,13 @@ impl<'a> Checker<'a, '_> {
         if !missing.is_empty() {
             self.diags.push(Diagnostic::new(
                 "E0317",
-                name.span,
-                format!("missing {} in {}", missing.join(", "), name.name),
+                name.span(),
+                format!("missing {} in {name}", missing.join(", ")),
                 "every field needs a value",
             ));
         }
         let reported = failed || self.diags.len() > before;
-        let ty = self.complete(declared, &found, &name.name, reported, span);
+        let ty = self.complete(declared, &found, &name.to_string(), reported, span);
         Expr {
             kind: ExprKind::Struct(values),
             ty,
@@ -1205,7 +1336,12 @@ impl<'a> Checker<'a, '_> {
             format!("unknown function `{}`", name.name),
             "not defined",
         );
-        let names = self.ids.keys().chain(BUILTINS).chain(BUILTIN_VARIANTS);
+        let ids = self.ids.keys();
+        let own = ids.filter(|(module, _)| *module == self.types.module);
+        let names = own
+            .map(|(_, name)| name)
+            .chain(BUILTINS)
+            .chain(BUILTIN_VARIANTS);
         if let Some(similar) = closest(&name.name, names.copied()) {
             diag = diag.help(format!("did you mean `{similar}`?"));
         }

@@ -1,0 +1,4 @@
+pub struct Pair<A, B> { a: A, b: B }
+pub fn with_tax(amount: Float) -> Float { return amount * 1.16 }
+pub fn largest<T: Number>(items: List<T>, start: T) -> T { return start }
+fn helper(n: Int) -> Int { return n }

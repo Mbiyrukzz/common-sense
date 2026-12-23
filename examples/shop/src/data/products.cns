@@ -1,0 +1,20 @@
+pub struct Product {
+    name: String
+    price: Float
+}
+
+pub fn all() -> List<Product> {
+    return [
+        Product { name: "tea", price: 2.5 },
+        Product { name: "coffee", price: 3.0 },
+    ]
+}
+
+pub fn find(products: List<Product>, name: String) -> Result<Product, String> {
+    for product in products {
+        if product.name == name {
+            return Ok(copy(product))
+        }
+    }
+    return Err("no ${name}")
+}

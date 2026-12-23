@@ -1,0 +1,15 @@
+import cart
+import data/products
+
+fn main() {
+    let stock = products.all()
+    var mine = cart.new()
+
+    for name in ["tea", "cake", "coffee"] {
+        match cart.add(mut mine, stock, name, 2) {
+            Ok(price) => print("added ${name} for ${price}")
+            Err(problem) => print("sorry: ${problem}")
+        }
+    }
+    print("total ${cart.total(mine)}")
+}

@@ -1,0 +1,4 @@
+import shop/order            // reported where it was imported first
+pub import shop/orders       // expect-error: E0201
+pub let x = 1                // expect-error: E0201
+fn broken( { }               // expect-error: E0201

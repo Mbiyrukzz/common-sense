@@ -5,7 +5,7 @@ mod collections;
 mod enums;
 mod generics;
 pub mod hir;
-mod names;
+pub mod names;
 mod types;
 
 pub use check::check;

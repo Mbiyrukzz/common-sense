@@ -1,0 +1,4 @@
+pub fn keep<T>(items: take List<T>) -> List<T> { return items }
+pub fn both<T>(items: take List<T>) -> List<List<T>> {
+    return [items, items]        // expect-error: E0501
+}

@@ -1,0 +1,26 @@
+// Files can import each other.
+import shop/orders
+
+pub struct Pair<A, B> { a: A, b: B }
+
+pub enum Shape<T> { Dot, Box(T, T) }
+
+pub fn with_tax(amount: Float) -> Float { return rounded(amount * 1.16) }
+
+fn rounded(amount: Float) -> Float { return to_float(to_int(amount + 0.5)) }
+
+pub fn swap<A, B>(pair: take Pair<A, B>) -> Pair<B, A> {
+    return Pair { a: pair.b, b: pair.a }
+}
+
+pub fn largest<T: Number>(items: List<T>, start: T) -> T {
+    var best = start
+    for item in items { best = larger(item, best) }
+    return best
+}
+
+fn larger<T: Number>(a: T, b: T) -> T { if a > b { return a } return b }
+
+pub fn is_open(order: orders.Order) -> Bool {
+    return match order.status { Open => true, Paid(_) => false }
+}

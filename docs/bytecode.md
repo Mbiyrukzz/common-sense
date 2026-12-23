@@ -1,4 +1,4 @@
-# CSBC and CSVM, version 3
+# CSBC and CSVM, version 4
 
 The instruction set is defined in one table in
 `crates/cns-bytecode/src/instr.rs`. This document covers what the table does not.
@@ -38,13 +38,13 @@ Little-endian. Lists and strings start with a u32 length.
 |---|---|
 | magic | `CSBC` |
 | version | u16 |
-| source name | string |
+| source files | list of names |
 | collection types | list of: tag byte (0 List, 1 Map), key type for a Map, list of part types |
 | constants | list of: tag byte (0 Int, 1 Float, 2 String), then the value |
 | functions | list, see below |
 | entry | u16 function index |
 
-A function is its name, parameter count (u16), result types, register types,
+A function is its name, source file (u32 index), parameter count (u16), result types, register types,
 argument list (u16 registers), instructions (opcode byte, then operands) and
 debug positions (u32 line, u32 column; one per instruction or none at all).
 
@@ -58,7 +58,8 @@ A `cns` build reads only its own format version.
 The VM accepts only a `VerifiedModule`, which only the verifier can create. It
 trusts nothing in the file, and checks that:
 
-- every register, constant, function, argument range and jump target exists;
+- every register, constant, function, source file, argument range and jump target
+  exists;
 - every instruction gets operands of the right types;
 - no register is read before it is written, or after a collection was moved out of
   it, on any path;

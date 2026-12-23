@@ -1,0 +1,8 @@
+import lists
+
+fn main() {
+    let a = [1]
+    let b = lists.keep(a)
+    print(a.len())               // expect-error: E0501
+    let c = lists.both([2])
+}

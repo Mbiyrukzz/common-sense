@@ -78,10 +78,27 @@ both.
 **Types are not written in calls.** `first<Int>(items)` would be ambiguous with two
 comparisons, and a declared variable says the same.
 
+**A file is a module, named after where it is.** A `module users` line at the top
+would only repeat that, and could disagree with it.
+
+**Imports bring in modules, not single names.** `orders.total(...)` shows where
+`total` comes from, and there is one way to write it.
+
+**Private unless marked `pub`.** Using something from another file is then a choice
+of whoever wrote it. The fields of a `pub` struct are `pub` too, since most structs
+in a backend only carry data. Fields that only their own file may touch wait for
+methods.
+
+**Import paths start at `src`.** The same module has the same path everywhere, and
+moving a file does not change what it imports.
+
+**`common.toml` knows only what is implemented.** Anything else in it is an error,
+so that a setting without effect is noticed.
+
 ## Next, in order
 
-1. Modules and `common.toml`.
-2. Methods, and text forms for structs and enums.
+1. Methods, and text forms for structs and enums.
+2. Packages from other folders, as `[dependencies]` in `common.toml`.
 3. Untyped registers in the VM: keep numbers as plain 64-bit words and strings in
    a separate register file. Verification already proves the types, so the
    checks on every access can go without any `unsafe`.

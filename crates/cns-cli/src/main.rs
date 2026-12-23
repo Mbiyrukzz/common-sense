@@ -1,13 +1,17 @@
 //! The `cns` command.
 
+mod project;
+
 use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use ariadne::{Color, Config, IndexType, Label, Report, ReportKind, Source};
+use ariadne::{Color, Config, IndexType, Label, Report, ReportKind};
 use cns_bytecode::{MAGIC, Module, VerifiedModule};
-use cns_syntax::Diagnostic;
+use cns_syntax::{Diagnostic, Sources};
 use cns_vm::{Limits, Trap, TrapKind};
+
+use crate::project::{Problem, Root, Target};
 
 const USAGE: &str = "\
 Common Sense
@@ -25,9 +29,8 @@ Options for run:
   --memory <mb>           Stop when strings, lists and maps need more than this
                           many megabytes (default 1024)
 
-The file defaults to src/main.cns.";
-
-const MAX_SOURCE_BYTES: usize = 64 << 20;
+Without a file, this is about the project in the current folder: the one with a
+common.toml, which starts at src/main.cns.";
 
 /// How a command can fail, which decides the exit code.
 enum Failure {
@@ -36,6 +39,15 @@ enum Failure {
     /// The program was stopped while running; already printed.
     Trapped,
     Other(String),
+}
+
+impl From<Problem> for Failure {
+    fn from(problem: Problem) -> Self {
+        match problem {
+            Problem::Manifest(sources, diags) => reject(&diags, &sources),
+            Problem::Other(message) => Failure::Other(message),
+        }
+    }
 }
 
 impl From<String> for Failure {
@@ -74,26 +86,29 @@ fn command(args: &[String]) -> Result<(), Failure> {
                 let bytes = n.parse().ok().and_then(|n: usize| n.checked_mul(1 << 20));
                 limits.max_memory = bytes.ok_or(format!("invalid memory size `{n}`"))?;
             }
-            run(&load(&options.file)?, &limits)
+            run(&load(&options.target()?.file, false)?, &limits)
         }
         "check" => {
             let options = Options::parse(rest, &[])?;
-            load(&options.file)?;
+            let target = options.target()?;
+            load(&target.file, target.project.is_some())?;
             println!("no errors");
             Ok(())
         }
         "build" => {
             let options = Options::parse(rest, &["-o"])?;
-            let out = match options.value("-o") {
-                Some(path) => PathBuf::from(path),
-                None => options.file.with_extension("csbc"),
+            let target = options.target()?;
+            let out = match (options.value("-o"), &target.project) {
+                (Some(path), _) => PathBuf::from(path),
+                (None, Some((folder, name))) => folder.join(format!("{name}.csbc")),
+                (None, None) => target.file.with_extension("csbc"),
             };
-            if out == options.file {
+            if out == target.file {
                 return Err(Failure::Other(
                     "the output would overwrite the input".to_string(),
                 ));
             }
-            let module = load(&options.file)?;
+            let module = load(&target.file, false)?;
             std::fs::write(&out, cns_bytecode::encode(module.module()))
                 .map_err(|e| format!("cannot write {}: {e}", out.display()))?;
             println!("wrote {}", out.display());
@@ -102,7 +117,7 @@ fn command(args: &[String]) -> Result<(), Failure> {
         "disasm" => {
             let options = Options::parse(rest, &[])?;
             // Not verified on purpose: this is how to inspect a broken module.
-            let module = read_module(&options.file)?;
+            let module = read_module(&options.target()?.file, false)?;
             print_all(&cns_bytecode::disassemble(&module))
         }
         "help" | "--help" | "-h" => {
@@ -120,7 +135,7 @@ fn command(args: &[String]) -> Result<(), Failure> {
 }
 
 struct Options {
-    file: PathBuf,
+    file: Option<PathBuf>,
     /// The flags that were given, with their values.
     values: Vec<(String, String)>,
 }
@@ -140,10 +155,17 @@ impl Options {
                 return Err("only one file can be given".to_string());
             }
         }
-        Ok(Options {
-            file: file.unwrap_or_else(|| PathBuf::from("src/main.cns")),
-            values,
-        })
+        Ok(Options { file, values })
+    }
+
+    fn target(&self) -> Result<Target, Problem> {
+        match &self.file {
+            Some(file) => Ok(Target {
+                file: file.clone(),
+                project: None,
+            }),
+            None => project::current(),
+        }
     }
 
     /// The value of a flag. If it was given twice, the last one counts.
@@ -156,47 +178,57 @@ impl Options {
 
 /// Reads and verifies a program. Freshly compiled code is verified too, so a
 /// compiler bug cannot reach the VM.
-fn load(path: &Path) -> Result<VerifiedModule, Failure> {
-    let module = read_module(path)?;
+fn load(path: &Path, whole: bool) -> Result<VerifiedModule, Failure> {
+    let module = read_module(path, whole)?;
     cns_bytecode::verify(module)
         .map_err(|e| Failure::Other(format!("{}: invalid bytecode: {e}", path.display())))
 }
 
 /// Compiles a source file or decodes a bytecode file, judging by its content.
-fn read_module(path: &Path) -> Result<Module, Failure> {
+/// `whole` includes the files of the project that nothing imports.
+fn read_module(path: &Path, whole: bool) -> Result<Module, Failure> {
     let bytes = std::fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     if bytes.starts_with(&MAGIC) {
         return cns_bytecode::decode(&bytes)
             .map_err(|e| Failure::Other(format!("{}: {e}", path.display())));
     }
-    if bytes.len() > MAX_SOURCE_BYTES {
-        return Err(Failure::Other(format!("{} is too large", path.display())));
+    let text = project::to_text(bytes, path)?;
+    let (root, name) = Root::of(path)?;
+    let (others, problems) = match whole {
+        true => root.all(),
+        false => (Vec::new(), Vec::new()),
+    };
+    let (program, diags) = cns_syntax::load(&name, text, others, &mut |path| root.find(path));
+    let compiled = match diags.is_empty() {
+        true => cns_sema::check(&program)
+            .and_then(|checked| cns_ir::compile(&checked, &program.sources)),
+        false => Err(diags),
+    };
+    let module = compiled.map_err(|diags| reject(&diags, &program.sources))?;
+    // Had it been imported, the error would be there.
+    match problems.into_iter().next() {
+        Some(problem) => Err(Failure::Other(problem)),
+        None => Ok(module),
     }
-    let source = String::from_utf8(bytes)
-        .map_err(|_| format!("{} is not valid UTF-8 text", path.display()))?;
-    let name = path.display().to_string();
-    compile(&source, &name).map_err(|diags| {
-        for diag in &diags {
-            show(diag, &source, &name);
-        }
-        let plural = if diags.len() == 1 { "" } else { "s" };
-        eprintln!("{} error{plural}", diags.len());
-        Failure::Rejected
-    })
 }
 
-fn compile(source: &str, name: &str) -> Result<Module, Vec<Diagnostic>> {
-    let (tree, diags) = cns_syntax::parse(source);
-    if !diags.is_empty() {
-        return Err(diags);
+fn reject(diags: &[Diagnostic], sources: &Sources) -> Failure {
+    for diag in diags {
+        show(diag, sources);
     }
-    let program = cns_sema::check(&tree)?;
-    cns_ir::compile(&program, source, name)
+    let plural = if diags.len() == 1 { "" } else { "s" };
+    eprintln!("{} error{plural}", diags.len());
+    Failure::Rejected
 }
 
-fn show(diag: &Diagnostic, source: &str, name: &str) {
+fn show(diag: &Diagnostic, sources: &Sources) {
     let color = io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none();
-    let span = |s: cns_syntax::Span| (name, s.start as usize..s.end as usize);
+    let files = sources.files();
+    let span = |span: cns_syntax::Span| {
+        let file = &files[sources.index(span)];
+        let at = |position: u32| (position - file.start) as usize;
+        (file.name.clone(), at(span.start)..at(span.end))
+    };
     let mut report = Report::build(ReportKind::Error, span(diag.span))
         .with_config(
             Config::default()
@@ -208,15 +240,21 @@ fn show(diag: &Diagnostic, source: &str, name: &str) {
     let mut labels = vec![(diag.span, &diag.label, Color::Red)];
     labels.extend(diag.notes.iter().map(|(at, text)| (*at, text, Color::Blue)));
     // Out of order, each label would be shown as a separate piece of the file.
-    labels.sort_by_key(|(at, ..)| at.start);
+    // The file with the mistake goes first.
+    let main = sources.index(diag.span);
+    labels.sort_by_key(|(at, ..)| (sources.index(*at) != main, at.start));
+    let mut shown: Vec<usize> = labels.iter().map(|(at, ..)| sources.index(*at)).collect();
+    shown.dedup();
     for (at, text, color) in labels {
         report = report.with_label(Label::new(span(at)).with_message(text).with_color(color));
     }
     if let Some(help) = &diag.help {
         report = report.with_help(help);
     }
+    let shown = shown.into_iter().map(|index| &files[index]);
+    let texts: Vec<_> = shown.map(|f| (f.name.clone(), f.text.clone())).collect();
     // There is nowhere left to report a failure to write to stderr.
-    let _ = report.finish().eprint((name, Source::from(source)));
+    let _ = report.finish().eprint(ariadne::sources(texts));
 }
 
 fn run(module: &VerifiedModule, limits: &Limits) -> Result<(), Failure> {
@@ -229,7 +267,7 @@ fn run(module: &VerifiedModule, limits: &Limits) -> Result<(), Failure> {
             ..
         }) if e.kind() == io::ErrorKind::BrokenPipe => Ok(()),
         Err(trap) => {
-            show_trap(&trap, &module.module().source_name);
+            show_trap(&trap);
             Err(Failure::Trapped)
         }
     }
@@ -238,7 +276,7 @@ fn run(module: &VerifiedModule, limits: &Limits) -> Result<(), Failure> {
 /// How many calls to show at each end of a long trace.
 const TRACE_ENDS: usize = 5;
 
-fn show_trap(trap: &Trap, source_name: &str) {
+fn show_trap(trap: &Trap) {
     eprintln!("[{}] Stopped: {}", trap.kind.code(), trap.kind);
     let hidden = trap.trace.len().saturating_sub(2 * TRACE_ENDS);
     for (i, at) in trap.trace.iter().enumerate() {
@@ -249,7 +287,10 @@ fn show_trap(trap: &Trap, source_name: &str) {
             continue;
         }
         match at.pos {
-            Some(pos) => eprintln!("  in {} ({source_name}:{}:{})", at.func, pos.line, pos.col),
+            Some(pos) => {
+                let (line, col) = (pos.line, pos.col);
+                eprintln!("  in {} ({}:{line}:{col})", at.func, at.source);
+            }
             None => eprintln!("  in {}", at.func),
         }
     }
