@@ -1,4 +1,5 @@
 import data/products
+import money
 
 pub struct Cart {
     private lines: List<Line>
@@ -13,7 +14,7 @@ pub struct Cart {
         stock: List<products.Product>,
         name: String,
         amount: Int
-    ) -> Result<Float, String> {
+    ) -> Result<money.Money, String> {
         let product = products.find(stock, name)?
         let line = Line { product: product, amount: amount }
         let price = line.cost()
@@ -21,10 +22,10 @@ pub struct Cart {
         return Ok(price)
     }
 
-    pub fn total(self) -> Float {
-        var sum = 0.0
+    pub fn total(self) -> money.Money {
+        var sum = money.Money.of_cents(0)
         for line in self.lines {
-            sum += line.cost()
+            sum = sum.plus(line.cost())
         }
         return sum
     }
@@ -42,8 +43,8 @@ struct Line {
     product: products.Product
     amount: Int
 
-    fn cost(self) -> Float {
-        return self.product.price * to_float(self.amount)
+    fn cost(self) -> money.Money {
+        return self.product.price.times(self.amount)
     }
 
     fn to_string(self) -> String {

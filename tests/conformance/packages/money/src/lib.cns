@@ -1,0 +1,21 @@
+import lib as own
+import names
+
+pub trait Sum<T> {
+    fn plus(self, other: T) -> T
+}
+
+pub struct Money: Sum<Money> {
+    private cents: Int
+
+    pub fn new(cents: Int) -> Money { return Money { cents: cents } }
+    pub fn times(self, count: Int) -> own.Money { return Money { cents: self.cents * count } }
+    fn plus(self, other: Money) -> Money { return Money { cents: self.cents + other.cents } }
+    fn to_string(self) -> String { return "${self.cents} cents" }
+}
+
+pub fn who() -> String { return names.who() }
+
+pub fn divide(a: Int, b: Int) -> Int {
+    return a / b                                            // expect-trap: R0002
+}

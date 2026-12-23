@@ -1,0 +1,8 @@
+pub struct Money {
+    private cents: Int
+    pub fn new(cents: Int) -> Money { return Money { cents: cents } }
+}
+
+fn hidden() { }
+
+pub fn fine() -> Int { return true }            // expect-error: E0310

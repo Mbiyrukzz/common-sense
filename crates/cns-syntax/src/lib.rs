@@ -9,14 +9,14 @@ mod parser;
 mod source;
 
 pub use diag::{Diagnostic, Span};
-pub use modules::{Missing, Module, Program, Text, load};
+pub use modules::{ENTRY, Missing, Module, Package, Program, Text, Wanted, load};
 pub use source::{MAX_SOURCE, Source, Sources};
 
 /// Parses a program that is a single piece of text. The program is only
 /// meaningful if no diagnostics are returned alongside it.
 pub fn parse(source: &str) -> (Program, Vec<Diagnostic>) {
     let text = ("main.cns".to_string(), source.to_string());
-    load("main", text, Vec::new(), &mut |_| {
+    load("main", text, Vec::new(), &[], &mut |_| {
         Err(Missing {
             label: "there are no other files".to_string(),
             help: None,

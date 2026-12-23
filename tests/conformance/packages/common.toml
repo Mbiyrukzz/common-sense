@@ -1,0 +1,6 @@
+[package]
+name = "packages"
+
+[dependencies]
+bank = { path = "bank" }
+geld = { path = "money" }

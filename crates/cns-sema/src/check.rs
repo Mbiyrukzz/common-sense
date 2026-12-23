@@ -877,6 +877,14 @@ impl<'a> Checker<'a, '_> {
         if let Some(help) = help {
             diag = diag.help(help);
         }
+        // As with two copies of a package.
+        if want_name == name
+            && let Some((expected, found)) = self.types.apart(want, expr.ty)
+        {
+            diag = diag
+                .note(expected, "expected this type")
+                .note(found, "found this one, with the same name");
+        }
         self.diags.push(extra(diag));
     }
 

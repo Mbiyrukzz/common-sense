@@ -462,6 +462,18 @@ impl<'a> Types<'a> {
         Some(self.homes.get(&self.declared_type(ty)?)?.module)
     }
 
+    /// Where the first two declared types that differ in `a` and `b` are.
+    pub fn apart(&self, a: Type, b: Type) -> Option<(Span, Span)> {
+        if let (Some(a), Some(b)) = (self.declared_type(a), self.declared_type(b))
+            && a != b
+        {
+            return Some((self.homes[&a].name.span, self.homes[&b].name.span));
+        }
+        let (a, b) = (self.generics.get(&a)?, self.generics.get(&b)?);
+        let mut args = a.args.iter().zip(&b.args);
+        args.find_map(|(&a, &b)| self.apart(a, b))
+    }
+
     /// True if the current module can use this field of a struct.
     pub fn can_use(&self, ty: Type, field: &Field) -> bool {
         field.private.is_none() || self.home(ty) == Some(self.module)

@@ -1,0 +1,5 @@
+[package]
+name = "error-package-types"
+
+[dependencies]
+bank = { path = "bank" }

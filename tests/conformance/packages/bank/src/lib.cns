@@ -1,0 +1,5 @@
+import money
+import names
+
+pub fn save(it: money.Money) -> money.Money { return it.times(2) }
+pub fn who() -> String { return "${names.who()} and ${money.who()}" }

@@ -507,6 +507,46 @@ writes `my-api.csbc` next to `common.toml`.
 
 Without a project, `cns run main.cns` finds modules next to `main.cns`.
 
+### Packages
+
+A project can use code from other folders that have a `common.toml`:
+
+```
+work/
+    my-api/
+        common.toml
+        src/main.cns
+    money/
+        common.toml
+        src/lib.cns       import money
+        src/rates.cns     import money/rates
+```
+
+`my-api/common.toml` says where they are, starting at its own folder:
+
+```
+[package]
+name = "my-api"
+
+[dependencies]
+money = { path = "../money" }
+```
+
+- The name before the `=` is what imports in this project start with. It consists of
+  `a` to `z`, digits and `_`, and can differ from the name that the package has itself.
+- That name alone stands for `src/lib.cns` in the package. Its other files can be
+  imported too, and everything marked with `pub` in them can be used.
+- The name cannot be the same as that of a file or folder in `src`.
+- Each package uses only what its own `common.toml` lists. To use a package that
+  one of your packages uses, list it as well.
+- A package that is used in several places is still the same one, so its types match.
+- Packages cannot use each other in a circle.
+
+A project without `src/main.cns` is a library. `cns check` checks all of it, and there
+is nothing to run or build. In a project, `cns check` covers the project itself and what
+it imports, but not unused files of other packages. A file made by `cns build`
+contains everything it needs.
+
 ## Limits of types
 
 A struct has at least one field and an enum at least one variant. A type can

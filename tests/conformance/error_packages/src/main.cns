@@ -1,0 +1,9 @@
+import bank
+import bank/lib as same
+import bank/gone                    // expect-error: E0209
+import bank/Rates                   // expect-error: E0209
+import money                        // expect-error: E0209
+import bank/money                   // expect-error: E0209
+import bank/money/lib               // expect-error: E0209
+
+fn main() { }

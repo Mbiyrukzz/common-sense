@@ -8,7 +8,7 @@ use std::process::ExitCode;
 
 use ariadne::{Color, Config, IndexType, Label, Report, ReportKind};
 use cns_bytecode::{MAGIC, Module, VerifiedModule};
-use cns_syntax::{Diagnostic, Sources};
+use cns_syntax::{Diagnostic, Sources, Text};
 use cns_vm::{Limits, Trap, TrapKind};
 
 use crate::project::{Problem, Root, Target};
@@ -30,7 +30,8 @@ Options for run:
                           many megabytes (default 1024)
 
 Without a file, this is about the project in the current folder: the one with a
-common.toml, which starts at src/main.cns.";
+common.toml, which starts at src/main.cns. A project without that file is a
+library, which can only be checked.";
 
 /// How a command can fail, which decides the exit code.
 enum Failure {
@@ -86,18 +87,25 @@ fn command(args: &[String]) -> Result<(), Failure> {
                 let bytes = n.parse().ok().and_then(|n: usize| n.checked_mul(1 << 20));
                 limits.max_memory = bytes.ok_or(format!("invalid memory size `{n}`"))?;
             }
-            run(&load(&options.target()?.file, false)?, &limits)
+            run(&load(&options.program()?.file, false)?, &limits)
         }
         "check" => {
             let options = Options::parse(rest, &[])?;
             let target = options.target()?;
-            load(&target.file, target.project.is_some())?;
+            if target.is_library() {
+                // No import can lead to a module without a name.
+                let start = ("(start)".to_string(), "fn main() { }".to_string());
+                let (root, _) = Root::of(&target.file)?;
+                verify(compile(&root, "", start, true)?, &target.file)?;
+            } else {
+                load(&target.file, target.project.is_some())?;
+            }
             println!("no errors");
             Ok(())
         }
         "build" => {
             let options = Options::parse(rest, &["-o"])?;
-            let target = options.target()?;
+            let target = options.program()?;
             let out = match (options.value("-o"), &target.project) {
                 (Some(path), _) => PathBuf::from(path),
                 (None, Some((folder, name))) => folder.join(format!("{name}.csbc")),
@@ -117,7 +125,7 @@ fn command(args: &[String]) -> Result<(), Failure> {
         "disasm" => {
             let options = Options::parse(rest, &[])?;
             // Not verified on purpose: this is how to inspect a broken module.
-            let module = read_module(&options.target()?.file, false)?;
+            let module = read_module(&options.program()?.file, false)?;
             print_all(&cns_bytecode::disassemble(&module))
         }
         "help" | "--help" | "-h" => {
@@ -168,6 +176,19 @@ impl Options {
         }
     }
 
+    /// The same for commands that need something to run.
+    fn program(&self) -> Result<Target, Problem> {
+        let target = self.target()?;
+        match target.is_library() {
+            true => Err(Problem::Other(format!(
+                "there is no {}, so this project is a library; \
+                 it can only be checked, with `cns check`",
+                target.file.display()
+            ))),
+            false => Ok(target),
+        }
+    }
+
     /// The value of a flag. If it was given twice, the last one counts.
     fn value(&self, flag: &str) -> Option<&str> {
         let mut given = self.values.iter().rev();
@@ -179,13 +200,15 @@ impl Options {
 /// Reads and verifies a program. Freshly compiled code is verified too, so a
 /// compiler bug cannot reach the VM.
 fn load(path: &Path, whole: bool) -> Result<VerifiedModule, Failure> {
-    let module = read_module(path, whole)?;
+    verify(read_module(path, whole)?, path)
+}
+
+fn verify(module: Module, path: &Path) -> Result<VerifiedModule, Failure> {
     cns_bytecode::verify(module)
         .map_err(|e| Failure::Other(format!("{}: invalid bytecode: {e}", path.display())))
 }
 
 /// Compiles a source file or decodes a bytecode file, judging by its content.
-/// `whole` includes the files of the project that nothing imports.
 fn read_module(path: &Path, whole: bool) -> Result<Module, Failure> {
     let bytes = std::fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     if bytes.starts_with(&MAGIC) {
@@ -194,11 +217,19 @@ fn read_module(path: &Path, whole: bool) -> Result<Module, Failure> {
     }
     let text = project::to_text(bytes, path)?;
     let (root, name) = Root::of(path)?;
+    compile(&root, &name, text, whole)
+}
+
+/// Compiles the program that starts in the module `name` with this text.
+/// `whole` includes the files of the project that nothing imports.
+fn compile(root: &Root, name: &str, text: Text, whole: bool) -> Result<Module, Failure> {
     let (others, problems) = match whole {
         true => root.all(),
         false => (Vec::new(), Vec::new()),
     };
-    let (program, diags) = cns_syntax::load(&name, text, others, &mut |path| root.find(path));
+    let (program, diags) = cns_syntax::load(name, text, others, &root.packages, &mut |wanted| {
+        root.find(wanted)
+    });
     let compiled = match diags.is_empty() {
         true => cns_sema::check(&program)
             .and_then(|checked| cns_ir::compile(&checked, &program.sources)),

@@ -62,14 +62,14 @@ fn compile(source: &str) -> Option<cns_bytecode::Module> {
 }
 
 fn compile_files(files: &[(String, String)]) -> Option<cns_bytecode::Module> {
-    let mut find = |path: &str| {
-        let found = files.iter().find(|(known, _)| known == path);
+    let mut find = |wanted: cns_syntax::Wanted| {
+        let found = files.iter().find(|(known, _)| known == wanted.path);
         found.cloned().ok_or(cns_syntax::Missing {
             label: String::new(),
             help: None,
         })
     };
-    let (tree, diags) = cns_syntax::load("main", files[0].clone(), Vec::new(), &mut find);
+    let (tree, diags) = cns_syntax::load("main", files[0].clone(), Vec::new(), &[], &mut find);
     if !diags.is_empty() {
         return None;
     }
@@ -399,7 +399,8 @@ fn traits_can_only_require_so_many_others() {
 fn very_many_modules_are_no_problem() {
     // Each one imports the next, and the last one the first.
     let count = 20_000;
-    let mut find = |path: &str| {
+    let mut find = |wanted: cns_syntax::Wanted| {
+        let path = wanted.path;
         let i: usize = path[1..].parse().unwrap();
         let next = if i == count { 1 } else { i + 1 };
         let value = if i == count {
@@ -411,7 +412,13 @@ fn very_many_modules_are_no_problem() {
         Ok((path.to_string(), text))
     };
     let main = "import m1\nfn main() { print(m1.f()) }".to_string();
-    let (tree, diags) = cns_syntax::load("main", ("main".to_string(), main), Vec::new(), &mut find);
+    let (tree, diags) = cns_syntax::load(
+        "main",
+        ("main".to_string(), main),
+        Vec::new(),
+        &[],
+        &mut find,
+    );
     assert!(diags.is_empty());
     let program = cns_sema::check(&tree).unwrap();
     let module = cns_ir::compile(&program, &tree.sources).unwrap();

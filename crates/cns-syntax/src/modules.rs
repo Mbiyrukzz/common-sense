@@ -27,6 +27,27 @@ pub struct Module {
 /// The name to show for a file, and its text.
 pub type Text = (String, String);
 
+/// Files with a `common.toml` of their own.
+#[derive(Debug, Default)]
+pub struct Package {
+    /// How to refer to it in messages. Not used for the program itself.
+    pub name: String,
+    /// What its files call other packages, and which ones these are.
+    pub dependencies: Vec<(String, usize)>,
+}
+
+/// The module of a package that is imported by the name of the package alone.
+pub const ENTRY: &str = "lib";
+
+/// A file to look for.
+pub struct Wanted<'a> {
+    pub package: usize,
+    /// Where it is in that package, such as `shop/orders`.
+    pub path: &'a str,
+    /// What the import calls that package, unless it is the file's own.
+    pub name: Option<&'a str>,
+}
+
 /// Why there is no file for an import.
 pub struct Missing {
     pub label: String,
@@ -35,21 +56,25 @@ pub struct Missing {
 
 /// Parses a file and everything it imports, directly or not. `path` is where
 /// that file is itself, and `find` gets the text of another one. The `others`
-/// are included even if nothing imports them.
+/// are included even if nothing imports them. The first of the `packages` is
+/// the one that all of these are in; without packages there is only that one.
 ///
 /// The program is only meaningful if no diagnostics are returned with it.
 pub fn load(
     path: &str,
     (name, text): Text,
     others: Vec<(String, Text)>,
-    find: &mut dyn FnMut(&str) -> Result<Text, Missing>,
+    packages: &[Package],
+    find: &mut Find,
 ) -> (Program, Vec<Diagnostic>) {
     let mut loader = Loader {
+        packages,
+        homes: Vec::new(),
         program: Program::default(),
         known: HashMap::new(),
         diags: Vec::new(),
     };
-    if loader.add(path, name, text).is_none() {
+    if loader.add((0, path), name, text).is_none() {
         let diag = too_large(Span::default());
         return (loader.program, vec![diag]);
     }
@@ -61,14 +86,15 @@ pub fn load(
             let Some((path, (name, text))) = others.next() else {
                 break;
             };
-            if !loader.known.contains_key(&path) && loader.add(&path, name, text).is_none() {
+            let known = loader.known.contains_key(&(0, path.clone()));
+            if !known && loader.add((0, &path), name, text).is_none() {
                 loader.diags.push(too_large(Span::default()));
                 break;
             }
             continue;
         }
         let imports = std::mem::take(&mut loader.program.modules[next].file.imports);
-        let found = imports.iter().filter_map(|i| loader.import(i, find));
+        let found = imports.iter().filter_map(|i| loader.import(next, i, find));
         let found: Vec<usize> = found.collect();
         let module = &mut loader.program.modules[next];
         module.imports = found;
@@ -80,39 +106,70 @@ pub fn load(
     (loader.program, diags)
 }
 
-struct Loader {
+type Find<'a> = dyn FnMut(Wanted) -> Result<Text, Missing> + 'a;
+
+struct Loader<'a> {
+    packages: &'a [Package],
     program: Program,
-    /// The modules found so far. The index is missing if there was a problem.
-    known: HashMap<String, Option<usize>>,
+    /// The package that each module is in.
+    homes: Vec<usize>,
+    /// The modules found so far, by package and path. The index is missing if
+    /// there was a problem.
+    known: HashMap<(usize, String), Option<usize>>,
     diags: Vec<Diagnostic>,
 }
 
-impl Loader {
-    fn add(&mut self, path: &str, name: String, text: String) -> Option<usize> {
+impl Loader<'_> {
+    fn add(&mut self, (package, path): (usize, &str), name: String, text: String) -> Option<usize> {
         let start = self.program.sources.add(name, text)?;
         let source = self.program.sources.files().last()?;
         let tokens = lexer::lex(&source.text, start, &mut self.diags);
         let file = parser::parse(&tokens, &mut self.diags);
         let index = self.program.modules.len();
         self.program.modules.push(Module {
-            path: path.to_string(),
+            path: match package {
+                0 => path.to_string(),
+                _ if path == ENTRY => self.packages[package].name.clone(),
+                _ => format!("{}/{path}", self.packages[package].name),
+            },
             file,
             imports: Vec::new(),
         });
-        self.known.insert(path.to_string(), Some(index));
+        self.homes.push(package);
+        let key = (package, path.to_string());
+        self.known.insert(key, Some(index));
         Some(index)
     }
 
-    fn import(
-        &mut self,
-        import: &Import,
-        find: &mut dyn FnMut(&str) -> Result<Text, Missing>,
-    ) -> Option<usize> {
+    /// What an import in a file of `package` leads to.
+    fn wanted<'i>(&self, package: usize, path: &'i str) -> Wanted<'i> {
+        let (first, rest) = path.split_once('/').unwrap_or((path, ENTRY));
+        let named = self.packages.get(package).and_then(|package| {
+            let mut all = package.dependencies.iter();
+            all.find(|(name, _)| name == first)
+        });
+        match named {
+            Some(&(_, package)) => Wanted {
+                package,
+                path: rest,
+                name: Some(first),
+            },
+            None => Wanted {
+                package,
+                path,
+                name: None,
+            },
+        }
+    }
+
+    fn import(&mut self, from: usize, import: &Import, find: &mut Find) -> Option<usize> {
         let path = import.path.as_str();
-        if let Some(&known) = self.known.get(path) {
+        let wanted = self.wanted(self.homes[from], path);
+        let key = (wanted.package, wanted.path.to_string());
+        if let Some(&known) = self.known.get(&key) {
             return known;
         }
-        self.known.insert(path.to_string(), None);
+        self.known.insert(key, None);
         let problem = |label: String| {
             let message = format!("cannot import `{path}`");
             Diagnostic::new("E0209", import.span, message, label)
@@ -132,9 +189,10 @@ impl Loader {
             self.diags.push(diag);
             return None;
         }
-        match find(path) {
+        let place = (wanted.package, wanted.path);
+        match find(wanted) {
             Ok((name, text)) => {
-                let index = self.add(path, name, text);
+                let index = self.add(place, name, text);
                 if index.is_none() {
                     self.diags.push(too_large(import.span));
                 }

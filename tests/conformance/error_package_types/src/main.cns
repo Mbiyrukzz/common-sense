@@ -1,0 +1,14 @@
+import bank
+import bank/lib as same
+
+struct Money { cents: Int }
+
+fn main() {
+    let a = bank.Money.new(1)
+    let b: same.Money = copy(a)
+    print(a.cents)                              // expect-error: E0338
+    let c = bank.Money { cents: 1 }             // expect-error: E0338
+    let d: Money = bank.Money.new(1)            // expect-error: E0310
+    bank.hidden()                               // expect-error: E0338
+    bank.fine()
+}

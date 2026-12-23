@@ -32,7 +32,8 @@ cargo build --release
 | `cns disasm [file]` | Shows the bytecode |
 
 Without a file, these work on the project in the current folder: the one with a
-`common.toml`, which starts at `src/main.cns`. `examples/shop` is one.
+`common.toml`, which starts at `src/main.cns`. `examples/shop` is one, and it uses
+the package in `examples/money`.
 
 Exit codes: 0 success, 1 the code has errors, 2 `cns` was misused or could not
 read a file, 3 the program was stopped while running.

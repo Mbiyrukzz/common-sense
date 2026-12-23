@@ -1,0 +1,36 @@
+// Each package has its own names for others, and its own modules.
+import bank
+import bank/rates as bank_rates
+import geld
+import geld/rates
+import geld/deep/er
+import names
+
+fn main() {
+    // Both names lead to the same package, so the types are the same.
+    let money = bank.save(geld.Money.new(5))
+    print(money)                                            // expect: 10 cents
+    let same: geld.Money = bank.save(geld.Money.new(1))
+    print(same.plus(money))                                 // expect: 12 cents
+
+    print(names.who())                                      // expect: packages
+    print(geld.who())                                       // expect: money
+    print(bank.who())                                       // expect: bank and money
+
+    print(rates.rate())                                     // expect: 3
+    print(bank_rates.rate())                                // expect: 4
+    print(er.half(7))                                       // expect: 3
+
+    print(total([geld.Money.new(1), geld.Money.new(2)]))    // expect: 3 cents
+    print(er.half(0 - 1) + geld.divide(1, 0))
+}
+
+fn total<T: geld.Sum<T>>(items: List<T>) -> T {
+    var sum = copy(items[0])
+    for i, item in items {
+        if i > 0 {
+            sum = sum.plus(item)
+        }
+    }
+    return sum
+}

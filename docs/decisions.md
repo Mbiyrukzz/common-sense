@@ -138,15 +138,30 @@ moving a file does not change what it imports.
 **`common.toml` knows only what is implemented.** Anything else in it is an error,
 so that a setting without effect is noticed.
 
+**A package is used under the name that `common.toml` gives it.** So a project can
+solve a clash of names by itself. The name may not hide a file in `src`, or be hidden
+by one: that is an error, because adding a file could otherwise change what an
+import means.
+
+**Only packages that are listed can be imported.** Otherwise a project would depend on what
+its packages happen to use, and stop working when they change that.
+
+**Packages cannot use each other in a circle.** Files can, since they change together.
+Packages are there to be separate, and allowing circles later would break nothing,
+while forbidding them would.
+
+**Everything `pub` in a package can be used from outside.** There is no way yet to share
+something among the files of a package only. That can be added when packages get large
+enough to need it.
+
 ## Next, in order
 
-1. Packages from other folders, as `[dependencies]` in `common.toml`.
-2. Untyped registers in the VM: keep numbers as plain 64-bit words and strings in
+1. Untyped registers in the VM: keep numbers as plain 64-bit words and strings in
    a separate register file. Verification already proves the types, so the
    checks on every access can go without any `unsafe`.
-3. Tasks: `scope`, `spawn`, channels, deadlines. The scheduler takes a seed, the
+2. Tasks: `scope`, `spawn`, channels, deadlines. The scheduler takes a seed, the
    clock and network can be simulated, and any failure can be replayed.
-4. Effects (`net`, `fs`), inferred per function and enforced per package.
-5. HTTP and databases.
+3. Effects (`net`, `fs`), inferred per function and enforced per package.
+4. HTTP and databases.
 
 A JIT comes after these, using Cranelift.

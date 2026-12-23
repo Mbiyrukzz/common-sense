@@ -1,15 +1,25 @@
 //! Where the files of a program are, and what `common.toml` says about it.
 
+use std::collections::HashMap;
+use std::ops::Range;
 use std::path::{Component, Path, PathBuf};
 
 use cns_sema::names::closest;
-use cns_syntax::{Diagnostic, MAX_SOURCE, Missing, Sources, Span, Text};
-use toml::de::{DeTable, DeValue};
+use cns_syntax::{Diagnostic, ENTRY, MAX_SOURCE, Missing, Package, Sources, Span, Text, Wanted};
+use toml::Spanned;
+use toml::de::{DeString, DeTable, DeValue};
 
 const MANIFEST: &str = "common.toml";
 
-/// The folder that the modules of a program are in.
+/// Where the modules of a program are, and those of the packages it uses.
 pub struct Root {
+    /// For each package, the folder that its modules are in.
+    folders: Vec<Folder>,
+    /// The first one is the program itself.
+    pub packages: Vec<Package>,
+}
+
+struct Folder {
     /// Where to look.
     dir: PathBuf,
     /// How to refer to it in messages.
@@ -21,6 +31,14 @@ pub struct Target {
     pub file: PathBuf,
     /// The project, if the command was given no file: its folder and name.
     pub project: Option<(PathBuf, String)>,
+}
+
+impl Target {
+    /// True for a project that has code but no place to start.
+    pub fn is_library(&self) -> bool {
+        let src = self.file.parent().filter(|_| self.project.is_some());
+        src.is_some_and(Path::is_dir) && !self.file.exists()
+    }
 }
 
 /// Why something could not be read.
@@ -71,12 +89,10 @@ impl Root {
         let mut shown_above = shown.to_path_buf();
         for src in dir.ancestors() {
             let project = src.parent().filter(|_| src.ends_with("src"));
-            if project.is_some_and(|project| project.join(MANIFEST).is_file()) {
-                manifest(&above(&shown_above).join(MANIFEST))?;
-                let root = Root {
-                    dir: src.to_path_buf(),
-                    shown: shown_above,
-                };
+            if let Some(project) = project.filter(|project| project.join(MANIFEST).is_file()) {
+                let (mut folders, packages) = packages(project, &above(&shown_above))?;
+                folders[0].shown = shown_above;
+                let root = Root { folders, packages };
                 let parts = below.iter().rev().map(String::as_str);
                 let parts: Vec<&str> = parts.chain([name.as_ref()]).collect();
                 return Ok((root, parts.join("/")));
@@ -86,29 +102,36 @@ impl Root {
             shown_above = above(&shown_above);
         }
         let shown = shown.to_path_buf();
-        Ok((Root { dir, shown }, name.into_owned()))
+        let root = Root {
+            folders: vec![Folder { dir, shown }],
+            packages: vec![Package::default()],
+        };
+        Ok((root, name.into_owned()))
     }
 
-    /// Reads the module at `path`, such as `shop/orders`.
-    pub fn find(&self, path: &str) -> Result<Text, Missing> {
-        let file = format!("{path}.cns");
-        let shown = self.shown.join(&file);
-        if self.dir.join(&file).is_file() {
-            return read_text(&self.dir.join(&file), &shown)
+    /// Reads a module.
+    pub fn find(&self, wanted: Wanted) -> Result<Text, Missing> {
+        let folder = &self.folders[wanted.package];
+        let file = format!("{}.cns", wanted.path);
+        let shown = folder.shown.join(&file);
+        if folder.dir.join(&file).is_file() {
+            return read_text(&folder.dir.join(&file), &shown)
                 .map_err(|label| Missing { label, help: None });
         }
         Err(Missing {
             label: format!("there is no {}", shown.display()),
-            help: self.instead_of(path),
+            help: self.instead_of(&wanted),
         })
     }
 
-    /// Reads every module there is. Also returns what went wrong with others.
+    /// Reads every module of the program itself. Also returns what went wrong
+    /// with others.
     pub fn all(&self) -> (Vec<(String, Text)>, Vec<String>) {
+        let root = &self.folders[0];
         let mut paths: Vec<String> = Vec::new();
         let mut folders = vec![String::new()];
         while let Some(folder) = folders.pop() {
-            let dir = self.dir.join(&folder);
+            let dir = root.dir.join(&folder);
             let names = modules_in(&dir).into_iter();
             paths.extend(names.map(|name| format!("{folder}{name}")));
             let entries = std::fs::read_dir(dir).into_iter().flatten().flatten();
@@ -121,7 +144,7 @@ impl Root {
         let (mut modules, mut problems) = (Vec::new(), Vec::new());
         for path in paths {
             let file = format!("{path}.cns");
-            match read_text(&self.dir.join(&file), &self.shown.join(&file)) {
+            match read_text(&root.dir.join(&file), &root.shown.join(&file)) {
                 Ok(text) => modules.push((path, text)),
                 Err(problem) => problems.push(problem),
             }
@@ -130,19 +153,61 @@ impl Root {
     }
 
     /// Suggests what may have been meant by a path that leads nowhere.
-    fn instead_of(&self, path: &str) -> Option<String> {
-        if let Some(inside) = modules_in(&self.dir.join(path)).first() {
+    fn instead_of(&self, wanted: &Wanted) -> Option<String> {
+        let dir = &self.folders[wanted.package].dir;
+        let path = wanted.path;
+        if let (Some(package), ENTRY) = (wanted.name, path) {
+            let modules = modules_in(dir);
+            let inside = modules.iter().find(|name| *name != "main")?;
+            return Some(format!(
+                "that is what `{package}` alone stands for; \
+                 import another file, as in `import {package}/{inside}`"
+            ));
+        }
+        let before = wanted.name.map_or(String::new(), |name| format!("{name}/"));
+        if let Some(inside) = modules_in(&dir.join(path)).first() {
+            let path = format!("{before}{path}");
             return Some(format!(
                 "`{path}` is a folder; import a file in it, as in `import {path}/{inside}`"
             ));
         }
         let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
-        let names = modules_in(&self.dir.join(folder));
-        let similar = closest(name, names.iter().map(String::as_str))?;
-        Some(match folder {
-            "" => format!("did you mean `{similar}`?"),
-            _ => format!("did you mean `{folder}/{similar}`?"),
+        let names = modules_in(&dir.join(folder));
+        if let Some(similar) = closest(name, names.iter().map(String::as_str)) {
+            return Some(match folder {
+                "" => format!("did you mean `{before}{similar}`?"),
+                _ => format!("did you mean `{before}{folder}/{similar}`?"),
+            });
+        }
+        if wanted.name.is_some() {
+            return None;
+        }
+        // It may be meant as the name of a package.
+        let (first, rest) = path.split_once('/').unwrap_or((path, ""));
+        let names = |package: &'_ Package| -> Vec<String> {
+            let all = package.dependencies.iter();
+            all.map(|(name, _)| name.clone()).collect()
+        };
+        let own = names(&self.packages[wanted.package]);
+        if let Some(similar) = closest(first, own.iter().map(String::as_str)) {
+            return Some(match rest {
+                "" => format!("did you mean `{similar}`?"),
+                _ => format!("did you mean `{similar}/{rest}`?"),
+            });
+        }
+        let mut others = self.packages.iter().flat_map(names);
+        others.any(|name| name == first).then(|| {
+            format!(
+                "only another package uses `{first}`; \
+                 to use it here, add it to `[dependencies]` in {}",
+                self.manifest_of(wanted.package).display()
+            )
         })
+    }
+
+    /// Where the `common.toml` of a package is.
+    fn manifest_of(&self, package: usize) -> PathBuf {
+        above(&self.folders[package].shown).join(MANIFEST)
     }
 }
 
@@ -184,50 +249,195 @@ pub fn to_text(bytes: Vec<u8>, shown: &Path) -> Result<Text, String> {
     }
 }
 
+/// What a `common.toml` says.
+struct Manifest {
+    name: String,
+    dependencies: Vec<Dependency>,
+}
+
+/// `name = { path = "../name" }`
+struct Dependency {
+    name: String,
+    path: String,
+    name_span: Span,
+    path_span: Span,
+}
+
 /// Reads `common.toml` and returns the name of the project.
 fn manifest(file: &Path) -> Result<String, Problem> {
     let (name, text) = read_text(file, file).map_err(Problem::Other)?;
-    check_manifest(&text).map_err(|diags| {
+    let checked = check_manifest(&text, 0).map(|manifest| manifest.name);
+    checked.map_err(|diags| {
         let mut sources = Sources::default();
         sources.add(name, text);
         Problem::Manifest(sources, diags)
     })
 }
 
-fn check_manifest(text: &str) -> Result<String, Vec<Diagnostic>> {
-    let problem = |at: std::ops::Range<usize>, message: String, label: &str| {
-        Diagnostic::new("E0601", Span::new(at.start, at.end), message, label)
+/// Finds the package in the folder `dir`, and every package that it uses,
+/// directly or not. A folder that is used twice is still one package.
+fn packages(dir: &Path, shown: &Path) -> Result<(Vec<Folder>, Vec<Package>), Problem> {
+    let mut sources = Sources::default();
+    let mut diags = Vec::new();
+    let mut known = HashMap::from([(dir.to_path_buf(), 0)]);
+    let mut folders = vec![(dir.to_path_buf(), shown.to_path_buf())];
+    let mut packages = vec![Package::default()];
+    // Where each dependency is written.
+    let mut spans: Vec<Vec<Span>> = Vec::new();
+    // This loop makes the list longer.
+    let mut next = 0;
+    while let Some((dir, shown)) = folders.get(next).cloned() {
+        spans.push(Vec::new());
+        let file = shown.join(MANIFEST);
+        let (name, text) = read_text(&dir.join(MANIFEST), &file).map_err(Problem::Other)?;
+        let Some(start) = sources.add(name, text.clone()) else {
+            let message = format!("{} is too large", file.display());
+            return Err(Problem::Other(message));
+        };
+        let dependencies = match check_manifest(&text, start as usize) {
+            Ok(manifest) => manifest.dependencies,
+            Err(mistakes) => {
+                diags.extend(mistakes);
+                Vec::new()
+            }
+        };
+        for Dependency {
+            name,
+            path,
+            name_span,
+            path_span,
+        } in dependencies
+        {
+            let own = [format!("src/{name}.cns"), format!("src/{name}")];
+            if let Some(own) = own.iter().find(|own| dir.join(own).exists()) {
+                let message = format!("`{name}` would mean two things in an import");
+                let label = format!("there is also {}", shown.join(own).display());
+                let help =
+                    "files use the name written here, so the package can have a different one";
+                diags.push(Diagnostic::new("E0601", name_span, message, label).help(help));
+            }
+            let folder = dir.join(&path).canonicalize().ok();
+            let Some(folder) = folder.filter(|folder| folder.join(MANIFEST).is_file()) else {
+                let message = format!("cannot find the package `{name}`");
+                let wanted = shown.join(&path).join(MANIFEST);
+                let label = format!("there is no {}", wanted.display());
+                let help = "the path starts at the folder of this file";
+                diags.push(Diagnostic::new("E0601", path_span, message, label).help(help));
+                continue;
+            };
+            let index = *known.entry(folder).or_insert_with_key(|folder| {
+                folders.push((folder.clone(), shown.join(&path)));
+                packages.push(Package {
+                    name: name.clone(),
+                    dependencies: Vec::new(),
+                });
+                packages.len() - 1
+            });
+            packages[next].dependencies.push((name, index));
+            spans[next].push(path_span);
+        }
+        next += 1;
+    }
+    find_circles(&packages, &spans, &mut diags);
+    if !diags.is_empty() {
+        return Err(Problem::Manifest(sources, diags));
+    }
+    let src = |(dir, shown): (PathBuf, PathBuf)| Folder {
+        dir: dir.join("src"),
+        shown: shown.join("src"),
     };
+    Ok((folders.into_iter().map(src).collect(), packages))
+}
+
+/// Reports packages that need themselves. `spans` has the place of every
+/// dependency.
+fn find_circles(packages: &[Package], spans: &[Vec<Span>], diags: &mut Vec<Diagnostic>) {
+    let mut done = vec![false; packages.len()];
+    let mut open = vec![false; packages.len()];
+    // The packages on the way here, and which dependency of each is next.
+    let mut path = vec![(0, 0)];
+    open[0] = true;
+    while let Some((package, next)) = path.last_mut() {
+        let package = *package;
+        let Some((name, wanted)) = packages[package].dependencies.get(*next) else {
+            (open[package], done[package]) = (false, true);
+            path.pop();
+            continue;
+        };
+        let span = spans[package][*next];
+        *next += 1;
+        if open[*wanted] {
+            let (message, label) = match *wanted == package {
+                true => (
+                    "a package cannot use itself".to_string(),
+                    "this is the same folder",
+                ),
+                false => (
+                    "packages cannot use each other in a circle".to_string(),
+                    "this package uses the one in this file, directly or not",
+                ),
+            };
+            let help = format!("move what both need out of `{name}`, into a package of its own");
+            let mut diag = Diagnostic::new("E0601", span, message, label);
+            diag.help = (*wanted != package).then_some(help);
+            diags.push(diag);
+        } else if !done[*wanted] {
+            open[*wanted] = true;
+            path.push((*wanted, 0));
+        }
+    }
+}
+
+/// `start` is the position of the text among all files.
+fn check_manifest(text: &str, start: usize) -> Result<Manifest, Vec<Diagnostic>> {
+    let span = |at: Range<usize>| Span::new(start + at.start, start + at.end);
+    let problem =
+        |at, message: String, label: &str| Diagnostic::new("E0601", span(at), message, label);
     let table = DeTable::parse(text).map_err(|e| {
-        let at = e.span().unwrap_or(0..0);
-        vec![problem(
-            at,
-            "this is not valid TOML".to_string(),
-            e.message(),
-        )]
+        let message = "this is not valid TOML".to_string();
+        vec![problem(e.span().unwrap_or(0..0), message, e.message())]
     })?;
 
     let mut diags = Vec::new();
     let mut name = None;
+    let mut dependencies = Vec::new();
     for (section, content) in table.get_ref() {
         let section_name = section.get_ref().as_ref();
-        if section_name != "package" {
-            let later = ["dependencies", "application", "runtime", "security"];
+        if !["package", "dependencies"].contains(&section_name) {
+            let later = ["application", "runtime", "security"];
             let label = match later.contains(&section_name) {
                 true => "not supported yet",
-                false => "there is only `package`",
+                false => "there are `package` and `dependencies`",
             };
             let message = format!("unknown section `{section_name}`");
             diags.push(problem(section.span(), message, label));
             continue;
         }
-        let DeValue::Table(package) = content.get_ref() else {
-            let message = "`package` has to be a section".to_string();
+        let DeValue::Table(settings) = content.get_ref() else {
+            let message = format!("`{section_name}` has to be a section");
             let diag = problem(content.span(), message, "only a value");
-            diags.push(diag.help("write `[package]` on a line of its own"));
+            diags.push(diag.help(format!("write `[{section_name}]` on a line of its own")));
             continue;
         };
-        for (key, value) in package {
+        if section_name == "dependencies" {
+            for (key, value) in settings {
+                match dependency(key, value) {
+                    Ok(path) => dependencies.push(Dependency {
+                        name: key.get_ref().to_string(),
+                        path: path.get_ref().to_string(),
+                        name_span: span(key.span()),
+                        path_span: span(path.span()),
+                    }),
+                    Err((at, message, label, help)) => {
+                        let mut diag = problem(at, message, label);
+                        diag.help = help;
+                        diags.push(diag);
+                    }
+                }
+            }
+            continue;
+        }
+        for (key, value) in settings {
             let key_name = key.get_ref().as_ref();
             if !["name", "version"].contains(&key_name) {
                 let message = format!("unknown setting `{key_name}`");
@@ -238,7 +448,7 @@ fn check_manifest(text: &str) -> Result<String, Vec<Diagnostic>> {
             let given = value.get_ref().as_str();
             let (fits, label) = match key_name {
                 "name" => (
-                    given.is_some_and(is_name),
+                    given.is_some_and(|name| is_name(name, '-')),
                     "lowercase letters a to z, digits and `-`, starting with a letter",
                 ),
                 _ => (
@@ -261,7 +471,7 @@ fn check_manifest(text: &str) -> Result<String, Vec<Diagnostic>> {
         diags.push(diag.help("write `[package]`, and below it `name = \"my-api\"`"));
     }
     match name {
-        Some(name) if diags.is_empty() => Ok(name),
+        Some(name) if diags.is_empty() => Ok(Manifest { name, dependencies }),
         _ => {
             diags.sort_by_key(|diag| diag.span.start);
             Err(diags)
@@ -269,11 +479,58 @@ fn check_manifest(text: &str) -> Result<String, Vec<Diagnostic>> {
     }
 }
 
-fn is_name(name: &str) -> bool {
+/// Where a mistake is, what it is, a label and maybe some help.
+type Mistake = (Range<usize>, String, &'static str, Option<String>);
+
+/// Returns the path in `name = { path = "../name" }`.
+fn dependency<'v>(
+    key: &Spanned<DeString>,
+    value: &'v Spanned<DeValue>,
+) -> Result<Spanned<&'v str>, Mistake> {
+    let name = key.get_ref().as_ref();
+    if name == "std" {
+        let message = "a package cannot be called `std` here".to_string();
+        let label = "set aside for the standard library";
+        return Err((key.span(), message, label, None));
+    }
+    if !is_name(name, '_') {
+        let message = format!("files could not import `{name}`");
+        let label = "lowercase letters a to z, digits and `_`, starting with a letter";
+        let help = Some(name.replace('-', "_")).filter(|name| is_name(name, '_'));
+        let help =
+            help.map(|name| format!("write `{name}`; it can differ from the package's own name"));
+        return Err((key.span(), message, label, help));
+    }
+    let help = || Some(format!("write `{name} = {{ path = \"../{name}\" }}`"));
+    let DeValue::Table(settings) = value.get_ref() else {
+        let message = format!("this does not say where `{name}` is");
+        let label = "only packages from other folders are supported";
+        return Err((value.span(), message, label, help()));
+    };
+    if let Some((other, _)) = settings.iter().find(|(key, _)| key.get_ref() != "path") {
+        let message = format!("unknown setting `{}`", other.get_ref());
+        return Err((other.span(), message, "there is only `path`", help()));
+    }
+    let path = settings.iter().next().map(|(_, path)| path);
+    match path.map(|path| (path, path.get_ref().as_str())) {
+        Some((at, Some(path))) => Ok(Spanned::new(at.span(), path)),
+        Some((at, None)) => {
+            let message = "this cannot be a path".to_string();
+            Err((at.span(), message, "a text in quotes is needed", help()))
+        }
+        None => {
+            let message = format!("this does not say where `{name}` is");
+            Err((value.span(), message, "`path` is missing", help()))
+        }
+    }
+}
+
+/// `mark` is allowed in it as well.
+fn is_name(name: &str, mark: char) -> bool {
     name.starts_with(|c: char| c.is_ascii_lowercase())
         && name
             .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == mark)
 }
 
 fn is_version(version: &str) -> bool {
@@ -303,9 +560,20 @@ mod tests {
     #[test]
     fn manifests() {
         let name = "[package]\nname = \"my-api\"\n";
-        assert_eq!(check_manifest(name).unwrap(), "my-api");
+        assert_eq!(check_manifest(name, 0).unwrap().name, "my-api");
         let version = format!("# Mine\n{name}version = \"0.1.0\"");
-        assert_eq!(check_manifest(&version).unwrap(), "my-api");
+        assert_eq!(check_manifest(&version, 0).unwrap().name, "my-api");
+        for (section, count) in [
+            ("[dependencies]", 0),
+            (
+                "[dependencies]\na = { path = \"../a\" }\nb_2 = {path=\"/b\"}",
+                2,
+            ),
+            ("[dependencies.a]\npath = \"../a\"", 1),
+        ] {
+            let manifest = check_manifest(&format!("{name}{section}"), 0).unwrap();
+            assert_eq!(manifest.dependencies.len(), count, "{section}");
+        }
         for wrong in [
             "",
             "[package]",
@@ -316,11 +584,19 @@ mod tests {
             "[package]\nname = \"a\"\nversion = \"1\"",
             "[package]\nname = \"a\"\nversion = \"1..2\"",
             "[package]\nname = \"a\"\nother = 1",
-            "[package]\nname = \"a\"\n[dependencies]",
+            "[package]\nname = \"a\"\n[security]",
+            "dependencies = 1\n[package]\nname = \"a\"",
+            "[package]\nname = \"a\"\n[dependencies]\nb = \"1.0\"",
+            "[package]\nname = \"a\"\n[dependencies]\nb = {}",
+            "[package]\nname = \"a\"\n[dependencies]\nb = { path = 1 }",
+            "[package]\nname = \"a\"\n[dependencies]\nb = { path = \"b\", version = \"1\" }",
+            "[package]\nname = \"a\"\n[dependencies]\nb-c = { path = \"b\" }",
+            "[package]\nname = \"a\"\n[dependencies]\nstd = { path = \"b\" }",
+            "[package]\nname = \"a\"\n[dependencies]\nb = { path = \"b\" }\nb = { path = \"c\" }",
             "[package\nname = \"a\"",
             "[package]\nname = \"a\"\nname = \"b\"",
         ] {
-            assert_eq!(check_manifest(wrong).unwrap_err().len(), 1, "{wrong}");
+            assert_eq!(check_manifest(wrong, 0).err().unwrap().len(), 1, "{wrong}");
         }
     }
 }

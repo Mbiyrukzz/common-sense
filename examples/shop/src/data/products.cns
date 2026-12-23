@@ -1,12 +1,14 @@
+import money
+
 pub struct Product {
     name: String
-    price: Float
+    price: money.Money
 }
 
 pub fn all() -> List<Product> {
     return [
-        Product { name: "tea", price: 2.5 },
-        Product { name: "coffee", price: 3.0 },
+        Product { name: "tea", price: money.Money.of_cents(250) },
+        Product { name: "coffee", price: money.Money.of_cents(300) },
     ]
 }
 

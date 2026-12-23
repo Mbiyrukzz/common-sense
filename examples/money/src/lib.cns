@@ -1,0 +1,29 @@
+pub struct Money {
+    private cents: Int
+
+    pub fn of_cents(cents: Int) -> Money {
+        return Money { cents: cents }
+    }
+
+    pub fn plus(self, other: Money) -> Money {
+        return Money { cents: self.cents + other.cents }
+    }
+
+    pub fn times(self, count: Int) -> Money {
+        return Money { cents: self.cents * count }
+    }
+
+    fn to_string(self) -> String {
+        var sign = ""
+        var cents = self.cents
+        if cents < 0 {
+            sign = "-"
+            cents = -cents
+        }
+        var rest = "${cents % 100}"
+        if cents % 100 < 10 {
+            rest = "0${rest}"
+        }
+        return "${sign}${cents / 100}.${rest}"
+    }
+}
