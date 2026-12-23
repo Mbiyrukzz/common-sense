@@ -8,7 +8,7 @@ use crate::{Const, FuncIdx, Function, Instr, Module, Pos, Ty};
 
 pub const MAGIC: [u8; 4] = *b"CSBC";
 /// Changes whenever the encoding or an instruction's meaning changes.
-pub const VERSION: u16 = 1;
+pub const VERSION: u16 = 2;
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct DecodeError {
@@ -46,7 +46,7 @@ pub fn encode(module: &Module) -> Vec<u8> {
     write_list(&mut out, &module.funcs, |out, func| {
         write_str(out, &func.name);
         func.params.write(out);
-        write_ty(out, &func.ret);
+        write_list(out, &func.results, write_ty);
         write_list(out, &func.regs, write_ty);
         write_list(out, &func.args, |out, reg| reg.write(out));
         write_list(out, &func.code, |out, instr| instr.write(out));
@@ -83,7 +83,7 @@ pub fn decode(bytes: &[u8]) -> Result<Module, DecodeError> {
             Ok(Function {
                 name: r.string()?,
                 params: Operand::read(r)?,
-                ret: read_ty(r)?,
+                results: r.list(read_ty)?,
                 regs: r.list(read_ty)?,
                 args: r.list(Operand::read)?,
                 code: r.list(Instr::read)?,
@@ -117,7 +117,6 @@ fn write_str(out: &mut Vec<u8>, s: &str) {
 
 fn write_ty(out: &mut Vec<u8>, ty: &Ty) {
     out.push(match ty {
-        Ty::Unit => 0,
         Ty::Int => 1,
         Ty::Float => 2,
         Ty::Bool => 3,
@@ -127,7 +126,6 @@ fn write_ty(out: &mut Vec<u8>, ty: &Ty) {
 
 fn read_ty(r: &mut Reader<'_>) -> Result<Ty, DecodeError> {
     Ok(match r.u8()? {
-        0 => Ty::Unit,
         1 => Ty::Int,
         2 => Ty::Float,
         3 => Ty::Bool,

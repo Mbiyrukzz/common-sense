@@ -18,7 +18,6 @@ pub const MAX_REGS: usize = 4096;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Ty {
-    Unit,
     Int,
     Float,
     Bool,
@@ -44,10 +43,12 @@ pub struct Function {
     pub name: String,
     /// The first `params` registers receive the arguments.
     pub params: u16,
-    pub ret: Ty,
+    /// The types of the values handed back to the caller.
+    pub results: Vec<Ty>,
     /// The type of each register. It never changes.
     pub regs: Vec<Ty>,
-    /// Register lists for `Call` and `Format`, which refer to ranges of it.
+    /// Register lists for `Call`, `Return` and `Format`, which refer to ranges
+    /// of it.
     pub args: Vec<Reg>,
     pub code: Vec<Instr>,
     /// One position per instruction, or empty if there is no debug info.

@@ -61,6 +61,9 @@ fn check(path: &Path, scratch: &Path) -> Result<(), String> {
         let output = cns(&["check".as_ref(), path]);
         let stderr = text(&output.stderr);
         let found = reported_errors(&stderr);
+        if stderr.contains("├─[") {
+            return Err(format!("an error is shown in several pieces:\n{stderr}"));
+        }
         if output.status.code() != Some(1) || found != errors {
             return Err(format!("expected {errors:?}\nfound {found:?}\n{stderr}"));
         }

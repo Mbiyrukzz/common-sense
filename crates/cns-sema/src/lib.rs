@@ -2,5 +2,7 @@
 
 mod check;
 pub mod hir;
+mod names;
+mod types;
 
 pub use check::check;

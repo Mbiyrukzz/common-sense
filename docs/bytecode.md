@@ -1,4 +1,4 @@
-# CSBC and CSVM, version 1
+# CSBC and CSVM, version 2
 
 The instruction set is defined in one table in
 `crates/cns-bytecode/src/instr.rs`. This document covers what the table does not.
@@ -7,8 +7,14 @@ The instruction set is defined in one table in
 
 - Each function has up to 4096 typed registers. A register's type never changes.
 - The first registers hold the arguments.
-- `Call` and `Format` name a range of the function's argument list, so arguments
-  can come from any registers without being moved first.
+- `Call`, `Return` and `Format` name ranges of the function's argument list, so
+  values can come from any registers without being moved first.
+- A function can hand back several values. `Call` says which registers get them.
+- There are no struct values. The compiler gives each value in a struct its own
+  register, so making or passing a struct allocates nothing.
+- A `mut` parameter is passed in, and its final value is handed back. The caller
+  stores it in the same registers. Nothing else can reach the variable during the
+  call, so this cannot be told apart from changing it directly.
 - Each call has its own registers, which are released when it returns.
 
 ## File format
@@ -24,11 +30,11 @@ Little-endian. Lists and strings start with a u32 length.
 | functions | list, see below |
 | entry | u16 function index |
 
-A function is its name, parameter count (u16), return type, register types,
+A function is its name, parameter count (u16), result types, register types,
 argument list (u16 registers), instructions (opcode byte, then operands) and
 debug positions (u32 line, u32 column; one per instruction or none at all).
 
-Type bytes: 0 nothing, 1 Int, 2 Float, 3 Bool, 4 String.
+Type bytes: 1 Int, 2 Float, 3 Bool, 4 String.
 
 A `cns` build reads only its own format version.
 

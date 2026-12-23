@@ -2,6 +2,7 @@ use crate::Span;
 
 #[derive(Debug, Default)]
 pub struct Program {
+    pub structs: Vec<Struct>,
     pub funcs: Vec<Func>,
 }
 
@@ -9,6 +10,18 @@ pub struct Program {
 pub struct Ident {
     pub name: String,
     pub span: Span,
+}
+
+#[derive(Debug)]
+pub struct Struct {
+    pub name: Ident,
+    pub fields: Vec<Field>,
+}
+
+#[derive(Debug)]
+pub struct Field {
+    pub name: Ident,
+    pub ty: Ident,
 }
 
 #[derive(Debug)]
@@ -22,7 +35,19 @@ pub struct Func {
 #[derive(Debug)]
 pub struct Param {
     pub name: Ident,
+    pub mode: Mode,
     pub ty: Ident,
+}
+
+/// What a function may do with an argument.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    /// Look at it. This is the default.
+    Read,
+    /// Change the caller's variable.
+    Mut,
+    /// Keep it: the caller gives it up.
+    Take,
 }
 
 #[derive(Debug)]
@@ -45,9 +70,10 @@ pub enum StmtKind {
         mutable: bool,
         init: Expr,
     },
-    /// `name = value`, or `name op= value` when `op` is set.
+    /// `target = value`, or `target op= value` when `op` is set. The target is
+    /// a variable or a field of one.
     Assign {
-        name: Ident,
+        target: Expr,
         op: Option<BinOp>,
         value: Expr,
     },
@@ -94,8 +120,25 @@ pub enum ExprKind {
     Binary(BinOp, Box<Expr>, Box<Expr>),
     Call {
         name: Ident,
-        args: Vec<Expr>,
+        args: Vec<Arg>,
     },
+    /// `base.name`
+    Field {
+        base: Box<Expr>,
+        name: Ident,
+    },
+    /// `Name { field: value, ... }`
+    Struct {
+        name: Ident,
+        fields: Vec<(Ident, Expr)>,
+    },
+}
+
+#[derive(Debug)]
+pub struct Arg {
+    /// Written as `mut value`.
+    pub mutable: bool,
+    pub expr: Expr,
 }
 
 #[derive(Debug)]

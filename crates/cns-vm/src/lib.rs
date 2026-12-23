@@ -9,7 +9,7 @@ use std::fmt;
 use std::io::{self, Write};
 use std::rc::Rc;
 
-use cns_bytecode::{Const, Function, Instr, Pos, Reg, VerifiedModule};
+use cns_bytecode::{ArgsIdx, Const, Function, Instr, Pos, VerifiedModule};
 
 use value::Value;
 
@@ -121,7 +121,8 @@ struct Caller<'m> {
     func: &'m Function,
     pc: usize,
     base: usize,
-    dst: Reg,
+    /// Where the caller wants the results.
+    results: ArgsIdx,
 }
 
 struct Vm<'m, 'o> {
@@ -144,7 +145,7 @@ impl<'m> Vm<'m, '_> {
         let mut pc = 0;
         // Where the current call's registers start in the stack.
         let mut base = 0;
-        self.stack.resize(func.regs.len(), Value::Unit);
+        self.stack.resize(func.regs.len(), Value::Empty);
         let mut regs = &mut self.stack[..];
 
         macro_rules! trap {
@@ -274,9 +275,9 @@ impl<'m> Vm<'m, '_> {
                     }
                 }
                 Instr::Call {
-                    dst,
                     func: callee,
                     args,
+                    results,
                 } => {
                     spend!();
                     let callee = &self.funcs[callee.idx()];
@@ -292,35 +293,35 @@ impl<'m> Vm<'m, '_> {
                         let value = self.stack[base + arg.idx()].clone();
                         self.stack.push(value);
                     }
-                    self.stack.resize(end, Value::Unit);
+                    self.stack.resize(end, Value::Empty);
                     self.callers.push(Caller {
                         func,
                         pc,
                         base,
-                        dst,
+                        results,
                     });
                     func = callee;
                     pc = 0;
                     base = new_base;
                     regs = &mut self.stack[base..];
                 }
-                Instr::Return { .. } | Instr::ReturnUnit {} => {
-                    let result = match instr {
-                        Instr::Return { src } => {
-                            std::mem::replace(&mut regs[src.idx()], Value::Unit)
-                        }
-                        _ => Value::Unit,
-                    };
-                    // Frees everything the call still held.
-                    self.stack.truncate(base);
+                Instr::Return { values } => {
                     let Some(caller) = self.callers.pop() else {
                         return Ok(());
                     };
+                    let count = func.results.len();
+                    let values = &func.args[values.idx()..][..count];
+                    let targets = &caller.func.args[caller.results.idx()..][..count];
+                    for (value, target) in values.iter().zip(targets) {
+                        let value = self.stack[base + value.idx()].clone();
+                        self.stack[caller.base + target.idx()] = value;
+                    }
+                    // Frees everything the call still held.
+                    self.stack.truncate(base);
                     func = caller.func;
                     pc = caller.pc;
                     base = caller.base;
                     regs = &mut self.stack[base..];
-                    regs[caller.dst.idx()] = result;
                 }
 
                 Instr::Print { src } => {

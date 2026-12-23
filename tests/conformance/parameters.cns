@@ -1,0 +1,107 @@
+struct Counter {
+    count: Int
+    label: String
+}
+
+struct Pair {
+    left: Counter
+    right: Counter
+}
+
+fn counter(label: String) -> Counter {
+    return Counter { count: 0, label: label }
+}
+
+fn show(c: Counter) {
+    print("${c.label}=${c.count}")
+}
+
+fn add(c: mut Counter, n: Int) {
+    c.count += n
+    if n > 100 {
+        return
+    }
+    c.label = c.label + "+"
+}
+
+// Changes its parameter and also returns a value.
+fn next(n: mut Int) -> Int {
+    n += 1
+    return n * 10
+}
+
+fn swap(a: mut Counter, b: mut Counter) {
+    let old = copy(a)
+    a = copy(b)
+    b = old
+}
+
+fn add_twice(c: mut Counter) {
+    add(mut c, 1)
+    add(mut c, 1)
+}
+
+fn finish(c: take Counter) -> Counter {
+    var c = c
+    c.label = "done"
+    return c
+}
+
+fn count_down(n: mut Int) {
+    if n == 0 { return }
+    n -= 1
+    count_down(mut n)
+}
+
+fn sum(a: Int, b: Int, c: Int) -> Int {
+    return a * 10000 + b * 100 + c
+}
+
+fn main() {
+    var c = counter("a")
+    add(mut c, 5)
+    show(c) // expect: a+=5
+    add(mut c, 101)
+    show(c) // expect: a+=106
+    add_twice(mut c)
+    show(c) // expect: a+++=108
+
+    // A single field can be changed, and the rest stays.
+    var pair = Pair { left: counter("l"), right: counter("r") }
+    add(mut pair.right, 1)
+    show(pair.left)  // expect: l=0
+    show(pair.right) // expect: r+=1
+    swap(mut pair.left, mut pair.right)
+    show(pair.left)  // expect: r+=1
+    show(pair.right) // expect: l=0
+
+    var n = 1
+    print(next(mut n)) // expect: 20
+    print(n)           // expect: 2
+
+    // Left to right: earlier operands keep the value from before the call.
+    print(n + next(mut n)) // expect: 32
+    print(next(mut n) + n) // expect: 44
+    print("${n} ${next(mut n)} ${n}") // expect: 4 50 5
+    n = 1
+    print(sum(n, next(mut n), n)) // expect: 12002
+    n = 1
+    n += next(mut n)
+    print(n) // expect: 21
+    n = next(mut n)
+    print(n) // expect: 220
+    if n == 220 && next(mut n) == 2210 && n == 221 {
+        print("in order") // expect: in order
+    }
+
+    // The same for structs passed for reading.
+    pair.left.count = 1
+    let both = Pair { left: copy(pair.left), right: finish(copy(pair.left)) }
+    show(both.left)  // expect: r+=1
+    show(both.right) // expect: done=1
+
+    count_down(mut pair.left.count)
+    show(pair.left) // expect: r+=0
+
+    show(finish(c)) // expect: done=108
+}

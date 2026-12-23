@@ -180,7 +180,7 @@ fn compile(source: &str, name: &str) -> Result<Module, Vec<Diagnostic>> {
         return Err(diags);
     }
     let program = cns_sema::check(&tree)?;
-    cns_ir::compile(&program, source, name).map_err(|diag| vec![diag])
+    cns_ir::compile(&program, source, name)
 }
 
 fn show(diag: &Diagnostic, source: &str, name: &str) {
@@ -193,18 +193,13 @@ fn show(diag: &Diagnostic, source: &str, name: &str) {
                 .with_color(color),
         )
         .with_code(diag.code)
-        .with_message(&diag.message)
-        .with_label(
-            Label::new(span(diag.span))
-                .with_message(&diag.label)
-                .with_color(Color::Red),
-        );
-    for (at, text) in &diag.notes {
-        report = report.with_label(
-            Label::new(span(*at))
-                .with_message(text)
-                .with_color(Color::Blue),
-        );
+        .with_message(&diag.message);
+    let mut labels = vec![(diag.span, &diag.label, Color::Red)];
+    labels.extend(diag.notes.iter().map(|(at, text)| (*at, text, Color::Blue)));
+    // Out of order, each label would be shown as a separate piece of the file.
+    labels.sort_by_key(|(at, ..)| at.start);
+    for (at, text, color) in labels {
+        report = report.with_label(Label::new(span(at)).with_message(text).with_color(color));
     }
     if let Some(help) = &diag.help {
         report = report.with_help(help);

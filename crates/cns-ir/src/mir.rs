@@ -9,8 +9,10 @@ pub struct Body {
     pub name: String,
     pub name_span: Span,
     pub params: usize,
-    pub ret: Ty,
-    /// The program's own variables first, then compiler temporaries.
+    /// What the function hands back: its `mut` parameters, then its result.
+    pub results: Vec<Ty>,
+    /// The program's own variables first, then compiler temporaries. A struct
+    /// takes up one local for each value in it.
     pub locals: Vec<Ty>,
     /// Execution starts at block 0. Some blocks may be unreachable.
     pub blocks: Vec<Block>,
@@ -19,8 +21,34 @@ pub struct Body {
 #[derive(Debug)]
 pub struct Block {
     pub stmts: Vec<Stmt>,
+    /// What happens to structs, for the ownership check. Generates no code.
+    pub events: Vec<Event>,
     pub end: Terminator,
     pub end_span: Span,
+}
+
+#[derive(Debug)]
+pub struct Event {
+    pub kind: EventKind,
+    /// The locals involved.
+    pub first: LocalId,
+    pub count: usize,
+    /// The place as written in the source.
+    pub name: String,
+    pub span: Span,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EventKind {
+    Use,
+    Move,
+    Set,
+}
+
+impl Event {
+    pub fn slots(&self) -> std::ops::Range<LocalId> {
+        self.first..self.first + self.count
+    }
 }
 
 #[derive(Debug)]
@@ -33,6 +61,12 @@ pub struct Stmt {
 pub enum StmtKind {
     Assign(LocalId, Rvalue),
     Print(LocalId),
+    /// `results` receives what the function hands back, in order.
+    Call {
+        func: FuncId,
+        args: Vec<LocalId>,
+        results: Vec<LocalId>,
+    },
 }
 
 #[derive(Debug)]
@@ -48,10 +82,9 @@ pub enum Rvalue {
     IntToFloat(LocalId),
     FloatToInt(LocalId),
     Format(Vec<LocalId>),
-    Call(FuncId, Vec<LocalId>),
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub enum Terminator {
     Goto(BlockId),
     Branch {
@@ -59,8 +92,20 @@ pub enum Terminator {
         yes: BlockId,
         no: BlockId,
     },
-    Return(Option<LocalId>),
+    Return(Vec<LocalId>),
     /// The block is not finished. Only blocks that cannot be reached may keep
     /// this.
     Open,
+}
+
+impl Terminator {
+    /// The blocks that may come next.
+    pub fn targets(&self) -> impl Iterator<Item = BlockId> + use<> {
+        let (first, second) = match *self {
+            Terminator::Goto(next) => (Some(next), None),
+            Terminator::Branch { yes, no, .. } => (Some(yes), Some(no)),
+            Terminator::Return(_) | Terminator::Open => (None, None),
+        };
+        first.into_iter().chain(second)
+    }
 }

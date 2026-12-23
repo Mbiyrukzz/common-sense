@@ -15,8 +15,7 @@ const MAX_HEIGHT: u32 = 250;
 
 /// Words set aside for features that do not exist yet.
 const RESERVED: &[&str] = &[
-    "struct", "enum", "match", "trait", "impl", "import", "pub", "const", "mut", "take", "scope",
-    "spawn", "actor", "unsafe",
+    "enum", "match", "trait", "impl", "import", "pub", "const", "scope", "spawn", "actor", "unsafe",
 ];
 
 /// Marks that an error was already added to the diagnostics.
@@ -29,16 +28,20 @@ pub fn parse(tokens: &[Token], diags: &mut Vec<Diagnostic>) -> Program {
         pos: 0,
         depth: 0,
         parens: 0,
+        header: false,
         diags,
     };
     let mut program = Program::default();
     while p.peek() != &Tok::Eof {
         let start = p.pos;
-        match p.func() {
-            Ok(func) => program.funcs.push(func),
+        let item = match p.peek() {
+            Tok::Struct => p.structure().map(|s| program.structs.push(s)),
+            _ => p.func().map(|f| program.funcs.push(f)),
+        };
+        match item {
+            Ok(()) => {}
             Err(Reported) => {
-                p.depth = 0;
-                p.parens = 0;
+                p.reset(0);
                 p.skip_item(start);
             }
         }
@@ -53,6 +56,9 @@ struct Parser<'t, 'd> {
     depth: u32,
     /// How many parentheses we are inside; line breaks are ignored there.
     parens: u32,
+    /// True in the header of `if`, `while` and `for`, where `{` starts the
+    /// body and so cannot start a struct value.
+    header: bool,
     diags: &'d mut Vec<Diagnostic>,
 }
 
@@ -89,6 +95,13 @@ impl<'t> Parser<'t, '_> {
         found
     }
 
+    /// Forgets the context of an abandoned item or statement.
+    fn reset(&mut self, depth: u32) {
+        self.depth = depth;
+        self.parens = 0;
+        self.header = false;
+    }
+
     fn fail<T>(&mut self, diag: Diagnostic) -> Parse<T> {
         self.diags.push(diag);
         Err(Reported)
@@ -108,6 +121,12 @@ impl<'t> Parser<'t, '_> {
             }
         } else if self.peek() == &Tok::Assign && wanted == "`{`" {
             diag = diag.help("to compare two values, use `==`");
+        } else if self.peek() == &Tok::Take && wanted == "an expression" {
+            diag = diag.help("only the function says `take`; pass the value as usual");
+        } else if matches!(self.peek(), Tok::Mut | Tok::Take) && wanted == "a parameter name" {
+            diag = diag.help("this goes before the type, as in `user: mut User`");
+        } else if self.peek() == &Tok::Mut && wanted == "a variable name" {
+            diag = diag.help("a variable that can change is declared with `var`");
         }
         self.fail(diag)
     }
@@ -166,9 +185,34 @@ impl<'t> Parser<'t, '_> {
         }
     }
 
+    fn structure(&mut self) -> Parse<Struct> {
+        self.advance();
+        let name = self.ident("a struct name")?;
+        self.expect(Tok::LBrace)?;
+        let mut fields = Vec::new();
+        while self.peek() != &Tok::RBrace {
+            let name = self.ident("a field name")?;
+            self.expect(Tok::Colon)?;
+            let ty = self.ident("a type")?;
+            fields.push(Field { name, ty });
+            self.end_of_field()?;
+        }
+        self.advance();
+        Ok(Struct { name, fields })
+    }
+
+    /// Fields are separated by commas, line breaks or both.
+    fn end_of_field(&mut self) -> Parse<()> {
+        if self.eat(&Tok::Comma) || self.token().newline || self.peek() == &Tok::RBrace {
+            Ok(())
+        } else {
+            self.unexpected("`,` or a new line")
+        }
+    }
+
     fn func(&mut self) -> Parse<Func> {
         if self.peek() != &Tok::Fn {
-            return self.unexpected("a function");
+            return self.unexpected("a function or struct");
         }
         self.advance();
         let name = self.ident("a function name")?;
@@ -177,8 +221,16 @@ impl<'t> Parser<'t, '_> {
         while self.peek() != &Tok::RParen {
             let name = self.ident("a parameter name")?;
             self.expect(Tok::Colon)?;
+            let mode = match self.peek() {
+                Tok::Mut => Mode::Mut,
+                Tok::Take => Mode::Take,
+                _ => Mode::Read,
+            };
+            if mode != Mode::Read {
+                self.advance();
+            }
             let ty = self.ident("a type")?;
-            params.push(Param { name, ty });
+            params.push(Param { name, mode, ty });
             if !self.eat(&Tok::Comma) {
                 break;
             }
@@ -218,8 +270,7 @@ impl<'t> Parser<'t, '_> {
                 match p.stmt() {
                     Ok(stmt) => stmts.push(stmt),
                     Err(Reported) => {
-                        p.depth = depth;
-                        p.parens = 0;
+                        p.reset(depth);
                         p.skip_stmt(start);
                     }
                 }
@@ -283,7 +334,7 @@ impl<'t> Parser<'t, '_> {
             Tok::If => self.if_stmt()?,
             Tok::While => {
                 self.advance();
-                let cond = self.expr()?;
+                let cond = self.header_expr()?;
                 let body = self.block()?;
                 StmtKind::While { cond, body }
             }
@@ -291,9 +342,9 @@ impl<'t> Parser<'t, '_> {
                 self.advance();
                 let name = self.ident("a variable name")?;
                 self.expect(Tok::In)?;
-                let start = self.expr()?;
+                let start = self.header_expr()?;
                 self.expect(Tok::DotDot)?;
-                let end = self.expr()?;
+                let end = self.header_expr()?;
                 let body = self.block()?;
                 StmtKind::For {
                     name,
@@ -326,7 +377,7 @@ impl<'t> Parser<'t, '_> {
         let mut arms = Vec::new();
         loop {
             self.expect(Tok::If)?;
-            let cond = self.expr()?;
+            let cond = self.header_expr()?;
             arms.push((cond, self.block()?));
             if !self.eat(&Tok::Else) {
                 return Ok(StmtKind::If {
@@ -355,26 +406,23 @@ impl<'t> Parser<'t, '_> {
                 return Ok(StmtKind::Expr(target));
             }
         };
-        let ExprKind::Name(name) = target.kind else {
+        let mut root = &target;
+        while let ExprKind::Field { base, .. } = &root.kind {
+            root = base;
+        }
+        if !matches!(root.kind, ExprKind::Name(_)) {
             let diag = Diagnostic::new(
                 "E0204",
                 target.span,
                 "cannot assign to this",
-                "only a variable can be assigned to",
+                "only a variable or its fields can be assigned to",
             );
             return self.fail(diag);
-        };
+        }
         self.advance();
         let value = self.expr()?;
         self.end_of_stmt()?;
-        Ok(StmtKind::Assign {
-            name: Ident {
-                name,
-                span: target.span,
-            },
-            op,
-            value,
-        })
+        Ok(StmtKind::Assign { target, op, value })
     }
 
     fn at_end_of_stmt(&self) -> bool {
@@ -390,6 +438,23 @@ impl<'t> Parser<'t, '_> {
     }
 
     // Expressions
+
+    fn header_expr(&mut self) -> Parse<Expr> {
+        self.header = true;
+        let expr = self.expr()?;
+        self.header = false;
+        Ok(expr)
+    }
+
+    /// Parses something enclosed in brackets, where the surroundings do not
+    /// matter. `parens` tells whether line breaks are ignored inside.
+    fn enclosed<T>(&mut self, parens: u32, parse: impl FnOnce(&mut Self) -> Parse<T>) -> Parse<T> {
+        let outer = (self.parens, self.header);
+        (self.parens, self.header) = (parens, false);
+        let result = parse(self)?;
+        (self.parens, self.header) = outer;
+        Ok(result)
+    }
 
     fn expr(&mut self) -> Parse<Expr> {
         self.nested(|p| p.binary(0))
@@ -441,7 +506,7 @@ impl<'t> Parser<'t, '_> {
         let op = match self.peek() {
             Tok::Minus => UnOp::Neg,
             Tok::Bang => UnOp::Not,
-            _ => return self.primary(),
+            _ => return self.postfix(),
         };
         self.advance();
         // Fold the sign in here so that the smallest Int can be written.
@@ -455,6 +520,29 @@ impl<'t> Parser<'t, '_> {
         let span = start.to(operand.span);
         let height = 1 + operand.height;
         self.node(ExprKind::Unary(op, Box::new(operand)), span, height)
+    }
+
+    fn postfix(&mut self) -> Parse<Expr> {
+        let mut expr = self.primary()?;
+        while self.eat(&Tok::Dot) {
+            let name = self.ident("a field name")?;
+            let next = self.token();
+            if next.tok == Tok::LParen && !next.newline {
+                let diag = Diagnostic::new(
+                    "E0206",
+                    name.span,
+                    "methods do not exist yet",
+                    "called like a method",
+                )
+                .help(format!("write a function: `{}(value)`", name.name));
+                return self.fail(diag);
+            }
+            let span = expr.span.to(name.span);
+            let height = 1 + expr.height;
+            let base = Box::new(expr);
+            expr = self.node(ExprKind::Field { base, name }, span, height)?;
+        }
+        Ok(expr)
     }
 
     fn primary(&mut self) -> Parse<Expr> {
@@ -476,13 +564,11 @@ impl<'t> Parser<'t, '_> {
             Tok::True => ExprKind::Bool(true),
             Tok::False => ExprKind::Bool(false),
             Tok::Str(parts) => return self.string(parts),
-            Tok::Ident(_) => return self.name_or_call(),
+            Tok::Ident(_) => return self.name(),
             Tok::LParen => {
                 self.advance();
-                self.parens += 1;
-                let mut inner = self.expr()?;
+                let mut inner = self.enclosed(1, Self::expr)?;
                 let close = self.expect(Tok::RParen)?;
-                self.parens -= 1;
                 inner.span = span.to(close);
                 return Ok(inner);
             }
@@ -505,6 +591,7 @@ impl<'t> Parser<'t, '_> {
                         pos: 0,
                         depth: self.depth,
                         parens: 1,
+                        header: false,
                         diags: self.diags,
                     };
                     let expr = hole.expr()?;
@@ -519,29 +606,75 @@ impl<'t> Parser<'t, '_> {
         self.node(ExprKind::Str(out), span, height)
     }
 
-    fn name_or_call(&mut self) -> Parse<Expr> {
+    /// A name on its own, a call, or a struct value.
+    fn name(&mut self) -> Parse<Expr> {
         let name = self.ident("an expression")?;
         let next = self.token();
-        if next.tok != Tok::LParen || (next.newline && self.parens == 0) {
-            let span = name.span;
-            return self.node(ExprKind::Name(name.name), span, 1);
+        if next.tok == Tok::LParen && (!next.newline || self.parens > 0) {
+            self.advance();
+            return self.call(name);
         }
-        self.advance();
-        self.parens += 1;
-        let mut args = Vec::new();
-        let mut height = 1;
-        while self.peek() != &Tok::RParen {
-            let arg = self.expr()?;
-            height = height.max(1 + arg.height);
-            args.push(arg);
-            if !self.eat(&Tok::Comma) {
-                break;
+        if next.tok == Tok::LBrace && !next.newline {
+            if !self.header {
+                self.advance();
+                return self.struct_value(name);
+            }
+            // No statement starts with `name:`, so this was not meant as a body.
+            if let [_, first, second, ..] = &self.tokens[self.pos..]
+                && matches!(first.tok, Tok::Ident(_))
+                && second.tok == Tok::Colon
+            {
+                let diag = Diagnostic::new(
+                    "E0207",
+                    name.span,
+                    "a struct value needs parentheses here",
+                    "`{` starts the body of the statement",
+                )
+                .help(format!("write `({} {{ ... }})`", name.name));
+                return self.fail(diag);
             }
         }
+        let span = name.span;
+        self.node(ExprKind::Name(name.name), span, 1)
+    }
+
+    fn call(&mut self, name: Ident) -> Parse<Expr> {
+        let mut height = 1;
+        let args = self.enclosed(1, |p| {
+            let mut args = Vec::new();
+            while p.peek() != &Tok::RParen {
+                let mutable = p.eat(&Tok::Mut);
+                let expr = p.expr()?;
+                height = height.max(1 + expr.height);
+                args.push(Arg { mutable, expr });
+                if !p.eat(&Tok::Comma) {
+                    break;
+                }
+            }
+            Ok(args)
+        })?;
         let close = self.expect(Tok::RParen)?;
-        self.parens -= 1;
         let span = name.span.to(close);
         self.node(ExprKind::Call { name, args }, span, height)
+    }
+
+    fn struct_value(&mut self, name: Ident) -> Parse<Expr> {
+        let mut height = 1;
+        let fields = self.enclosed(0, |p| {
+            let mut fields = Vec::new();
+            while p.peek() != &Tok::RBrace {
+                let field = p.ident("a field name")?;
+                p.expect(Tok::Colon)?;
+                let value = p.expr()?;
+                height = height.max(1 + value.height);
+                fields.push((field, value));
+                p.end_of_field()?;
+            }
+            Ok(fields)
+        })?;
+        let close = self.expect(Tok::RBrace)?;
+        let span = name.span.to(close);
+        self.node(ExprKind::Struct { name, fields }, span, height)
     }
 
     fn node(&mut self, kind: ExprKind, span: Span, height: u32) -> Parse<Expr> {
@@ -598,6 +731,9 @@ fn describe(tok: &Tok) -> String {
         Tok::Str(_) => "a string",
         Tok::Eof => "the end of the code",
         Tok::Fn => "`fn`",
+        Tok::Struct => "`struct`",
+        Tok::Mut => "`mut`",
+        Tok::Take => "`take`",
         Tok::Let => "`let`",
         Tok::Var => "`var`",
         Tok::Return => "`return`",
@@ -618,6 +754,7 @@ fn describe(tok: &Tok) -> String {
         Tok::Colon => "`:`",
         Tok::Semi => "`;`",
         Tok::Arrow => "`->`",
+        Tok::Dot => "`.`",
         Tok::DotDot => "`..`",
         Tok::Assign => "`=`",
         Tok::PlusAssign => "`+=`",

@@ -1,0 +1,74 @@
+struct Inner { n: Int }
+struct Outer { inner: Inner, name: String }
+
+fn outer() -> Outer {
+    return Outer { inner: Inner { n: 1 }, name: "o" }
+}
+
+fn keep(o: take Outer) {}
+fn change(o: mut Outer, n: Int) {}
+fn pair(a: take Outer, b: take Outer) {}
+
+fn after_move() {
+    let a = outer()
+    let b = a
+    print(a.name)           // expect-error: E0501
+}
+
+fn on_one_path(go: Bool) {
+    let a = outer()
+    if go {
+        keep(a)
+    }
+    keep(a)                 // expect-error: E0501
+}
+
+fn in_a_loop() {
+    let a = outer()
+    for i in 0..2 {
+        keep(a)             // expect-error: E0501
+    }
+}
+
+fn earlier_in_a_loop() {
+    let a = outer()
+    while true {
+        print(a.name)       // expect-error: E0501
+        keep(a)
+    }
+}
+
+fn part() {
+    let a = outer()
+    let inner = a.inner
+    print(a.name)
+    keep(a)                 // expect-error: E0501
+}
+
+fn inside_whole() {
+    let a = outer()
+    keep(a)
+    print(a.inner.n)        // expect-error: E0501
+}
+
+fn twice_in_one_call() {
+    let a = outer()
+    pair(a, a)              // expect-error: E0501
+}
+
+fn changed_after_move() {
+    var a = outer()
+    keep(a)
+    change(mut a, 1)        // expect-error: E0501
+}
+
+fn restored_on_one_path(go: Bool) {
+    var a = outer()
+    keep(a)
+    if go { a = outer() }
+    print(a.name)           // expect-error: E0501
+}
+
+fn main() {
+    after_move()
+}

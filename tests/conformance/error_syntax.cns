@@ -9,8 +9,21 @@ fn main() {
 
 fn async() {}           // expect-error: E0201
 
-struct User {}          // expect-error: E0201
+enum Color {}           // expect-error: E0201
 
 fn later() {
     let x = await thing // expect-error: E0201
+}
+
+struct Broken { a Int }  // expect-error: E0201
+struct Fine { a: Int }
+
+fn marked(mut a: Int) {} // expect-error: E0201
+
+fn more() {
+    marked(take a)      // expect-error: E0201
+    a.method()          // expect-error: E0206
+    f().x = 1           // expect-error: E0204
+    let mut x = 1       // expect-error: E0201
+    if Fine { a: 1 }.a == 1 { } // expect-error: E0207
 }

@@ -9,8 +9,18 @@ aside at any point. Functions therefore never split into two kinds.
 **References are not values.** They cannot be stored in structs or returned.
 Parameters are read-only by default, or marked `mut` or `take`. This removes
 lifetime annotations. Shared data uses an explicit `Shared<T>` or ids.
-*Status: decided. In 0.1 every type is immutable or copied, so it has no effect
-yet.*
+*Status: implemented for structs, except `Shared<T>`.*
+
+**Structs move; plain values copy.** Copying a struct can be expensive, so it is
+written out as `copy(x)`. Strings never change and share their text, so copying
+one is cheap.
+
+**`mut` is written at the call, `take` is not.** Forgetting that a call changes
+a variable goes unnoticed. Forgetting that it takes one is a compile error as
+soon as it matters.
+
+**Structs live in registers.** No allocation and nothing to free. The cost is
+that passing a struct copies each of its values, hence the limit of 256.
 
 **One tool, `cns`.** `csc` is the C# compiler, and CSP usually means Content
 Security Policy.
@@ -26,16 +36,15 @@ a rejected module instead of undefined behaviour.
 
 ## Next, in order
 
-1. Structs, with `mut` and `take` parameters and ownership checks.
-2. Enums, `match`, `Option` and `Result` with `?`.
-3. `List` and `Map`, then generics.
-4. Modules and `common.toml`.
-5. Untyped registers in the VM: keep numbers as plain 64-bit words and strings in
+1. Enums, `match`, `Option` and `Result` with `?`.
+2. `List` and `Map`, then generics.
+3. Modules and `common.toml`.
+4. Untyped registers in the VM: keep numbers as plain 64-bit words and strings in
    a separate register file. Verification already proves the types, so the
    checks on every access can go without any `unsafe`.
-6. Tasks: `scope`, `spawn`, channels, deadlines. The scheduler takes a seed, the
+5. Tasks: `scope`, `spawn`, channels, deadlines. The scheduler takes a seed, the
    clock and network can be simulated, and any failure can be replayed.
-7. Effects (`net`, `fs`), inferred per function and enforced per package.
-8. HTTP and databases.
+6. Effects (`net`, `fs`), inferred per function and enforced per package.
+7. HTTP and databases.
 
 A JIT comes after these, using Cranelift.

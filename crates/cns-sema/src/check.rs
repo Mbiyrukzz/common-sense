@@ -4,11 +4,13 @@ use cns_syntax::ast::{self, BinOp, Ident, UnOp};
 use cns_syntax::{Diagnostic, Span};
 
 use crate::hir::*;
+use crate::names::closest;
+use crate::types::Types;
 
-const BUILTINS: &[&str] = &["print", "to_string", "to_int", "to_float"];
+const BUILTINS: &[&str] = &["print", "to_string", "to_int", "to_float", "copy"];
 
 struct Signature {
-    params: Vec<Type>,
+    params: Vec<(Mode, Type)>,
     ret: Type,
     span: Span,
 }
@@ -16,6 +18,7 @@ struct Signature {
 /// Checks a parsed program, returning every error found.
 pub fn check(program: &ast::Program) -> Result<Program, Vec<Diagnostic>> {
     let mut diags = Vec::new();
+    let types = Types::declare(program, &mut diags);
     let mut ids: HashMap<&str, FuncId> = HashMap::new();
     let mut signatures = Vec::new();
 
@@ -46,10 +49,10 @@ pub fn check(program: &ast::Program) -> Result<Program, Vec<Diagnostic>> {
             params: func
                 .params
                 .iter()
-                .map(|p| resolve_type(&p.ty, &mut diags))
+                .map(|p| (p.mode, types.resolve(&p.ty, &mut diags)))
                 .collect(),
             ret: match &func.ret {
-                Some(ty) => resolve_type(ty, &mut diags),
+                Some(ty) => types.resolve(ty, &mut diags),
                 None => Type::Unit,
             },
             span: name.span,
@@ -83,6 +86,7 @@ pub fn check(program: &ast::Program) -> Result<Program, Vec<Diagnostic>> {
     let mut funcs = Vec::new();
     for (func, signature) in program.funcs.iter().zip(&signatures) {
         let mut checker = Checker {
+            types: &types,
             ids: &ids,
             signatures: &signatures,
             ret: signature.ret,
@@ -91,8 +95,8 @@ pub fn check(program: &ast::Program) -> Result<Program, Vec<Diagnostic>> {
             loops: 0,
             diags: &mut diags,
         };
-        for (param, &ty) in func.params.iter().zip(&signature.params) {
-            checker.declare(&param.name, ty, false);
+        for (param, &(mode, ty)) in func.params.iter().zip(&signature.params) {
+            checker.declare(&param.name, ty, Binding::Param(mode));
         }
         let body = checker.block(&func.body);
         let locals = checker.locals;
@@ -110,7 +114,7 @@ pub fn check(program: &ast::Program) -> Result<Program, Vec<Diagnostic>> {
                 )
                 .note(
                     func.ret.as_ref().map_or(func.name.span, |t| t.span),
-                    format!("promises to return {}", signature.ret.name()),
+                    format!("promises to return {}", types.name(signature.ret)),
                 ),
             );
         }
@@ -125,34 +129,14 @@ pub fn check(program: &ast::Program) -> Result<Program, Vec<Diagnostic>> {
     }
 
     match main {
-        Some(main) if diags.is_empty() => Ok(Program { funcs, main }),
+        Some(main) if diags.is_empty() => Ok(Program {
+            structs: types.structs,
+            funcs,
+            main,
+        }),
         _ => {
             diags.sort_by_key(|d| d.span.start);
             Err(diags)
-        }
-    }
-}
-
-fn resolve_type(ty: &Ident, diags: &mut Vec<Diagnostic>) -> Type {
-    match ty.name.as_str() {
-        "Int" => Type::Int,
-        "Float" => Type::Float,
-        "Bool" => Type::Bool,
-        "String" => Type::String,
-        name => {
-            let mut diag = Diagnostic::new(
-                "E0304",
-                ty.span,
-                format!("unknown type `{name}`"),
-                "not a type",
-            );
-            let names = ["Int", "Float", "Bool", "String"];
-            diag = diag.help(match closest(name, names.into_iter()) {
-                Some(similar) => format!("did you mean `{similar}`?"),
-                None => "the types so far are Int, Float, Bool and String".to_string(),
-            });
-            diags.push(diag);
-            Type::Error
         }
     }
 }
@@ -183,6 +167,7 @@ fn has_break(stmts: &[Stmt]) -> bool {
 }
 
 struct Checker<'a> {
+    types: &'a Types<'a>,
     ids: &'a HashMap<&'a str, FuncId>,
     signatures: &'a [Signature],
     ret: Type,
@@ -193,12 +178,12 @@ struct Checker<'a> {
 }
 
 impl Checker<'_> {
-    fn declare(&mut self, name: &Ident, ty: Type, mutable: bool) -> LocalId {
+    fn declare(&mut self, name: &Ident, ty: Type, binding: Binding) -> Place {
         let id = self.locals.len();
         self.locals.push(Local {
             name: name.name.clone(),
             ty,
-            mutable,
+            binding,
             span: name.span,
         });
         let scope = self.scopes.last_mut().expect("a scope is always open");
@@ -213,7 +198,10 @@ impl Checker<'_> {
                 .note(self.locals[first].span, "first defined here"),
             );
         }
-        id
+        Place {
+            local: id,
+            path: Vec::new(),
+        }
     }
 
     fn lookup(&self, name: &str) -> Option<LocalId> {
@@ -244,48 +232,36 @@ impl Checker<'_> {
                 init,
             } => {
                 let init = self.value(init);
+                let init = self.consume(init);
                 let ty = match ty {
                     Some(annotation) => {
-                        let ty = resolve_type(annotation, self.diags);
-                        self.expect_type(&init, ty, |d| {
-                            d.note(annotation.span, format!("declared as {}", ty.name()))
-                        });
+                        let ty = self.types.resolve(annotation, self.diags);
+                        let declared = format!("declared as {}", self.types.name(ty));
+                        self.expect_type(&init, ty, |d| d.note(annotation.span, declared));
                         ty
                     }
                     None => init.ty,
                 };
+                let binding = if *mutable { Binding::Var } else { Binding::Let };
                 // Declared after its initializer, so `let x = x` means the outer x.
-                StmtKind::Set(self.declare(name, ty, *mutable), init)
+                StmtKind::Set(self.declare(name, ty, binding), init)
             }
-            ast::StmtKind::Assign { name, op, value } => {
+            ast::StmtKind::Assign { target, op, value } => {
                 let value = self.value(value);
-                let id = self.variable(name)?;
-                let local = &self.locals[id];
-                let ty = local.ty;
-                if !local.mutable {
-                    let diag = Diagnostic::new(
-                        "E0306",
-                        name.span,
-                        format!("cannot change `{}`", name.name),
-                        "assigned here",
-                    )
-                    .note(local.span, "not declared with `var`")
-                    .help(format!("declare it with `var {}` to allow this", name.name));
-                    self.diags.push(diag);
-                }
+                let target = self.expr(target);
+                // Anything else is an unknown name, which was just reported.
+                let ExprKind::Place(place) = &target.kind else {
+                    return None;
+                };
+                let place = place.clone();
+                self.check_mutable(&place, target.span, "assigned here");
+                let ty = target.ty;
                 let value = match op {
-                    None => value,
-                    Some(op) => {
-                        let current = Expr {
-                            kind: ExprKind::Local(id),
-                            ty,
-                            span: name.span,
-                        };
-                        self.binary(*op, current, value, stmt.span)
-                    }
+                    None => self.consume(value),
+                    Some(op) => self.binary(*op, target, value, stmt.span),
                 };
                 self.expect_type(&value, ty, |d| d);
-                StmtKind::Set(id, value)
+                StmtKind::Set(place, value)
             }
             ast::StmtKind::Expr(expr) => {
                 let checked = self.expr(expr);
@@ -303,7 +279,10 @@ impl Checker<'_> {
                 StmtKind::Expr(checked)
             }
             ast::StmtKind::Return(value) => {
-                let value = value.as_ref().map(|v| self.value(v));
+                let value = value.as_ref().map(|v| {
+                    let v = self.value(v);
+                    self.consume(v)
+                });
                 match &value {
                     Some(v) if self.ret == Type::Unit => self.diags.push(
                         Diagnostic::new(
@@ -312,7 +291,10 @@ impl Checker<'_> {
                             "this function does not return a value",
                             "unexpected value",
                         )
-                        .help(format!("add `-> {}` after the parameters", v.ty.name())),
+                        .help(format!(
+                            "add `-> {}` after the parameters",
+                            self.types.name(v.ty)
+                        )),
                     ),
                     Some(v) => {
                         let ret = self.ret;
@@ -323,7 +305,7 @@ impl Checker<'_> {
                             "E0308",
                             stmt.span,
                             "missing return value",
-                            format!("this function returns {}", self.ret.name()),
+                            format!("this function returns {}", self.types.name(self.ret)),
                         ))
                     }
                     None => {}
@@ -352,7 +334,7 @@ impl Checker<'_> {
                 self.expect_type(&start, Type::Int, |d| d);
                 self.expect_type(&end, Type::Int, |d| d);
                 self.scopes.push(HashMap::new());
-                let local = self.declare(name, Type::Int, false);
+                let local = self.declare(name, Type::Int, Binding::Loop).local;
                 let body = self.loop_body(body);
                 self.scopes.pop();
                 StmtKind::For {
@@ -390,15 +372,21 @@ impl Checker<'_> {
     }
 
     /// Reports an error unless `expr` has type `want`.
-    fn expect_type(&mut self, expr: &Expr, want: Type, extra: impl Fn(Diagnostic) -> Diagnostic) {
+    fn expect_type(
+        &mut self,
+        expr: &Expr,
+        want: Type,
+        extra: impl FnOnce(Diagnostic) -> Diagnostic,
+    ) {
         if expr.ty == want || expr.ty == Type::Error || want == Type::Error {
             return;
         }
+        let (want_name, name) = (self.types.name(want), self.types.name(expr.ty));
         let mut diag = Diagnostic::new(
             "E0310",
             expr.span,
-            format!("expected {}, found {}", want.name(), expr.ty.name()),
-            format!("this is {}", expr.ty.name()),
+            format!("expected {want_name}, found {name}"),
+            format!("this is {name}"),
         );
         if let Some(help) = conversion_help(expr, want) {
             diag = diag.help(help);
@@ -417,6 +405,11 @@ impl Checker<'_> {
             );
             if self.is_function(&name.name) {
                 diag = diag.help(format!("to call the function, write `{}(...)`", name.name));
+            } else if self.types.struct_id(&name.name).is_some() {
+                diag = diag.help(format!(
+                    "to make a struct, write `{0} {{ ... }}`, or `({0} {{ ... }})` in a condition",
+                    name.name
+                ));
             } else {
                 let names = self.scopes.iter().flat_map(|s| s.keys());
                 if let Some(similar) = closest(&name.name, names.map(String::as_str)) {
@@ -460,7 +453,11 @@ impl Checker<'_> {
                     span,
                 };
                 match self.variable(&name) {
-                    Some(id) => (ExprKind::Local(id), self.locals[id].ty),
+                    Some(local) => {
+                        let path = Vec::new();
+                        let ty = self.locals[local].ty;
+                        (ExprKind::Place(Place { local, path }), ty)
+                    }
                     None => return error(span),
                 }
             }
@@ -480,7 +477,7 @@ impl Checker<'_> {
                             "E0313",
                             operand.span,
                             format!("`{symbol}` needs {wants}"),
-                            format!("this is {}", operand.ty.name()),
+                            format!("this is {}", self.types.name(operand.ty)),
                         ));
                     }
                     return error(span);
@@ -494,6 +491,13 @@ impl Checker<'_> {
                 return self.binary(*op, left, right, span);
             }
             ast::ExprKind::Call { name, args } => return self.call(name, args, span),
+            ast::ExprKind::Field { base, name } => {
+                let base = self.value(base);
+                return self.field(base, name, span);
+            }
+            ast::ExprKind::Struct { name, fields } => {
+                return self.struct_value(name, fields, span);
+            }
         };
         Expr { kind, ty, span }
     }
@@ -511,7 +515,10 @@ impl Checker<'_> {
                         ty: Type::String,
                         span,
                     },
-                    ast::StrPart::Expr(expr) => self.value(expr),
+                    ast::StrPart::Expr(expr) => {
+                        let value = self.value(expr);
+                        self.printable(value)
+                    }
                 })
                 .collect(),
         )
@@ -534,25 +541,26 @@ impl Checker<'_> {
             }
             Add | Sub | Mul | Div | Rem if matches!(ty, Type::Int | Type::Float) => Some(ty),
             Lt | Le | Gt | Ge if matches!(ty, Type::Int | Type::Float) => Some(Type::Bool),
-            Eq | Ne => Some(Type::Bool),
+            Eq | Ne if !matches!(ty, Type::Struct(_)) => Some(Type::Bool),
             And | Or if ty == Type::Bool => Some(Type::Bool),
             _ => None,
         };
         let Some(result) = result else {
+            let (left_name, right_name) = (self.types.name(ty), self.types.name(right.ty));
             let mut diag = Diagnostic::new(
                 "E0313",
                 right.span,
                 format!(
-                    "`{}` cannot be used on {} and {}",
+                    "`{}` cannot be used on {left_name} and {right_name}",
                     op.symbol(),
-                    left.ty.name(),
-                    right.ty.name()
                 ),
-                format!("this is {}", right.ty.name()),
+                format!("this is {right_name}"),
             )
-            .note(left.span, format!("this is {}", left.ty.name()));
+            .note(left.span, format!("this is {left_name}"));
             let help = if op == Add && (ty == Type::String || right.ty == Type::String) {
                 Some("to build text from other values, write \"${value}\"".to_string())
+            } else if matches!((ty, right.ty), (Type::Struct(a), Type::Struct(b)) if a == b) {
+                Some("structs have no operators; compare their fields".to_string())
             } else {
                 // Only Int to Float is suggested: the other way loses digits.
                 conversion_help(&left, right.ty)
@@ -572,8 +580,211 @@ impl Checker<'_> {
         }
     }
 
-    fn call(&mut self, name: &Ident, args: &[ast::Expr], span: Span) -> Expr {
-        let mut args: Vec<Expr> = args.iter().map(|a| self.value(a)).collect();
+    /// Checks that a place may be changed.
+    fn check_mutable(&mut self, place: &Place, span: Span, label: &str) {
+        let local = &self.locals[place.local];
+        let name = &local.name;
+        let ty = self.types.name(local.ty);
+        let (note, help) = match local.binding {
+            Binding::Var | Binding::Param(Mode::Mut) => return,
+            Binding::Let => (
+                "not declared with `var`",
+                format!("declare it with `var {name}` to allow this"),
+            ),
+            Binding::Loop => (
+                "set by the loop",
+                format!("copy it into a variable first: `var n = {name}`"),
+            ),
+            Binding::Param(Mode::Read) => (
+                "a parameter is only for reading unless marked",
+                format!("write `{name}: mut {ty}` to change the caller's variable"),
+            ),
+            Binding::Param(Mode::Take) => (
+                "taken, but not declared as a variable",
+                format!("start the function with `var {name} = {name}`"),
+            ),
+        };
+        let place = place.name(&self.types.structs, &self.locals);
+        self.diags.push(
+            Diagnostic::new("E0306", span, format!("cannot change `{place}`"), label)
+                .note(local.span, note)
+                .help(help),
+        );
+    }
+
+    /// Marks a value as given away. A struct in a variable is moved out of it,
+    /// which is only allowed if this function owns the variable.
+    fn consume(&mut self, expr: Expr) -> Expr {
+        let (Type::Struct(_), ExprKind::Place(place)) = (expr.ty, &expr.kind) else {
+            return expr;
+        };
+        let local = &self.locals[place.local];
+        if let Binding::Param(mode @ (Mode::Read | Mode::Mut)) = local.binding {
+            let text = place.name(&self.types.structs, &self.locals);
+            let mut help = format!("use `copy({text})`");
+            // A `mut` parameter goes back to the caller, so `take` is no option.
+            if mode == Mode::Read {
+                let ty = self.types.name(local.ty);
+                help += &format!(", or declare the parameter as `{}: take {ty}`", local.name);
+            }
+            self.diags.push(
+                Diagnostic::new(
+                    "E0320",
+                    expr.span,
+                    format!("cannot give away `{text}`"),
+                    "it would be moved here",
+                )
+                .note(local.span, "still belongs to the caller")
+                .help(help),
+            );
+        }
+        Expr {
+            kind: ExprKind::Move(place.clone()),
+            ..expr
+        }
+    }
+
+    /// Reports an error if a value has no text form.
+    fn printable(&mut self, expr: Expr) -> Expr {
+        if let Type::Struct(id) = expr.ty {
+            let first = self.types.structs[id].fields.first();
+            let first = first.map_or("name", |field| &field.name);
+            self.diags.push(
+                Diagnostic::new(
+                    "E0322",
+                    expr.span,
+                    format!("{} has no text form", self.types.name(expr.ty)),
+                    "cannot be shown",
+                )
+                .help(format!("show its fields instead, such as `.{first}`")),
+            );
+            return error(expr.span);
+        }
+        expr
+    }
+
+    fn field(&mut self, base: Expr, name: &Ident, span: Span) -> Expr {
+        let id = match base.ty {
+            Type::Struct(id) => id,
+            Type::Error => return error(span),
+            _ => {
+                let ty = self.types.name(base.ty);
+                self.diags.push(
+                    Diagnostic::new(
+                        "E0316",
+                        name.span,
+                        format!("{ty} has no fields"),
+                        "not a field",
+                    )
+                    .note(base.span, format!("this is {ty}")),
+                );
+                return error(span);
+            }
+        };
+        let Some(index) = self.field_index(id, name) else {
+            return error(span);
+        };
+        let ty = self.types.structs[id].fields[index].ty;
+        if ty == Type::Error {
+            return error(span);
+        }
+        let kind = match base.kind {
+            ExprKind::Place(mut place) => {
+                place.path.push(index);
+                ExprKind::Place(place)
+            }
+            _ => ExprKind::Field(Box::new(base), index),
+        };
+        Expr { kind, ty, span }
+    }
+
+    fn field_index(&mut self, id: StructId, name: &Ident) -> Option<usize> {
+        let fields = &self.types.structs[id].fields;
+        let index = fields.iter().position(|field| field.name == name.name);
+        if index.is_none() {
+            let names = || fields.iter().map(|field| field.name.as_str());
+            let help = match closest(&name.name, names()) {
+                Some(similar) => format!("did you mean `{similar}`?"),
+                None => format!("its fields: {}", names().collect::<Vec<_>>().join(", ")),
+            };
+            let ty = &self.types.structs[id].name;
+            self.diags.push(
+                Diagnostic::new(
+                    "E0316",
+                    name.span,
+                    format!("{ty} has no field `{}`", name.name),
+                    "unknown field",
+                )
+                .help(help),
+            );
+        }
+        index
+    }
+
+    fn struct_value(&mut self, name: &Ident, fields: &[(Ident, ast::Expr)], span: Span) -> Expr {
+        let Some(id) = self.types.struct_id(&name.name) else {
+            let mut diag = Diagnostic::new(
+                "E0304",
+                name.span,
+                format!("unknown struct `{}`", name.name),
+                "not defined",
+            );
+            if let Some(similar) = closest(&name.name, self.types.struct_names()) {
+                diag = diag.help(format!("did you mean `{similar}`?"));
+            }
+            self.diags.push(diag);
+            for (_, value) in fields {
+                self.value(value);
+            }
+            return error(span);
+        };
+        let types = self.types;
+        let expected = &types.structs[id].fields;
+        let mut given: Vec<Option<Span>> = vec![None; expected.len()];
+        let mut values = Vec::new();
+        for (field, value) in fields {
+            let value = self.value(value);
+            let value = self.consume(value);
+            let Some(index) = self.field_index(id, field) else {
+                continue;
+            };
+            if let Some(first) = given[index].replace(field.span) {
+                self.diags.push(
+                    Diagnostic::new(
+                        "E0317",
+                        field.span,
+                        format!("field `{}` appears twice", field.name),
+                        "second one",
+                    )
+                    .note(first, "first one"),
+                );
+            }
+            self.expect_type(&value, expected[index].ty, |d| d);
+            values.push((index, value));
+        }
+        let missing: Vec<String> = expected
+            .iter()
+            .zip(&given)
+            .filter(|(_, given)| given.is_none())
+            .map(|(field, _)| format!("`{}`", field.name))
+            .collect();
+        if !missing.is_empty() {
+            self.diags.push(Diagnostic::new(
+                "E0317",
+                name.span,
+                format!("missing {} in {}", missing.join(", "), name.name),
+                "every field needs a value",
+            ));
+        }
+        Expr {
+            kind: ExprKind::Struct(values),
+            ty: Type::Struct(id),
+            span,
+        }
+    }
+
+    fn call(&mut self, name: &Ident, args: &[ast::Arg], span: Span) -> Expr {
+        let mut values: Vec<Expr> = args.iter().map(|a| self.value(&a.expr)).collect();
 
         if self.lookup(&name.name).is_some() {
             self.diags.push(Diagnostic::new(
@@ -589,23 +800,14 @@ impl Checker<'_> {
             if !self.check_arg_count(name, args.len(), 1, None) {
                 return error(span);
             }
-            let arg = args.remove(0);
+            let arg = values.remove(0);
+            if args[0].mutable {
+                self.not_changed(name, arg.span, None);
+            }
             if arg.ty == Type::Error {
                 return error(span);
             }
-            let (kind, ty) = match name.name.as_str() {
-                "print" => (ExprKind::Print(Box::new(arg)), Type::Unit),
-                "to_string" => (ExprKind::Format(vec![arg]), Type::String),
-                "to_int" => {
-                    self.expect_type(&arg, Type::Float, |d| d);
-                    (ExprKind::ToInt(Box::new(arg)), Type::Int)
-                }
-                _ => {
-                    self.expect_type(&arg, Type::Int, |d| d);
-                    (ExprKind::ToFloat(Box::new(arg)), Type::Float)
-                }
-            };
-            return Expr { kind, ty, span };
+            return self.builtin(&name.name, arg, span);
         }
 
         let Some(&id) = self.ids.get(name.name.as_str()) else {
@@ -623,22 +825,138 @@ impl Checker<'_> {
             return error(span);
         };
         let signature = &self.signatures[id];
-        if self.check_arg_count(
-            name,
-            args.len(),
-            signature.params.len(),
-            Some(signature.span),
-        ) {
-            for (arg, &want) in args.iter().zip(&signature.params) {
-                self.expect_type(arg, want, |d| {
-                    d.note(signature.span, "function defined here")
-                });
+        let defined = signature.span;
+        let mut checked = Vec::new();
+        if self.check_arg_count(name, args.len(), signature.params.len(), Some(defined)) {
+            for ((value, arg), &(mode, want)) in values.into_iter().zip(args).zip(&signature.params)
+            {
+                self.expect_type(&value, want, |d| d.note(defined, "function defined here"));
+                checked.push(self.arg(name, value, arg.mutable, mode, defined));
             }
+            self.check_overlap(&checked);
         }
         Expr {
-            kind: ExprKind::Call(id, args),
+            kind: ExprKind::Call(id, checked),
             ty: signature.ret,
             span,
+        }
+    }
+
+    fn builtin(&mut self, name: &str, arg: Expr, span: Span) -> Expr {
+        let (kind, ty) = match name {
+            "print" => {
+                let arg = self.printable(arg);
+                (ExprKind::Print(Box::new(arg)), Type::Unit)
+            }
+            "to_string" => {
+                let arg = self.printable(arg);
+                (ExprKind::Format(vec![arg]), Type::String)
+            }
+            "to_int" => {
+                self.expect_type(&arg, Type::Float, |d| d);
+                (ExprKind::ToInt(Box::new(arg)), Type::Int)
+            }
+            "to_float" => {
+                self.expect_type(&arg, Type::Int, |d| d);
+                (ExprKind::ToFloat(Box::new(arg)), Type::Float)
+            }
+            "copy" => {
+                let ty = arg.ty;
+                (ExprKind::Copy(Box::new(arg)), ty)
+            }
+            _ => unreachable!("{name} is not in BUILTINS"),
+        };
+        Expr { kind, ty, span }
+    }
+
+    /// Checks one argument against how its parameter is declared.
+    fn arg(&mut self, func: &Ident, value: Expr, marked: bool, mode: Mode, defined: Span) -> Arg {
+        if mode != Mode::Mut {
+            if marked {
+                self.not_changed(func, value.span, Some(defined));
+            }
+            return Arg::Value(match mode {
+                Mode::Take => self.consume(value),
+                _ => value,
+            });
+        }
+        let ExprKind::Place(place) = &value.kind else {
+            if value.ty != Type::Error {
+                self.diags.push(
+                    Diagnostic::new(
+                        "E0319",
+                        value.span,
+                        format!("`{}` needs a variable to change", func.name),
+                        "this is only a value",
+                    )
+                    .note(defined, "function defined here")
+                    .help("store it with `var` first"),
+                );
+            }
+            return Arg::Value(value);
+        };
+        if marked {
+            self.check_mutable(place, value.span, "may be changed by this call");
+        } else {
+            let text = place.name(&self.types.structs, &self.locals);
+            self.diags.push(
+                Diagnostic::new(
+                    "E0319",
+                    value.span,
+                    format!("`{}` may change `{text}`", func.name),
+                    "not marked with `mut`",
+                )
+                .note(defined, "function defined here")
+                .help(format!("write `mut {text}` to show that it can change")),
+            );
+        }
+        Arg::Mut(place.clone(), value.span)
+    }
+
+    fn not_changed(&mut self, func: &Ident, span: Span, defined: Option<Span>) {
+        let mut diag = Diagnostic::new(
+            "E0319",
+            span,
+            format!("`{}` does not change this argument", func.name),
+            "marked with `mut`",
+        )
+        .help("remove `mut`");
+        if let Some(defined) = defined {
+            diag = diag.note(defined, "function defined here");
+        }
+        self.diags.push(diag);
+    }
+
+    /// While a function may change a place, it must not reach the same place
+    /// through another argument. Plain values are copied, so they are fine.
+    fn check_overlap(&mut self, args: &[Arg]) {
+        let places: Vec<(&Place, Span, bool)> = args
+            .iter()
+            .filter_map(|arg| match arg {
+                Arg::Mut(place, span) => Some((place, *span, true)),
+                Arg::Value(value) => match (&value.kind, value.ty) {
+                    (ExprKind::Place(place), Type::Struct(_)) => Some((place, value.span, false)),
+                    _ => None,
+                },
+            })
+            .collect();
+        for (i, &(place, span, mutable)) in places.iter().enumerate() {
+            let clash = places[..i].iter().find(|(other, _, other_mutable)| {
+                (mutable || *other_mutable) && place.overlaps(other)
+            });
+            if let Some(&(_, other, _)) = clash {
+                let text = place.name(&self.types.structs, &self.locals);
+                self.diags.push(
+                    Diagnostic::new(
+                        "E0321",
+                        span,
+                        format!("`{text}` is passed twice while it may change"),
+                        "passed again here",
+                    )
+                    .note(other, "first passed here")
+                    .help(format!("pass `copy({text})` as the one that is only read")),
+                );
+            }
         }
     }
 
@@ -681,32 +999,9 @@ fn conversion_help(expr: &Expr, want: Type) -> Option<String> {
         (Type::Float, Type::Int, _) => {
             "`to_int(...)` converts it, dropping the fraction".to_string()
         }
-        (_, Type::String, _) => "convert it with `to_string(...)`".to_string(),
+        (Type::Int | Type::Float | Type::Bool, Type::String, _) => {
+            "convert it with `to_string(...)`".to_string()
+        }
         _ => return None,
     })
-}
-
-/// The candidate nearest to `name`, if any is close enough to be a typo.
-fn closest<'n>(name: &str, candidates: impl Iterator<Item = &'n str>) -> Option<&'n str> {
-    let limit = if name.chars().count() < 4 { 1 } else { 2 };
-    candidates
-        .map(|c| (edit_distance(name, c), c))
-        .filter(|&(distance, _)| distance <= limit)
-        .min()
-        .map(|(_, c)| c)
-}
-
-fn edit_distance(a: &str, b: &str) -> usize {
-    let b: Vec<char> = b.chars().collect();
-    let mut row: Vec<usize> = (0..=b.len()).collect();
-    for (i, ca) in a.chars().enumerate() {
-        let mut diagonal = row[0];
-        row[0] = i + 1;
-        for (j, &cb) in b.iter().enumerate() {
-            let substitute = diagonal + usize::from(ca != cb);
-            diagonal = row[j + 1];
-            row[j + 1] = substitute.min(diagonal + 1).min(row[j] + 1);
-        }
-    }
-    row[b.len()]
 }

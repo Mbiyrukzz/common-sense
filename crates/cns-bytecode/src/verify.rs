@@ -52,7 +52,7 @@ pub fn verify(module: Module) -> Result<VerifiedModule, VerifyError> {
         .funcs
         .get(module.entry.idx())
         .ok_or_else(|| entry_error("entry function does not exist"))?;
-    if entry.params != 0 || entry.ret != Ty::Unit {
+    if entry.params != 0 || !entry.results.is_empty() {
         return Err(entry_error("entry function has the wrong signature"));
     }
     for func in &module.funcs {
@@ -168,20 +168,22 @@ impl<'m> Checker<'m> {
             FloatToInt { dst, src } => all(&[(dst, Ty::Int), (src, Ty::Float)]),
             Format { dst, args, count } => {
                 self.expect(dst, Ty::Str)?;
-                for &reg in self.arg_list(args, count.into())? {
-                    self.printable(reg)?;
-                }
+                self.arg_list(args, count.into())?;
                 Ok(())
             }
             Jump { .. } => Ok(()),
             JumpIf { cond, .. } | JumpIfNot { cond, .. } => self.expect(cond, Ty::Bool),
-            Call { dst, func, args } => {
+            Call {
+                func,
+                args,
+                results,
+            } => {
                 let callee = self
                     .module
                     .funcs
                     .get(func.idx())
                     .ok_or_else(|| format!("{func} does not exist"))?;
-                self.expect(dst, callee.ret)?;
+                self.expect_list(results, &callee.results)?;
                 let args = self.arg_list(args, callee.params.into())?;
                 // Zipping is safe even if the callee is malformed: that is
                 // reported when the callee itself is checked.
@@ -190,37 +192,35 @@ impl<'m> Checker<'m> {
                 }
                 Ok(())
             }
-            Return { src } => self.expect(src, self.func.ret),
-            ReturnUnit {} if self.func.ret == Ty::Unit => Ok(()),
-            ReturnUnit {} => Err("returns nothing, but a value is promised".to_string()),
-            Print { src } => self.printable(src),
+            Return { values } => self.expect_list(values, &self.func.results),
+            Print { src } => self.reg(src).map(|_| ()),
         }
     }
 
-    fn printable(&self, reg: Reg) -> Result<(), String> {
-        match self.reg(reg)? {
-            Ty::Unit => Err(format!("{reg} holds no value to show")),
-            _ => Ok(()),
-        }
+    fn expect_list(&self, start: ArgsIdx, want: &[Ty]) -> Result<(), String> {
+        let regs = self.arg_list(start, want.len())?;
+        regs.iter()
+            .zip(want)
+            .try_for_each(|(&reg, &ty)| self.expect(reg, ty))
     }
 
-    /// The registers `instr` reads, and the one it writes.
-    fn reads_and_write(&self, instr: Instr) -> (ReadSet<'m>, Option<Reg>) {
+    /// The registers `instr` reads, and those it writes.
+    fn reads_and_writes(&self, instr: Instr) -> (Regs<'m>, Regs<'m>) {
         use Instr::*;
         let list = |start: ArgsIdx, count: usize| {
             // Bounds were established by `check_types`.
-            ReadSet::List(&self.func.args[start.idx()..start.idx() + count])
+            Regs::List(&self.func.args[start.idx()..start.idx() + count])
         };
         match instr {
             LoadConst { dst, .. } | LoadInt { dst, .. } | LoadBool { dst, .. } => {
-                (ReadSet::None, Some(dst))
+                (Regs::None, Regs::One([dst]))
             }
             Copy { dst, src }
             | NegInt { dst, src }
             | NegFloat { dst, src }
             | Not { dst, src }
             | IntToFloat { dst, src }
-            | FloatToInt { dst, src } => (ReadSet::One(src), Some(dst)),
+            | FloatToInt { dst, src } => (Regs::One([src]), Regs::One([dst])),
             AddInt { dst, a, b }
             | SubInt { dst, a, b }
             | MulInt { dst, a, b }
@@ -238,15 +238,23 @@ impl<'m> Checker<'m> {
             | LtFloat { dst, a, b }
             | LeFloat { dst, a, b }
             | EqBool { dst, a, b }
-            | EqStr { dst, a, b } => (ReadSet::Two(a, b), Some(dst)),
-            Format { dst, args, count } => (list(args, count.into()), Some(dst)),
-            Call { dst, func, args } => {
-                let params = self.module.funcs[func.idx()].params;
-                (list(args, params.into()), Some(dst))
+            | EqStr { dst, a, b } => (Regs::Two([a, b]), Regs::One([dst])),
+            Format { dst, args, count } => (list(args, count.into()), Regs::One([dst])),
+            Call {
+                func,
+                args,
+                results,
+            } => {
+                let callee = &self.module.funcs[func.idx()];
+                (
+                    list(args, callee.params.into()),
+                    list(results, callee.results.len()),
+                )
             }
-            JumpIf { cond, .. } | JumpIfNot { cond, .. } => (ReadSet::One(cond), None),
-            Return { src } | Print { src } => (ReadSet::One(src), None),
-            Jump { .. } | ReturnUnit {} => (ReadSet::None, None),
+            JumpIf { cond, .. } | JumpIfNot { cond, .. } => (Regs::One([cond]), Regs::None),
+            Return { values } => (list(values, self.func.results.len()), Regs::None),
+            Print { src } => (Regs::One([src]), Regs::None),
+            Jump { .. } => (Regs::None, Regs::None),
         }
     }
 
@@ -284,11 +292,11 @@ impl<'m> Checker<'m> {
                     }
                 }
                 let instr = code[pc];
-                let (reads, write) = self.reads_and_write(instr);
-                if let Some(reg) = reads.find(|reg| !set.contains(reg)) {
+                let (reads, writes) = self.reads_and_writes(instr);
+                if let Some(reg) = reads.slice().iter().find(|&&reg| !set.contains(reg)) {
                     return Err((Some(pc), format!("{reg} is read before it is written")));
                 }
-                if let Some(reg) = write {
+                for &reg in writes.slice() {
                     set.insert(reg);
                 }
                 if let Some(to) = instr.target() {
@@ -304,21 +312,20 @@ impl<'m> Checker<'m> {
     }
 }
 
-enum ReadSet<'a> {
+enum Regs<'a> {
     None,
-    One(Reg),
-    Two(Reg, Reg),
+    One([Reg; 1]),
+    Two([Reg; 2]),
     List(&'a [Reg]),
 }
 
-impl ReadSet<'_> {
-    fn find(&self, pred: impl Fn(Reg) -> bool) -> Option<Reg> {
-        let first = |regs: &[Reg]| regs.iter().copied().find(|&reg| pred(reg));
-        match *self {
-            ReadSet::None => None,
-            ReadSet::One(a) => first(&[a]),
-            ReadSet::Two(a, b) => first(&[a, b]),
-            ReadSet::List(regs) => first(regs),
+impl Regs<'_> {
+    fn slice(&self) -> &[Reg] {
+        match self {
+            Regs::None => &[],
+            Regs::One(regs) => regs,
+            Regs::Two(regs) => regs,
+            Regs::List(regs) => regs,
         }
     }
 }
@@ -362,7 +369,7 @@ mod tests {
         Function {
             name: "main".into(),
             params: 0,
-            ret: Ty::Unit,
+            results: vec![],
             regs,
             args: vec![],
             code,
@@ -398,7 +405,7 @@ mod tests {
                 value: ConstIdx(0),
             },
             Instr::Print { src: R0 },
-            Instr::ReturnUnit {},
+            Instr::Return { values: ArgsIdx(0) },
         ];
         let module = module(vec![func(vec![Ty::Str], code)]);
         assert_eq!(decode(&encode(&module)), Ok(module.clone()));
@@ -407,7 +414,7 @@ mod tests {
 
     #[test]
     fn rejects_bad_indices() {
-        let ret = Instr::ReturnUnit {};
+        let ret = Instr::Return { values: ArgsIdx(0) };
         rejects_code(vec![], vec![Instr::Print { src: R0 }, ret], "r0 does not");
         let load = Instr::LoadConst {
             dst: R0,
@@ -416,11 +423,11 @@ mod tests {
         rejects_code(vec![Ty::Str], vec![load, ret], "k9 does not exist");
         rejects_code(vec![], vec![Instr::Jump { to: Target(5) }], "jump leaves");
         let call = Instr::Call {
-            dst: R0,
             func: FuncIdx(7),
             args: ArgsIdx(0),
+            results: ArgsIdx(0),
         };
-        rejects_code(vec![Ty::Unit], vec![call, ret], "f7 does not exist");
+        rejects_code(vec![], vec![call, ret], "f7 does not exist");
         let format = Instr::Format {
             dst: R0,
             args: ArgsIdx(u16::MAX),
@@ -434,7 +441,7 @@ mod tests {
         let code = vec![
             Instr::LoadInt { dst: R0, value: 1 },
             Instr::Copy { dst: R1, src: R0 },
-            Instr::ReturnUnit {},
+            Instr::Return { values: ArgsIdx(0) },
         ];
         rejects_code(vec![Ty::Int, Ty::Str], code, "r1 is Str, expected Int");
     }
@@ -459,28 +466,28 @@ mod tests {
             },
             Instr::LoadInt { dst: R1, value: 1 },
             Instr::Print { src: R1 },
-            Instr::ReturnUnit {},
+            Instr::Return { values: ArgsIdx(0) },
         ];
         rejects_code(vec![Ty::Bool, Ty::Int], code, "r1 is read before");
     }
 
     #[test]
     fn rejects_calls_that_break_the_signature() {
-        let mut callee = func(vec![Ty::Int], vec![Instr::ReturnUnit {}]);
+        let mut callee = func(vec![Ty::Int], vec![Instr::Return { values: ArgsIdx(0) }]);
         callee.params = 1;
         let mut caller = func(
-            vec![Ty::Unit, Ty::Bool],
+            vec![Ty::Int, Ty::Bool],
             vec![
                 Instr::LoadBool {
                     dst: R1,
                     value: true,
                 },
                 Instr::Call {
-                    dst: R0,
                     func: FuncIdx(1),
                     args: ArgsIdx(0),
+                    results: ArgsIdx(0),
                 },
-                Instr::ReturnUnit {},
+                Instr::Return { values: ArgsIdx(0) },
             ],
         );
         rejects(module(vec![caller.clone(), callee.clone()]), "out of range");
@@ -489,10 +496,56 @@ mod tests {
     }
 
     #[test]
+    fn checks_every_result_of_a_call() {
+        let mut callee = func(
+            vec![Ty::Int, Ty::Bool],
+            vec![
+                Instr::LoadInt { dst: R0, value: 1 },
+                Instr::LoadBool {
+                    dst: R1,
+                    value: true,
+                },
+                Instr::Return { values: ArgsIdx(0) },
+            ],
+        );
+        callee.results = vec![Ty::Int, Ty::Bool];
+        callee.args = vec![R0, R1];
+        let mut caller = func(
+            vec![Ty::Int, Ty::Bool],
+            vec![
+                Instr::Call {
+                    func: FuncIdx(1),
+                    args: ArgsIdx(0),
+                    results: ArgsIdx(0),
+                },
+                // Both were written by the call.
+                Instr::Print { src: R0 },
+                Instr::Print { src: R1 },
+                Instr::Return { values: ArgsIdx(0) },
+            ],
+        );
+        caller.args = vec![R0, R1];
+        assert!(verify(module(vec![caller.clone(), callee.clone()])).is_ok());
+
+        let mut wrong = caller.clone();
+        wrong.args = vec![R1, R0];
+        rejects(
+            module(vec![wrong, callee.clone()]),
+            "r1 is Bool, expected Int",
+        );
+        let mut short = caller;
+        short.args = vec![R0];
+        rejects(module(vec![short, callee.clone()]), "out of range");
+        callee.args = vec![R0];
+        let main = func(vec![], vec![Instr::Return { values: ArgsIdx(0) }]);
+        rejects(module(vec![main, callee]), "out of range");
+    }
+
+    #[test]
     fn rejects_malformed_functions() {
-        let mut bad = func(vec![], vec![Instr::ReturnUnit {}]);
+        let mut bad = func(vec![], vec![Instr::Return { values: ArgsIdx(0) }]);
         bad.params = 1;
-        let main = func(vec![], vec![Instr::ReturnUnit {}]);
+        let main = func(vec![], vec![Instr::Return { values: ArgsIdx(0) }]);
         rejects(module(vec![main.clone(), bad]), "more parameters");
         let mut bad = module(vec![main]);
         bad.entry = FuncIdx(3);

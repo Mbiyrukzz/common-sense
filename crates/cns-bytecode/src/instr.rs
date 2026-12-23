@@ -173,10 +173,10 @@ instructions! {
     0x50 Jump { to: Target }
     0x51 JumpIf { cond: Reg, to: Target }
     0x52 JumpIfNot { cond: Reg, to: Target }
-    /// The callee's signature gives the number of arguments.
-    0x53 Call { dst: Reg, func: FuncIdx, args: ArgsIdx }
-    0x54 Return { src: Reg }
-    0x55 ReturnUnit {}
+    /// The callee's signature gives the length of both lists. Results are
+    /// written in order, so if a register is listed twice, the last one stays.
+    0x53 Call { func: FuncIdx, args: ArgsIdx, results: ArgsIdx }
+    0x54 Return { values: ArgsIdx }
 
     0x60 Print { src: Reg }
 }
@@ -192,10 +192,7 @@ impl Instr {
 
     /// True if execution never continues to the next instruction.
     pub fn ends_flow(self) -> bool {
-        matches!(
-            self,
-            Instr::Jump { .. } | Instr::Return { .. } | Instr::ReturnUnit {}
-        )
+        matches!(self, Instr::Jump { .. } | Instr::Return { .. })
     }
 }
 

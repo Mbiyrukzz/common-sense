@@ -1,0 +1,75 @@
+struct Address {
+    city: String
+    zip: Int
+}
+
+struct User { name: String, age: Int, address: Address }
+
+// Structs can be used before they are defined.
+fn origin() -> Point {
+    return Point { y: 0.0, x: 0.0 }
+}
+
+struct Point {
+    x: Float,
+    y: Float,
+}
+
+fn loud(n: Int) -> Int {
+    print("evaluated ${n}")
+    return n
+}
+
+struct Pair {
+    a: Int
+    b: Int
+}
+
+fn show(pair: Pair) {
+    print("${pair.a} ${pair.b}")
+}
+
+fn make(n: Int) -> Pair {
+    return Pair { a: n, b: n * 10 }
+}
+
+fn main() {
+    var user = User {
+        name: "Alex"
+        age: 30
+        address: Address { city: "Mombasa", zip: 80100 }
+    }
+    print("${user.name} ${user.age} ${user.address.city}") // expect: Alex 30 Mombasa
+
+    user.age += 1
+    user.address.city = "Nairobi"
+    print("${user.age} ${user.address.city} ${user.address.zip}") // expect: 31 Nairobi 80100
+    user.address = Address { city: "Kisumu", zip: 40100 }
+    print("${user.address.city} ${user.name}") // expect: Kisumu Alex
+
+    let point = origin()
+    print(point.x + point.y) // expect: 0.0
+
+    // Fields are evaluated as written, whatever the declared order.
+    let pair = Pair { b: loud(2), a: loud(1) }
+    // expect: evaluated 2
+    // expect: evaluated 1
+    show(pair) // expect: 1 2
+
+    // The old values are read before any field changes.
+    var swap = Pair { a: 1, b: 2 }
+    swap = Pair { a: swap.b, b: swap.a }
+    show(swap) // expect: 2 1
+
+    // Values that are never stored in a variable.
+    show(make(4))         // expect: 4 40
+    print(make(5).b)      // expect: 50
+    print(make(1).a + make(2).b * make(3).a) // expect: 61
+    print(Pair { a: 7, b: 8 }.b) // expect: 8
+
+    // In a condition, a struct value needs parentheses.
+    if (Pair { a: 1, b: 2 }).a == 1 && pair.a == 1 {
+        print("yes") // expect: yes
+    }
+    print("${Pair { a: 3, b: 4 }.a}") // expect: 3
+}

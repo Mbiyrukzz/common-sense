@@ -1,0 +1,84 @@
+struct Profile { bio: String }
+
+struct User {
+    name: String
+    profile: Profile
+}
+
+fn user(name: String) -> User {
+    return User { name: name, profile: Profile { bio: "about ${name}" } }
+}
+
+fn keep(user: take User) {
+    print("kept ${user.name}")
+}
+
+fn read(user: User) {
+    print("read ${user.name}")
+}
+
+fn choose(first: Bool) -> User {
+    let a = user("a")
+    let b = user("b")
+    if first {
+        return a
+    }
+    return b
+}
+
+fn main() {
+    let one = user("one")
+    read(one) // expect: read one
+    read(one) // expect: read one
+    keep(copy(one)) // expect: kept one
+    let two = one
+    print(two.name) // expect: one
+
+    // Moving a field leaves the others usable.
+    var three = user("three")
+    let profile = three.profile
+    print("${three.name}: ${profile.bio}") // expect: three: about three
+    // Giving the field a new value makes the struct whole again.
+    three.profile = Profile { bio: "new" }
+    read(three) // expect: read three
+    keep(three) // expect: kept three
+    // So does assigning all of it.
+    three = user("again")
+    read(three) // expect: read again
+
+    // Only one of the paths moves it, and that path does not come back.
+    let four = user("four")
+    for i in 0..3 {
+        if i == 1 {
+            keep(four)
+            break
+        }
+        print(four.name)
+    }
+    // expect: four
+    // expect: kept four
+
+    // A new variable every time.
+    for i in 0..2 {
+        let each = user("each ${i}")
+        keep(each)
+    }
+    // expect: kept each 0
+    // expect: kept each 1
+
+    var current = user("start")
+    for i in 0..2 {
+        let old = current
+        current = user("${old.name}.")
+    }
+    print(current.name) // expect: start..
+
+    read(choose(true))  // expect: read a
+    read(choose(false)) // expect: read b
+
+    // Copies are independent.
+    var a = user("x")
+    let b = copy(a)
+    a.name = "y"
+    print("${a.name} ${b.name} ${copy(5)}") // expect: y x 5
+}

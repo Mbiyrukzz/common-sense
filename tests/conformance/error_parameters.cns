@@ -1,0 +1,33 @@
+struct P { x: Int }
+
+fn read(p: P) {
+    p.x = 1                 // expect-error: E0306
+    let mine = p            // expect-error: E0320
+}
+
+fn change(p: mut P) -> P {
+    return p                // expect-error: E0320
+}
+
+fn take_it(p: take P) {
+    p.x = 1                 // expect-error: E0306
+}
+
+fn both(a: mut P, b: P) {}
+fn number(n: mut Int, m: Int) {}
+
+fn main() {
+    let fixed = P { x: 1 }
+    var p = P { x: 1 }
+    change(p)               // expect-error: E0319
+    read(mut p)             // expect-error: E0319
+    change(mut fixed)       // expect-error: E0306
+    change(mut P { x: 1 })  // expect-error: E0319
+    both(mut p, p)          // expect-error: E0321
+    both(mut p, copy(p))
+    number(mut p.x, p.x)
+    print(mut p.x)          // expect-error: E0319
+    for i in 0..3 {
+        number(mut i, 1)    // expect-error: E0306
+    }
+}

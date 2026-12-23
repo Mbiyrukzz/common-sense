@@ -26,7 +26,7 @@ fn write_module(out: &mut String, module: &Module) -> std::fmt::Result {
             ""
         };
         writeln!(out, "\nf{i} {}{entry}", func.name)?;
-        writeln!(out, "  params {}, returns {:?}", func.params, func.ret)?;
+        writeln!(out, "  params {}, returns {:?}", func.params, func.results)?;
         write!(out, "  regs  ")?;
         for (r, ty) in func.regs.iter().enumerate() {
             write!(out, " r{r}:{ty:?}")?;

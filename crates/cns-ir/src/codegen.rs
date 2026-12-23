@@ -104,7 +104,7 @@ fn function(body: &Body, consts: &mut Consts, lines: &Lines) -> Result<Function,
     let mut address = vec![0; body.blocks.len()];
     for (i, &id) in order.iter().enumerate() {
         address[id] = emitter.code.len();
-        let end = redirect(body.blocks[id].end, &next);
+        let end = redirect(&body.blocks[id].end, &next);
         emitter.block(&body.blocks[id], end, order.get(i + 1).copied());
     }
     if emitter.args.len() > usize::from(u16::MAX) {
@@ -118,7 +118,7 @@ fn function(body: &Body, consts: &mut Consts, lines: &Lines) -> Result<Function,
     Ok(Function {
         name: body.name.clone(),
         params: body.params as u16,
-        ret: body.ret,
+        results: body.results.clone(),
         regs: body.locals.clone(),
         args: emitter.args,
         code: emitter.code,
@@ -155,15 +155,15 @@ fn skip_empty(blocks: &[Block]) -> Vec<BlockId> {
     skip.into_iter().flatten().collect()
 }
 
-fn redirect(end: Terminator, next: &[BlockId]) -> Terminator {
-    match end {
+fn redirect(end: &Terminator, next: &[BlockId]) -> Terminator {
+    match *end {
         Terminator::Goto(id) => Terminator::Goto(next[id]),
         Terminator::Branch { cond, yes, no } => Terminator::Branch {
             cond,
             yes: next[yes],
             no: next[no],
         },
-        other => other,
+        _ => end.clone(),
     }
 }
 
@@ -183,7 +183,7 @@ fn reachable(blocks: &[Block], next: &[BlockId]) -> Vec<BlockId> {
             continue;
         }
         work.push((id, true));
-        match redirect(blocks[id].end, next) {
+        match redirect(&blocks[id].end, next) {
             Terminator::Goto(next) => work.push((next, false)),
             // `no` is visited first so that `yes` ends up right after `id`.
             Terminator::Branch { yes, no, .. } => work.extend([(yes, false), (no, false)]),
@@ -219,6 +219,15 @@ impl Emitter<'_> {
             let instr = match &stmt.kind {
                 StmtKind::Assign(dst, value) => self.rvalue(reg(*dst), value),
                 StmtKind::Print(src) => Instr::Print { src: reg(*src) },
+                StmtKind::Call {
+                    func,
+                    args,
+                    results,
+                } => Instr::Call {
+                    func: FuncIdx(*func as u16),
+                    args: self.arg_list(args),
+                    results: self.arg_list(results),
+                },
             };
             self.emit(instr, stmt.span);
         }
@@ -241,13 +250,18 @@ impl Emitter<'_> {
                     }
                 }
             }
-            Terminator::Return(Some(src)) => self.emit(Instr::Return { src: reg(src) }, span),
-            Terminator::Return(None) => self.emit(Instr::ReturnUnit {}, span),
+            Terminator::Return(values) => {
+                let values = self.arg_list(&values);
+                self.emit(Instr::Return { values }, span);
+            }
             Terminator::Open => unreachable!("reachable blocks are finished"),
         }
     }
 
     fn arg_list(&mut self, args: &[LocalId]) -> ArgsIdx {
+        if args.is_empty() {
+            return ArgsIdx(0);
+        }
         // May wrap; `function` rejects the result in that case.
         let start = ArgsIdx(self.args.len() as u16);
         self.args.extend(args.iter().map(|&arg| reg(arg)));
@@ -289,11 +303,6 @@ impl Emitter<'_> {
                 dst,
                 args: self.arg_list(parts),
                 count: parts.len() as u16,
-            },
-            Rvalue::Call(func, args) => Instr::Call {
-                dst,
-                func: FuncIdx(*func as u16),
-                args: self.arg_list(args),
             },
         }
     }

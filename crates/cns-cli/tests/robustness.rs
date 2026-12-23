@@ -178,5 +178,27 @@ fn oversized_functions_are_an_error() {
     let (tree, _) = cns_syntax::parse(&source);
     let program = cns_sema::check(&tree).unwrap();
     let error = cns_ir::compile(&program, &source, "test").unwrap_err();
-    assert_eq!(error.code, "E0401");
+    assert_eq!(error[0].code, "E0401");
+}
+
+#[test]
+fn oversized_structs_are_an_error() {
+    // Doubling at every level: 2^40 values if it were ever laid out.
+    let mut doubling = "struct S0 { a: Int }\n".to_string();
+    let mut chain = doubling.clone();
+    for i in 1..=40 {
+        doubling += &format!("struct S{i} {{ a: S{0}, b: S{0} }}\n", i - 1);
+    }
+    // Outermost first, so that measuring one has to go through all the others.
+    for i in (1..=5_000).rev() {
+        chain = format!("struct S{i} {{ a: S{} }}\n", i - 1) + &chain;
+    }
+    // The last one closes a circle through all the others.
+    let circle = chain.replace("struct S0 { a: Int }", "struct S0 { a: S5000 }");
+    for source in [doubling, chain, circle] {
+        let (tree, diags) = cns_syntax::parse(&(source + "fn main() { }"));
+        assert!(diags.is_empty());
+        let errors = cns_sema::check(&tree).unwrap_err();
+        assert!(errors.iter().all(|e| e.code == "E0318"));
+    }
 }

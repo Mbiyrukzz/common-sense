@@ -40,7 +40,7 @@ read a file, 3 the program was stopped while running.
 |---|---|
 | `cns-syntax` | Lexer, parser, syntax tree, diagnostics |
 | `cns-sema` | Names and types |
-| `cns-ir` | Control-flow graph (MIR) and bytecode generation |
+| `cns-ir` | Control-flow graph (MIR), ownership check, bytecode generation |
 | `cns-bytecode` | Bytecode format, verifier, disassembler |
 | `cns-vm` | Interpreter; depends only on `cns-bytecode` |
 | `cns-cli` | The `cns` command |

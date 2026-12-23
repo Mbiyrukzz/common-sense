@@ -7,6 +7,9 @@ pub enum Tok {
     Float(f64),
     Str(Vec<StrTok>),
     Fn,
+    Struct,
+    Mut,
+    Take,
     Let,
     Var,
     Return,
@@ -27,6 +30,7 @@ pub enum Tok {
     Colon,
     Semi,
     Arrow,
+    Dot,
     DotDot,
     Assign,
     PlusAssign,
@@ -205,6 +209,7 @@ impl Lexer<'_, '_> {
             '{' => Tok::LBrace,
             '}' => Tok::RBrace,
             ',' => Tok::Comma,
+            '.' => Tok::Dot,
             ':' => Tok::Colon,
             ';' => Tok::Semi,
             '=' => Tok::Assign,
@@ -223,8 +228,13 @@ impl Lexer<'_, '_> {
                     format!("unexpected character `{}`", c.escape_debug()),
                     "not part of the language",
                 );
-                if c == '&' || c == '|' {
-                    diag = diag.help(format!("logical operators are doubled: `{c}{c}`"));
+                if c == '&' {
+                    diag = diag.help(
+                        "for logical and, write `&&`; there are no references, \
+                         see `mut` and `take` parameters",
+                    );
+                } else if c == '|' {
+                    diag = diag.help("for logical or, write `||`");
                 } else if c == '\'' {
                     diag = diag.help("strings use double quotes");
                 }
@@ -363,6 +373,9 @@ impl Lexer<'_, '_> {
 fn keyword(word: &str) -> Option<Tok> {
     Some(match word {
         "fn" => Tok::Fn,
+        "struct" => Tok::Struct,
+        "mut" => Tok::Mut,
+        "take" => Tok::Take,
         "let" => Tok::Let,
         "var" => Tok::Var,
         "return" => Tok::Return,

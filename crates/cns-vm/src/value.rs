@@ -4,7 +4,8 @@ use std::rc::Rc;
 /// The contents of a register.
 #[derive(Clone, Debug)]
 pub enum Value {
-    Unit,
+    /// Nothing yet. Verified code never reads this.
+    Empty,
     Int(i64),
     Float(f64),
     Bool(bool),
@@ -60,7 +61,7 @@ impl Value {
             Value::Float(f) => write!(out, "{f:?}"),
             Value::Bool(b) => write!(out, "{b}"),
             Value::Str(s) => out.write_str(s),
-            Value::Unit => wrong_type(self),
+            Value::Empty => wrong_type(self),
         };
     }
 }

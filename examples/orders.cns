@@ -1,0 +1,28 @@
+struct Order {
+    item: String
+    quantity: Int
+    price: Float
+}
+
+fn total(order: Order) -> Float {
+    return to_float(order.quantity) * order.price
+}
+
+fn discount(order: mut Order, percent: Float) {
+    order.price -= order.price * percent / 100.0
+}
+
+fn ship(order: take Order) {
+    print("shipped ${order.quantity} x ${order.item}")
+}
+
+fn main() {
+    var order = Order { item: "Coffee", quantity: 4, price: 12.5 }
+    print("total ${total(order)}")
+
+    discount(mut order, 10.0)
+    print("after discount ${total(order)}")
+
+    ship(order)
+    // Using `order` here would not compile: it has been given away.
+}
