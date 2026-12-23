@@ -2,39 +2,51 @@ import data/products
 
 pub struct Cart {
     lines: List<Line>
+
+    pub fn new() -> Cart {
+        return Cart { lines: [] }
+    }
+
+    // Gives the price of what was added.
+    pub fn add(
+        mut self,
+        stock: List<products.Product>,
+        name: String,
+        amount: Int
+    ) -> Result<Float, String> {
+        let product = products.find(stock, name)?
+        let line = Line { product: product, amount: amount }
+        let price = line.cost()
+        self.lines.push(line)
+        return Ok(price)
+    }
+
+    pub fn total(self) -> Float {
+        var sum = 0.0
+        for line in self.lines {
+            sum += line.cost()
+        }
+        return sum
+    }
+
+    fn to_string(self) -> String {
+        var text = ""
+        for line in self.lines {
+            text += "${line}\n"
+        }
+        return text + "total ${self.total()}"
+    }
 }
 
 pub struct Line {
     product: products.Product
     amount: Int
-}
 
-pub fn new() -> Cart {
-    return Cart { lines: [] }
-}
-
-// Gives the price of what was added.
-pub fn add(
-    cart: mut Cart,
-    stock: List<products.Product>,
-    name: String,
-    amount: Int
-) -> Result<Float, String> {
-    let product = products.find(stock, name)?
-    let line = Line { product: product, amount: amount }
-    let price = cost(line)
-    cart.lines.push(line)
-    return Ok(price)
-}
-
-pub fn total(cart: Cart) -> Float {
-    var sum = 0.0
-    for line in cart.lines {
-        sum += cost(line)
+    fn cost(self) -> Float {
+        return self.product.price * to_float(self.amount)
     }
-    return sum
-}
 
-fn cost(line: Line) -> Float {
-    return line.product.price * to_float(line.amount)
+    fn to_string(self) -> String {
+        return "${self.amount} x ${self.product.name}: ${self.cost()}"
+    }
 }

@@ -1,0 +1,65 @@
+// `to_string` gives the text form of a type.
+
+struct Point {
+    x: Int
+    y: Int
+
+    fn to_string(self) -> String { return "(${self.x}, ${self.y})" }
+}
+
+enum Status {
+    Open
+    Closed(String)
+
+    fn to_string(self) -> String {
+        return match self {
+            Open => "open"
+            Closed(reason) => "closed: ${reason}"
+        }
+    }
+}
+
+struct Named<T: Text> {
+    name: String
+    value: T
+
+    fn to_string(self) -> String { return "${self.name}=${self.value}" }
+}
+
+struct Line {
+    points: List<Point>
+
+    fn to_string(self) -> String {
+        var text = ""
+        for i, point in self.points {
+            if i > 0 { text += " -> " }
+            text += "${point}"
+        }
+        return text
+    }
+}
+
+fn show<T: Text>(value: T) -> String { return "<${value}>" }
+
+fn label<T: Text>(value: T) -> Named<T> { return Named { name: "it", value: copy(value) } }
+
+fn main() {
+    let point = Point { x: 1, y: 2 }
+    print(point)                                         // expect: (1, 2)
+    print("at ${point}, ${point.x}")                     // expect: at (1, 2), 1
+    print(to_string(point) + "!")                        // expect: (1, 2)!
+    print(point.to_string())                             // expect: (1, 2)
+    print(show(point))                                   // expect: <(1, 2)>
+    print(show(7))                                       // expect: <7>
+
+    let states = [Status.Open, Status.Closed("late")]
+    for state in states { print(state) }
+    // expect: open
+    // expect: closed: late
+    print(states[1])                                     // expect: closed: late
+
+    print(Named { name: "p", value: copy(point) })       // expect: p=(1, 2)
+    print(label(label(Status.Open)))                     // expect: it=it=open
+    print(Line { points: [copy(point), Point { x: 3, y: 4 }] })  // expect: (1, 2) -> (3, 4)
+    print(point)                                         // expect: (1, 2)
+}

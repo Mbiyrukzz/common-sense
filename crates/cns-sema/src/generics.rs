@@ -152,10 +152,14 @@ impl Checker<'_, '_> {
                 self.parts_leave_open(self.types.own_params(ty), parts)
             }
             ast::ExprKind::MethodCall { base, name, args } => {
-                if let Some((_, module)) = self.module_named(base) {
-                    let func = self.signature_in(module, &name.name);
+                let func = match (self.type_named(base), self.module_named(base)) {
+                    (Some(ty), _) => self.member(ty, &name.name),
+                    (None, Some((_, module))) => self.signature_in(module, &name.name),
+                    (None, None) => None,
+                };
+                if let Some((_, func)) = func {
                     let args = args.iter().map(|arg| &arg.expr);
-                    return func.is_some_and(|(_, func)| self.call_leaves_open(func, args));
+                    return self.call_leaves_open(func, args);
                 }
                 self.variant_leaves_open(base, name, args)
             }
@@ -178,7 +182,7 @@ impl Checker<'_, '_> {
     }
 
     fn variant_leaves_open(&self, base: &ast::Expr, name: &Ident, args: &[ast::Arg]) -> bool {
-        let Some(id) = self.enum_named(base) else {
+        let Some(Type::Enum(id)) = self.type_named(base) else {
             return false;
         };
         let variants = &self.types.enums[id].variants;
@@ -245,17 +249,37 @@ impl Checker<'_, '_> {
         );
     }
 
-    /// Calls a declared function.
+    /// The function to call for these types.
+    pub fn function_for(&mut self, index: usize, types: Vec<Type>, name: &Ident) -> FuncId {
+        let signature = &self.signatures[index];
+        let settled = |&ty: &Type| ty != Type::Error && !self.types.is_open(ty);
+        if signature.own.is_empty() {
+            signature.id
+        } else if types.iter().all(settled) {
+            self.version(index, types, name)
+        } else {
+            // In generic code it depends on the version which one to call.
+            0
+        }
+    }
+
+    /// Calls a declared function. A method also gets the value it is called on.
     pub fn call_declared(
         &mut self,
         (index, signature): (usize, &Signature),
         name: &Ident,
+        receiver: Option<Expr>,
         args: &[ast::Arg],
         want: Option<Type>,
         span: Span,
     ) -> Expr {
         let mut found = Found::new(&signature.own);
-        let params = signature.params.iter().map(|&(_, ty)| Some(ty));
+        let (this, declared) = signature.params.split_at(usize::from(receiver.is_some()));
+        let receiver = receiver.zip(this.first());
+        if let &Some((ref value, &(_, ty))) = &receiver {
+            self.types.learn(ty, value.ty, &mut found);
+        }
+        let params = declared.iter().map(|&(_, ty)| Some(ty));
         let params = params.chain(std::iter::repeat(None));
         let values: Vec<_> = args.iter().map(|arg| &arg.expr).zip(params).collect();
         let result = want.map(|want| (signature.ret, want));
@@ -265,8 +289,11 @@ impl Checker<'_, '_> {
         let before = self.diags.len();
         let failed = values.iter().any(|value| value.ty == Type::Error);
         let mut checked = Vec::new();
-        if self.check_arg_count(name, args.len(), signature.params.len(), Some(defined)) {
-            for ((value, arg), &(mode, ty)) in values.into_iter().zip(args).zip(&signature.params) {
+        if self.check_arg_count(name, args.len(), declared.len(), Some(defined)) {
+            if let Some((value, &(mode, _))) = receiver {
+                checked.push(self.receiver(name, value, mode));
+            }
+            for ((value, arg), &(mode, ty)) in values.into_iter().zip(args).zip(declared) {
                 let want = self.types.replace(ty, &found, value.span, self.diags);
                 let label = self.definition_label(ty, &found);
                 self.expect_type(&value, want, |d| d.note(defined, label));
@@ -294,16 +321,11 @@ impl Checker<'_, '_> {
             }
             broken.is_none()
         });
+        if !fits {
+            return crate::check::error(span);
+        }
         let ret = self.types.replace(signature.ret, &found, span, self.diags);
-        let settled = |&ty: &Type| ty != Type::Error && !self.types.is_open(ty);
-        let id = if signature.own.is_empty() {
-            signature.id
-        } else if fits && types.iter().all(settled) {
-            self.version(index, types, name)
-        } else {
-            // In generic code it depends on the version which one to call.
-            0
-        };
+        let id = self.function_for(index, types, name);
         Expr {
             kind: ExprKind::Call(id, checked),
             ty: ret,

@@ -1,0 +1,32 @@
+import shop/items
+
+struct Hidden { value: Int }
+
+pub struct Shown {
+    value: Int
+
+    pub fn from(hidden: Hidden) -> Shown {          // expect-error: E0339
+        return Shown { value: hidden.value }
+    }
+    fn also(hidden: Hidden) -> Shown { return Shown { value: 1 } }
+}
+
+struct Inner {
+    value: Int
+    pub fn from(hidden: Hidden) -> Inner { return Inner { value: 1 } }
+}
+
+fn main() {
+    var item = items.Item.new()
+    item.secret()                                   // expect-error: E0338
+    items.Item.hidden()                             // expect-error: E0338
+    items.Item.nwe()                                // expect-error: E0316
+    items.Item.secret()                             // expect-error: E0338
+    items.Other.new()                               // expect-error: E0338
+    items.new()                                     // expect-error: E0311
+    item.scret()                                    // expect-error: E0316
+    items.Kind.hidden()                             // expect-error: E0338
+    items.Kind.Two()                                // expect-error: E0316
+    print(item)                                     // expect-error: E0322
+    print(items.Kind.One)
+}

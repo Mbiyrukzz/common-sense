@@ -1,0 +1,23 @@
+// The value a method is called on counts as one of the arguments.
+
+struct Bag {
+    items: List<Int>
+
+    fn join(mut self, other: Bag) { }
+    fn swap(mut self, other: mut Bag) { }
+    fn empty(take self) { }
+    fn all(self) {
+        self.empty()                            // expect-error: E0320
+    }
+}
+
+fn main() {
+    var bag = Bag { items: [] }
+    bag.join(bag)                               // expect-error: E0321
+    bag.swap(mut bag)                           // expect-error: E0321
+    bag.swap(bag)                               // expect-error: E0319 E0321
+    bag.join(copy(bag))
+    var bags = [bag]
+    bags[0].swap(mut bags[1])                   // expect-error: E0321
+    bags[0].empty()                             // expect-error: E0320
+}

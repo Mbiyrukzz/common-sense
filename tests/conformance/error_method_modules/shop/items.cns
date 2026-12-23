@@ -1,0 +1,18 @@
+pub struct Item {
+    value: Int
+
+    pub fn new() -> Item { return Item { value: 1 } }
+    fn secret(self) { }
+    fn hidden() { }
+}
+
+struct Other {
+    value: Int
+    pub fn new() -> Other { return Other { value: 1 } }
+}
+
+pub enum Kind {
+    One
+    fn hidden() { }
+    fn to_string(self) -> String { return "one" }
+}

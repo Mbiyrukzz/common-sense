@@ -1,0 +1,40 @@
+struct Plain { value: Int }
+
+struct Loud {
+    value: Int
+    fn to_string(self, mark: String) -> String { return mark }  // expect-error: E0341
+}
+
+struct Changing {
+    value: Int
+    fn to_string(mut self) -> String { return "" }              // expect-error: E0341
+}
+
+struct Number {
+    value: Int
+    fn to_string(self) -> Int { return 1 }                      // expect-error: E0341
+}
+
+enum Kind {
+    One
+    fn to_string() -> String { return "" }                      // expect-error: E0341
+}
+
+struct Good {
+    value: Int
+    fn to_string(self) -> String { return "good" }
+}
+
+struct Holder<T: Text> { value: T }
+
+fn show<T: Text>(value: T) { print(value) }
+
+fn main() {
+    print(Loud { value: 1 })
+    print(Kind.One)
+    show(Good { value: 1 })
+    show(Plain { value: 1 })                                    // expect-error: E0334
+    let a = Holder { value: Plain { value: 1 } }                // expect-error: E0334
+    let text: String = Good { value: 1 }                        // expect-error: E0310
+    print(Plain { value: 1 })                                   // expect-error: E0322
+}

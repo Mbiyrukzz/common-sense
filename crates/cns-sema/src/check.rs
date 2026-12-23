@@ -5,6 +5,7 @@ use cns_syntax::{Diagnostic, Program as Source, Span};
 
 use crate::generics::{Request, Versions};
 use crate::hir::*;
+use crate::methods::TO_STRING;
 use crate::names::closest;
 use crate::types::{Found, Types, name_taken, private, twice};
 
@@ -15,9 +16,14 @@ pub const BUILTIN_VARIANTS: &[&str] = &["Some", "None", "Ok", "Err"];
 pub struct Signature {
     pub module: usize,
     pub public: bool,
+    /// The struct or enum it is in.
+    pub of: Option<Type>,
+    /// True if it is called on a value, which is then the first parameter.
+    pub has_self: bool,
     /// Not set for a generic function: each version of it has its own.
     pub id: FuncId,
-    /// The type parameters of a generic function.
+    /// The type parameters of a generic function, after those of the type it
+    /// is in.
     pub own: Vec<ParamId>,
     pub params: Vec<(Mode, Type)>,
     pub ret: Type,
@@ -30,18 +36,21 @@ pub struct Signature {
 pub fn check(program: &Source) -> Result<Program, Vec<Diagnostic>> {
     let mut diags = Vec::new();
     let mut types = Types::declare(program, &mut diags);
-    let modules = program.modules.iter().enumerate();
-    let all = modules.flat_map(|(m, module)| module.file.funcs.iter().map(move |f| (m, f)));
-    let all: Vec<(usize, &ast::Func)> = all.collect();
+    let all = functions(program);
     // Positions in `all` and `signatures`, by module and name.
     let mut ids: HashMap<(usize, &str), usize> = HashMap::new();
+    // The same for functions in structs and enums, by type and name.
+    let mut members: HashMap<(Type, &str), usize> = HashMap::new();
     let mut signatures = Vec::new();
     let mut plain = 0;
 
-    for (id, &(module, func)) in all.iter().enumerate() {
+    for (id, &Item { module, of, func }) in all.iter().enumerate() {
         types.module = module;
         let name = &func.name;
-        if [BUILTINS, BUILTIN_VARIANTS]
+        if let Some((ty, _)) = of {
+            // Names that appear twice were reported with the type.
+            members.entry((ty, &name.name)).or_insert(id);
+        } else if [BUILTINS, BUILTIN_VARIANTS]
             .concat()
             .contains(&name.name.as_str())
         {
@@ -65,16 +74,29 @@ pub fn check(program: &Source) -> Result<Program, Vec<Diagnostic>> {
         } else {
             ids.insert((module, &name.name), id);
         }
-        let own = types.declare_params(&func.type_params, &mut diags);
+        let new = types.declare_params(&func.type_params, &mut diags);
+        let mut own = Vec::new();
+        if let Some((ty, outer)) = of {
+            own.extend_from_slice(types.own_params(ty));
+            for param in &func.type_params {
+                let first = outer.iter().find(|p| p.name.name == param.name.name);
+                if let Some(first) = first {
+                    diags.push(twice("type parameter", &param.name, first.name.span));
+                }
+            }
+        }
+        own.extend(new);
         types.enter_params(&own);
+        let receiver = func.receiver.as_ref().zip(of);
+        let receiver = receiver.map(|(receiver, (ty, _))| (receiver.mode, ty));
         let params = func.params.iter();
         let params = params.map(|p| (p.mode, types.resolve(&p.ty, &mut diags)));
-        let params: Vec<(Mode, Type)> = params.collect();
+        let params: Vec<(Mode, Type)> = receiver.into_iter().chain(params).collect();
         let ret = match &func.ret {
             Some(ty) => types.resolve(ty, &mut diags),
             None => Type::Unit,
         };
-        if func.public {
+        if func.public && of.is_none_or(|(ty, _)| types.is_public(ty)) {
             let exposed = func.params.iter().map(|param| &param.ty).chain(&func.ret);
             for ty in exposed {
                 types.check_exposed(ty, name, &mut diags);
@@ -83,18 +105,44 @@ pub fn check(program: &Source) -> Result<Program, Vec<Diagnostic>> {
         let used: Vec<Type> = params.iter().map(|&(_, ty)| ty).chain([ret]).collect();
         let place = "parameter or the result";
         types.check_used(&func.type_params, &used, place, &mut diags);
+        if let Some((_, outer)) = of
+            && let Some(param) = types.unused(outer, &used)
+        {
+            let message = format!("a call to `{}` cannot tell what `{param}` is", name.name);
+            let label = format!("`{param}` is not in a parameter or the result");
+            diags.push(
+                Diagnostic::new("E0335", name.span, message, label)
+                    .help("add `self`, or move the function out of the type"),
+            );
+        }
         let id = plain;
         plain += usize::from(own.is_empty());
-        signatures.push(Signature {
+        // The text form goes where the type goes.
+        let is_text = of.is_some() && name.name == TO_STRING;
+        let signature = Signature {
             module,
-            public: func.public,
+            public: func.public || is_text,
+            of: of.map(|(ty, _)| ty),
+            has_self: receiver.is_some(),
             id,
             own,
             params,
             ret,
             span: name.span,
             length: (func.body.span.end - func.body.span.start) as usize,
-        });
+        };
+        if is_text && !used.contains(&Type::Error) && !signature.gives_text() {
+            diags.push(
+                Diagnostic::new(
+                    "E0341",
+                    name.span,
+                    "`to_string` gives the text form of a type",
+                    "not declared as it has to be",
+                )
+                .help("write `fn to_string(self) -> String`, or choose another name"),
+            );
+        }
+        signatures.push(signature);
     }
 
     for (m, module) in program.modules.iter().enumerate() {
@@ -133,12 +181,13 @@ pub fn check(program: &Source) -> Result<Program, Vec<Diagnostic>> {
     let mut versions = Versions::new(plain);
     let mut funcs = Vec::new();
     let mut generic = Vec::new();
-    for (&(module, func), signature) in all.iter().zip(&signatures) {
-        types.module = module;
+    for (item, signature) in all.iter().zip(&signatures) {
+        types.module = item.module;
         types.enter_params(&signature.own);
         let checker = Checker {
             types: &mut types,
             ids: &ids,
+            members: &members,
             signatures: &signatures,
             versions: &mut versions,
             origin: None,
@@ -149,7 +198,11 @@ pub fn check(program: &Source) -> Result<Program, Vec<Diagnostic>> {
             loops: Vec::new(),
             diags: &mut diags,
         };
-        let checked = checker.func(func, &signature.params, func.name.name.clone());
+        let name = match signature.of {
+            Some(ty) => format!("{}.{}", checker.types.base_name(ty), item.func.name.name),
+            None => item.func.name.name.clone(),
+        };
+        let checked = checker.func(item.func, &signature.params, name);
         match signature.own.is_empty() {
             true => funcs.push(checked),
             false => generic.push(checked),
@@ -167,12 +220,17 @@ pub fn check(program: &Source) -> Result<Program, Vec<Diagnostic>> {
             types: given,
             origin,
         } = request;
-        let (func, signature) = (all[func].1, &signatures[func]);
+        let (func, signature) = (all[func].func, &signatures[func]);
         types.module = signature.module;
-        let names: Vec<String> = given.iter().map(|&ty| types.name(ty)).collect();
-        let name = format!("{}<{}>", func.name.name, names.join(", "));
-        let params = func.type_params.iter().zip(&given);
-        types.scope = params.map(|(p, &ty)| (p.name.name.clone(), ty)).collect();
+        // Those of the type come before those of the function itself.
+        let (outer, inner) = given.split_at(given.len() - func.type_params.len());
+        let mut name = with_args(&types, &func.name.name, inner);
+        if let Some(ty) = signature.of {
+            name = format!("{}.{name}", with_args(&types, &types.base_name(ty), outer));
+        }
+        let params = signature.own.iter().zip(&given);
+        let params = params.map(|(&p, &ty)| (types.params[p].name.clone(), ty));
+        types.scope = params.collect();
         let found = Found {
             params: signature.own.clone(),
             types: given.into_iter().map(Some).collect(),
@@ -187,6 +245,7 @@ pub fn check(program: &Source) -> Result<Program, Vec<Diagnostic>> {
         let checker = Checker {
             types: &mut types,
             ids: &ids,
+            members: &members,
             signatures: &signatures,
             versions: &mut versions,
             origin: Some(origin),
@@ -223,6 +282,48 @@ pub fn check(program: &Source) -> Result<Program, Vec<Diagnostic>> {
     }
 }
 
+/// A function in the program.
+struct Item<'p> {
+    module: usize,
+    /// The struct or enum it is in, with the parameters of that type.
+    of: Option<(Type, &'p [ast::TypeParam])>,
+    func: &'p ast::Func,
+}
+
+fn functions(program: &Source) -> Vec<Item<'_>> {
+    let mut all = Vec::new();
+    // Declared types got their ids in this order.
+    let (mut structs, mut enums) = (0, 0);
+    for (module, source) in program.modules.iter().enumerate() {
+        let mut add = |of, funcs| {
+            let items = <[ast::Func]>::iter(funcs);
+            all.extend(items.map(|func| Item { module, of, func }));
+        };
+        add(None, &source.file.funcs);
+        for decl in &source.file.structs {
+            add(
+                Some((Type::Struct(structs), &decl.type_params)),
+                &decl.funcs,
+            );
+            structs += 1;
+        }
+        for decl in &source.file.enums {
+            add(Some((Type::Enum(enums), &decl.type_params)), &decl.funcs);
+            enums += 1;
+        }
+    }
+    all
+}
+
+/// A name with the types it was given, such as `Pair<Int, String>`.
+fn with_args(types: &Types, name: &str, args: &[Type]) -> String {
+    if args.is_empty() {
+        return name.to_string();
+    }
+    let args: Vec<String> = args.iter().map(|&ty| types.name(ty)).collect();
+    format!("{name}<{}>", args.join(", "))
+}
+
 /// True if control never runs off the end of `stmts`.
 pub fn always_leaves(stmts: &[Stmt]) -> bool {
     stmts.iter().any(|stmt| match &stmt.kind {
@@ -254,6 +355,7 @@ pub enum Named {
 pub struct Checker<'a, 'p> {
     pub types: &'a mut Types<'p>,
     ids: &'a HashMap<(usize, &'p str), usize>,
+    pub members: &'a HashMap<(Type, &'p str), usize>,
     pub signatures: &'a [Signature],
     pub versions: &'a mut Versions,
     /// If this is a version of a generic function: the call that led to it.
@@ -270,8 +372,10 @@ pub struct Checker<'a, 'p> {
 impl<'a> Checker<'a, '_> {
     /// Checks a whole function.
     fn func(mut self, func: &ast::Func, params: &[(Mode, Type)], name: String) -> Func {
-        for (param, &(mode, ty)) in func.params.iter().zip(params) {
-            self.declare(&param.name, ty, Binding::Param(mode));
+        let receiver = func.receiver.iter().map(|receiver| &receiver.name);
+        let names = receiver.chain(func.params.iter().map(|param| &param.name));
+        for (name, &(mode, ty)) in names.zip(params) {
+            self.declare(name, ty, Binding::Param(mode));
         }
         let body = self.block(&func.body);
         if !matches!(self.ret, Type::Unit | Type::Error) && !always_leaves(&body) {
@@ -296,7 +400,7 @@ impl<'a> Checker<'a, '_> {
             name,
             is_instance: self.origin.is_some(),
             name_span: func.name.span,
-            params: func.params.len(),
+            params: params.len(),
             locals: self.locals,
             aliases: self.aliases,
             ret: self.ret,
@@ -718,6 +822,10 @@ impl<'a> Checker<'a, '_> {
         );
         let help = conversion_help(expr, want).or_else(|| self.wrapping_help(expr, want));
         let help = help.or_else(|| {
+            let shown = want == Type::String && self.types.allows(expr.ty, Constraint::Text);
+            shown.then(|| "convert it with `to_string(...)`".to_string())
+        });
+        let help = help.or_else(|| {
             matches!(want, Type::Param(_))
                 .then(|| format!("`{want_name}` can be a different type in each call"))
         });
@@ -749,7 +857,12 @@ impl<'a> Checker<'a, '_> {
                 format!("unknown variable `{}`", name.name),
                 "not defined here",
             );
-            if self.is_function(&name.name) {
+            if name.name == "self" {
+                diag = diag.help(
+                    "only methods have it: functions in a struct or enum that start with `self`, \
+                     as in `fn total(self)`",
+                );
+            } else if self.is_function(&name.name) {
                 diag = diag.help(format!("to call the function, write `{}(...)`", name.name));
             } else if let Some(Type::Enum(_)) = self.types.declared(&name.name) {
                 diag = diag.help(format!("name one of its variants: `{}.Variant`", name.name));
@@ -765,7 +878,9 @@ impl<'a> Checker<'a, '_> {
                 ));
             } else {
                 let names = self.scopes.iter().flat_map(|s| s.keys());
-                if let Some(similar) = closest(&name.name, names.map(String::as_str)) {
+                let names = names.map(String::as_str);
+                let names = names.chain(self.types.declared_names());
+                if let Some(similar) = closest(&name.name, names) {
                     diag = diag.help(format!("did you mean `{similar}`?"));
                 }
             }
@@ -856,13 +971,13 @@ impl<'a> Checker<'a, '_> {
             }
             ast::ExprKind::Call { name, args } => return self.call(name, args, want, span),
             ast::ExprKind::MethodCall { base, name, args } => {
-                if let Some(id) = self.enum_named(base) {
-                    return self.variant(id, name, args, want, span);
+                if let Some(ty) = self.type_named(base) {
+                    return self.on_type(ty, name, Some(args), want, span);
                 }
                 if let Some((module, index)) = self.module_named(base) {
                     let func = self.signature_in(index, &name.name);
                     if let Some(func) = func.filter(|(_, func)| func.public) {
-                        return self.call_declared(func, name, args, want, span);
+                        return self.call_declared(func, name, None, args, want, span);
                     }
                     for arg in args {
                         self.value(&arg.expr, None);
@@ -871,7 +986,7 @@ impl<'a> Checker<'a, '_> {
                 }
                 let before = self.diags.len();
                 let value = self.value(base, None);
-                let result = self.method(value, name, args, span);
+                let result = self.method(value, name, args, want, span);
                 self.suggest_module(base, name, before);
                 return result;
             }
@@ -886,8 +1001,8 @@ impl<'a> Checker<'a, '_> {
                 return self.match_expr(value, arms, want, false, span);
             }
             ast::ExprKind::Field { base, name } => {
-                if let Some(id) = self.enum_named(base) {
-                    return self.variant(id, name, &[], want, span);
+                if let Some(ty) = self.type_named(base) {
+                    return self.on_type(ty, name, None, want, span);
                 }
                 if let Some((module, index)) = self.module_named(base) {
                     return self.not_in_module(&module, index, name, false);
@@ -1024,6 +1139,14 @@ impl<'a> Checker<'a, '_> {
                     false => format!("copy it into a variable first: `var n = {name}`"),
                 },
             ),
+            Binding::Param(Mode::Read) if name == "self" => (
+                "a method only reads its value unless marked",
+                "write `mut self` to change the value it is called on".to_string(),
+            ),
+            Binding::Param(Mode::Take) if name == "self" => (
+                "taken, but not declared as a variable",
+                "start the function with `var changed = self`".to_string(),
+            ),
             Binding::Param(Mode::Read) => (
                 "a parameter is only for reading unless marked",
                 format!("write `{name}: mut {ty}` to change the caller's variable"),
@@ -1091,7 +1214,9 @@ impl<'a> Checker<'a, '_> {
             let text = self.place_name(place);
             let mut help = format!("use `copy({text})`");
             // A `mut` parameter goes back to the caller, so `take` is no option.
-            if mode == Mode::Read {
+            if mode == Mode::Read && local.name == "self" {
+                help += ", or declare the method with `take self`";
+            } else if mode == Mode::Read {
                 let ty = self.types.name(local.ty);
                 help += &format!(", or declare the parameter as `{}: take {ty}`", local.name);
             }
@@ -1114,6 +1239,11 @@ impl<'a> Checker<'a, '_> {
 
     /// Reports an error if a value has no text form.
     fn printable(&mut self, expr: Expr) -> Expr {
+        if let Type::Struct(_) | Type::Enum(_) = expr.ty
+            && self.types.allows(expr.ty, Constraint::Text)
+        {
+            return self.text_form(expr);
+        }
         if let Type::Param(_) = expr.ty
             && !self.types.allows(expr.ty, Constraint::Text)
         {
@@ -1140,7 +1270,10 @@ impl<'a> Checker<'a, '_> {
                     format!("{} has no text form", self.types.name(expr.ty)),
                     "cannot be shown",
                 )
-                .help(format!("show its fields instead, such as `.{first}`")),
+                .help(format!(
+                    "show a field, such as `.{first}`, or give the type a \
+                     `fn to_string(self) -> String`"
+                )),
             );
             return error(expr.span);
         }
@@ -1164,7 +1297,10 @@ impl<'a> Checker<'a, '_> {
                     format!("{} has no text form", self.types.name(expr.ty)),
                     "cannot be shown",
                 )
-                .help("use `match` to choose the text for each variant"),
+                .help(match self.types.declared_type(expr.ty) {
+                    Some(_) => "give the type a `fn to_string(self) -> String`",
+                    None => "use `match` to choose the text for each variant",
+                }),
             );
             return error(expr.span);
         }
@@ -1191,7 +1327,15 @@ impl<'a> Checker<'a, '_> {
                 return error(span);
             }
         };
+        let before = self.diags.len();
         let Some(index) = self.field_index(id, name) else {
+            let declared = self.types.declared_type(base.ty);
+            let method = declared.and_then(|ty| self.member(ty, &name.name));
+            if method.is_some_and(|(_, func)| func.has_self) {
+                for diag in &mut self.diags[before..] {
+                    diag.help = Some(format!("to call the method, write `.{}()`", name.name));
+                }
+            }
             return error(span);
         };
         let ty = self.types.structs[id].fields[index].ty;
@@ -1301,7 +1445,7 @@ impl<'a> Checker<'a, '_> {
 
     fn call(&mut self, name: &Ident, args: &[ast::Arg], want: Option<Type>, span: Span) -> Expr {
         if let Some(func) = self.signature(name) {
-            return self.call_declared(func, name, args, want, span);
+            return self.call_declared(func, name, None, args, want, span);
         }
         let values = args.iter().map(|arg| self.value(&arg.expr, None));
         let mut values: Vec<Expr> = values.collect();

@@ -1,0 +1,164 @@
+// Functions in structs and enums.
+
+struct Account {
+    owner: String
+    balance: Int
+    history: List<Int>
+
+    fn new(owner: String) -> Account {
+        return Account { owner: owner, balance: 0, history: [] }
+    }
+
+    fn describe(self) -> String {
+        return "${self.owner} has ${self.balance}"
+    }
+
+    fn deposit(mut self, amount: Int) {
+        self.balance += amount
+        self.history.push(amount)
+    }
+
+    fn withdraw(mut self, amount: Int) -> Result<Int, String> {
+        if amount > self.balance {
+            return Err("${self.owner} has only ${self.balance}")
+        }
+        self.deposit(-amount)
+        return Ok(self.balance)
+    }
+
+    // Calls can go in any order, and to itself.
+    fn undo(mut self, steps: Int) {
+        if steps == 0 { return }
+        match self.history.pop() {
+            Some(amount) => self.balance -= amount
+            None => return
+        }
+        self.undo(steps - 1)
+    }
+
+    fn move_all(mut self, other: mut Account) {
+        other.deposit(self.balance)
+        self.deposit(-self.balance)
+    }
+
+    fn renamed(take self, owner: String) -> Account {
+        var changed = self
+        changed.owner = owner
+        return changed
+    }
+
+    fn close(take self) -> List<Int> {
+        return self.history
+    }
+}
+
+enum Light {
+    Green, Yellow
+    Red
+
+    fn first() -> Light { return Light.Red }
+
+    fn next(self) -> Light {
+        return match self {
+            Red => Light.Green
+            Green => Light.Yellow
+            Yellow => Light.Red
+        }
+    }
+
+    fn advance(mut self) { self = self.next() }
+
+    fn stops(self) -> Bool { return self != Light.Green }
+}
+
+enum Shape {
+    Circle(Float)
+    Box(Float, Float)
+    Many(List<Shape>)
+
+    fn square(side: Float) -> Shape { return Shape.Box(side, side) }
+
+    fn area(self) -> Float {
+        return match self {
+            Circle(r) => 3.0 * r * r
+            Box(w, h) => w * h
+            Many(shapes) => {
+                var sum = 0.0
+                for shape in shapes { sum += shape.area() }
+                return sum
+            }
+        }
+    }
+
+    fn add(mut self, shape: take Shape) {
+        match self {
+            Many(shapes) => {
+                var all = copy(shapes)
+                all.push(shape)
+                self = Shape.Many(all)
+            }
+            _ => self = Shape.Many([copy(self), shape])
+        }
+    }
+}
+
+struct Bank {
+    accounts: List<Account>
+    by_name: Map<String, Account>
+    light: Light
+}
+
+// A function and a method can have the same name.
+fn describe(account: Account) -> String { return "account: ${account.describe()}" }
+
+fn main() {
+    var ann = Account.new("Ann")
+    ann.deposit(50)
+    ann.deposit(25)
+    print(ann.describe())                            // expect: Ann has 75
+    print(describe(ann))                             // expect: account: Ann has 75
+    match ann.withdraw(100) {
+        Ok(_) => print("?")
+        Err(problem) => print(problem)               // expect: Ann has only 75
+    }
+    match ann.withdraw(5) {
+        Ok(left) => print(left)                      // expect: 70
+        Err(_) => print("?")
+    }
+    ann.undo(2)
+    print(ann.balance)                               // expect: 50
+
+    var bo = Account.new("Bo")
+    ann.move_all(mut bo)
+    print("${ann.balance} ${bo.balance}")            // expect: 0 50
+    print(copy(bo).renamed("Bob").describe())        // expect: Bob has 50
+    print(Account.new("Cy").renamed("Di").owner)     // expect: Di
+
+    // Inside other values, and in lists and maps.
+    var bank = Bank { accounts: [ann], by_name: ["bo": bo], light: Light.first() }
+    bank.accounts[0].deposit(7)
+    bank.by_name["bo"].deposit(8)
+    print(bank.accounts[0].describe())               // expect: Ann has 7
+    print(bank.by_name["bo"].describe())             // expect: Bo has 58
+    for account in bank.accounts { print(account.describe()) }  // expect: Ann has 7
+    match bank.accounts.get(0) {
+        Some(account) => print(account.balance + 1)  // expect: 8
+        None => print("?")
+    }
+    bank.accounts[0].move_all(mut bank.by_name["bo"])
+    print(bank.by_name["bo"].balance)                // expect: 65
+
+    print(bank.light.stops())                        // expect: true
+    bank.light.advance()
+    print(bank.light == Light.Green)                 // expect: true
+    if bank.light.stops() { print("?") }
+    print(bank.light.next().next() == Light.Red)     // expect: true
+
+    var shape = Shape.square(2.0)
+    print(shape.area())                              // expect: 4.0
+    shape.add(Shape.Circle(1.0))
+    shape.add(Shape.Many([]))
+    print(shape.area())                              // expect: 7.0
+
+    print(bank.accounts.remove(0).close().len())    // expect: 4
+}

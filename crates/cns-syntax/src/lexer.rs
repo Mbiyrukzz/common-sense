@@ -24,6 +24,8 @@ pub enum Tok {
     Continue,
     Import,
     Pub,
+    /// `self`
+    This,
     True,
     False,
     LParen,
@@ -410,6 +412,7 @@ fn keyword(word: &str) -> Option<Tok> {
         "continue" => Tok::Continue,
         "import" => Tok::Import,
         "pub" => Tok::Pub,
+        "self" => Tok::This,
         "true" => Tok::True,
         "false" => Tok::False,
         _ => return None,

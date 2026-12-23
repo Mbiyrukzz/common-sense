@@ -40,7 +40,8 @@ user.address.city = "Nairobi"
 Fields are separated by commas or line breaks. A struct value lists every field,
 in any order. In the condition of `if`, `while` or `for` it needs parentheses.
 
-Structs have no operators and no text form; use their fields.
+Structs have no operators; compare their fields. They can have
+[functions](#methods) and a [text form](#text-forms).
 
 ## Enums
 
@@ -56,7 +57,8 @@ enum Payment {
 let payment = Payment.Paid(9.5)
 ```
 
-If no variant has values, `==` and `!=` work. Enums have no text form.
+If no variant has values, `==` and `!=` work. An enum can have [functions](#methods)
+and a [text form](#text-forms), just like a struct.
 
 ### match
 
@@ -151,6 +153,92 @@ in which they were added. `map[key]` stops the program if the key is missing;
 Items in literals are separated by commas. Lists and maps have no operators and
 no text form.
 
+## Methods
+
+Functions can be written inside a struct or enum:
+
+```
+struct Account {
+    owner: String
+    balance: Int
+
+    fn new(owner: String) -> Account {
+        return Account { owner: owner, balance: 0 }
+    }
+
+    fn is_empty(self) -> Bool { return self.balance == 0 }
+
+    fn deposit(mut self, amount: Int) { self.balance += amount }
+
+    fn close(take self) -> String { return self.owner }
+}
+
+var account = Account.new("Ann")
+account.deposit(50)
+print(account.is_empty())
+let owner = account.close()        // `account` is gone
+```
+
+A function that starts with `self` is a method, and is called on a value. How
+`self` is written says what the method may do with that value, just as with other
+[parameters](#functions):
+
+| Written | The method |
+|---|---|
+| `self` | reads the value |
+| `mut self` | changes it, so it must be in a `var` or something else that may change |
+| `take self` | becomes its owner |
+
+`self` has no type, because it is always the type around it. The call needs no
+mark, as with the methods of List and Map. Everything else about `mut` and `take`
+is the same: in `a.join(b)`, `a` and `b` cannot be the same value if `join` changes `a`.
+A method with `mut self` can replace the whole value with `self = ...`.
+
+A function without `self` belongs to the type, and is called on its name, as in
+`Account.new("Ann")`.
+
+Two functions in one type cannot have the same name, nor can a function and a field
+or variant. Inside a type, always write `self.balance` and `self.deposit(5)`; the short
+names mean something else.
+
+In a generic type, functions can use its type parameters, and add their own:
+
+```
+struct Stack<T> {
+    items: List<T>
+
+    fn new() -> Stack<T> { return Stack { items: [] } }
+    fn push(mut self, item: take T) { self.items.push(item) }
+}
+
+var stack: Stack<Int> = Stack.new()
+stack.push(1)
+```
+
+They can rely on the constraints written with the type, as in `struct Set<T: Key>`.
+A function without `self` has to have the type parameters of its type in its
+parameters or result.
+
+### Text forms
+
+A struct or enum has a text form if it has this method:
+
+```
+struct Point {
+    x: Int
+    y: Int
+
+    fn to_string(self) -> String { return "(${self.x}, ${self.y})" }
+}
+
+let point = Point { x: 1, y: 2 }
+print("at ${point}")               // at (1, 2)
+```
+
+It is used by `print`, `to_string(...)` and `"${...}"`, and the type then has the
+constraint `Text`. There is no automatic text form, so nothing is shown by
+accident, such as a password in a log.
+
 ## Generic functions and types
 
 A function, struct or enum can leave types open. Their names go in `<...>`:
@@ -188,7 +276,7 @@ has to be able to do:
 | `T: Equal` | `==` `!=` | Int, Float, Bool, String, enums without values |
 | `T: Key` | keys of a Map, `==` `!=` | Int, Bool, String, enums without values |
 | `T: Number` | arithmetic, comparisons, text | Int, Float |
-| `T: Text` | `print`, `to_string`, `"${...}"` | Int, Float, Bool, String |
+| `T: Text` | `print`, `to_string`, `"${...}"` | Int, Float, Bool, String, types with a [text form](#text-forms) |
 
 ```
 fn largest<T: Number>(items: List<T>, start: T) -> T {
@@ -254,6 +342,17 @@ fn check(name: String) -> String { return name }    // only for this file
 
 The fields and variants of a `pub` type can be used as well. What is `pub` cannot
 have a private type in its fields, variants, parameters or result.
+
+Functions in a type are private as well unless they are marked with `pub`. Only
+`to_string` can be used wherever the type can.
+
+```
+pub struct User {
+    name: String
+
+    pub fn rename(mut self, name: String) { self.name = check(name) }
+}
+```
 
 ### common.toml
 
@@ -340,7 +439,7 @@ value out first with `var mine = user`.
 - Int: `42`, `1_000`, `0xff`
 - Float: `1.5`, `2.0e-3`
 - String: `"text"`, on one line. Escapes: `\n \t \r \0 \" \\ \$`.
-- `"${expression}"` inserts the text form of any value.
+- `"${expression}"` inserts the text form of a value.
 
 ## Variables
 
@@ -443,5 +542,6 @@ These stop the program and show the active calls:
 
 ## Reserved words
 
+`self` is only for [methods](#methods).
 `trait impl const scope spawn actor unsafe` are set aside for later.
 `async` and `await` are rejected on purpose; see [decisions](decisions.md).

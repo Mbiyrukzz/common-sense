@@ -75,6 +75,7 @@ pub struct Enum {
     pub name: Ident,
     pub type_params: Vec<TypeParam>,
     pub variants: Vec<Variant>,
+    pub funcs: Vec<Func>,
 }
 
 #[derive(Debug)]
@@ -91,6 +92,7 @@ pub struct Struct {
     pub name: Ident,
     pub type_params: Vec<TypeParam>,
     pub fields: Vec<Field>,
+    pub funcs: Vec<Func>,
 }
 
 #[derive(Debug)]
@@ -105,9 +107,19 @@ pub struct Func {
     pub public: bool,
     pub name: Ident,
     pub type_params: Vec<TypeParam>,
+    /// Only for functions in a struct or enum: the value it is called on.
+    pub receiver: Option<Receiver>,
     pub params: Vec<Param>,
     pub ret: Option<TypeExpr>,
     pub body: Block,
+}
+
+/// `self`, `mut self` or `take self`.
+#[derive(Debug)]
+pub struct Receiver {
+    pub mode: Mode,
+    /// Called `self`.
+    pub name: Ident,
 }
 
 #[derive(Debug)]

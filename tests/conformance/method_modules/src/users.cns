@@ -1,0 +1,14 @@
+pub struct User {
+    name: String
+
+    pub fn new(name: String) -> User { return User { name: check(name) } }
+
+    pub fn rename(mut self, name: String) { self.set(name) }
+
+    fn set(mut self, name: String) { self.name = check(name) }
+
+    // Can be used wherever the type can, with or without `pub`.
+    fn to_string(self) -> String { return "user ${self.name}" }
+}
+
+fn check(name: String) -> String { return name }

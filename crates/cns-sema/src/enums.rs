@@ -43,23 +43,6 @@ impl Checker<'_, '_> {
             .then(|| "get the value out with `match` or `?`".to_string())
     }
 
-    /// If `expr` is the name of an enum, as in `Color.Red` or
-    /// `paint.Color.Red`, returns the enum.
-    pub fn enum_named(&self, expr: &ast::Expr) -> Option<EnumId> {
-        let found = match &expr.kind {
-            ast::ExprKind::Name(name) if self.lookup(name).is_none() => self.types.declared(name),
-            ast::ExprKind::Field { base, name } => {
-                let (_, module) = self.module_named(base)?;
-                self.types.public_type(module, &name.name)
-            }
-            _ => None,
-        };
-        match found {
-            Some(Type::Enum(id)) => Some(id),
-            _ => None,
-        }
-    }
-
     fn variant_index(&mut self, id: EnumId, name: &Ident) -> Option<usize> {
         let found = &self.types.enums[id];
         let index = found.variants.iter().position(|v| v.name == name.name);

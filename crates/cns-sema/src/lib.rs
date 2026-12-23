@@ -5,6 +5,7 @@ mod collections;
 mod enums;
 mod generics;
 pub mod hir;
+mod methods;
 pub mod names;
 mod types;
 

@@ -49,7 +49,7 @@ pub fn parse(tokens: &[Token], diags: &mut Vec<Diagnostic>) -> File {
             match p.peek() {
                 Tok::Struct => p.structure(public).map(|s| file.structs.push(s)),
                 Tok::Enum => p.enumeration(public).map(|e| file.enums.push(e)),
-                _ => p.func(public).map(|f| file.funcs.push(f)),
+                _ => p.func(public, false).map(|f| file.funcs.push(f)),
             }
         };
         match item {
@@ -143,6 +143,8 @@ impl<'t> Parser<'t, '_> {
             diag = diag.help("only the function says `take`; pass the value as usual");
         } else if matches!(self.peek(), Tok::Mut | Tok::Take) && wanted == "a parameter name" {
             diag = diag.help("this goes before the type, as in `user: mut User`");
+        } else if self.peek() == &Tok::This && wanted == "a parameter name" {
+            diag = diag.help("`self` goes first, as in `fn rename(mut self, name: String)`");
         } else if self.peek() == &Tok::Mut && wanted == "a variable name" {
             diag = diag.help("a variable that can change is declared with `var`");
         }
@@ -248,7 +250,12 @@ impl<'t> Parser<'t, '_> {
         let type_params = self.type_params()?;
         self.expect(Tok::LBrace)?;
         let mut fields = Vec::new();
+        let mut funcs = Vec::new();
         while self.peek() != &Tok::RBrace {
+            if let Some(func) = self.inner_func("the fields")? {
+                funcs.push(func);
+                continue;
+            }
             let name = self.ident("a field name")?;
             self.expect(Tok::Colon)?;
             let ty = self.ty()?;
@@ -261,6 +268,7 @@ impl<'t> Parser<'t, '_> {
             name,
             type_params,
             fields,
+            funcs,
         })
     }
 
@@ -270,7 +278,12 @@ impl<'t> Parser<'t, '_> {
         let type_params = self.type_params()?;
         self.expect(Tok::LBrace)?;
         let mut variants = Vec::new();
+        let mut funcs = Vec::new();
         while self.peek() != &Tok::RBrace {
+            if let Some(func) = self.inner_func("the variants")? {
+                funcs.push(func);
+                continue;
+            }
             let name = self.ident("a variant name")?;
             let mut payload = Vec::new();
             if self.eat(&Tok::LParen) {
@@ -291,7 +304,31 @@ impl<'t> Parser<'t, '_> {
             name,
             type_params,
             variants,
+            funcs,
         })
+    }
+
+    /// A function in a struct or enum, if there is one here. `members` is what
+    /// else could be here.
+    fn inner_func(&mut self, members: &str) -> Parse<Option<Func>> {
+        let public = self.peek() == &Tok::Pub;
+        let keyword = self.span();
+        if public {
+            self.advance();
+        }
+        if self.peek() == &Tok::Fn {
+            return self.func(public, true).map(Some);
+        }
+        if public {
+            let diag = Diagnostic::new(
+                "E0201",
+                keyword,
+                "only functions are marked with `pub` in here",
+                "leave this out",
+            );
+            return self.fail(diag.help(format!("{members} of a `pub` type are always `pub`")));
+        }
+        Ok(None)
     }
 
     /// `<T, U: Key + Text>` after the name of what is being defined, if present.
@@ -352,7 +389,8 @@ impl<'t> Parser<'t, '_> {
         }
     }
 
-    fn func(&mut self, public: bool) -> Parse<Func> {
+    /// `inside` tells that this is in a struct or enum.
+    fn func(&mut self, public: bool, inside: bool) -> Parse<Func> {
         if self.peek() != &Tok::Fn {
             return self.unexpected("a function, struct or enum");
         }
@@ -360,8 +398,11 @@ impl<'t> Parser<'t, '_> {
         let name = self.ident("a function name")?;
         let type_params = self.type_params()?;
         self.expect(Tok::LParen)?;
+        let receiver = self.receiver(inside)?;
         let mut params = Vec::new();
-        while self.peek() != &Tok::RParen {
+        // After `self`, a comma has to come before anything else.
+        let more = receiver.is_none() || self.eat(&Tok::Comma);
+        while more && self.peek() != &Tok::RParen {
             let name = self.ident("a parameter name")?;
             self.expect(Tok::Colon)?;
             let mode = match self.peek() {
@@ -389,10 +430,45 @@ impl<'t> Parser<'t, '_> {
             public,
             name,
             type_params,
+            receiver,
             params,
             ret,
             body,
         })
+    }
+
+    /// `self`, `mut self` or `take self` at the start of the parameters.
+    fn receiver(&mut self, inside: bool) -> Parse<Option<Receiver>> {
+        let mode = match self.peek() {
+            Tok::Mut => Mode::Mut,
+            Tok::Take => Mode::Take,
+            _ => Mode::Read,
+        };
+        let marked = usize::from(mode != Mode::Read);
+        // After `mut` there is at least the end of the code.
+        if self.tokens[self.pos + marked].tok != Tok::This {
+            return Ok(None);
+        }
+        self.pos += marked;
+        let span = self.advance().span;
+        if !inside {
+            let diag = Diagnostic::new(
+                "E0211",
+                span,
+                "only functions in a struct or enum can have `self`",
+                "not in one",
+            );
+            return self.fail(diag.help("move the function into the `{ }` of its type"));
+        }
+        if self.peek() == &Tok::Colon {
+            let diag = Diagnostic::new("E0211", span, "`self` has no type", "always this type");
+            return self.fail(diag.help("write `self`, `mut self` or `take self`"));
+        }
+        let name = Ident {
+            name: "self".to_string(),
+            span,
+        };
+        Ok(Some(Receiver { mode, name }))
     }
 
     // Statements
@@ -753,6 +829,7 @@ impl<'t> Parser<'t, '_> {
             &Tok::Float(f) => ExprKind::Float(f),
             Tok::True => ExprKind::Bool(true),
             Tok::False => ExprKind::Bool(false),
+            Tok::This => ExprKind::Name("self".to_string()),
             Tok::Str(parts) => return self.string(parts),
             Tok::Ident(_) => return self.name(),
             Tok::Match => return self.match_expr(),
@@ -1073,6 +1150,7 @@ fn describe(tok: &Tok) -> String {
         Tok::Continue => "`continue`",
         Tok::Import => "`import`",
         Tok::Pub => "`pub`",
+        Tok::This => "`self`",
         Tok::True => "`true`",
         Tok::False => "`false`",
         Tok::LParen => "`(`",

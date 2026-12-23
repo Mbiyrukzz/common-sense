@@ -10,6 +10,7 @@ use crate::hir::{
     Constraint, Enum, EnumId, EnumKind, Field, List, Map, Param, ParamId, Struct, StructId, Type,
     Variant,
 };
+use crate::methods::TO_STRING;
 use crate::names::closest;
 
 const PRIMITIVES: [(&str, Type); 4] = [
@@ -74,6 +75,8 @@ pub struct Types<'a> {
     pub params: Vec<Param>,
     /// The parameters of each declared struct or enum that has any.
     own_params: HashMap<Type, Vec<ParamId>>,
+    /// The declared types with a `to_string` method.
+    with_text: HashSet<Type>,
     /// What the type parameters around the current code stand for.
     pub scope: HashMap<String, Type>,
     /// Finds generic types that were used before.
@@ -217,6 +220,7 @@ impl<'a> Types<'a> {
             maps: Vec::new(),
             params: Vec::new(),
             own_params: HashMap::new(),
+            with_text: HashSet::new(),
             scope: HashMap::new(),
             instances: HashMap::new(),
             generics: HashMap::new(),
@@ -233,11 +237,13 @@ impl<'a> Types<'a> {
         for (id, &(module, decl)) in structs.iter().enumerate() {
             types.module = module;
             types.own(Type::Struct(id), &decl.type_params, diags);
+            types.note_text(Type::Struct(id), &decl.funcs);
             types.structs.push(Struct { fields: Vec::new() });
         }
         for (id, &(module, decl)) in enums.iter().enumerate() {
             types.module = module;
             types.own(Type::Enum(id), &decl.type_params, diags);
+            types.note_text(Type::Enum(id), &decl.funcs);
             types.enums.push(Enum {
                 kind: EnumKind::Declared,
                 variants: Vec::new(),
@@ -310,6 +316,35 @@ impl<'a> Types<'a> {
         self.generics.insert(ty, instance);
         self.instances.insert((generic, args), ty);
         self.own_params.insert(ty, own);
+    }
+
+    fn note_text(&mut self, ty: Type, funcs: &[ast::Func]) {
+        if funcs.iter().any(|func| func.name.name == TO_STRING) {
+            self.with_text.insert(ty);
+        }
+    }
+
+    /// The declared struct or enum that a type is, without what is in its
+    /// parameters. There is none for built-in types.
+    pub fn declared_type(&self, ty: Type) -> Option<Type> {
+        match (self.generics.get(&ty).map(|instance| instance.generic), ty) {
+            (Some(Generic::Struct(id)), _) => Some(Type::Struct(id)),
+            (Some(Generic::Enum(id)), _) => Some(Type::Enum(id)),
+            (None, Type::Struct(_) | Type::Enum(_)) => Some(ty),
+            _ => None,
+        }
+    }
+
+    /// The types that a generic type was given.
+    pub fn args(&self, ty: Type) -> &[Type] {
+        self.generics
+            .get(&ty)
+            .map_or(&[], |instance| &instance.args)
+    }
+
+    /// Whether other modules can use a declared type.
+    pub fn is_public(&self, declared: Type) -> bool {
+        self.homes[&declared].public
     }
 
     /// Makes the names of a declared type's parameters known.
@@ -410,6 +445,18 @@ impl<'a> Types<'a> {
         }
     }
 
+    /// The name of a parameter that is in none of these types, if there is one.
+    /// They have to be in scope.
+    pub fn unused<'p>(&self, params: &'p [ast::TypeParam], types: &[Type]) -> Option<&'p str> {
+        let names = params.iter().map(|param| param.name.name.as_str());
+        let mut names = names.filter(|name| !is_builtin(name) && !types.contains(&Type::Error));
+        names.find(|&name| {
+            !types
+                .iter()
+                .any(|&used| self.mentions(used, self.scope[name]))
+        })
+    }
+
     pub fn mentions(&self, ty: Type, wanted: Type) -> bool {
         ty == wanted
             || self.generics.get(&ty).is_some_and(|instance| {
@@ -420,7 +467,7 @@ impl<'a> Types<'a> {
 
     fn fields(&mut self, decl: &ast::Struct, diags: &mut Vec<Diagnostic>) -> Vec<Field> {
         let names = decl.fields.iter().map(|field| &field.name);
-        check_members("struct", "field", &decl.name, names, diags);
+        check_members("struct", "field", &decl.name, names, &decl.funcs, diags);
         decl.fields
             .iter()
             .map(|field| Field {
@@ -432,7 +479,7 @@ impl<'a> Types<'a> {
 
     fn variants(&mut self, decl: &ast::Enum, diags: &mut Vec<Diagnostic>) -> Vec<Variant> {
         let names = decl.variants.iter().map(|variant| &variant.name);
-        check_members("enum", "variant", &decl.name, names, diags);
+        check_members("enum", "variant", &decl.name, names, &decl.funcs, diags);
         decl.variants
             .iter()
             .map(|variant| Variant {
@@ -951,6 +998,10 @@ impl<'a> Types<'a> {
             Type::Int => true,
             Type::Float => constraint != Key,
             Type::Bool | Type::String => constraint != Number,
+            Type::Struct(_) | Type::Enum(_) if constraint == Text => {
+                let declared = self.declared_type(ty);
+                declared.is_some_and(|declared| self.with_text.contains(&declared))
+            }
             // Comparing which variant it is only says everything if there are
             // no values.
             Type::Enum(_) => matches!(constraint, Equal | Key) && self.parts(ty).is_empty(),
@@ -1021,7 +1072,10 @@ impl<'a> Types<'a> {
                 "that takes Int, Bool, String, or an enum without values",
             ),
             Constraint::Number => ("Number", "that takes Int or Float"),
-            Constraint::Text => ("Text", "that takes Int, Float, Bool or String"),
+            Constraint::Text => (
+                "Text",
+                "that takes Int, Float, Bool, String, or a type with a `to_string` method",
+            ),
         };
         let (name, param) = (self.name(ty), &self.params[param].name);
         let help = self.constraint_help(ty, constraint);
@@ -1256,12 +1310,13 @@ fn builtin_name(name: &Ident) -> Diagnostic {
     )
 }
 
-/// Checks the names in a declaration: at least one, and none twice.
+/// Checks the names in a declaration: at least one member, and none twice.
 fn check_members<'n>(
     kind: &str,
     member: &str,
     name: &Ident,
     members: impl Iterator<Item = &'n Ident>,
+    funcs: &[ast::Func],
     diags: &mut Vec<Diagnostic>,
 ) {
     let mut seen: HashMap<&str, Span> = HashMap::new();
@@ -1277,6 +1332,19 @@ fn check_members<'n>(
             format!("{kind} `{}` has no {member}s", name.name),
             format!("needs at least one {member}"),
         ));
+    }
+    let mut known: HashMap<&str, Span> = HashMap::new();
+    for func in funcs {
+        let name = &func.name;
+        if let Some(&first) = seen.get(name.name.as_str()) {
+            let message = format!("`{}` is already a {member}", name.name);
+            diags.push(
+                Diagnostic::new("E0317", name.span, message, "also the name of a function")
+                    .note(first, format!("the {member}")),
+            );
+        } else if let Some(first) = known.insert(&name.name, name.span) {
+            diags.push(twice("function", name, first));
+        }
     }
 }
 

@@ -1,0 +1,50 @@
+import users
+
+pub enum Status {
+    Open
+    Done
+
+    pub fn first() -> Status { return Status.Open }
+
+    pub fn finish(mut self) { self = Status.Done }
+
+    fn to_string(self) -> String {
+        return match self {
+            Open => "Open"
+            Done => "Done"
+        }
+    }
+}
+
+pub struct Order {
+    user: users.User
+    total: Float
+    status: Status
+
+    pub fn of(user: users.User) -> Order {
+        return Order { user: copy(user), total: 0.0, status: Status.first() }
+    }
+
+    pub fn add(mut self, price: Float) { self.total += price }
+
+    fn to_string(self) -> String { return "${self.user}: ${self.total} (${self.status})" }
+}
+
+pub struct Queue<T> {
+    items: List<T>
+
+    pub fn new() -> Queue<T> { return Queue { items: [] } }
+
+    pub fn add(mut self, item: take T) { self.items.push(item) }
+
+    pub fn next(mut self) -> Option<T> {
+        if self.empty() { return None }
+        return Some(self.items.remove(0))
+    }
+
+    pub fn waiting(self) -> Int { return self.items.len() }
+
+    fn empty(self) -> Bool { return self.waiting() == 0 }
+}
+
+pub fn show<T: Text>(value: T) -> String { return "[${value}]" }

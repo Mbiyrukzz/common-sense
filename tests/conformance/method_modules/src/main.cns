@@ -1,0 +1,28 @@
+// Methods of types in other files.
+import users
+import shop/orders as o
+
+fn main() {
+    var ann = users.User.new("Ann")
+    ann.rename("Anna")
+    print(ann)                                   // expect: user Anna
+    print(ann.to_string())                       // expect: user Anna
+    print(o.show(ann))                           // expect: [user Anna]
+
+    var order = o.Order.of(ann)
+    order.add(2.5)
+    order.add(2.5)
+    print("${order}")                            // expect: user Anna: 5.0 (Open)
+    order.status.finish()
+    print(order.status)                          // expect: Done
+    print(o.Status.first())                      // expect: Open
+
+    var queue: o.Queue<users.User> = o.Queue.new()
+    queue.add(order.user)
+    queue.add(users.User.new("Bo"))
+    match queue.next() {
+        Some(user) => print(user)                // expect: user Anna
+        None => print("?")
+    }
+    print(queue.waiting())                       // expect: 1
+}

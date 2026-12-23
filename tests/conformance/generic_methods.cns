@@ -1,0 +1,130 @@
+// Methods of generic types, and methods with types of their own.
+
+struct Stack<T> {
+    items: List<T>
+
+    fn new() -> Stack<T> { return Stack { items: [] } }
+
+    fn of(item: take T) -> Stack<T> { return Stack { items: [item] } }
+
+    fn push(mut self, item: take T) { self.items.push(item) }
+
+    fn pop(mut self) -> Option<T> { return self.items.pop() }
+
+    fn len(self) -> Int { return self.items.len() }
+
+    fn both<U>(take self, other: take U) -> Pair<Stack<T>, U> {
+        return Pair { first: self, second: other }
+    }
+
+    fn move_to(mut self, other: mut Stack<T>) {
+        match self.pop() {
+            Some(item) => {
+                other.push(item)
+                self.move_to(mut other)
+            }
+            None => { }
+        }
+    }
+}
+
+struct Pair<A, B> {
+    first: A
+    second: B
+
+    fn swap(take self) -> Pair<B, A> {
+        return Pair { first: self.second, second: self.first }
+    }
+}
+
+struct Set<K: Key> {
+    known: Map<K, Bool>
+
+    fn new() -> Set<K> { return Set { known: [:] } }
+
+    fn add(mut self, key: K) -> Bool {
+        if self.known.has(key) { return false }
+        self.known[key] = true
+        return true
+    }
+
+    fn joined(self) -> Int {
+        var count = 0
+        for key, _ in self.known { if key == key { count += 1 } }
+        return count
+    }
+}
+
+enum Tree<T> {
+    Leaf
+    Node(T, List<Tree<T>>)
+
+    fn leaf(value: take T) -> Tree<T> { return Tree.Node(value, []) }
+
+    fn size(self) -> Int {
+        return match self {
+            Leaf => 0
+            Node(_, children) => {
+                var sum = 1
+                for child in children { sum += child.size() }
+                return sum
+            }
+        }
+    }
+
+    fn top(self, otherwise: T) -> T {
+        return match self {
+            Leaf => copy(otherwise)
+            Node(value, _) => copy(value)
+        }
+    }
+}
+
+fn fill<T>(stack: mut Stack<T>, item: T, times: Int) {
+    for _ in 0..times { stack.push(copy(item)) }
+}
+
+fn length<T>(item: T) -> Int { return Stack.of(copy(item)).len() }
+
+fn main() {
+    var numbers: Stack<Int> = Stack.new()
+    numbers.push(1)
+    fill(mut numbers, 5, 3)
+    print(numbers.len())                         // expect: 4
+
+    var words = Stack.of("a")
+    words.push("b")
+    match words.pop() {
+        Some(word) => print(word)                // expect: b
+        None => print("?")
+    }
+
+    var more = Stack.of(9)
+    numbers.move_to(mut more)
+    print("${numbers.len()} ${more.len()}")      // expect: 0 5
+
+    let pair = more.both("x").swap()
+    print("${pair.first} ${pair.second.len()}")  // expect: x 5
+    let twice = Stack.of(pair).both(2.5)
+    print(twice.first.items[0].second.items[0])  // expect: 9
+    print(twice.second)                          // expect: 2.5
+
+    var seen: Set<String> = Set.new()
+    print(seen.add("k"))                         // expect: true
+    print(seen.add("k"))                         // expect: false
+    print(seen.joined())                         // expect: 1
+
+    let tree = Tree.Node(3, [Tree.leaf(4), Tree.Leaf, Tree.Node(5, [Tree.leaf(6)])])
+    print(tree.size())                           // expect: 4
+    print(tree.top(0))                           // expect: 3
+    let none: Tree<String> = Tree.Leaf
+    print(none.top("nothing"))                   // expect: nothing
+    print(length(["x"]))                         // expect: 1
+
+    // What a function gives is settled by where it goes.
+    print(length(Pair { first: 1, second: 2 }))  // expect: 1
+    fill(mut numbers, 1, 1)
+    var stacks = [Stack.new(), Stack.of(1)]
+    stacks[0].push(8)
+    print(stacks[0].items[0])                    // expect: 8
+}

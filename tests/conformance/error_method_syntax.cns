@@ -1,0 +1,31 @@
+struct A {
+    x: Int
+    fn a(self: A) { }                       // expect-error: E0211
+}
+
+struct B {
+    pub x: Int                              // expect-error: E0201
+}
+
+struct C {
+    x: Int
+    fn a(other: Int, self) { }              // expect-error: E0201
+}
+
+struct D {
+    x: Int
+    fn a(self other: Int) { }               // expect-error: E0201
+}
+
+fn free(self) { }                           // expect-error: E0211
+
+fn also(mut self) { }                       // expect-error: E0211
+
+enum E {
+    One
+    pub Two                                 // expect-error: E0201
+}
+
+fn main() {
+    let self = 1                            // expect-error: E0201
+}

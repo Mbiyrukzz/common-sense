@@ -183,7 +183,17 @@ impl Checker<'_, '_> {
         }
     }
 
-    pub fn method(&mut self, base: Expr, name: &Ident, args: &[ast::Arg], span: Span) -> Expr {
+    pub fn method(
+        &mut self,
+        base: Expr,
+        name: &Ident,
+        args: &[ast::Arg],
+        want: Option<Type>,
+        span: Span,
+    ) -> Expr {
+        if let Some(declared) = self.types.declared_type(base.ty) {
+            return self.declared_method(base, declared, name, args, want, span);
+        }
         let methods = match base.ty {
             Type::List(_) => LIST_METHODS,
             Type::Map(_) => MAP_METHODS,
@@ -278,7 +288,7 @@ impl Checker<'_, '_> {
     }
 
     /// Checks that `target` is a variable, or a part of one, that may change.
-    fn check_target(&mut self, target: &Expr, func: &Ident, label: &str) {
+    pub fn check_target(&mut self, target: &Expr, func: &Ident, label: &str) {
         if let Some(place) = target.root() {
             let text = self.text(target);
             self.check_mutable(&place.clone(), &text, target.span, label);

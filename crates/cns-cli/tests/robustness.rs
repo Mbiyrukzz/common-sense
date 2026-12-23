@@ -329,6 +329,13 @@ fn endless_versions_are_an_error() {
                 .to_string(),
             "E0318",
         ),
+        (
+            "struct N<T: Text> { v: T
+                 fn to_string(self) -> String { return \"${N { v: copy(self) }}\" } }
+             fn main() { print(N { v: 1 }) }"
+                .to_string(),
+            "E0318",
+        ),
         // Few types, but very many ways to combine them.
         (many(""), "E0336"),
         // Fewer versions, but long ones.

@@ -1,0 +1,12 @@
+// A text form can stop the program like any other function.
+struct Share {
+    total: Int
+    people: Int
+
+    fn to_string(self) -> String { return "${self.total / self.people}" }  // expect-trap: R0002
+}
+
+fn main() {
+    print(Share { total: 6, people: 2 })    // expect: 3
+    print(Share { total: 6, people: 0 })
+}

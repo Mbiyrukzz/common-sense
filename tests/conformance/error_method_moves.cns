@@ -1,0 +1,40 @@
+// Methods that take the value they are called on, or that change it.
+
+struct Bag {
+    items: List<Int>
+    count: Int
+
+    fn empty(take self) -> List<Int> { return self.items }
+    fn size(self) -> Int { return self.items.len() }
+    fn add(mut self, item: Int) { self.items.push(item) }
+    fn join(mut self, other: Bag) { self.count += other.count }
+    fn twice(take self) -> Bag {
+        let items = self.items
+        return self                             // expect-error: E0501
+    }
+}
+
+enum Maybe {
+    Yes(Bag)
+    No
+
+    fn clear(mut self) { self = Maybe.No }
+}
+
+fn main() {
+    var bag = Bag { items: [], count: 0 }
+    bag.empty()
+    print(bag.size())                           // expect-error: E0501
+
+    var turns = Bag { items: [], count: 0 }
+    for _ in 0..2 { turns.empty() }             // expect-error: E0501
+
+    var maybe = Maybe.Yes(Bag { items: [], count: 0 })
+    match maybe {
+        Yes(inside) => {
+            maybe.clear()
+            print(inside.size())                // expect-error: E0502
+        }
+        No => { }
+    }
+}

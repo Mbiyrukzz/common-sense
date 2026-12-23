@@ -1,0 +1,60 @@
+// The order in which things happen, and text forms that use themselves.
+
+struct Bag {
+    items: List<Int>
+
+    fn add(mut self, n: Int) -> Int {
+        self.items.push(n)
+        return self.items.len()
+    }
+
+    fn step(mut self) -> Bool { return self.add(0) < 4 }
+
+    fn grown(take self) -> Bag {
+        var bag = self
+        bag.add(1)
+        return bag
+    }
+
+    fn to_string(self,) -> String { return "Bag(${self.items.len()})" }
+}
+
+struct Box<T: Text> {
+    value: T
+
+    fn to_string(self) -> String { return "[${self.value}]" }
+    fn twice(self) -> String { return "${self}${self}" + to_string(self) }
+    fn set(mut self, value: take T) { self = Box { value: value, count: 0 } }
+
+    // Functions can come before fields.
+    count: Int
+}
+
+fn give() -> Bag {
+    print("give")
+    return Bag { items: [1] }
+}
+
+fn say(n: Int) -> Int {
+    print("say ${n}")
+    return n
+}
+
+fn main() {
+    var bag = Bag { items: [] }
+    print(bag.add(bag.add(5)))              // expect: 2
+    print("${bag} ${bag.add(1)} ${bag}")    // expect: Bag(2) 3 Bag(3)
+    while bag.step() { print("?") }
+    print(give().grown().grown())
+    // expect: give
+    // expect: Bag(3)
+    print(bag.add(say(2)) + bag.items.len())
+    // expect: say 2
+    // expect: 10
+
+    var box = Box { value: Box { value: 1, count: 0 }, count: 0 }
+    print(box.twice())                      // expect: [[1]][[1]][[1]]
+    box.set(Box { value: 3, count: 0 })
+    box.value.set(4)
+    if box.value.value == 4 { print(box) }  // expect: [[4]]
+}

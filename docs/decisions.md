@@ -49,7 +49,18 @@ when a missing element is a bug, the second for when it is expected. The same go
 for maps.
 
 **Methods that change a List or Map are not marked at the call.** Their names say
-so, and there are only four: `push`, `insert`, `pop` and `remove`. Whether methods written in Common Sense need a mark is still open.
+so, and there are only four: `push`, `insert`, `pop` and `remove`. Methods written in
+Common Sense work the same way, so that `stack.push(1)` looks the same for every
+type. The value before the dot is what the call is about, while a change to
+one of the arguments is easy to miss.
+
+**Methods are written inside the type.** Everything about a type is then in one
+place, and a separate `impl` block would have to repeat its name and parameters. It also
+means that only the file of a type can add methods to it.
+
+**A type has a text form only if it says so.** Printing every field by default would
+put passwords in logs. `to_string` is a normal method, so there is no other
+mechanism to learn.
 
 **Maps keep the order in which entries were added.** A program then does the same
 thing on every run, which replaying failures depends on.
@@ -72,8 +83,8 @@ not in its callers, and changing a function's body cannot break them. This is wh
 what a type must be able to do has to be written down.
 
 **Four constraints, built in.** `Equal`, `Key`, `Number` and `Text` cover what the
-operators do. Constraints defined in programs wait for methods, since `trait` needs
-both.
+operators do. A type written in Common Sense can have `Text`, by way of `to_string`.
+Constraints defined in programs wait for `trait`.
 
 **Types are not written in calls.** `first<Int>(items)` would be ambiguous with two
 comparisons, and a declared variable says the same.
@@ -86,8 +97,9 @@ would only repeat that, and could disagree with it.
 
 **Private unless marked `pub`.** Using something from another file is then a choice
 of whoever wrote it. The fields of a `pub` struct are `pub` too, since most structs
-in a backend only carry data. Fields that only their own file may touch wait for
-methods.
+in a backend only carry data. Functions in a type are private unless marked, like
+other functions. Fields that only their own file may touch are possible now that
+there are methods, but how to mark them is still open.
 
 **Import paths start at `src`.** The same module has the same path everywhere, and
 moving a file does not change what it imports.
@@ -97,7 +109,8 @@ so that a setting without effect is noticed.
 
 ## Next, in order
 
-1. Methods, and text forms for structs and enums.
+1. Fields that only their own file may touch, and `trait` for constraints defined in
+   programs.
 2. Packages from other folders, as `[dependencies]` in `common.toml`.
 3. Untyped registers in the VM: keep numbers as plain 64-bit words and strings in
    a separate register file. Verification already proves the types, so the
