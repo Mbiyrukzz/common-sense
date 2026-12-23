@@ -3,6 +3,7 @@ use crate::Span;
 #[derive(Debug, Default)]
 pub struct Program {
     pub structs: Vec<Struct>,
+    pub enums: Vec<Enum>,
     pub funcs: Vec<Func>,
 }
 
@@ -10,6 +11,27 @@ pub struct Program {
 pub struct Ident {
     pub name: String,
     pub span: Span,
+}
+
+/// A type as written, such as `Int` or `Option<User>`.
+#[derive(Debug)]
+pub struct TypeExpr {
+    pub name: Ident,
+    pub args: Vec<TypeExpr>,
+    pub span: Span,
+}
+
+#[derive(Debug)]
+pub struct Enum {
+    pub name: Ident,
+    pub variants: Vec<Variant>,
+}
+
+#[derive(Debug)]
+pub struct Variant {
+    pub name: Ident,
+    /// The types of the values that come with this variant.
+    pub payload: Vec<TypeExpr>,
 }
 
 #[derive(Debug)]
@@ -21,14 +43,14 @@ pub struct Struct {
 #[derive(Debug)]
 pub struct Field {
     pub name: Ident,
-    pub ty: Ident,
+    pub ty: TypeExpr,
 }
 
 #[derive(Debug)]
 pub struct Func {
     pub name: Ident,
     pub params: Vec<Param>,
-    pub ret: Option<Ident>,
+    pub ret: Option<TypeExpr>,
     pub body: Block,
 }
 
@@ -36,7 +58,7 @@ pub struct Func {
 pub struct Param {
     pub name: Ident,
     pub mode: Mode,
-    pub ty: Ident,
+    pub ty: TypeExpr,
 }
 
 /// What a function may do with an argument.
@@ -66,7 +88,7 @@ pub struct Stmt {
 pub enum StmtKind {
     Let {
         name: Ident,
-        ty: Option<Ident>,
+        ty: Option<TypeExpr>,
         mutable: bool,
         init: Expr,
     },
@@ -122,7 +144,20 @@ pub enum ExprKind {
         name: Ident,
         args: Vec<Arg>,
     },
-    /// `base.name`
+    /// `base.name(args)`. Also how a variant with values is written, in which
+    /// case the base is the name of the enum.
+    MethodCall {
+        base: Box<Expr>,
+        name: Ident,
+        args: Vec<Arg>,
+    },
+    /// `value?`
+    Try(Box<Expr>),
+    Match {
+        value: Box<Expr>,
+        arms: Vec<Arm>,
+    },
+    /// `base.name`, or a variant without values.
     Field {
         base: Box<Expr>,
         name: Ident,
@@ -132,6 +167,25 @@ pub enum ExprKind {
         name: Ident,
         fields: Vec<(Ident, Expr)>,
     },
+}
+
+#[derive(Debug)]
+pub struct Arm {
+    pub pattern: Pattern,
+    pub body: ArmBody,
+}
+
+/// `Variant`, `Variant(name, ...)` or `_`.
+#[derive(Debug)]
+pub struct Pattern {
+    pub name: Ident,
+    pub bindings: Vec<Ident>,
+}
+
+#[derive(Debug)]
+pub enum ArmBody {
+    Value(Expr),
+    Block(Block),
 }
 
 #[derive(Debug)]

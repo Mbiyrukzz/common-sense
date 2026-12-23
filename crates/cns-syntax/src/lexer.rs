@@ -8,6 +8,8 @@ pub enum Tok {
     Str(Vec<StrTok>),
     Fn,
     Struct,
+    Enum,
+    Match,
     Mut,
     Take,
     Let,
@@ -30,6 +32,8 @@ pub enum Tok {
     Colon,
     Semi,
     Arrow,
+    FatArrow,
+    Question,
     Dot,
     DotDot,
     Assign,
@@ -182,6 +186,7 @@ impl Lexer<'_, '_> {
 
         let two = match (self.byte(0), self.byte(1)) {
             (b'-', b'>') => Some(Tok::Arrow),
+            (b'=', b'>') => Some(Tok::FatArrow),
             (b'.', b'.') => Some(Tok::DotDot),
             (b'+', b'=') => Some(Tok::PlusAssign),
             (b'-', b'=') => Some(Tok::MinusAssign),
@@ -210,6 +215,7 @@ impl Lexer<'_, '_> {
             '}' => Tok::RBrace,
             ',' => Tok::Comma,
             '.' => Tok::Dot,
+            '?' => Tok::Question,
             ':' => Tok::Colon,
             ';' => Tok::Semi,
             '=' => Tok::Assign,
@@ -374,6 +380,8 @@ fn keyword(word: &str) -> Option<Tok> {
     Some(match word {
         "fn" => Tok::Fn,
         "struct" => Tok::Struct,
+        "enum" => Tok::Enum,
+        "match" => Tok::Match,
         "mut" => Tok::Mut,
         "take" => Tok::Take,
         "let" => Tok::Let,

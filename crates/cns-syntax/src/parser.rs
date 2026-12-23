@@ -15,7 +15,7 @@ const MAX_HEIGHT: u32 = 250;
 
 /// Words set aside for features that do not exist yet.
 const RESERVED: &[&str] = &[
-    "enum", "match", "trait", "impl", "import", "pub", "const", "scope", "spawn", "actor", "unsafe",
+    "trait", "impl", "import", "pub", "const", "scope", "spawn", "actor", "unsafe",
 ];
 
 /// Marks that an error was already added to the diagnostics.
@@ -29,6 +29,7 @@ pub fn parse(tokens: &[Token], diags: &mut Vec<Diagnostic>) -> Program {
         depth: 0,
         parens: 0,
         header: false,
+        tallest: 0,
         diags,
     };
     let mut program = Program::default();
@@ -36,6 +37,7 @@ pub fn parse(tokens: &[Token], diags: &mut Vec<Diagnostic>) -> Program {
         let start = p.pos;
         let item = match p.peek() {
             Tok::Struct => p.structure().map(|s| program.structs.push(s)),
+            Tok::Enum => p.enumeration().map(|e| program.enums.push(e)),
             _ => p.func().map(|f| program.funcs.push(f)),
         };
         match item {
@@ -59,6 +61,9 @@ struct Parser<'t, 'd> {
     /// True in the header of `if`, `while` and `for`, where `{` starts the
     /// body and so cannot start a struct value.
     header: bool,
+    /// The height of the tallest expression so far. `match` needs this because
+    /// its arms may hold whole blocks.
+    tallest: u32,
     diags: &'d mut Vec<Diagnostic>,
 }
 
@@ -193,12 +198,54 @@ impl<'t> Parser<'t, '_> {
         while self.peek() != &Tok::RBrace {
             let name = self.ident("a field name")?;
             self.expect(Tok::Colon)?;
-            let ty = self.ident("a type")?;
+            let ty = self.ty()?;
             fields.push(Field { name, ty });
             self.end_of_field()?;
         }
         self.advance();
         Ok(Struct { name, fields })
+    }
+
+    fn enumeration(&mut self) -> Parse<Enum> {
+        self.advance();
+        let name = self.ident("an enum name")?;
+        self.expect(Tok::LBrace)?;
+        let mut variants = Vec::new();
+        while self.peek() != &Tok::RBrace {
+            let name = self.ident("a variant name")?;
+            let mut payload = Vec::new();
+            if self.eat(&Tok::LParen) {
+                loop {
+                    payload.push(self.ty()?);
+                    if !self.eat(&Tok::Comma) || self.peek() == &Tok::RParen {
+                        break;
+                    }
+                }
+                self.expect(Tok::RParen)?;
+            }
+            variants.push(Variant { name, payload });
+            self.end_of_field()?;
+        }
+        self.advance();
+        Ok(Enum { name, variants })
+    }
+
+    fn ty(&mut self) -> Parse<TypeExpr> {
+        self.nested(|p| {
+            let name = p.ident("a type")?;
+            let mut span = name.span;
+            let mut args = Vec::new();
+            if p.eat(&Tok::Lt) {
+                loop {
+                    args.push(p.ty()?);
+                    if !p.eat(&Tok::Comma) {
+                        break;
+                    }
+                }
+                span = span.to(p.expect(Tok::Gt)?);
+            }
+            Ok(TypeExpr { name, args, span })
+        })
     }
 
     /// Fields are separated by commas, line breaks or both.
@@ -212,7 +259,7 @@ impl<'t> Parser<'t, '_> {
 
     fn func(&mut self) -> Parse<Func> {
         if self.peek() != &Tok::Fn {
-            return self.unexpected("a function or struct");
+            return self.unexpected("a function, struct or enum");
         }
         self.advance();
         let name = self.ident("a function name")?;
@@ -229,7 +276,7 @@ impl<'t> Parser<'t, '_> {
             if mode != Mode::Read {
                 self.advance();
             }
-            let ty = self.ident("a type")?;
+            let ty = self.ty()?;
             params.push(Param { name, mode, ty });
             if !self.eat(&Tok::Comma) {
                 break;
@@ -237,7 +284,7 @@ impl<'t> Parser<'t, '_> {
         }
         self.expect(Tok::RParen)?;
         let ret = if self.eat(&Tok::Arrow) {
-            Some(self.ident("a return type")?)
+            Some(self.ty()?)
         } else {
             None
         };
@@ -307,7 +354,7 @@ impl<'t> Parser<'t, '_> {
                 let mutable = self.advance().tok == Tok::Var;
                 let name = self.ident("a variable name")?;
                 let ty = if self.eat(&Tok::Colon) {
-                    Some(self.ident("a type")?)
+                    Some(self.ty()?)
                 } else {
                     None
                 };
@@ -321,15 +368,10 @@ impl<'t> Parser<'t, '_> {
                     init,
                 }
             }
-            Tok::Return => {
-                self.advance();
-                let value = if self.at_end_of_stmt() {
-                    None
-                } else {
-                    Some(self.expr()?)
-                };
+            Tok::Return | Tok::Break | Tok::Continue => {
+                let kind = self.jump()?;
                 self.end_of_stmt()?;
-                StmtKind::Return(value)
+                kind
             }
             Tok::If => self.if_stmt()?,
             Tok::While => {
@@ -353,17 +395,11 @@ impl<'t> Parser<'t, '_> {
                     body,
                 }
             }
-            Tok::Break => {
-                self.advance();
+            _ => {
+                let kind = self.assign_or_expr()?;
                 self.end_of_stmt()?;
-                StmtKind::Break
+                kind
             }
-            Tok::Continue => {
-                self.advance();
-                self.end_of_stmt()?;
-                StmtKind::Continue
-            }
-            _ => self.expr_stmt()?,
         };
         let mut span = start.to(self.prev_span());
         // A trailing `;` is not part of the statement.
@@ -392,7 +428,17 @@ impl<'t> Parser<'t, '_> {
         }
     }
 
-    fn expr_stmt(&mut self) -> Parse<StmtKind> {
+    /// `return`, `break` or `continue`.
+    fn jump(&mut self) -> Parse<StmtKind> {
+        Ok(match self.advance().tok {
+            Tok::Break => StmtKind::Break,
+            Tok::Continue => StmtKind::Continue,
+            _ if self.at_end_of_stmt() || self.peek() == &Tok::Comma => StmtKind::Return(None),
+            _ => StmtKind::Return(Some(self.expr()?)),
+        })
+    }
+
+    fn assign_or_expr(&mut self) -> Parse<StmtKind> {
         let target = self.expr()?;
         let op = match self.peek() {
             Tok::Assign => None,
@@ -401,10 +447,7 @@ impl<'t> Parser<'t, '_> {
             Tok::StarAssign => Some(BinOp::Mul),
             Tok::SlashAssign => Some(BinOp::Div),
             Tok::PercentAssign => Some(BinOp::Rem),
-            _ => {
-                self.end_of_stmt()?;
-                return Ok(StmtKind::Expr(target));
-            }
+            _ => return Ok(StmtKind::Expr(target)),
         };
         let mut root = &target;
         while let ExprKind::Field { base, .. } = &root.kind {
@@ -421,7 +464,6 @@ impl<'t> Parser<'t, '_> {
         }
         self.advance();
         let value = self.expr()?;
-        self.end_of_stmt()?;
         Ok(StmtKind::Assign { target, op, value })
     }
 
@@ -440,9 +482,9 @@ impl<'t> Parser<'t, '_> {
     // Expressions
 
     fn header_expr(&mut self) -> Parse<Expr> {
-        self.header = true;
+        let outer = std::mem::replace(&mut self.header, true);
         let expr = self.expr()?;
-        self.header = false;
+        self.header = outer;
         Ok(expr)
     }
 
@@ -524,25 +566,31 @@ impl<'t> Parser<'t, '_> {
 
     fn postfix(&mut self) -> Parse<Expr> {
         let mut expr = self.primary()?;
-        while self.eat(&Tok::Dot) {
-            let name = self.ident("a field name")?;
-            let next = self.token();
-            if next.tok == Tok::LParen && !next.newline {
-                let diag = Diagnostic::new(
-                    "E0206",
-                    name.span,
-                    "methods do not exist yet",
-                    "called like a method",
-                )
-                .help(format!("write a function: `{}(value)`", name.name));
-                return self.fail(diag);
+        loop {
+            if self.peek() == &Tok::Question && !self.token().newline {
+                let span = expr.span.to(self.advance().span);
+                let height = 1 + expr.height;
+                expr = self.node(ExprKind::Try(Box::new(expr)), span, height)?;
+                continue;
             }
-            let span = expr.span.to(name.span);
-            let height = 1 + expr.height;
+            if !self.eat(&Tok::Dot) {
+                return Ok(expr);
+            }
+            let name = self.ident("a field name")?;
             let base = Box::new(expr);
-            expr = self.node(ExprKind::Field { base, name }, span, height)?;
+            let next = self.token();
+            expr = if next.tok == Tok::LParen && !next.newline {
+                self.advance();
+                let (args, args_height) = self.args()?;
+                let span = base.span.to(self.prev_span());
+                let height = args_height.max(1 + base.height);
+                self.node(ExprKind::MethodCall { base, name, args }, span, height)?
+            } else {
+                let span = base.span.to(name.span);
+                let height = 1 + base.height;
+                self.node(ExprKind::Field { base, name }, span, height)?
+            };
         }
-        Ok(expr)
     }
 
     fn primary(&mut self) -> Parse<Expr> {
@@ -565,6 +613,7 @@ impl<'t> Parser<'t, '_> {
             Tok::False => ExprKind::Bool(false),
             Tok::Str(parts) => return self.string(parts),
             Tok::Ident(_) => return self.name(),
+            Tok::Match => return self.match_expr(),
             Tok::LParen => {
                 self.advance();
                 let mut inner = self.enclosed(1, Self::expr)?;
@@ -592,6 +641,7 @@ impl<'t> Parser<'t, '_> {
                         depth: self.depth,
                         parens: 1,
                         header: false,
+                        tallest: 0,
                         diags: self.diags,
                     };
                     let expr = hole.expr()?;
@@ -639,6 +689,13 @@ impl<'t> Parser<'t, '_> {
     }
 
     fn call(&mut self, name: Ident) -> Parse<Expr> {
+        let (args, height) = self.args()?;
+        let span = name.span.to(self.prev_span());
+        self.node(ExprKind::Call { name, args }, span, height)
+    }
+
+    /// The rest of a call after `(`. Also returns the height of the call.
+    fn args(&mut self) -> Parse<(Vec<Arg>, u32)> {
         let mut height = 1;
         let args = self.enclosed(1, |p| {
             let mut args = Vec::new();
@@ -653,9 +710,85 @@ impl<'t> Parser<'t, '_> {
             }
             Ok(args)
         })?;
-        let close = self.expect(Tok::RParen)?;
-        let span = name.span.to(close);
-        self.node(ExprKind::Call { name, args }, span, height)
+        self.expect(Tok::RParen)?;
+        Ok((args, height))
+    }
+
+    fn match_expr(&mut self) -> Parse<Expr> {
+        let start = self.advance().span;
+        let outer_tallest = std::mem::take(&mut self.tallest);
+        let value = Box::new(self.header_expr()?);
+        self.expect(Tok::LBrace)?;
+        let arms = self.enclosed(0, |p| {
+            let mut arms = Vec::new();
+            while p.peek() != &Tok::RBrace {
+                arms.push(p.arm()?);
+                p.end_of_field()?;
+            }
+            Ok(arms)
+        })?;
+        let span = start.to(self.expect(Tok::RBrace)?);
+        let height = 1 + self.tallest;
+        self.tallest = self.tallest.max(outer_tallest);
+        self.node(ExprKind::Match { value, arms }, span, height)
+    }
+
+    fn arm(&mut self) -> Parse<Arm> {
+        let pattern = self.pattern()?;
+        self.expect(Tok::FatArrow)?;
+        let start = self.span();
+        let kind = match self.peek() {
+            Tok::LBrace => {
+                let body = ArmBody::Block(self.block()?);
+                return Ok(Arm { pattern, body });
+            }
+            Tok::Return | Tok::Break | Tok::Continue => self.jump()?,
+            _ => self.assign_or_expr()?,
+        };
+        let body = match kind {
+            StmtKind::Expr(value) => ArmBody::Value(value),
+            kind => {
+                let span = start.to(self.prev_span());
+                let stmts = vec![Stmt { kind, span }];
+                ArmBody::Block(Block { stmts, span })
+            }
+        };
+        Ok(Arm { pattern, body })
+    }
+
+    fn pattern(&mut self) -> Parse<Pattern> {
+        let name = self.ident("a variant name")?;
+        let mut bindings = Vec::new();
+        if self.peek() == &Tok::Dot {
+            let diag = Diagnostic::new(
+                "E0208",
+                name.span,
+                "a pattern is only the name of the variant",
+                "leave this out",
+            );
+            return self.fail(diag);
+        }
+        if self.eat(&Tok::LParen) {
+            loop {
+                let binding = self.ident("a name for the value, or `_`")?;
+                if matches!(self.peek(), Tok::LParen | Tok::Dot) {
+                    let diag = Diagnostic::new(
+                        "E0208",
+                        binding.span,
+                        "patterns cannot be nested yet",
+                        "only a name can be used here",
+                    )
+                    .help("name the value, then use another `match` on it");
+                    return self.fail(diag);
+                }
+                bindings.push(binding);
+                if !self.eat(&Tok::Comma) || self.peek() == &Tok::RParen {
+                    break;
+                }
+            }
+            self.expect(Tok::RParen)?;
+        }
+        Ok(Pattern { name, bindings })
     }
 
     fn struct_value(&mut self, name: Ident) -> Parse<Expr> {
@@ -686,6 +819,7 @@ impl<'t> Parser<'t, '_> {
                 "split this into several variables",
             ));
         }
+        self.tallest = self.tallest.max(height);
         Ok(Expr { kind, span, height })
     }
 }
@@ -732,6 +866,8 @@ fn describe(tok: &Tok) -> String {
         Tok::Eof => "the end of the code",
         Tok::Fn => "`fn`",
         Tok::Struct => "`struct`",
+        Tok::Enum => "`enum`",
+        Tok::Match => "`match`",
         Tok::Mut => "`mut`",
         Tok::Take => "`take`",
         Tok::Let => "`let`",
@@ -754,6 +890,8 @@ fn describe(tok: &Tok) -> String {
         Tok::Colon => "`:`",
         Tok::Semi => "`;`",
         Tok::Arrow => "`->`",
+        Tok::FatArrow => "`=>`",
+        Tok::Question => "`?`",
         Tok::Dot => "`.`",
         Tok::DotDot => "`..`",
         Tok::Assign => "`=`",
