@@ -1,0 +1,62 @@
+# Common Sense
+
+A statically typed backend language with its own compiler, bytecode and virtual
+machine. This is version 0.1: a thin but complete path from source to execution.
+
+```
+fn fibonacci(n: Int) -> Int {
+    if n <= 1 {
+        return n
+    }
+
+    return fibonacci(n - 1) + fibonacci(n - 2)
+}
+
+fn main() {
+    print("fibonacci(20) = ${fibonacci(20)}")
+}
+```
+
+## Use
+
+```
+cargo build --release
+./target/release/cns run examples/fibonacci.cns
+```
+
+| Command | Does |
+|---|---|
+| `cns run file` | Runs a `.cns` source or `.csbc` bytecode file |
+| `cns check file` | Reports errors without running |
+| `cns build file [-o out]` | Compiles to bytecode |
+| `cns disasm file` | Shows the bytecode |
+
+Exit codes: 0 success, 1 the code has errors, 2 `cns` was misused or could not
+read a file, 3 the program was stopped while running.
+
+## Layout
+
+| Crate | Job |
+|---|---|
+| `cns-syntax` | Lexer, parser, syntax tree, diagnostics |
+| `cns-sema` | Names and types |
+| `cns-ir` | Control-flow graph (MIR) and bytecode generation |
+| `cns-bytecode` | Bytecode format, verifier, disassembler |
+| `cns-vm` | Interpreter; depends only on `cns-bytecode` |
+| `cns-cli` | The `cns` command |
+
+No crate contains `unsafe` code; the workspace forbids it.
+
+## Test
+
+`cargo test` runs everything. The programs in `tests/conformance` define how the
+language behaves, with expected results written as comments. Add one with every
+feature. Other tests damage source and bytecode at random and check that nothing
+crashes.
+
+## Documents
+
+- [Language reference](docs/language.md)
+- [Bytecode and VM](docs/bytecode.md)
+- [Design decisions and next steps](docs/decisions.md)
+# common-sense
