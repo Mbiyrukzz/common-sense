@@ -12,6 +12,11 @@ struct Shop: http.Service {
             return http.text(201, "${kind}: ${request.body}").with_header("X-Url", request.url)
         }
         if request.is("GET", "/print") { print("seen") }
+        if request.is("GET", "/wordy") {
+            var words = "words"
+            while words.len() < 65_536 { words += words }
+            return http.text(200, "").with_header("x-long", words)
+        }
         if request.is("GET", "/slow") {
             sleep(Duration.seconds(10))
             return http.text(200, "at last")
@@ -100,7 +105,10 @@ fn main() {
         print(get("http://localhost:8080/stock/tea"))         // expect: 200 10
         let hurry = http.Request.new("GET", "http://localhost:8080/slow")
         print(text(http.send(hurry, Duration.milliseconds(1_500)))) // expect: no answer: there was no answer within 1.5s
+        // Without enough time to arrive, nobody has seen it.
+        print(text(http.send(hurry, Duration.microseconds(500)))) // expect: not sent: it could not be sent within 0.0005s
         print(text(slow.wait()))                              // expect: 200 at last
+        print(get("http://localhost:8080/wordy")) // expect: bad answer: the answer has more than 64 KiB before the body
         print(stop_early())                                   // expect: gave up
 
         // The service only sees what was not stopped on its way.

@@ -219,9 +219,11 @@ enum Error {
 The first two make a difference if the request changes something. After `NotSent`, a payment can be sent again. After
 `NoAnswer`, nobody knows whether it was made.
 
+- If the time is up before there is a connection, that is a `NotSent` as well.
 - Any status is an `Ok`, also 404 and 500: the other side did answer.
 - A redirect is an answer like the others, with the new URL in the header `location`. It is not followed.
 - For `https`, the certificate has to be right, as judged by those that the system trusts. This cannot be turned off.
+  The variable `SSL_CERT_FILE` can name a file with others to trust.
 - If the task is stopped, for example by `wait_at_most`, the connection is closed. The other side may have seen the
   request.
 - A body can have up to 64 MiB, like a file.
@@ -273,6 +275,8 @@ that are made twice because the program did not expect to lose an answer.
 - The server speaks HTTP/1.1 without TLS. For the internet, it belongs behind a proxy such as Caddy or nginx, which
   adds TLS and HTTP/2.
 - Bodies are sent and received as a whole. There are no streams and no WebSockets.
+- Requests go out as HTTP/1.1, which all servers speak. They do not ask for compressed answers, and use no proxy.
+- A certificate that was withdrawn before its time still counts. Finding out would take another request to somebody else.
 - A package with `net` can reach everything that the computer can, including services that only listen there. The same
   goes for a URL that comes from outside: check it before sending something there.
 
@@ -305,6 +309,13 @@ look up which there are.
 **Three kinds of errors when sending.** A program can hardly do anything different for a wrong name and a refused
 connection. But whether the request may have arrived decides if it can be sent again.
 
+**Connections are used again, but not always.** A new one for each request would cost up to three more round trips, and
+a program that sends 500 requests per second would soon run out of ports. But the other side can close an old
+connection just when a request arrives there, and nobody could tell whether it was seen. So requests that only read are sent
+again in this case. The others only use a connection that was idle for less than a second. The usual servers wait for at least two
+before they close one. An idle connection is closed after 30 seconds. If there are more than 100 to the same place, the others
+only stay for a second. That is enough for a program that goes on sending: closing them at once made it three times slower.
+
 **Only this computer by default.** A program that somebody tries out should not be open to everyone in the same café.
 The price is one line for a server in a container, and `cns` says on stderr where it listens.
 
@@ -326,7 +337,7 @@ what is in `keep_stock`.
 
 ## In the compiler and the VM
 
-- The network has a thread of its own, next to that of the VM. It accepts connections, reads whole requests, and
+- The services have a thread of their own, next to that of the VM. It accepts connections, reads whole requests, and
   writes responses. The VM gets requests through a queue, and sleeps there until something arrives or the next alarm
   is due. So a calculation that takes long does not keep the network waiting, nor the other way round.
 - I tried four ways on a laptop with four cores, with 64 connections and 20 µs of work in the VM for each request:
@@ -341,11 +352,22 @@ what is in `keep_stock`.
   The programs that sent the requests ran on the same four cores.
 - The finished server answers 38,000 requests per second, and 37,000 with 9,900 idle connections. Then it has 2 threads
   and takes 10 MB. For each of these requests, the VM reads JSON and makes some.
+- Sending has a second thread like this, which starts with the first request. A program that sends 64 or 1,000 small requests
+  at a time gets about 55,000 answers per second from a service on the same computer, and 14,000 if it sends one after the
+  other.
+- The system can only look up names in a way that keeps the caller waiting, for up to half a minute. So each lookup has a
+  thread while it lasts, with up to 64 of them. Often, a name has addresses of both kinds, and IPv6 does not work. So a second
+  address is tried after 250 ms, while the first one still has its chance.
+- Whether a request goes out or its time is up is decided by one flag that both threads can take, and whoever is first has it.
+  So the program knows for sure whether the other side can have seen something.
 - The event loop uses the crate `mio`, as Rust's own library has nothing for this. The signals come from
   `signal-hook`. `socket2` asks for a longer queue of new connections. While the system makes room for more open
   files, which takes up to 18 ms, the usual queue of 128 overflows, and those clients try again only after a second.
-  TLS for sending uses `rustls`, which brings 12 more crates and 1.5 MB. All of them are only in `cns-cli`. The VM
-  still depends on nothing, and knows the network as a part of its `Host`, like the clock and the disk.
+  TLS for sending uses `rustls`, which brings 11 more crates and makes `cns` 3.8 MB larger. All of them are only in
+  `cns-cli`. The VM still depends on nothing, and knows the network as a part of its `Host`, like the clock and the disk.
+- The first plan was to use `rustls` with `ring`, which is 2.3 MB smaller. But `rustls` no longer recommends it, as it has no
+  protection against computers that could read today's connections in some years. `aws-lc-rs` has that. It is in C, so
+  building `cns` needs a C compiler, and takes half a minute longer the first time.
 - Reading HTTP/1.1 is our own code, kept apart from the sockets. So it can be tested with any bytes, cut anywhere, and
   compared with `httparse`, which many Rust programs use. That crate does not decide where a body ends, which is the
   difficult part.
@@ -369,7 +391,7 @@ Each is finished with its tests and a part in the language reference before the 
    *Done.*
 3. `send` for real, with `https`. *Test:* against our own server and against that of Python. Wrong certificates are
    refused, and for every moment at which a connection can break, `NotSent` is only given if the other side has seen
-   nothing.
+   nothing. *Done.*
 4. `--faults`. *Test:* a program that pays twice after a lost answer is found, and its seed repeats it. One that does it
    right passes.
 

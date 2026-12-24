@@ -55,7 +55,8 @@ read a file, 3 the program was stopped while running.
 | `cns-vm` | Interpreter; depends only on `cns-bytecode` |
 | `cns-cli` | The `cns` command |
 
-No crate contains `unsafe` code; the workspace forbids it.
+No crate contains `unsafe` code; the workspace forbids it. Building needs a C compiler, for the library
+that `https` uses.
 
 ## Test
 
@@ -68,7 +69,9 @@ and the effects that the compiler finds with what the finished code calls. In ra
 packages use files and the network only where `common.toml` allows it. Random services
 answer the same in every order, and leave nothing behind when they fail, are too slow or are stopped.
 A real server gives the same answers as a simulated one to requests that arrive in any pieces, and
-survives broken ones.
+survives broken ones. When a connection breaks, after any byte, a program that has sent a request
+knows whether the other side can have seen it. This is also tested with TLS, false certificates, and the
+server of Python, if there is one.
 
 ## Documents
 

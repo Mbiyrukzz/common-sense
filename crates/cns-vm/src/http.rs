@@ -24,7 +24,7 @@ pub struct Response {
 }
 
 /// Where a request goes.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Address {
     /// True for `https`.
     pub secure: bool,
@@ -52,10 +52,20 @@ impl SendError {
             SendError::BadAnswer(why) => (2, why),
         }
     }
+
+    /// For an answer with more than `MAX_ANSWER_HEAD`.
+    pub fn head_too_large() -> SendError {
+        let most = MAX_ANSWER_HEAD >> 10;
+        let why = format!("the answer has more than {most} KiB before the body");
+        SendError::BadAnswer(why)
+    }
 }
 
 /// How many bytes there can be before the body of a request.
 pub const MAX_HEAD: usize = 16 << 10;
+
+/// The same for an answer. Some set many cookies, or say at length what a browser may do.
+pub const MAX_ANSWER_HEAD: usize = 64 << 10;
 
 /// These say where a message ends and what happens to the connection. If a program
 /// could set them, they could be wrong. It does not get to see them either.
@@ -85,11 +95,15 @@ impl Request {
 
     /// The bytes before the body.
     pub fn head_size(&self) -> usize {
-        let line = self.method.len() + self.url.len() + "  HTTP/1.1\r\n".len();
-        let headers = self.headers.iter();
-        let headers = headers.map(|(name, value)| name.len() + value.len() + ": \r\n".len());
-        line + headers.sum::<usize>() + "\r\n".len()
+        self.method.len() + self.url.len() + "  HTTP/1.1\r\n".len() + size(&self.headers)
     }
+}
+
+/// How many bytes headers have, with the empty line after them.
+fn size(headers: &Headers) -> usize {
+    let headers = headers.iter();
+    let headers = headers.map(|(name, value)| name.len() + value.len() + ": \r\n".len());
+    headers.sum::<usize>() + "\r\n".len()
 }
 
 /// As in the header `host`.
@@ -110,6 +124,11 @@ impl Response {
             headers: Headers::new(),
             body: String::new(),
         }
+    }
+
+    /// About how many bytes there are before the body.
+    pub fn head_size(&self) -> usize {
+        "HTTP/1.1 200 \r\n".len() + size(&self.headers)
     }
 
     /// Checks what a program wants to answer.

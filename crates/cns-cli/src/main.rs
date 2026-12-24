@@ -1,5 +1,6 @@
 //! The `cns` command.
 
+mod client;
 mod disk;
 mod effects;
 mod http1;
@@ -7,6 +8,7 @@ mod network;
 mod project;
 mod server;
 mod signals;
+mod tls;
 
 use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
@@ -145,7 +147,7 @@ fn command(args: &[String]) -> Result<(), Failure> {
                 (None, Some(now)) => simulate(&module, &limits, now, seed),
                 (None, None) => {
                     let clock = &RealClock(Instant::now());
-                    let network = &RealNetwork::default();
+                    let network = &RealNetwork::new();
                     let host = Host {
                         out: &mut io::stdout().lock(),
                         clock,

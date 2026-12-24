@@ -1,96 +1,160 @@
 //! The network of this computer.
 
 use std::cell::{Cell, OnceCell, RefCell};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::io::{self, ErrorKind};
-use std::net::TcpListener;
+use std::net::{Ipv4Addr, TcpListener, UdpSocket};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use cns_vm::{Address, Clock, Event, Listen, Network, Request, Response, SendError};
-use mio::{Interest, Poll, Registry, Waker};
+use cns_vm::{Clock, Event, Listen, Network, Outgoing, Response, SendError};
+use mio::{Interest, Poll, Registry, Token, Waker};
 use socket2::SockRef;
 
-use crate::server::{self, Order, Thread};
+use crate::client::{self, Sending, Start};
+use crate::{http1, server};
 
-const NOT_YET: &str = "only simulated runs can send requests yet, see --now in `cns help`";
+/// Tells a thread that there are orders.
+pub const ORDERS: Token = Token(0);
 
 /// How many connections can wait until the thread accepts them, if the system allows
 /// that many.
 const MAX_WAITING: i32 = 4096;
 
-/// Starts a thread for it once a program needs one.
-#[derive(Default)]
+/// Starts one thread for the servers of a program and one for the requests that it sends,
+/// once it needs them.
 pub struct RealNetwork {
-    link: OnceCell<Link>,
-}
-
-/// How to talk to the thread.
-struct Link {
-    thread: Option<JoinHandle<()>>,
-    orders: Sender<Order>,
-    waker: Arc<Waker>,
-    registry: Registry,
+    server: OnceCell<Link<server::Order>>,
+    client: OnceCell<Link<client::Order>>,
+    /// What the threads have to say, and how they can.
     events: Receiver<Event>,
-    /// What came while the program was waiting, or without the thread.
+    to_program: Sender<Event>,
+    /// What came while the program was waiting, or without the threads.
     ahead: RefCell<VecDeque<Event>>,
+    /// The requests that have no answer yet.
+    sent: RefCell<HashMap<u64, Start>>,
     /// True once a server had to stop. Others would have to do so at once.
     is_stopping: Cell<bool>,
 }
 
-impl Link {
-    fn new() -> io::Result<Link> {
+/// How to talk to a thread.
+struct Link<Order> {
+    thread: JoinHandle<()>,
+    orders: Sender<Order>,
+    waker: Arc<Waker>,
+    registry: Registry,
+}
+
+impl<Order: Send + 'static> Link<Order> {
+    /// `prepare` gets what the thread needs, and gives what it has to do.
+    fn new<Run: FnOnce() + Send + 'static>(
+        name: &str,
+        prepare: impl FnOnce(Poll, Receiver<Order>, Sender<Order>, Arc<Waker>) -> io::Result<Run>,
+    ) -> io::Result<Self> {
         let poll = Poll::new()?;
         let registry = poll.registry().try_clone()?;
-        let waker = Arc::new(Waker::new(&registry, server::ORDERS)?);
+        let waker = Arc::new(Waker::new(&registry, ORDERS)?);
         let (orders, for_thread) = mpsc::channel();
-        let (to_program, events) = mpsc::channel();
-        let thread = Thread::new(poll, for_thread, to_program)?;
-        let named = std::thread::Builder::new().name("network".to_string());
+        let run = prepare(poll, for_thread, orders.clone(), waker.clone())?;
+        let named = std::thread::Builder::new().name(name.to_string());
+        let thread = named.spawn(move || {
+            // Without it, the program could wait forever.
+            if catch_unwind(AssertUnwindSafe(run)).is_err() {
+                std::process::abort();
+            }
+        })?;
         Ok(Link {
-            thread: Some(named.spawn(move || thread.run())?),
+            thread,
             orders,
             waker,
             registry,
-            events,
-            ahead: RefCell::default(),
-            is_stopping: Cell::new(false),
         })
     }
 
     fn order(&self, order: Order) {
-        // The thread only ends when this is dropped.
+        // The thread is there until it is told to end.
         let _ = self.orders.send(order);
         self.waker.wake().expect("the thread can be woken");
     }
 }
 
+/// What is there, or what `make` makes.
+fn get_or_make<T>(cell: &OnceCell<T>, make: impl FnOnce() -> io::Result<T>) -> io::Result<&T> {
+    if let Some(value) = cell.get() {
+        return Ok(value);
+    }
+    let value = make()?;
+    Ok(cell.get_or_init(|| value))
+}
+
+/// The name of a computer as the system wants it. There, the brackets of an IPv6 address are not a
+/// part of it.
+pub fn plain_host(host: &str) -> &str {
+    let inside = host.strip_prefix('[');
+    let inside = inside.and_then(|host| host.strip_suffix(']'));
+    inside.unwrap_or(host)
+}
+
+/// How many files it can take to look something up.
+pub const LOOKUP_FILES: usize = 8;
+
+/// Whether the system lets this program open as many. If not, that can be why something
+/// did not work, whatever the error says.
+pub fn has_room() -> bool {
+    let files = (0..LOOKUP_FILES).map(|_| UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)));
+    let files: Vec<_> = files.collect();
+    files.iter().all(Result::is_ok)
+}
+
 impl RealNetwork {
-    fn link(&self) -> io::Result<&Link> {
-        if let Some(link) = self.link.get() {
-            return Ok(link);
+    pub fn new() -> Self {
+        let (to_program, events) = mpsc::channel();
+        RealNetwork {
+            server: OnceCell::new(),
+            client: OnceCell::new(),
+            events,
+            to_program,
+            ahead: RefCell::default(),
+            sent: RefCell::default(),
+            is_stopping: Cell::new(false),
         }
-        let link = Link::new()?;
-        Ok(self.link.get_or_init(|| link))
+    }
+
+    fn server(&self) -> io::Result<&Link<server::Order>> {
+        get_or_make(&self.server, || {
+            Link::new("server", |poll, orders, _, _| {
+                let events = self.to_program.clone();
+                let thread = server::Thread::new(poll, orders, events)?;
+                Ok(move || thread.run())
+            })
+        })
+    }
+
+    fn client(&self) -> io::Result<&Link<client::Order>> {
+        get_or_make(&self.client, || {
+            Link::new("client", |poll, orders, to_self, waker| {
+                let events = self.to_program.clone();
+                let thread = client::Thread::new(poll, orders, (to_self, waker), events);
+                Ok(move || thread.run())
+            })
+        })
     }
 
     fn open(&self, server: u64, at: &Listen) -> io::Result<()> {
-        // For the system, the brackets of an IPv6 address are not a part of it.
-        let host = at.host.strip_prefix('[');
-        let host = host.and_then(|host| host.strip_suffix(']'));
-        let listener = TcpListener::bind((host.unwrap_or(&at.host), at.port))?;
+        let listener = TcpListener::bind((plain_host(&at.host), at.port))?;
         listener.set_nonblocking(true)?;
         // Without this, there would be 128. If many clients come at once, that is too few,
         // and some would only try again after a second.
         SockRef::from(&listener).listen(MAX_WAITING)?;
         let mut listener = mio::net::TcpListener::from_std(listener);
-        let link = self.link()?;
+        let link = self.server()?;
         let token = server::listener_token(server);
         link.registry
             .register(&mut listener, token, Interest::READABLE)?;
-        link.order(Order::Listen {
+        link.order(server::Order::Listen {
             server,
             listener,
             max_body: at.max_body,
@@ -102,10 +166,8 @@ impl RealNetwork {
 
 impl Network for RealNetwork {
     fn listen(&self, server: u64, at: Listen) -> Result<(), String> {
-        if let Some(link) = self.link.get()
-            && link.is_stopping.get()
-        {
-            link.ahead.borrow_mut().push_back(Event::Stopped(server));
+        if self.is_stopping.get() {
+            self.ahead.borrow_mut().push_back(Event::Stopped(server));
             return Ok(());
         }
         let Listen { host, port, .. } = &at;
@@ -120,63 +182,87 @@ impl Network for RealNetwork {
     }
 
     fn close(&self, server: u64) {
-        if let Some(link) = self.link.get() {
-            link.order(Order::Close(server));
+        if let Some(link) = self.server.get() {
+            link.order(server::Order::Close(server));
         }
     }
 
     fn respond(&self, id: u64, response: Response) {
-        if let Some(link) = self.link.get() {
-            link.order(Order::Respond(id, response));
+        if let Some(link) = self.server.get() {
+            link.order(server::Order::Respond(id, response));
         }
     }
 
-    fn send(&self, _: u64, _: Address, _: Request, _: i64) -> Result<(), SendError> {
-        Err(SendError::NotSent(NOT_YET.to_string()))
+    fn send(&self, id: u64, outgoing: Outgoing, _: i64) -> Result<(), SendError> {
+        let link = self.client().map_err(|error| {
+            let why = format!("this program cannot use the network: {error}");
+            SendError::NotSent(why)
+        })?;
+        let request = &outgoing.request;
+        let method = request.method.as_str();
+        let start = Start::default();
+        self.sent.borrow_mut().insert(id, start.clone());
+        link.order(client::Order::Send(Sending {
+            id,
+            bytes: http1::request(request),
+            only_head: method == "HEAD",
+            can_repeat: ["GET", "HEAD", "OPTIONS"].contains(&method),
+            max_body: outgoing.max_body,
+            to: outgoing.to,
+            start,
+            has_started: false,
+            was_seen: false,
+        }));
+        Ok(())
     }
 
-    fn hang_up(&self, _: u64) {}
+    fn hang_up(&self, id: u64) -> bool {
+        let start = self.sent.borrow_mut().remove(&id);
+        let (Some(start), Some(link)) = (start, self.client.get()) else {
+            // It has an answer.
+            return false;
+        };
+        let is_unseen = start.take();
+        link.order(client::Order::HangUp(id));
+        is_unseen
+    }
 
     fn poll(&self, _: i64) -> Option<Event> {
-        let link = self.link.get()?;
-        let next = link.ahead.borrow_mut().pop_front();
-        let next = next.or_else(|| link.events.try_recv().ok());
-        if let Some(Event::Stopped(_)) = next {
-            link.is_stopping.set(true);
+        let next = self.ahead.borrow_mut().pop_front();
+        let next = next.or_else(|| self.events.try_recv().ok());
+        match next {
+            Some(Event::Stopped(_)) => self.is_stopping.set(true),
+            Some(Event::Answered { id, .. }) => drop(self.sent.borrow_mut().remove(&id)),
+            _ => {}
         }
         next
     }
 
     fn wait(&self, until: Option<i64>, clock: &dyn Clock) -> bool {
-        let Some(link) = self.link.get() else {
+        if self.server.get().is_none() && self.client.get().is_none() {
             return until.map(|time| clock.wait_until(time)).is_some();
-        };
+        }
         let next = match until {
-            None => link
-                .events
-                .recv()
-                .map_err(|_| RecvTimeoutError::Disconnected),
+            None => Some(self.events.recv().expect("there is a sender")),
             Some(time) => {
                 let left = time.saturating_sub(clock.elapsed()).max(0);
-                link.events.recv_timeout(Duration::from_micros(left as u64))
+                let left = Duration::from_micros(left as u64);
+                self.events.recv_timeout(left).ok()
             }
         };
-        match next {
-            Ok(event) => link.ahead.borrow_mut().push_back(event),
-            Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => panic!("the thread for the network has failed"),
-        }
+        self.ahead.borrow_mut().extend(next);
         true
     }
 }
 
-/// Waits until the last responses are out, but not for long.
-impl Drop for Link {
+/// Waits until the last responses are out, but not for long. Nobody waits for the
+/// requests that are still on their way.
+impl Drop for RealNetwork {
     fn drop(&mut self) {
-        self.order(Order::Finish);
-        if let Some(thread) = self.thread.take() {
-            // If it has failed, it has said so.
-            let _ = thread.join();
+        if let Some(link) = self.server.take() {
+            link.order(server::Order::Finish);
+            // If it has failed, the program has ended.
+            let _ = link.thread.join();
         }
     }
 }

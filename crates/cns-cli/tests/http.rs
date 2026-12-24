@@ -9,7 +9,7 @@ use cns_bytecode::{
     VerifiedModule,
 };
 use cns_vm::{
-    Address, Clock, Event, Host, Limits, Listen, Network, NoDisk, Request, Response, SendError,
+    Clock, Event, Host, Limits, Listen, Network, NoDisk, Outgoing, Response, SendError,
     SimulatedClock, SimulatedNetwork, Trap, TrapKind,
 };
 
@@ -777,12 +777,12 @@ impl Network for StoppingNetwork {
         self.inner.respond(id, response);
     }
 
-    fn send(&self, id: u64, to: Address, request: Request, now: i64) -> Result<(), SendError> {
-        self.inner.send(id, to, request, now)
+    fn send(&self, id: u64, request: Outgoing, now: i64) -> Result<(), SendError> {
+        self.inner.send(id, request, now)
     }
 
-    fn hang_up(&self, id: u64) {
-        self.inner.hang_up(id);
+    fn hang_up(&self, id: u64) -> bool {
+        self.inner.hang_up(id)
     }
 
     fn poll(&self, now: i64) -> Option<Event> {

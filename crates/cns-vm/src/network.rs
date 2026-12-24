@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
 
 use crate::clock::Clock;
-use crate::http::{Address, MAX_HEAD, Request, Response, SendError};
+use crate::http::{Address, MAX_ANSWER_HEAD, MAX_HEAD, Request, Response, SendError};
 
 /// Where a server listens, and what it accepts.
 #[derive(Clone, Debug)]
@@ -16,6 +16,15 @@ pub struct Listen {
     /// How many microseconds a request can take until all of it is there. After that, the
     /// program has as many to answer it.
     pub at_most: i64,
+}
+
+/// A request that a program sends.
+#[derive(Clone, Debug)]
+pub struct Outgoing {
+    pub to: Address,
+    pub request: Request,
+    /// How many bytes the body of the answer can have.
+    pub max_body: usize,
 }
 
 /// Something that happened outside of the program.
@@ -52,10 +61,11 @@ pub trait Network {
     fn respond(&self, id: u64, response: Response);
 
     /// Sends a request. Its id is larger than that of the one before.
-    fn send(&self, id: u64, to: Address, request: Request, now: i64) -> Result<(), SendError>;
+    fn send(&self, id: u64, request: Outgoing, now: i64) -> Result<(), SendError>;
 
-    /// The program no longer waits for the answer to this request.
-    fn hang_up(&self, id: u64);
+    /// The program no longer waits for the answer to this request. Gives true if the other
+    /// side has seen nothing of it, and never will.
+    fn hang_up(&self, id: u64) -> bool;
 
     /// The next event, if one has happened by now.
     fn poll(&self, now: i64) -> Option<Event>;
@@ -84,11 +94,13 @@ impl Network for NoNetwork {
 
     fn respond(&self, _: u64, _: Response) {}
 
-    fn send(&self, _: u64, _: Address, _: Request, _: i64) -> Result<(), SendError> {
+    fn send(&self, _: u64, _: Outgoing, _: i64) -> Result<(), SendError> {
         Err(SendError::NotSent(self.0.to_string()))
     }
 
-    fn hang_up(&self, _: u64) {}
+    fn hang_up(&self, _: u64) -> bool {
+        true
+    }
 
     fn poll(&self, _: i64) -> Option<Event> {
         None
@@ -123,8 +135,7 @@ struct State {
 struct Travelling {
     /// When it arrives.
     time: i64,
-    to: Address,
-    request: Request,
+    outgoing: Outgoing,
 }
 
 struct Open {
@@ -166,7 +177,7 @@ impl Listen {
 impl State {
     /// A request reaches the place that it was sent to.
     fn arrive(&mut self, id: u64, travelling: Travelling) -> Event {
-        let Travelling { to, request, .. } = travelling;
+        let Outgoing { to, request, .. } = travelling.outgoing;
         let found = self.servers.iter().find(|(_, server)| server.is_for(&to));
         let result = match found {
             None => {
@@ -226,22 +237,23 @@ impl Network for SimulatedNetwork {
             if open.only_head {
                 response.body.clear();
             }
-            state.answers.push_back((id, Ok(response)));
+            let result = match response.head_size() > MAX_ANSWER_HEAD {
+                true => Err(SendError::head_too_large()),
+                false => Ok(response),
+            };
+            state.answers.push_back((id, result));
         }
     }
 
-    fn send(&self, id: u64, to: Address, request: Request, now: i64) -> Result<(), SendError> {
-        let travelling = Travelling {
-            time: now.saturating_add(TRAVEL),
-            to,
-            request,
-        };
+    fn send(&self, id: u64, outgoing: Outgoing, now: i64) -> Result<(), SendError> {
+        let time = now.saturating_add(TRAVEL);
+        let travelling = Travelling { time, outgoing };
         self.0.borrow_mut().travelling.insert(id, travelling);
         Ok(())
     }
 
-    fn hang_up(&self, id: u64) {
-        self.0.borrow_mut().travelling.remove(&id);
+    fn hang_up(&self, id: u64) -> bool {
+        self.0.borrow_mut().travelling.remove(&id).is_some()
     }
 
     fn poll(&self, now: i64) -> Option<Event> {

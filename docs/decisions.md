@@ -302,6 +302,19 @@ file. A second Ctrl-C is there for programs that do not come to an end.
 **A server that has too many connections closes one that is idle.** Otherwise 10,000 clients that do nothing could keep all others
 out. An idle connection is safe for a second, as a request may already be on its way.
 
+**A request that ran out of time is only a `NoAnswer` if it went out.** Without a connection, nobody can have seen it, and the
+program can try again without a doubt. The VM and the network could each believe that they were first, so one flag decides.
+
+**A request is only sent twice if it only reads.** Many libraries also repeat `PUT` and `DELETE`, as doing these twice should
+make no difference. But then the second answer can be a 404 for something that worked. The program knows better what to do.
+
+**An answer that ends with its connection has to end properly.** With TLS, the other side can say that this was the end. If it
+does not, somebody may have cut the answer, and it is a `NoAnswer`. Most answers say how long they are, and then it makes no
+difference.
+
+**Answers are read less strictly than requests, where nothing depends on it.** With a length and chunks, the chunks count, as for
+most programs. The connection is not used again after that. So nobody can hide something in one answer that looks like the next.
+
 **What nobody has asked for yet costs memory too.** A program can send the same large String a thousand times, and there is only one
 of it. But each request on its way is a copy, and that has to stay within `--memory`.
 
@@ -311,7 +324,7 @@ crosses a 32-byte line is slow. Any change to the interpreter moves all jumps, w
 
 ## Next, in order
 
-1. Sending requests for real. See the [design](http.md#steps).
+1. Requests that fail at random in simulated runs. See the [design](http.md#steps).
 2. Databases, and making JSON from structs and back.
 
 A JIT comes after these, using Cranelift.

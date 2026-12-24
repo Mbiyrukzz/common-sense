@@ -16,6 +16,7 @@ use mio::net::{TcpListener, TcpStream};
 use mio::{Events, Interest, Poll, Token};
 
 use crate::http1::{self, GO_ON, Message, Reader, Step};
+use crate::network::ORDERS;
 use crate::signals::{self, Signals};
 
 /// What the thread has to do for the VM.
@@ -36,9 +37,7 @@ pub enum Order {
     Finish,
 }
 
-/// Says that there are orders.
-pub const ORDERS: Token = Token(0);
-const SIGNALS: usize = 1;
+const SIGNALS: usize = ORDERS.0 + 1;
 const FIRST_CONNECTION: usize = SIGNALS + Signals::COUNT;
 
 pub fn listener_token(server: u64) -> Token {

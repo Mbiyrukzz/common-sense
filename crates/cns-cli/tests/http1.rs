@@ -1,6 +1,6 @@
-//! Reads requests as they come from the network, whole and broken, in any pieces.
+//! Reads requests and answers as they come from the network, whole and broken, in any pieces.
 
-use cns_vm::{Headers, MAX_HEAD, Request, Response};
+use cns_vm::{Headers, MAX_ANSWER_HEAD, MAX_HEAD, Request, Response};
 
 #[path = "common/requests.rs"]
 mod requests;
@@ -8,8 +8,8 @@ mod requests;
 #[path = "../src/http1.rs"]
 mod http1;
 
-use http1::{Message, Reader, Step};
-use requests::{MAX_BODY, Random, broken, pieces, request, written};
+use http1::{Answer, Answers, Message, Reader, Step, Wrong};
+use requests::{MAX_BODY, Random, answer, broken, pieces, request, written, written_answer};
 
 /// Everything that a connection gets out of these pieces: the requests, and how it ends.
 #[derive(Debug, PartialEq, Eq)]
@@ -452,4 +452,288 @@ fn responses() {
     let headers = vec![("date".to_string(), "x".to_string())];
     let dated = Response::new(299, headers, String::new()).unwrap();
     assert!(text(&dated, false, false).starts_with("HTTP/1.1 299 \r\ndate: x\r\ncontent-length"));
+}
+
+/// The first answer in these pieces, after which the connection ends. Gives how many
+/// bytes were left as well.
+fn read_answer(
+    pieces: &[&[u8]],
+    only_head: bool,
+    max_body: usize,
+) -> Result<Option<(Answer, usize)>, Wrong> {
+    let mut answers = Answers::new(only_head, max_body);
+    let mut left: usize = pieces.iter().map(|piece| piece.len()).sum();
+    for piece in pieces {
+        answers.feed(piece);
+        left -= piece.len();
+        if let Some(answer) = answers.next(false)? {
+            return Ok(Some((answer, answers.size() + left)));
+        }
+        assert!(answers.size() <= max_body + MAX_ANSWER_HEAD + piece.len());
+    }
+    let last = answers.next(true)?;
+    Ok(last.map(|answer| (answer, answers.size())))
+}
+
+fn read_answer_text(text: &str) -> Result<Option<(Answer, usize)>, Wrong> {
+    read_answer(&[text.as_bytes()], false, 10)
+}
+
+#[test]
+fn whole_answers() {
+    let one = |text: &str| {
+        let read = read_answer_text(text);
+        let Ok(Some((answer, 0))) = read else {
+            panic!("{text:?} {read:?}");
+        };
+        answer
+    };
+    let answer = one("HTTP/1.1 201 Made it\r\nX-A:  b c \r\nContent-Length: 3\r\n\r\nabc");
+    let wanted = Response {
+        status: 201,
+        headers: vec![("x-a".to_string(), "b c".to_string())],
+        body: "abc".to_string(),
+    };
+    assert_eq!(answer.response, wanted);
+    assert!(!answer.close);
+
+    let body = |rest: &str| {
+        let answer = one(&format!("HTTP/1.1 200 OK\r\n{rest}"));
+        (answer.response.body, answer.close)
+    };
+    let text = |text: &str, close| (text.to_string(), close);
+    assert_eq!(body("content-length: 0\r\n\r\n"), text("", false));
+    assert_eq!(body("\r\nabc"), text("abc", true));
+    assert_eq!(body("\r\n"), text("", true));
+    let twice = "content-length: 3\r\ncontent-length: 3\r\n\r\nabc";
+    assert_eq!(body(twice), text("abc", false));
+    let chunks = "transfer-encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\n\r\n";
+    assert_eq!(body(chunks), text("abc", false));
+    let both = format!("content-length: 1\r\n{chunks}");
+    assert_eq!(body(&both), text("abc", true));
+    let closing = "connection: a, Close\r\ncontent-length: 1\r\n\r\na";
+    assert_eq!(body(closing), text("a", true));
+    assert!(one("HTTP/1.0 200 OK\r\ncontent-length: 1\r\n\r\na").close);
+    for first in ["HTTP/1.1 200", "HTTP/1.1 200 ", "HTTP/1.1 200 \u{fc}\t:"] {
+        let answer = one(&format!("{first}\r\ncontent-length: 1\r\n\r\na"));
+        assert_eq!((answer.response.status, answer.close), (200, false));
+    }
+
+    // Some answers have no body, even if they say how long it is.
+    let none = |status: u16, only_head: bool| {
+        let text = format!("HTTP/1.1 {status} \r\ncontent-length: 1234\r\n\r\nHTTP");
+        let (answer, left) = read_answer(&[text.as_bytes()], only_head, 10)
+            .unwrap()
+            .unwrap();
+        assert_eq!((answer.response.body.as_str(), left), ("", 4));
+        assert!(!answer.close);
+    };
+    none(200, true);
+    none(204, false);
+    none(304, false);
+    // Others come before the one that counts.
+    let early = "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 103 \r\na: b\r\ncontent-length: 5\r\n\r\n";
+    let last = one(&format!(
+        "{early}HTTP/1.1 200 OK\r\ncontent-length: 1\r\n\r\na"
+    ));
+    assert_eq!(last.response.status, 200);
+    assert!(last.response.headers.is_empty());
+}
+
+#[test]
+fn what_is_no_answer() {
+    let with = |more: &str| {
+        let read = read_answer_text(&format!("HTTP/1.1 200 OK\r\n{more}\r\n"));
+        read.expect_err(more)
+    };
+    let bad = [
+        "content-length: 3\r\ncontent-length: 4\r\n",
+        "content-length: 3, 3\r\n",
+        "content-length: +3\r\n",
+        "content-length: \r\n",
+        "transfer-encoding: gzip, chunked\r\n",
+        "transfer-encoding: chunked\r\ntransfer-encoding: chunked\r\n",
+        "transfer-encoding: identity\r\n",
+        "x-a: b\r\n c: d\r\n",
+        "x-a\r\n",
+        "x a: b\r\n",
+        "x-a: b\nc: d\r\n",
+        "x-a: b\0\r\n",
+    ];
+    for more in bad {
+        assert_eq!(with(more), Wrong::Form, "{more:?}");
+    }
+    assert_eq!(with("content-length: 11\r\n"), Wrong::BodyTooLarge);
+    let chunks = "transfer-encoding: chunked\r\n\r\n";
+    assert_eq!(with(&format!("{chunks}b\r\n")), Wrong::BodyTooLarge);
+    assert_eq!(with(&format!("{chunks}x\r\n")), Wrong::Form);
+    assert_eq!(with("\r\n0123456789"), Wrong::BodyTooLarge);
+    let lines = [
+        "HTTP/1.1 20 OK",
+        "HTTP/1.1 2000",
+        "HTTP/1.1 200OK",
+        "HTTP/1.1 200 O\rK",
+        "HTTP/1.1  200",
+        "HTTP/1.1 +20 OK",
+        "HTTP/1.1 099 OK",
+        "HTTP/1.1 101 Switching",
+        "HTTP/1.2 200 OK",
+        "HTTP/1.1\t200 OK",
+        "HTTP/1.1",
+        "HTTP/2 200 OK",
+        "http/1.1 200 OK",
+        "\r\nHTTP/1.1 200 OK",
+        "HTTP/1.0 200 OK\r\ntransfer-encoding: chunked",
+    ];
+    for line in lines {
+        let read = read_answer_text(&format!("{line}\r\n\r\n"));
+        assert_eq!(read, Err(Wrong::Form), "{line:?}");
+    }
+    // Something else is found out at once, even without the end of a line.
+    let mut answers = Answers::new(false, 10);
+    assert!(answers.is_empty());
+    answers.feed(b"HTT");
+    assert!(!answers.is_empty());
+    assert_eq!(answers.next(false), Ok(None));
+    answers.feed(b"X");
+    assert_eq!(answers.next(false), Err(Wrong::Form));
+
+    let body = |body: &[u8]| {
+        let head = b"HTTP/1.1 200 OK\r\n\r\n";
+        read_answer(&[head, body], false, 10).map(|_| ())
+    };
+    assert_eq!(body("ü".as_bytes()), Ok(()));
+    assert_eq!(body(b"\xc3\xc3"), Err(Wrong::NoText));
+
+    let start = "HTTP/1.1 200 OK\r\nx: ";
+    let most = MAX_ANSWER_HEAD - start.len() - "\r\n\r\n".len();
+    let read = |size: usize| {
+        let text = format!("{start}{}\r\n\r\n", "x".repeat(size));
+        read_answer_text(&text).map(|_| ())
+    };
+    assert_eq!(read(most), Ok(()));
+    assert_eq!(read(most + 1), Err(Wrong::HeadTooLarge));
+
+    // What ends too early is no answer.
+    let whole = "HTTP/1.1 200 OK\r\ncontent-length: 3\r\n\r\nabc";
+    for size in 0..whole.len() {
+        assert_eq!(read_answer_text(&whole[..size]), Ok(None));
+    }
+}
+
+#[test]
+fn however_an_answer_is_written() {
+    let (mut large, mut long) = (0, 0);
+    for number in 0..40_000 {
+        let mut random = Random::new(number);
+        let only_head = random.percent(10);
+        let mut response = answer(&mut random);
+        if only_head {
+            response.body.clear();
+        }
+        let written = written_answer(&response, only_head, &mut random);
+        let mut bytes = written.bytes;
+        let next = if written.ends { 0 } else { random.below(20) };
+        bytes.extend(&b"HTTP/1.1 200 OK\r\n\r\n"[..next]);
+        let found = read_answer(&pieces(&bytes, &mut random), only_head, MAX_BODY);
+        let has_long = |(_, value): &(String, String)| value.len() > 65_500;
+        let wanted = if response.headers.iter().any(has_long) {
+            long += 1;
+            Err(Wrong::HeadTooLarge)
+        } else if response.body.len() > MAX_BODY {
+            large += 1;
+            Err(Wrong::BodyTooLarge)
+        } else {
+            let close = written.close;
+            Ok(Some((Answer { response, close }, next)))
+        };
+        assert_eq!(found, wanted, "{number} {}", bytes.escape_ascii());
+    }
+    assert!(large > 100 && long > 100, "{large} {long}");
+}
+
+#[test]
+fn broken_answers_are_the_same_in_any_pieces() {
+    let (mut refused, mut accepted) = (0, 0);
+    for number in 0..40_000 {
+        let mut random = Random::new(number);
+        let only_head = random.percent(10);
+        let written = written_answer(&answer(&mut random), only_head, &mut random);
+        let bytes = broken(written.bytes, &mut random);
+        let whole = read_answer(&[&bytes], only_head, MAX_BODY);
+        let cut = read_answer(&pieces(&bytes, &mut random), only_head, MAX_BODY);
+        assert_eq!(whole, cut, "{number} {}", bytes.escape_ascii());
+        refused += usize::from(whole.is_err());
+        let Ok(Some((answer, left))) = whole else {
+            continue;
+        };
+        accepted += 1;
+
+        // `httparse` is less strict, but should never see anything else.
+        let mut start = 0;
+        let (status, headers) = loop {
+            let mut headers = [httparse::EMPTY_HEADER; 100];
+            let mut other = httparse::Response::new(&mut headers);
+            let Ok(httparse::Status::Complete(size)) = other.parse(&bytes[start..]) else {
+                panic!("{number} only we accept {}", bytes.escape_ascii());
+            };
+            start += size;
+            if other.code.unwrap() >= 200 {
+                let headers = other.headers.iter().map(|header| {
+                    let value = String::from_utf8_lossy(header.value);
+                    let value = value.trim_matches([' ', '\t']).to_string();
+                    (header.name.to_ascii_lowercase(), value)
+                });
+                break (other.code.unwrap(), headers.collect::<Headers>());
+            }
+        };
+        assert_eq!(status, answer.response.status, "{number}");
+        let mut kept = headers.clone();
+        kept.retain(|(name, _)| !cns_vm::is_about_the_message(name));
+        assert_eq!(kept, answer.response.headers, "{number}");
+        // Without chunks, the body is what comes next.
+        let body = answer.response.body.as_bytes();
+        if !headers.iter().any(|(name, _)| name == "transfer-encoding") {
+            assert_eq!(&bytes[start..bytes.len() - left], body, "{number}");
+        }
+    }
+    assert!(
+        refused > 10_000 && accepted > 10_000,
+        "{refused} {accepted}"
+    );
+}
+
+/// What we send, our server understands.
+#[test]
+fn requests_go_out() {
+    for number in 0..5_000 {
+        let mut random = Random::new(number);
+        let mut request = request(&mut random);
+        let bytes = http1::request(&request);
+        assert_eq!(bytes.len() - request.body.len(), {
+            let has_length =
+                !request.body.is_empty() || ["POST", "PUT"].contains(&&*request.method);
+            let length = format!("content-length: {}\r\n", request.body.len());
+            request.head_size() + if has_length { length.len() } else { 0 }
+        });
+        let only_head = request.method == "HEAD";
+        if only_head {
+            request.method = "GET".to_string();
+        }
+        let is_long = request
+            .headers
+            .iter()
+            .any(|(_, value)| value.len() > 15_000);
+        if is_long {
+            continue;
+        }
+        let found = read(&pieces(&bytes, &mut random), 1_000_000);
+        let wanted = Message {
+            request,
+            close: false,
+            only_head,
+        };
+        assert_eq!(found.messages, [wanted], "{number}");
+        assert!(found.is_empty);
+    }
 }

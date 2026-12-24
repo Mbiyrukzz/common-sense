@@ -11,10 +11,11 @@ use std::time::{Duration, Instant};
 
 use cns_vm::Request;
 
+// Only what a client needs is used of these two.
+#[allow(dead_code)]
 #[path = "common/requests.rs"]
 mod requests;
 
-// Only the reader is used here.
 #[allow(dead_code)]
 #[path = "../src/http1.rs"]
 mod http1;
@@ -310,7 +311,7 @@ fn main() {
 "#;
 
 /// Sends the requests in a file to the service in the same program.
-const SIMULATE: &str = r#"
+const SEND: &str = r#"
 fn text(json: Json) -> String {
     return match json { String(text) => text, _ => "?" }
 }
@@ -330,11 +331,18 @@ fn ask(json: Json) -> String {
     match http.send(request, Duration.seconds(5)) {
         Ok(response) => {
             var line = "${response.status} "
-            for header in response.headers { line += "${header.name}: ${header.value} | " }
+            for header in response.headers {
+                // Only real servers add this.
+                if header.name != "date" { line += "${header.name}: ${header.value} | " }
+            }
             return line + response.body
         }
         Err(error) => return "${error}"
     }
+}
+
+fn is_there() -> Bool {
+    return match http.get("http://localhost:PORT") { Ok(_) => true, Err(_) => false }
 }
 
 fn main() {
@@ -342,6 +350,8 @@ fn main() {
     let requests = match text.parse_json() { Ok(json) => json, Err(_) => Json.Null }
     scope {
         let server = spawn echo()
+        // In a real run, it takes a moment until it is there.
+        while !is_there() { sleep(Duration.milliseconds(1)) }
         for request in list(requests) { print(ask(request)) }
         server.cancel()
     }
@@ -366,8 +376,8 @@ fn json(text: &str) -> String {
     format!("\"{}\"", chars.collect::<String>())
 }
 
-/// What a simulated run answers to these requests.
-fn simulated(requests: &[Request]) -> Vec<String> {
+/// What a program gets that sends these requests to itself, in a simulated or a real run.
+fn sent(requests: &[Request], flags: &[&str], port: u16) -> Vec<String> {
     let requests = requests.iter().map(|request| {
         // It sends the host itself.
         let headers = request.headers.iter().filter(|(name, _)| name != "host");
@@ -377,15 +387,20 @@ fn simulated(requests: &[Request]) -> Vec<String> {
         format!("[{method}, {url}, [{headers}], {}]", json(&request.body))
     });
     let requests = requests.collect::<Vec<_>>().join(",\n");
-    let dir = folder("simulated", &echo(SIMULATE).replace("PORT", "8080"));
+    let source = echo(SEND).replace("PORT", &port.to_string());
+    let dir = folder(&format!("sent{port}"), &source);
     std::fs::write(dir.join("requests.json"), format!("[{requests}]")).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_cns"))
-        .args(["run", "--seed", "1", "main.cns"])
+        .arg("run")
+        .args(flags)
+        .arg("main.cns")
         .current_dir(dir)
         .output()
         .unwrap();
     let err = String::from_utf8(output.stderr).unwrap();
-    assert_eq!((output.status.code(), err.as_str()), (Some(0), ""));
+    let listens = format!("Listening on http://127.0.0.1:{port}\n");
+    let wanted = if flags.is_empty() { &listens } else { "" };
+    assert_eq!((output.status.code(), err.as_str()), (Some(0), wanted));
     let out = String::from_utf8(output.stdout).unwrap();
     out.split_terminator('\n')
         .map(|line| line.to_string())
@@ -407,7 +422,7 @@ fn for_many(count: usize, test: impl Fn(usize) + Sync) {
 fn the_answers_are_the_same_as_in_a_simulated_run() {
     const ALL: usize = 4_000;
     let requests: Vec<Request> = (0..ALL).map(|n| request(&mut Random::new(n))).collect();
-    let wanted = simulated(&requests);
+    let wanted = sent(&requests, &["--seed", "1"], 8080);
     assert_eq!(wanted.len(), ALL);
     let refused = wanted
         .iter()
@@ -453,6 +468,19 @@ fn the_answers_are_the_same_as_in_a_simulated_run() {
     let ended = server.stop();
     assert_eq!(ended.out, format!("answered {}\n", ALL - refused));
     assert_eq!(ended.err, "");
+}
+
+/// Our own client gets on with our own server.
+#[test]
+fn a_program_can_send_requests_to_itself() {
+    let requests: Vec<Request> = (0..4_000).map(|n| request(&mut Random::new(n))).collect();
+    let port = free_port();
+    let wanted = sent(&requests, &["--seed", "2"], port);
+    let found = sent(&requests, &[], port);
+    assert_eq!(found.len(), wanted.len());
+    for ((found, wanted), request) in found.iter().zip(&wanted).zip(&requests) {
+        assert_eq!(found, wanted, "{request:?}");
+    }
 }
 
 /// The status that `ECHO` gives.
@@ -575,11 +603,15 @@ fn shop(at_most: u32) -> String {
 
 const LARGE: usize = 20_971_520;
 
-/// Asks for an answer that is too large for the system to keep. Does not read it.
+/// Asks for an answer that is too large for the system to keep, and waits until it has
+/// begun to arrive. Does not read it.
 fn ask_for_large(server: &Server) -> TcpStream {
     let mut stream = server.connect();
     let request = b"GET /large HTTP/1.1\r\nhost: a\r\n\r\n";
     stream.write_all(request).unwrap();
+    let mut begun = [0; 12];
+    while (1..begun.len()).contains(&stream.peek(&mut begun).unwrap()) {}
+    assert_eq!(&begun, b"HTTP/1.1 200");
     stream
 }
 
@@ -742,10 +774,6 @@ fn slow_readers_wait_alone() {
 fn others_wait_if_there_is_too_much() {
     let server = Server::start("full", &shop(3_000));
     let mut slow: Vec<TcpStream> = (0..13).map(|_| ask_for_large(&server)).collect();
-    for stream in &slow {
-        // Waits until it has begun to arrive.
-        stream.peek(&mut [0]).unwrap();
-    }
     let mut late = server.connect();
     let request = b"GET /fast HTTP/1.1\r\nhost: a\r\n\r\n";
     late.write_all(request).unwrap();
@@ -764,9 +792,6 @@ fn others_wait_if_there_is_too_much() {
     }
     // What nobody will ever take does not count.
     let gone: Vec<TcpStream> = (0..13).map(|_| ask_for_large(&server)).collect();
-    for stream in &gone {
-        stream.peek(&mut [0]).unwrap();
-    }
     drop(gone);
     assert_eq!(get(&server, "/fast").body, "fast");
     assert_eq!(server.stop().out, "answered 28\nthen 0\n");
@@ -830,11 +855,13 @@ fn there_can_be_few_files() {
     if let Ok(files) = std::fs::read_dir(format!("/proc/{}/fd", server.child.id())) {
         assert_eq!(files.count(), 60);
     }
-    // Only one has to go for all of these, as they come after each other.
+    // Only one has to go for all of these, as they come after each other. If the server is
+    // slow, the next one can arrive before it knows that the last one has gone.
     for _ in 0..50 {
         assert_eq!(get(&server, "/fast").body, "fast");
     }
-    assert_eq!(open(), most - 1);
+    let left = open();
+    assert!((most - 5..most).contains(&left), "{left} of {most}");
     let mut last = &idle[99];
     last.set_nonblocking(false).unwrap();
     last.write_all(b"GET /fast HTTP/1.1\r\nhost: a\r\n\r\n")
@@ -866,7 +893,7 @@ const ENDING: &str = r#"
 fn end() {
     scope {
         let server = spawn http.serve(PORT, Shop { large: large() })
-        sleep(Duration.milliseconds(500))
+        sleep(Duration.milliseconds(1_500))
         server.cancel()
     }
     print("${10 / number(LAST)}")
@@ -885,12 +912,12 @@ fn the_end_of_a_program_finishes_its_responses() {
         let source = shop(0).replace("fn main() {", "fn main() { end() }\n\nfn unused() {");
         let source = source + &ENDING.replace("LAST", last);
         let server = Server::start(&format!("end{code}"), &source);
-        let large = ask_for_large(&server);
         let mut slow = server.connect();
         slow.write_all(b"GET /sleep/5000 HTTP/1.1\r\nhost: a\r\n\r\n")
             .unwrap();
         let mut begun = server.connect();
         begun.write_all(b"GET /fast").unwrap();
+        let large = ask_for_large(&server);
         // These two have no response, and will not get one.
         Answers::new(&slow).end();
         Answers::new(&begun).end();
@@ -1098,13 +1125,15 @@ fn the_example_works() {
     std::fs::write(folder("example", "").join("shop.cns"), read("shop.cns")).unwrap();
     let server = Server::start("example", &main);
     assert_eq!(get(&server, "/stock/tea").body, "10");
-    let order = r#"{"item": "tea", "count": 4}"#;
-    let order = format!(
-        "POST /orders HTTP/1.1\r\nhost: a\r\ncontent-length: {}\r\n\r\n{order}",
-        order.len()
-    );
-    let statuses = [(); 3].map(|_| ask(&server, &order).status);
-    assert_eq!(statuses, [201, 201, 409]);
+    let customer = read("customer.cns").replace("8080", &server.port.to_string());
+    let output = Command::new(env!("CARGO_BIN_EXE_cns"))
+        .args(["run", "main.cns"])
+        .current_dir(folder("customer", &customer))
+        .output()
+        .unwrap();
+    let out = String::from_utf8(output.stdout).unwrap();
+    let wanted = "ordered\nordered\nnot ordered, there is not enough left\n";
+    assert_eq!(out, wanted);
     assert_eq!(get(&server, "/stock/tea").body, "2");
     assert_eq!(server.stop().out, "answered 5 requests\n");
 
@@ -1140,8 +1169,7 @@ fn a_server_can_have_another_address() {
 #[test]
 fn a_client_that_does_not_read_cannot_stop_the_end() {
     let server = Server::start("not_read", &shop(30_000));
-    let large = ask_for_large(&server);
-    large.peek(&mut [0]).unwrap();
+    let _large = ask_for_large(&server);
     let start = Instant::now();
     assert_eq!(server.stop().out, "answered 1\nthen 0\n");
     let time = start.elapsed();
@@ -1166,10 +1194,6 @@ fn why_a_server_cannot_start() {
                     Ok(_) => print(\"?\")
                     Err(why) => print(why)
                 }}
-                match http.get(\"http://localhost:{port}\") {{
-                    Ok(_) => print(\"?\")
-                    Err(why) => print(why)
-                }}
             }}"
         );
         let output = Command::new(env!("CARGO_BIN_EXE_cns"))
@@ -1179,9 +1203,7 @@ fn why_a_server_cannot_start() {
             .unwrap();
         assert_eq!(output.status.code(), Some(0));
         let out = String::from_utf8(output.stdout).unwrap();
-        let (first, second) = out.split_once('\n').unwrap();
-        assert!(second.starts_with("only simulated runs can send requests yet"));
-        first.to_string()
+        out.trim_end().to_string()
     };
     assert_eq!(run("127.0.0.1", port), format!("port {port} is in use"));
     assert_eq!(

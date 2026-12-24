@@ -1,6 +1,6 @@
-//! Random requests, and the many ways to write each of them.
+//! Random requests and answers, and the many ways to write each of them.
 
-use cns_vm::Request;
+use cns_vm::{Headers, Request, Response};
 
 /// A small deterministic random generator (xorshift), so failures reproduce.
 pub struct Random(pub u64);
@@ -73,6 +73,32 @@ pub fn request(random: &mut Random) -> Request {
         url += random.pick(&queries);
     }
     let mut headers = vec![("host".to_string(), "localhost:8080".to_string())];
+    headers.extend(some_headers(random));
+    if random.percent(50) {
+        let status = random.pick(STATUSES);
+        headers.push(("x-status".to_string(), status.to_string()));
+    }
+    if random.percent(3) {
+        headers.push((
+            "x-long".to_string(),
+            "x".repeat(15_000 + random.below(1_000)),
+        ));
+    } else if random.percent(3) {
+        headers.push((
+            "x-long".to_string(),
+            "x".repeat(16_500 + random.below(4_000)),
+        ));
+    }
+    let body = body(random);
+    Request {
+        method: random.pick(&methods).to_string(),
+        url,
+        headers,
+        body,
+    }
+}
+
+fn some_headers(random: &mut Random) -> Headers {
     let names = [
         "accept",
         "x-one",
@@ -92,25 +118,14 @@ pub fn request(random: &mut Random) -> Request {
         "\"x\\\"",
         "chunked",
     ];
-    for _ in 0..random.below(5) {
-        let (name, value) = (random.pick(&names), random.pick(&values));
-        headers.push((name.to_string(), value.to_string()));
-    }
-    if random.percent(50) {
-        let status = random.pick(STATUSES);
-        headers.push(("x-status".to_string(), status.to_string()));
-    }
-    if random.percent(3) {
-        headers.push((
-            "x-long".to_string(),
-            "x".repeat(15_000 + random.below(1_000)),
-        ));
-    } else if random.percent(3) {
-        headers.push((
-            "x-long".to_string(),
-            "x".repeat(16_500 + random.below(4_000)),
-        ));
-    }
+    let count = random.below(5);
+    let headers = (0..count).map(|_| (random.pick(&names), random.pick(&values)));
+    headers
+        .map(|(name, value)| (name.to_string(), value.to_string()))
+        .collect()
+}
+
+fn body(random: &mut Random) -> String {
     let bodies = [
         "x",
         "{\"a\": [1, 2.50]}",
@@ -118,20 +133,103 @@ pub fn request(random: &mut Random) -> Request {
         "\r\n\r\n",
         "0\r\n\r\nGET / HTTP/1.1\r\nhost: a\r\n\r\n",
         "\0\u{1}\t\u{7f}",
+        "HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n",
     ];
-    let mut body = String::new();
     if random.percent(50) {
-        body = random.pick(&bodies).repeat(1 + random.below(30));
+        random.pick(&bodies).repeat(1 + random.below(30))
     } else if random.percent(5) {
-        body = "ü".repeat(MAX_BODY / 2 + random.below(3));
+        "ü".repeat(MAX_BODY / 2 + random.below(3))
     } else if random.percent(5) {
-        body = "large ".repeat(MAX_BODY);
+        "large ".repeat(MAX_BODY)
+    } else {
+        String::new()
     }
-    Request {
-        method: random.pick(&methods).to_string(),
-        url,
-        headers,
-        body,
+}
+
+/// As a program gets it. Some have a body that is too large, or too many bytes before it.
+pub fn answer(random: &mut Random) -> Response {
+    let statuses = [200, 200, 200, 201, 204, 304, 302, 404, 500, 599, 999];
+    let mut response = Response::empty(random.pick(&statuses));
+    response.headers = some_headers(random);
+    if random.percent(3) {
+        let size = random.pick(&[60_000, 80_000]) + random.below(100);
+        response
+            .headers
+            .push(("x-long".to_string(), "x".repeat(size)));
+    }
+    if ![204, 304].contains(&response.status) {
+        response.body = body(random);
+    }
+    response
+}
+
+/// One of the many ways to write an answer.
+pub struct WrittenAnswer {
+    pub bytes: Vec<u8>,
+    /// True if the connection has to end after it, as nothing else says that this is all.
+    pub ends: bool,
+    /// True if the connection cannot be used after it.
+    pub close: bool,
+}
+
+pub fn written_answer(response: &Response, only_head: bool, random: &mut Random) -> WrittenAnswer {
+    let mut out = Vec::new();
+    while random.percent(10) {
+        let early = [
+            "HTTP/1.1 100 Continue\r\n\r\n",
+            "HTTP/1.1 103 \r\nlink: </a>\r\ncontent-length: 3\r\n\r\n",
+        ];
+        out.extend(random.pick(&early).bytes());
+    }
+    let is_old = random.percent(20);
+    let version = if is_old { "1.0" } else { "1.1" };
+    let reason = random.pick(&[" OK", " Not Found: at all", " ", "", " \u{fc}\t"]);
+    out.extend(format!("HTTP/{version} {}{reason}\r\n", response.status).bytes());
+    let size = response.body.len().to_string();
+    let mut about_the_message = Vec::new();
+    let has_none = only_head || [204, 304].contains(&response.status);
+    let (mut is_chunked, mut ends) = (false, false);
+    let mut close = is_old;
+    if has_none {
+        // What it says is about a body that is not there.
+        if random.percent(50) {
+            about_the_message.push(("content-length", "1234"));
+        } else if random.percent(30) {
+            about_the_message.push(("transfer-encoding", "chunked"));
+        }
+    } else if !is_old && random.percent(40) {
+        is_chunked = true;
+        about_the_message.push(("transfer-encoding", random.pick(&["chunked", "Chunked"])));
+        if random.percent(10) {
+            about_the_message.push(("content-length", "5"));
+            close = true;
+        }
+    } else if random.percent(80) {
+        about_the_message.push(("content-length", &size));
+        if random.percent(10) {
+            about_the_message.push(("content-length", &size));
+        }
+    } else {
+        (ends, close) = (true, true);
+    }
+    if random.percent(20) {
+        let text = random.pick(&["keep-alive", "close", "x, Close"]);
+        about_the_message.push(("connection", text));
+        close |= text != "keep-alive";
+    }
+    if random.percent(10) {
+        about_the_message.push(("keep-alive", "timeout=5, max=100"));
+    }
+    write_headers(&mut out, &response.headers, about_the_message, random);
+    match is_chunked {
+        true => write_chunks(&mut out, &response.body, random),
+        false if has_none => {}
+        false => out.extend(response.body.bytes()),
+    }
+    WrittenAnswer {
+        bytes: out,
+        ends,
+        close,
     }
 }
 
@@ -146,17 +244,6 @@ pub fn written(request: &Request, random: &mut Random) -> Vec<u8> {
     }
     let host = random.pick(&["http://localhost:8080", "HTTPS://x", "", "", "", ""]);
     out.extend(format!("{} {host}{} HTTP/1.1\r\n", request.method, request.url).bytes());
-    let mut header = |name: &str, value: &str, random: &mut Random| {
-        let mut name = name.to_string();
-        match random.below(4) {
-            0 => name.make_ascii_uppercase(),
-            1 => name[..1].make_ascii_uppercase(),
-            _ => {}
-        }
-        let mut space = || random.pick(&["", " ", " ", " ", "\t", "  \t "]);
-        let (before, after) = (space(), space());
-        out.extend(format!("{name}:{before}{value}{after}\r\n").bytes());
-    };
     let mut about_the_message = vec![];
     let is_chunked = random.percent(40);
     let size = request.body.len().to_string();
@@ -171,7 +258,34 @@ pub fn written(request: &Request, random: &mut Random) -> Vec<u8> {
     if random.percent(10) {
         about_the_message.push(("te", "trailers"));
     }
-    for (name, value) in &request.headers {
+    write_headers(&mut out, &request.headers, about_the_message, random);
+    match is_chunked {
+        true => write_chunks(&mut out, &request.body, random),
+        false => out.extend(request.body.bytes()),
+    }
+    out
+}
+
+/// Writes these headers in their order, and the others somewhere between them. Then comes
+/// the empty line.
+fn write_headers(
+    out: &mut Vec<u8>,
+    headers: &Headers,
+    mut about_the_message: Vec<(&str, &str)>,
+    random: &mut Random,
+) {
+    let mut header = |name: &str, value: &str, random: &mut Random| {
+        let mut name = name.to_string();
+        match random.below(4) {
+            0 => name.make_ascii_uppercase(),
+            1 => name[..1].make_ascii_uppercase(),
+            _ => {}
+        }
+        let mut space = || random.pick(&["", " ", " ", " ", "\t", "  \t "]);
+        let (before, after) = (space(), space());
+        out.extend(format!("{name}:{before}{value}{after}\r\n").bytes());
+    };
+    for (name, value) in headers {
         while random.percent(40)
             && let Some((name, value)) = about_the_message.pop()
         {
@@ -183,11 +297,10 @@ pub fn written(request: &Request, random: &mut Random) -> Vec<u8> {
         header(name, value, random);
     }
     out.extend(b"\r\n");
-    if !is_chunked {
-        out.extend(request.body.bytes());
-        return out;
-    }
-    let mut rest = request.body.as_bytes();
+}
+
+fn write_chunks(out: &mut Vec<u8>, body: &str, random: &mut Random) {
+    let mut rest = body.as_bytes();
     while !rest.is_empty() {
         let most = random.pick(&[1, 20, 5_000]);
         let (piece, after) = rest.split_at((1 + random.below(most)).min(rest.len()));
@@ -211,7 +324,6 @@ pub fn written(request: &Request, random: &mut Random) -> Vec<u8> {
             ])
             .bytes(),
     );
-    out
 }
 
 /// The same bytes with one or two mistakes.
@@ -247,6 +359,8 @@ pub fn broken(mut bytes: Vec<u8>, random: &mut Random) -> Vec<u8> {
             "\r\nhost: b",
             "\r\nconnection: Close",
             " HTTP/1.1",
+            "HTTP/1.0 200",
+            "HTTP/1.1 100 Continue\r\n\r\n",
             "+",
             "-",
             "chunked",

@@ -1382,8 +1382,6 @@ The server answers some requests itself, and the service never sees them:
 
 ### Sending requests
 
-For now, this works only in [simulated runs](#simulated-runs). A real run gives a `NotSent` that says so.
-
 ```
 fn price(item: String) -> Result<Decimal, String> {
     let url = "https://prices.example/items/${http.encode(item)}"
@@ -1417,7 +1415,19 @@ enum Error {
 ```
 
 The Strings say why, and the error has them as its text form. After `NotSent`, a request can be sent again. After
-`NoAnswer`, nobody knows whether it did something. Any status is an `Ok`, also 404 and 500.
+`NoAnswer`, nobody knows whether it did something. Any status is an `Ok`, also 404 and 500. `examples/stock` has a
+customer who orders something and deals with all of these.
+
+- If the time is up, it is a `NotSent` as long as there was no connection, and a `NoAnswer` after that.
+- A redirect is an answer like the others, with the new URL in the header `location`. It is not followed.
+- For `https`, the other side needs a certificate for its name from somebody whom the system trusts. To trust others, such as
+  those of one's own company, start the program with a file that has them in the variable `SSL_CERT_FILE`.
+- Only `host` and the length of the body are added to the headers. Some services also want a `user-agent`.
+- An answer can have a body of 64 MiB, and 64 KiB before that. The body has to be UTF-8.
+- If the task that waits is stopped, so is the request. The other side may have seen it.
+- Up to 10,000 requests can be on their way at once, or as many as the system allows. Others wait for them.
+- Connections are kept for a while, for the next request to the same place. If one turns out to be closed by then, a request that
+  only reads (`GET`, `HEAD` and `OPTIONS`) is sent again with a new one. All others are sent once.
 
 ### Simulated runs
 

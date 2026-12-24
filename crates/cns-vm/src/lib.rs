@@ -35,11 +35,11 @@ pub use clock::{Clock, SimulatedClock};
 pub use disk::{Disk, FileError, NoDisk};
 use heap::{Given, Handle, Key, List, Map, Meter, Object, Slot, Text, give, object};
 pub use http::{
-    Address, Headers, MAX_HEAD, Request, Response, SendError, is_about_the_message, is_header_name,
-    is_method, wrong_in_header,
+    Address, Headers, MAX_ANSWER_HEAD, MAX_HEAD, Request, Response, SendError,
+    is_about_the_message, is_header_name, is_method, wrong_in_header,
 };
 use native::Room;
-pub use network::{Event, Listen, Network, NoNetwork, SimulatedNetwork};
+pub use network::{Event, Listen, Network, NoNetwork, Outgoing, SimulatedNetwork};
 use requests::Requests;
 use tasks::{At, Pause, Stack, Tasks};
 use word::Word;

@@ -13,7 +13,7 @@ use cns_bytecode::{ArgsIdx, Files, Native};
 use crate::heap::{Charge, List, Meter, OBJECT, Object, Slot, Text, object};
 use crate::http::{Headers, Request, Response, SendError, path};
 use crate::native::{Registers, Room};
-use crate::network::{Event, Listen, Network};
+use crate::network::{Event, Listen, Network, Outgoing};
 use crate::tasks::{At, TaskId, Waits};
 use crate::{TrapKind, Vm, calendar};
 
@@ -122,10 +122,11 @@ impl Requests {
         self.deadlines.retain(|(_, id)| arrived.contains_key(id));
     }
 
-    /// Waits no longer for the answer to a request.
-    fn hang_up(&mut self, id: u64, network: &dyn Network) {
+    /// Waits no longer for the answer to a request. Gives true if the other side has
+    /// seen nothing of it.
+    fn hang_up(&mut self, id: u64, network: &dyn Network) -> bool {
         self.sent.remove(&id);
-        network.hang_up(id);
+        network.hang_up(id)
     }
 }
 
@@ -318,7 +319,12 @@ impl<'m> Vm<'m, '_> {
                         };
                         let address = address.map_err(SendError::NotSent);
                         let id = requests.number();
-                        match address.and_then(|to| network.send(id, to, request, now)) {
+                        let outgoing = address.map(|to| Outgoing {
+                            to,
+                            request,
+                            max_body: self.limits.max_string,
+                        });
+                        match outgoing.and_then(|outgoing| network.send(id, outgoing, now)) {
                             Ok(()) => {
                                 tasks.links().sends = Some(id);
                                 let sent = Sent {
@@ -333,21 +339,20 @@ impl<'m> Vm<'m, '_> {
                         }
                     }
                 };
-                let answer = match answer {
-                    Some(answer) => answer,
-                    None if !tasks.time_is_up(at_most, now) => {
-                        return self.wait(Waits::ForNetwork, at);
-                    }
-                    None => {
-                        let time = calendar::duration_text(at_most);
-                        let why = format!("there was no answer within {time}");
-                        Answer::new(Err(SendError::NoAnswer(why)), room.meter)
-                    }
-                };
-                tasks.forget_alarm();
-                if let Some(id) = tasks.links().sends.take() {
-                    requests.hang_up(id, network);
+                if answer.is_none() && !tasks.time_is_up(at_most, now) {
+                    return self.wait(Waits::ForNetwork, at);
                 }
+                tasks.forget_alarm();
+                let id = tasks.links().sends.take();
+                let is_unseen = id.is_some_and(|id| requests.hang_up(id, network));
+                let answer = answer.unwrap_or_else(|| {
+                    let time = calendar::duration_text(at_most);
+                    let error = match is_unseen {
+                        true => SendError::NotSent(format!("it could not be sent within {time}")),
+                        false => SendError::NoAnswer(format!("there was no answer within {time}")),
+                    };
+                    Answer::new(Err(error), room.meter)
+                });
                 let Answer { words, objects } = answer?;
                 regs.give_all(words, objects);
             }
