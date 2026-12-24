@@ -1,0 +1,10 @@
+// A Decimal counts as two of the 256 values that a type can hold.
+struct Four { a: Decimal, b: Decimal, c: Decimal, d: Decimal }
+struct Many { a: Four, b: Four, c: Four, d: Four }
+
+struct Fits { a: Many, b: Many, c: Many, d: Many, e: Many, f: Many, g: Many, h: Many }
+struct Large { fits: Fits, more: Int }  // expect-error: E0318
+
+fn count(items: List<Fits>) -> Int { return items.len() }
+
+fn main() { print(count([])) }

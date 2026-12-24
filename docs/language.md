@@ -692,7 +692,8 @@ contains everything it needs.
 A struct has at least one field and an enum at least one variant. A type can
 contain itself only by way of a List or Map, as in
 `struct Folder { folders: List<Folder> }`. A type holds at most 256 values,
-counting everything inside it and every variant, and nests at most 32 levels.
+counting everything inside it and every variant, and nests at most 32 levels. A Decimal
+counts as two.
 What is in a List or Map does not count. A program has at most 64 MiB of source.
 
 A type written with all its parts, such as `Map<String, List<Int>>`, nests at most

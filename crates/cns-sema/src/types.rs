@@ -1398,7 +1398,8 @@ impl<'a> Types<'a> {
         let mut limit = None;
         for part in self.parts(ty) {
             if !matches!(part, Type::Struct(_) | Type::Enum(_)) {
-                values += 1;
+                // A Decimal takes up two registers.
+                values += if part == Type::Decimal { 2 } else { 1 };
                 moves |= self.moves(part);
                 continue;
             }

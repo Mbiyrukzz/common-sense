@@ -1,0 +1,19 @@
+// The largest type there is can be made, stored and read.
+struct Four { a: Decimal, b: Decimal, c: Decimal, d: Decimal }
+struct Many { a: Four, b: Four, c: Four, d: Four }
+struct All { a: Many, b: Many, c: Many, d: Many, e: Many, f: Many, g: Many, h: Many }
+
+fn four(n: Int) -> Four {
+    let x = to_decimal(n) / 4d
+    return Four { a: x, b: x + 1d, c: x + 2d, d: x + 3d }
+}
+fn many(n: Int) -> Many { return Many { a: four(n), b: four(n + 1), c: four(n + 2), d: four(n + 3) } }
+
+fn main() {
+    let all = All {
+        a: many(0), b: many(1), c: many(2), d: many(3), e: many(4), f: many(5), g: many(6), h: many(7),
+    }
+    let items = [copy(all), all]
+    print(items[0].a.a.a)  // expect: 0
+    print(items[1].h.d.d)  // expect: 5.5
+}
