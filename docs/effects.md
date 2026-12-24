@@ -1,6 +1,6 @@
 # Effects
 
-*Status: proposed. Nothing of this is implemented yet.*
+*Status: approved. The [steps](#steps) say what is implemented.*
 
 An effect is something a function does to the world outside of the program, such as using files. The compiler
 works out which functions have which effects, and a package gets only those that it is allowed. This document
