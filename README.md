@@ -79,10 +79,13 @@ right pass.
 
 - [Language reference](docs/language.md)
 - [Bytecode and VM](docs/bytecode.md)
-- [Design decisions and next steps](docs/decisions.md)
+- [Goals and roadmap](docs/roadmap.md)
+- [Design decisions](docs/decisions.md)
 - [Design for tasks](docs/tasks.md)
 - [Design for effects](docs/effects.md)
 - [Design for HTTP](docs/http.md)
+- [Design for JSON from structs](docs/json.md)
+- [Design for databases](docs/databases.md)
 # common-sense
 # common-sense
 # common-sense

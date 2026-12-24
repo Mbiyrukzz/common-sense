@@ -336,6 +336,5 @@ crosses a 32-byte line is slow. Any change to the interpreter moves all jumps, w
 
 ## Next, in order
 
-Databases, and making JSON from structs and back. Each gets a design first.
-
-A JIT comes after these, using Cranelift.
+The [roadmap](roadmap.md) has the goals and the order. The designs for [JSON from structs](json.md) and
+[databases](databases.md) come first.
