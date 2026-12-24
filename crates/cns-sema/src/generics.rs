@@ -162,6 +162,7 @@ impl Checker<'_, '_> {
                 });
                 self.parts_leave_open(self.types.own_params(ty), parts)
             }
+            ast::ExprKind::MethodCall { base, .. } if self.names_channel(base) => true,
             ast::ExprKind::MethodCall { base, name, args } => {
                 let func = match (self.type_named(base), self.module_named(base)) {
                     (Some(ty), _) => self.member(ty, &name.name),

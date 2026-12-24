@@ -323,6 +323,9 @@ impl Lower<'_> {
         dst: LocalId,
         span: Span,
     ) {
+        if let Method::Send | Method::Receive | Method::Close = on {
+            return self.channel_method(on, base, args, result, dst, span);
+        }
         if !on.changes() {
             let exprs: Vec<&Expr> = std::iter::once(base).chain(args).collect();
             let operands = self.operands(&exprs);

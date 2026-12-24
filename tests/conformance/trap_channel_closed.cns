@@ -1,0 +1,8 @@
+fn main() {
+    let numbers: Channel<Int> = Channel.new(2)
+    numbers.send(1)
+    numbers.close()
+    match numbers.receive() { Some(n) => print(n), None => print("none") }
+    // expect: 1
+    numbers.send(2) // expect-trap: R0018
+}

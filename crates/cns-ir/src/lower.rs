@@ -146,7 +146,7 @@ impl Lower<'_> {
     }
 
     /// Ends the current block with a jump to `next` and continues there.
-    fn goto_and_enter(&mut self, next: BlockId, span: Span) {
+    pub fn goto_and_enter(&mut self, next: BlockId, span: Span) {
         self.end(Terminator::Goto(next), span);
         self.current = next;
     }
@@ -242,7 +242,7 @@ impl Lower<'_> {
         }
     }
 
-    fn copy_slots(&mut self, from: Slots, to: LocalId, span: Span) {
+    pub fn copy_slots(&mut self, from: Slots, to: LocalId, span: Span) {
         for (i, slot) in from.iter().enumerate() {
             let collection = matches!(self.locals[slot], Ty::Collection(_));
             if slot == to + i {
@@ -363,7 +363,13 @@ impl Lower<'_> {
                 key,
                 item,
                 body,
-            } => self.for_each(items, *key, *item, body, span),
+            } => match items.ty {
+                Type::Channel(id) => {
+                    let carried = self.program.channels[id].item;
+                    self.for_each_received(items, carried, *item, body, span);
+                }
+                _ => self.for_each(items, *key, *item, body, span),
+            },
             hir::StmtKind::Scope(body) => {
                 self.emit(StmtKind::OpenScope, span);
                 self.scopes += 1;
@@ -394,7 +400,7 @@ impl Lower<'_> {
         }
     }
 
-    fn loop_body(&mut self, body: &[hir::Stmt], on_continue: BlockId, on_break: BlockId) {
+    pub fn loop_body(&mut self, body: &[hir::Stmt], on_continue: BlockId, on_break: BlockId) {
         self.loops.push(Loop {
             outer: self.open.len(),
             scopes: self.scopes,
@@ -743,7 +749,7 @@ impl Lower<'_> {
     }
 
     /// Goes to `yes` if the enum starting at `tag` is the given variant.
-    fn branch_on_variant(
+    pub fn branch_on_variant(
         &mut self,
         tag: LocalId,
         variant: usize,
@@ -999,6 +1005,7 @@ impl Lower<'_> {
                 self.emit(StmtKind::Sleep(duration), span);
                 return self.reuse_temps(outer_temps, span);
             }
+            ExprKind::Channel(size) => Rvalue::Channel(self.operand(size).first),
             ExprKind::Print(value) => {
                 let slots = self.operand(value);
                 let text = self.shown(slots, value.ty, span);

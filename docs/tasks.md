@@ -151,7 +151,8 @@ fn pack_all(orders: List<Order>) {
   owns it.
 - A Channel is the one thing that tasks share. It is not moved, and all copies are the same channel.
 - Every channel has a size. A producer that is too fast then waits, instead of filling the memory.
-- Sending after `close` stops the program. The side that sends should be the one that closes.
+- Sending after `close` stops the program, and so does `close` while a task waits to send. The side that sends should
+  be the one that closes.
 - A channel cannot carry values that contain channels of its own type. Otherwise values could
   contain themselves, and counting references would not free them.
 
@@ -287,9 +288,11 @@ Each is finished with its tests and a part in the language reference before the 
    existing program gets slower.
 2. *Done.* `sleep`, `cancel`, `wait_at_most`, and the simulated clock. *Test:* cancelling at every possible turn
    leaves no memory or task behind.
-3. Channels. *Test:* random programs with several senders and receivers lose and repeat no value.
+3. *Done.* Channels. *Test:* random programs with several senders and receivers lose and repeat no value.
 4. `scope limit`, `wait_all`, `wait_all_ok`, `assert` and `--seeds`. *Test:* a program with a planted
    mistake in its order is found, and its seed repeats it. 100,000 tasks at once stay within the default memory.
+   Tasks that change places at every use of a channel are rare for now, about one seed in a thousand for two tasks that
+   send twice. `--seeds` should try such orders more often.
 
 Left for later: actors, containing errors in one task, several VMs, `receive` with a deadline, and tasks that can be
 saved and continued after a crash.

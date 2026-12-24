@@ -59,7 +59,8 @@ No crate contains `unsafe` code; the workspace forbids it.
 `cargo test` runs everything. The programs in `tests/conformance` define how the
 language behaves, with expected results written as comments. Add one with every
 feature. Other tests damage source and bytecode at random and check that nothing
-crashes, and run random programs with tasks in many orders to check that the results stay the same.
+crashes, and run random programs with tasks in many orders to check that the results stay the same and
+that channels lose nothing.
 
 ## Documents
 

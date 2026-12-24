@@ -1,0 +1,10 @@
+// Nobody receives. No task is needed to get stuck.
+fn main() {
+    let numbers: Channel<Int> = Channel.new(2)
+    for i in 0..5 {
+        numbers.send(i) // expect-trap: R0017
+        print(i)
+    }
+    // expect: 0
+    // expect: 1
+}

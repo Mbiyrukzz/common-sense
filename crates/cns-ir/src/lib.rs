@@ -1,6 +1,7 @@
 //! From checked program to bytecode, by way of MIR: a control-flow graph in
 //! which every step and every temporary is explicit.
 
+mod channels;
 mod codegen;
 mod collections;
 mod layout;

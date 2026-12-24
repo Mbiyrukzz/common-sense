@@ -1,0 +1,84 @@
+// Packs orders with several tasks. They all need the stock, but tasks cannot change
+// the same Map. So one task keeps it, and the others ask that one over a channel.
+
+struct Order {
+    id: Int
+    item: String
+    count: Int
+}
+
+enum Request {
+    Deliver(String, Int)
+    // The answer is how many there were, which can be fewer.
+    Take(String, Int, Channel<Int>)
+}
+
+fn keep_stock(requests: Channel<Request>) -> Map<String, Int> {
+    var stock: Map<String, Int> = [:]
+    // Ends when the channel is closed.
+    for request in requests {
+        match request {
+            Deliver(item, count) => {
+                stock[item] = in_stock(stock, item) + count
+            }
+            Take(item, count, answer) => {
+                let there = in_stock(stock, item)
+                var taken = count
+                if there < count { taken = there }
+                stock[item] = there - taken
+                answer.send(taken)
+            }
+        }
+    }
+    return stock
+}
+
+fn in_stock(stock: Map<String, Int>, item: String) -> Int {
+    return match stock.get(item) { Some(count) => count, None => 0 }
+}
+
+// Gives the number of pieces that it packed.
+fn pack(name: String, orders: Channel<Order>, requests: Channel<Request>) -> Int {
+    let answer: Channel<Int> = Channel.new(1)
+    var total = 0
+    for order in orders {
+        requests.send(Request.Take(order.item, order.count, answer))
+        match answer.receive() {
+            Some(count) => {
+                print("${name}: order ${order.id}, ${count} of ${order.count} ${order.item}")
+                total += count
+            }
+            None => return total
+        }
+    }
+    return total
+}
+
+fn main() {
+    let orders = [
+        Order { id: 1, item: "tea", count: 2 },
+        Order { id: 2, item: "cup", count: 4 },
+        Order { id: 3, item: "tea", count: 1 },
+        Order { id: 4, item: "pot", count: 1 },
+        Order { id: 5, item: "tea", count: 5 },
+        Order { id: 6, item: "cup", count: 1 }
+    ]
+    scope {
+        let requests: Channel<Request> = Channel.new(10)
+        let stock = spawn keep_stock(requests)
+        requests.send(Request.Deliver("tea", 6))
+        requests.send(Request.Deliver("cup", 10))
+
+        // Has room for two orders, so this waits for the packers when they are behind.
+        let queue: Channel<Order> = Channel.new(2)
+        let anna = spawn pack("Anna", queue, requests)
+        let ben = spawn pack("Ben", queue, requests)
+        for order in orders { queue.send(copy(order)) }
+        queue.close()
+
+        print("${anna.wait() + ben.wait()} pieces packed")
+        // Only now is it sure that nobody asks any more.
+        requests.close()
+        for item, count in stock.wait() { print("${count} ${item} left") }
+    }
+}

@@ -1,8 +1,9 @@
-//! Strings, lists, maps and tasks: values that live outside the registers.
+//! Strings, lists, maps, tasks and channels: values that live outside the registers.
 //!
 //! Several registers may share one of these. A shared list or map is copied
 //! when it is changed, so a program cannot tell. Values can never contain
-//! themselves, so counting references is enough to free them.
+//! themselves, so counting references is enough to free them. For channels, which
+//! are not copied, verification makes sure of that.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -11,6 +12,7 @@ use std::rc::Rc;
 use cns_bytecode::{Decimal, Files, Reg, Ty};
 
 use crate::TrapKind;
+use crate::channel::Channel;
 use crate::decimal::compare;
 use crate::tasks::TaskId;
 use crate::word::Word;
@@ -18,13 +20,13 @@ use crate::word::Word;
 type Result<T> = std::result::Result<T, TrapKind>;
 
 /// What a word takes up, and a reference to an object.
-const SLOT: usize = 8;
+pub const SLOT: usize = 8;
 /// Roughly what each string, list or map takes up besides its contents.
-const OBJECT: usize = 64;
+pub const OBJECT: usize = 64;
 /// Roughly what a map takes up per entry to find it, besides its values.
 const MAP_ENTRY: usize = 80;
 
-/// Counts the bytes in use by strings, lists and maps.
+/// Counts the bytes in use by strings, lists, maps and channels.
 #[derive(Debug)]
 pub struct Meter {
     used: Cell<usize>,
@@ -47,7 +49,7 @@ impl Meter {
         Ok(())
     }
 
-    fn charge(&self, bytes: usize) -> Result<()> {
+    pub fn charge(&self, bytes: usize) -> Result<()> {
         self.check(bytes)?;
         self.used.set(self.used.get() + bytes);
         Ok(())
@@ -57,7 +59,7 @@ impl Meter {
         self.used.get()
     }
 
-    fn refund(&self, bytes: usize) {
+    pub fn refund(&self, bytes: usize) {
         self.used.set(self.used.get() - bytes);
     }
 }
@@ -69,6 +71,7 @@ pub enum Object {
     /// Much larger than the others, which would have to be as large otherwise.
     Map(Box<Map>),
     Task(Box<Handle>),
+    Channel(Box<Channel>),
 }
 
 /// The contents of an object register, or of an object in an element. Nothing
@@ -570,7 +573,7 @@ impl Drop for Map {
 
 /// Frees objects without recursion: lists can be nested deeper than the native
 /// stack can go.
-fn release(mut objects: Vec<Slot>) {
+pub fn release(mut objects: Vec<Slot>) {
     let nested = |slot: &Slot| !matches!(slot.as_deref(), Some(Object::Text(_)) | None);
     if !objects.iter().any(nested) {
         return;
@@ -585,6 +588,7 @@ fn release(mut objects: Vec<Slot>) {
             Some(Object::Task(task)) => {
                 objects.extend(task.take().into_iter().flat_map(|given| given.objects));
             }
+            Some(Object::Channel(mut channel)) => objects.extend(channel.take_objects()),
             Some(Object::Text(_)) | None => {}
         }
     }
@@ -647,6 +651,13 @@ impl Object {
     pub fn handle(&self) -> &Handle {
         match self {
             Object::Task(handle) => handle,
+            _ => wrong_object(),
+        }
+    }
+
+    pub fn channel(&self) -> &Channel {
+        match self {
+            Object::Channel(channel) => channel,
             _ => wrong_object(),
         }
     }
@@ -756,7 +767,9 @@ fn copy(object: &Object) -> Result<Object> {
                 meter: Rc::clone(&map.meter),
             }))
         }
-        Object::Text(_) | Object::Task(_) => unreachable!("these never change"),
+        Object::Text(_) | Object::Task(_) | Object::Channel(_) => {
+            unreachable!("these are never changed as a copy")
+        }
     })
 }
 

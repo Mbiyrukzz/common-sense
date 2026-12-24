@@ -1,0 +1,15 @@
+// A generic function can be fine for most types, but not for a Task.
+fn one() -> Int { return 1 }
+
+fn through<T>(value: take T) -> Option<T> {
+    let channel: Channel<T> = Channel.new(1) // expect-error: E0349
+    channel.send(value)
+    return channel.receive()
+}
+
+fn main() {
+    match through("a") { Some(text) => print(text), None => print("none") }
+    scope {
+        match through(spawn one()) { Some(task) => print("task"), None => print("none") }
+    }
+}

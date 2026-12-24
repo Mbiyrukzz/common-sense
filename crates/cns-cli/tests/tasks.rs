@@ -1,7 +1,8 @@
-//! Tasks take turns in many orders, and that must not change what they give.
+//! Tasks take turns in many orders, and that must not change what they give, nor
+//! lose anything on its way from one to another.
 
 use std::cell::Cell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -512,6 +513,261 @@ fn a_task_can_be_stopped_at_every_turn() {
     assert!(stopped > 5_000, "only stopped {stopped} times");
 }
 
+/// A random network of tasks that hand values on. Everything that is sent gets to one
+/// of the last channels, where some task prints it.
+struct Network {
+    source: String,
+    /// How many values each sender makes.
+    sent: Vec<usize>,
+    /// True if each value goes through one channel only.
+    direct: bool,
+}
+
+impl Network {
+    fn new(mut random: Random) -> Network {
+        // Each layer has channels, and tasks that receive from them. All but those of
+        // the last one send what they get to the next layer.
+        let layers = 1 + random.below(3);
+        let channels: Vec<usize> = (0..layers).map(|_| 1 + random.below(3)).collect();
+        let mut main = String::new();
+        for (layer, &count) in channels.iter().enumerate() {
+            for i in 0..count {
+                let size = [1, 1, 2, 3, 100][random.below(5)];
+                let name = format!("c{layer}_{i}");
+                writeln!(main, "let {name}: Channel<Item> = Channel.new({size})").unwrap();
+            }
+        }
+        // Who sends to the channels of each layer. Once those are done, it is closed.
+        let mut senders: Vec<Vec<String>> = vec![Vec::new(); layers + 1];
+        let mut starts = Vec::new();
+        let mut sent = Vec::new();
+        for i in 0..1 + random.below(4) {
+            let count = random.below(12);
+            let (a, b) = (random.below(channels[0]), random.below(channels[0]));
+            sent.push(count);
+            senders[0].push(format!("s{i}"));
+            starts.push(format!(
+                "let s{i} = spawn source({i}, {count}, c0_{a}, c0_{b}, {})",
+                random.below(4)
+            ));
+        }
+        for (layer, &count) in channels.iter().enumerate() {
+            for i in 0..count {
+                for j in 0..1 + random.below(3) {
+                    let name = format!("t{layer}_{i}_{j}");
+                    let from = format!("c{layer}_{i}");
+                    let start = if let Some(&next) = channels.get(layer + 1) {
+                        let (a, b) = (random.below(next), random.below(next));
+                        let next = layer + 1;
+                        let relay = ["relay", "relay_all"][random.below(2)];
+                        format!("{relay}({from}, c{next}_{a}, c{next}_{b})")
+                    } else {
+                        // At least one of them has to receive until the end.
+                        let most = [1_000, random.below(5)][usize::from(j > 0)];
+                        format!("sink(\"{name}\", {from}, {most})")
+                    };
+                    starts.push(format!("let {name} = spawn {start}"));
+                    senders[layer + 1].push(name);
+                }
+            }
+        }
+        for i in (1..starts.len()).rev() {
+            starts.swap(i, random.below(i + 1));
+        }
+        main += &starts.join("\n");
+        for (layer, &count) in channels.iter().enumerate() {
+            for sender in &senders[layer] {
+                write!(main, "\n{sender}.wait()").unwrap();
+            }
+            for i in 0..count {
+                write!(main, "\nc{layer}_{i}.close()").unwrap();
+            }
+        }
+        let source = format!(
+            "struct Item {{ from: Int, n: Int, half: Float, text: String, list: List<Int> }}
+             fn item(from: Int, n: Int) -> Item {{
+                 let half = to_float(n) / 2.0
+                 return Item {{ from: from, n: n, half: half, text: \"${{from}} ${{n}}\", list: [n] }}
+             }}
+             fn source(id: Int, count: Int, a: Channel<Item>, b: Channel<Item>, pause: Int) {{
+                 for n in 0..count {{
+                     if n % 4 == pause {{ sleep(Duration.seconds(id)) }}
+                     if n % 2 == 0 {{ a.send(item(id, n)) }} else {{ b.send(item(id, n)) }}
+                 }}
+             }}
+             fn relay(from: Channel<Item>, a: Channel<Item>, b: Channel<Item>) {{
+                 for item in from {{
+                     if item.n % 3 == 0 {{ a.send(item) }} else {{ b.send(item) }}
+                 }}
+             }}
+             // Receives everything before it sends any of it.
+             fn relay_all(from: Channel<Item>, a: Channel<Item>, b: Channel<Item>) {{
+                 var all: List<Item> = []
+                 while true {{
+                     match from.receive() {{
+                         Some(item) => all.push(item)
+                         None => break
+                     }}
+                 }}
+                 while all.len() > 0 {{
+                     a.send(all.remove(0))
+                     if all.len() > 0 {{ b.send(all.remove(all.len() - 1)) }}
+                 }}
+             }}
+             fn sink(name: String, from: Channel<Item>, most: Int) {{
+                 var count = 0
+                 while count < most {{
+                     match from.receive() {{
+                         Some(item) => {{
+                             let good = item.list.len() == 1 && item.list[0] == item.n
+                             let same = item.half * 2.0 == to_float(item.n)
+                             print(\"${{name}} ${{item.text}} ${{good && same}}\")
+                         }}
+                         None => return
+                     }}
+                     count += 1
+                 }}
+             }}
+             fn main() {{ scope {{\n{main}\n}} }}\n"
+        );
+        Network {
+            source,
+            sent,
+            direct: layers == 1,
+        }
+    }
+
+    /// Checks that everything arrived once, and in order where that can be told.
+    fn check(&self, out: &str) {
+        let mut found = Vec::new();
+        // The last value from each sender, for each task that prints.
+        let mut last: HashMap<(&str, usize), usize> = HashMap::new();
+        for line in out.lines() {
+            let words: Vec<&str> = line.split(' ').collect();
+            let [name, from, n, "true"] = words[..] else {
+                panic!("{line}\n{}", self.source);
+            };
+            let (from, n) = (from.parse().unwrap(), n.parse().unwrap());
+            if let Some(before) = last.insert((name, from), n) {
+                assert!(!self.direct || before < n, "{line}\n{}", self.source);
+            }
+            found.push((from, n));
+        }
+        found.sort_unstable();
+        let sent = self.sent.iter().enumerate();
+        let sent: Vec<_> = sent
+            .flat_map(|(i, &n)| (0..n).map(move |n| (i, n)))
+            .collect();
+        assert_eq!(found, sent, "{}", self.source);
+    }
+}
+
+#[test]
+fn channels_lose_and_repeat_nothing() {
+    let sent = for_many(800, |random| {
+        let network = Network::new(random);
+        let module = compile(&network.source);
+        for seed in [None].into_iter().chain((0..15).map(Some)) {
+            let (out, trap) = run(&module, &Limits::default(), seed);
+            assert!(trap.is_none(), "{seed:?} {trap:?}\n{}", network.source);
+            network.check(&out);
+        }
+        network.sent.iter().sum()
+    });
+    assert!(sent > 8_000, "only {sent} values were sent");
+}
+
+/// Stops one of several tasks that use the same channels, at each of its turns. What
+/// it had at that moment is gone, but nothing else, and the others go on.
+#[test]
+fn a_stopped_task_does_not_hold_up_a_channel() {
+    let source = "
+        fn source(id: Int, count: Int, out: Channel<List<Int>>) {
+            for n in 0..count { out.send([id, n]) }
+        }
+        fn relay(from: Channel<List<Int>>, to: Channel<List<Int>>) {
+            for pair in from { to.send(pair) }
+        }
+        fn sink(name: String, from: Channel<List<Int>>) {
+            for pair in from { print(\"${name} ${pair[0]} ${pair[1]}\") }
+        }
+        fn main() {
+            let limit = Time.now() - Time.from_unix(0)
+            scope {
+                let first: Channel<List<Int>> = Channel.new(SIZE)
+                let second: Channel<List<Int>> = Channel.new(SIZE)
+                let sinkA = spawn sink(\"a\", second)
+                let sinkB = spawn sink(\"b\", second)
+                let relayA = spawn relay(first, second)
+                let relayB = spawn relay(first, second)
+                let sourceA = spawn source(0, 9, first)
+                let sourceB = spawn source(1, 9, first)
+                print(VICTIM.wait_at_most(limit))
+                sourceA.wait()
+                sourceB.wait()
+                first.close()
+                relayA.wait()
+                relayB.wait()
+                second.close()
+            }
+            print(\"end\")
+        }";
+    let limits = Limits {
+        max_tasks: 6,
+        max_memory: 20_000,
+        ..Limits::default()
+    };
+    let stopped = for_many(120, |mut random| {
+        let victim = ["source", "relay", "sink"][random.below(3)];
+        let source = source.replace("SIZE", ["1", "2", "50"][random.below(3)]);
+        // The one that is stopped is not there to wait for later.
+        let (before, after) = source.split_once("print(VICTIM").unwrap();
+        let after = after.replace(&format!("{victim}A.wait()\n"), "\n");
+        let module = compile(&format!("{before}print({victim}A{after}"));
+        let seed = random.next();
+        // The others wait for the channels to be closed, so only a source is ever done.
+        let turns = if victim == "source" { usize::MAX } else { 150 };
+        let mut stopped = 0;
+        for limit in 0..turns {
+            let clock = CountingClock {
+                looks: Cell::new(0),
+                limit: limit as i64,
+            };
+            let (out, trap) = run_at(&module, &limits, Some(seed), &clock);
+            assert!(trap.is_none(), "{victim} {seed} {limit} {trap:?}\n{out}");
+            let lines = || out.lines();
+            assert!(out.ends_with("end\n"), "{victim} {seed} {limit}\n{out}");
+            let done = lines().any(|line| line == "true");
+            let pairs = lines().filter_map(|line| {
+                let mut words = line.split(' ').skip(1);
+                let (id, n) = (words.next()?, words.next()?);
+                Some((id.parse().unwrap(), n.parse().unwrap()))
+            });
+            let mut pairs: Vec<(usize, usize)> = pairs.collect();
+            pairs.sort_unstable();
+            let count = pairs.len();
+            pairs.dedup();
+            assert_eq!(pairs.len(), count, "{victim} {seed} {limit}\n{out}");
+            if victim == "source" {
+                // All that it has sent before.
+                let own = pairs.iter().take_while(|pair| pair.0 == 0).count();
+                let first = (0..own).map(|n| (0, n));
+                let all: Vec<_> = first.chain((0..9).map(|n| (1, n))).collect();
+                assert_eq!(pairs, all, "{seed} {limit}\n{out}");
+                assert!(own == 9 || !done);
+            } else {
+                assert!(!done && count >= 17, "{victim} {seed} {limit}\n{out}");
+            }
+            if done {
+                break;
+            }
+            stopped += 1;
+        }
+        stopped
+    });
+    assert!(stopped > 8_000, "only stopped {stopped} times");
+}
+
 /// The command uses the clock of this computer, unless it is told otherwise.
 #[test]
 fn real_time_passes() {
@@ -708,4 +964,36 @@ fn a_stuck_program_shows_where_each_task_waits() {
             [[inner.clone(), started.clone()], [inner, started]]
         );
     }
+}
+
+/// Seeds are there to find programs that depend on the order. Tasks can only notice
+/// each other at a channel, so all orders have to be possible there.
+#[test]
+fn seeds_try_every_order_at_a_channel() {
+    let module = compile(
+        "fn put(name: String, to: Channel<String>) {
+            to.send(name)
+            to.send(name)
+        }
+        fn main() {
+            let all: Channel<String> = Channel.new(4)
+            scope {
+                spawn put(\"a\", all)
+                spawn put(\"b\", all)
+            }
+            all.close()
+            for name in all { print(name) }
+        }",
+    );
+    // Changing places at each step needs two of the shortest turns in a row, which only
+    // about one seed in a thousand gives.
+    let orders = (0..10_000).map(|seed| {
+        let (out, trap) = run(&module, &Limits::default(), Some(seed));
+        assert!(trap.is_none(), "{seed} {trap:?}");
+        out.replace('\n', "")
+    });
+    let mut orders: Vec<String> = orders.collect::<HashSet<_>>().into_iter().collect();
+    orders.sort_unstable();
+    let all = ["aabb", "abab", "abba", "baab", "baba", "bbaa"];
+    assert_eq!(orders, all);
 }

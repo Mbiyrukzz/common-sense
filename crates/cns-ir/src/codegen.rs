@@ -22,7 +22,7 @@ pub fn generate(
     if collections.len() > usize::from(u16::MAX) {
         return Err(too_large(
             &bodies[main],
-            "too many types of List, Map and Task",
+            "too many types of List, Map, Task and Channel",
         ));
     }
     let mut consts = Consts::default();
@@ -49,6 +49,7 @@ fn collection(contents: Contents) -> Collection {
         Kind::List => Collection::List(value),
         Kind::Map(key) => Collection::Map { key, value },
         Kind::Task => Collection::Task(value),
+        Kind::Channel => Collection::Channel(value),
     }
 }
 
@@ -329,6 +330,17 @@ impl Emitter<'_> {
                 StmtKind::Sleep(duration) => Instr::Sleep {
                     duration: self.reg(*duration),
                 },
+                StmtKind::Send { channel, values } => Instr::Send {
+                    channel: self.reg(*channel),
+                    values: self.arg_list(values),
+                },
+                StmtKind::Receive { channel, results } => Instr::Receive {
+                    channel: self.reg(*channel),
+                    results: self.arg_list(results),
+                },
+                StmtKind::Close(channel) => Instr::Close {
+                    channel: self.reg(*channel),
+                },
                 StmtKind::Spawn { task, func, args } => Instr::Spawn {
                     dst: self.reg(*task),
                     func: FuncIdx(*func as u16),
@@ -435,6 +447,10 @@ impl Emitter<'_> {
                 }
             }
             Rvalue::New => Instr::New { dst },
+            Rvalue::Channel(size) => Instr::NewChannel {
+                dst,
+                size: self.reg(*size),
+            },
             Rvalue::Len(src) => Instr::Len {
                 dst,
                 src: self.reg(*src),

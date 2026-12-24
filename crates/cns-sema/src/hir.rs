@@ -17,6 +17,8 @@ pub type ListId = usize;
 pub type MapId = usize;
 /// Index into `Program::tasks`.
 pub type TaskId = usize;
+/// Index into `Program::channels`.
+pub type ChannelId = usize;
 /// Index into `Program::params`.
 pub type ParamId = usize;
 /// The number of a trait, or of one with certain types in it.
@@ -37,6 +39,7 @@ pub enum Type {
     List(ListId),
     Map(MapId),
     Task(TaskId),
+    Channel(ChannelId),
     /// A type that a generic function or type leaves open.
     Param(ParamId),
     /// Only for what a type parameter asks for. No value has this type.
@@ -61,6 +64,7 @@ pub struct Program {
     pub lists: Vec<List>,
     pub maps: Vec<Map>,
     pub tasks: Vec<Task>,
+    pub channels: Vec<Channel>,
     pub params: Vec<Param>,
     /// A generic function is here once for each combination of types it is used
     /// with, so there is no `Param` in any of these.
@@ -79,6 +83,7 @@ impl Program {
             lists: &self.lists,
             maps: &self.maps,
             tasks: &self.tasks,
+            channels: &self.channels,
         }
     }
 }
@@ -131,6 +136,15 @@ pub struct Task {
     pub is_open: bool,
 }
 
+/// Hands values from one task to another.
+#[derive(Debug)]
+pub struct Channel {
+    /// Never contains a Task, nor a Channel of the same type.
+    pub item: Type,
+    /// As in `List`.
+    pub is_open: bool,
+}
+
 /// All types that are made from others.
 #[derive(Clone, Copy)]
 pub struct Compound<'a> {
@@ -139,15 +153,18 @@ pub struct Compound<'a> {
     pub lists: &'a [List],
     pub maps: &'a [Map],
     pub tasks: &'a [Task],
+    pub channels: &'a [Channel],
 }
 
 impl Compound<'_> {
     /// True if there can be a Task somewhere in a value of this type. Such a value
     /// has to stay in the scope of the task, and cannot be copied.
     pub fn holds_task(self, ty: Type) -> bool {
-        if self.tasks.is_empty() {
-            return false;
-        }
+        !self.tasks.is_empty() && self.can_hold(ty, |ty| matches!(ty, Type::Task(_)))
+    }
+
+    /// True if a value of type `ty` is, or can have in it, one that is `wanted`.
+    pub fn can_hold(self, ty: Type, wanted: impl Fn(Type) -> bool) -> bool {
         // A type can contain itself by way of a List or Map.
         let mut seen = HashSet::new();
         let mut left = vec![ty];
@@ -155,8 +172,10 @@ impl Compound<'_> {
             if !seen.insert(ty) {
                 continue;
             }
+            if wanted(ty) {
+                return true;
+            }
             match ty {
-                Type::Task(_) => return true,
                 Type::Struct(id) => left.extend(self.structs[id].fields.iter().map(|f| f.ty)),
                 Type::Enum(id) => {
                     let variants = self.enums[id].variants.iter();
@@ -164,6 +183,8 @@ impl Compound<'_> {
                 }
                 Type::List(id) => left.push(self.lists[id].item),
                 Type::Map(id) => left.push(self.maps[id].value),
+                Type::Task(id) => left.push(self.tasks[id].result),
+                Type::Channel(id) => left.push(self.channels[id].item),
                 _ => {}
             }
         }
@@ -273,6 +294,9 @@ pub enum Binding {
     Let,
     Var,
     Loop,
+    /// By a loop over a Channel. Unlike with `Loop`, the value belongs to the
+    /// function.
+    Received,
     Param(Mode),
     /// Holds an element of a List or Map, or a part of one, for a `match`. It
     /// is only there to look at, and still belongs to the collection.
@@ -378,7 +402,8 @@ pub enum StmtKind {
         end: Expr,
         body: Vec<Stmt>,
     },
-    /// Goes over the List or Map as it is when the loop starts.
+    /// Goes over the List or Map as it is when the loop starts. With a Channel,
+    /// receives values until it is closed.
     ForEach {
         items: Expr,
         /// The variable for the position in a List, or the key in a Map.
@@ -453,6 +478,8 @@ pub enum ExprKind {
     Cancel(Box<Expr>),
     /// Pauses for a Duration.
     Sleep(Box<Expr>),
+    /// A new Channel with room for this many values.
+    Channel(Box<Expr>),
     Print(Box<Expr>),
     /// From a Float or Decimal.
     ToInt(Box<Expr>),
@@ -495,6 +522,11 @@ pub enum Method {
     Sort,
     /// On a List of String.
     Join,
+    // On a Channel. These wait if they have to.
+    Send,
+    /// Gives an Option.
+    Receive,
+    Close,
 }
 
 impl Method {
@@ -503,8 +535,13 @@ impl Method {
         use Method::*;
         match self {
             Push | Insert | Pop | RemoveAt | RemoveKey | Sort => true,
-            Len | Get | Has | Keys | Values | Join => false,
+            Len | Get | Has | Keys | Values | Join | Send | Receive | Close => false,
         }
+    }
+
+    /// True if calling it does more than giving a value.
+    pub fn acts(self) -> bool {
+        self.changes() || matches!(self, Method::Send | Method::Receive | Method::Close)
     }
 }
 
@@ -634,6 +671,7 @@ impl Expr {
             | ExprKind::Wait(inner)
             | ExprKind::Cancel(inner)
             | ExprKind::Sleep(inner)
+            | ExprKind::Channel(inner)
             | ExprKind::ToInt(inner)
             | ExprKind::ToFloat(inner) => inner.effects(visit),
             ExprKind::Binary(_, a, b) | ExprKind::WaitAtMost(a, b) => {

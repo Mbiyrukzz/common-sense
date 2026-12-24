@@ -1,0 +1,43 @@
+// options: --memory 1
+// A value takes up memory only as long as somebody has it. There is room for one of
+// these lists, but not for two.
+
+fn large(n: Int) -> List<Int> {
+    var list: List<Int> = []
+    for i in 0..60_000 { list.push(n + i) }
+    return list
+}
+
+fn measure(lists: Channel<List<Int>>, done: Channel<Int>) {
+    for list in lists {
+        done.send(list.len())
+        // Not even for a while after `continue`.
+        if list[0] == 1 { continue }
+        print(list[0])
+    }
+}
+
+fn main() {
+    let lists: Channel<List<Int>> = Channel.new(1)
+    let done: Channel<Int> = Channel.new(1)
+    scope {
+        spawn measure(lists, done)
+        for n in 0..3 {
+            lists.send(large(n))
+            done.receive()
+            // Lets the other one get to where it waits for the next list.
+            sleep(Duration.microseconds(1))
+        }
+        lists.close()
+    }
+    // expect: 0
+    // expect: 2
+
+    // One that is not received goes with the channel.
+    for n in 0..3 {
+        let unused: Channel<List<Int>> = Channel.new(5)
+        unused.send(large(n))
+    }
+    print("done")
+    // expect: done
+}

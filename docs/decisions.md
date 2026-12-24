@@ -230,13 +230,25 @@ different. The two clocks give the same results as long as the time goes into wa
 **Time limits do not follow the clock on the wall.** They go by one that is never set back or ahead. Otherwise a
 correction of the time could end all of them at once, or make them an hour longer.
 
+**A channel gives a value to a certain task.** The other way is to wake a task that then looks for itself. If it is stopped
+in between, nobody knows that the value is still there. It would also let a task that comes later take the value first.
+
+**Closing a channel while somebody waits to send stops the program.** The value could not arrive any more, and dropping
+it without a word would hide the mistake: the channel was closed before all senders were done.
+
+**A channel cannot carry a channel of its own type.** It could be put into itself, and counting references would
+never free it. Every other type is still possible, so a request can bring the channel for its answer.
+
+**A loop over a channel that nobody closes is found while running.** The compiler cannot tell who sends last. The report
+names each task and where it waits.
+
 **Speed is compared with jumps in the same places.** On many Intel processors since 2015, a jump that
 crosses a 32-byte line is slow. Any change to the interpreter moves all jumps, which made the same instructions up to
 25% faster or slower. Builds with `RUSTFLAGS="-C llvm-args=-x86-branches-within-32B-boundaries"` can be compared.
 
 ## Next, in order
 
-1. The rest of tasks: channels, and limits for how many run at once. See the
+1. The rest of tasks: limits for how many run at once, waiting for many, and trying many orders. See the
    [steps](tasks.md#steps).
 2. Effects (`net`, `fs`), inferred per function and enforced per package.
 3. HTTP and databases, and with them making JSON from structs and back.

@@ -1,0 +1,8 @@
+fn make(size: Int) -> Channel<String> {
+    return Channel.new(size) // expect-trap: R0020
+}
+
+fn main() {
+    make(1).send("fine")
+    make(0)
+}

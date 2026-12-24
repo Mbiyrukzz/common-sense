@@ -1,0 +1,331 @@
+// Channels hand values from one task to another.
+
+struct Order {
+    id: Int
+    items: List<String>
+    price: Decimal
+}
+
+enum Request {
+    Add(String, Int)
+    Count(String, Channel<Int>)
+}
+
+enum Event {
+    Line(Order)
+    Failed(Result<Int, String>)
+    Quiet
+}
+
+fn pack(orders: Channel<Order>, name: String) {
+    for order in orders { print("${name} packed ${order.id} ${order.items.join("+")} ${order.price}") }
+    print("${name} is done")
+}
+
+fn pack_all(orders: List<Order>) {
+    scope {
+        let queue: Channel<Order> = Channel.new(100)
+        for i in 0..2 { spawn pack(queue, "p${i}") }
+        for order in orders { queue.send(copy(order)) }
+        queue.close()
+    }
+}
+
+// One task owns the stock, and the others ask it.
+fn keep_stock(requests: Channel<Request>) {
+    var stock: Map<String, Int> = [:]
+    for request in requests {
+        match request {
+            Add(item, count) => {
+                let before = match stock.get(item) { Some(n) => n, None => 0 }
+                stock[item] = before + count
+            }
+            Count(item, answer) => match stock.get(item) {
+                Some(n) => answer.send(n)
+                None => answer.send(0)
+            }
+        }
+    }
+}
+
+fn ask(stock: Channel<Request>, item: String) -> Int {
+    let answer: Channel<Int> = Channel.new(1)
+    stock.send(Request.Count(item, answer))
+    return match answer.receive() { Some(n) => n, None => -1 }
+}
+
+fn deliver(stock: Channel<Request>, item: String, times: Int) {
+    for i in 0..times { stock.send(Request.Add(item, i)) }
+}
+
+fn count_up(to: Int, out: Channel<Int>) {
+    for i in 0..to {
+        out.send(i)
+        print("sent ${i}")
+    }
+    out.close()
+}
+
+fn design() {
+    pack_all([
+        Order { id: 1, items: ["tea", "cup"], price: 3.50d },
+        Order { id: 2, items: [], price: 0d },
+        Order { id: 3, items: ["pot"], price: 12d }
+    ])
+    // All of them are in the queue before anybody else has a turn.
+    // expect: p0 packed 1 tea+cup 3.50
+    // expect: p0 packed 2  0
+    // expect: p0 packed 3 pot 12
+    // expect: p0 is done
+    // expect: p1 is done
+
+    scope {
+        let stock: Channel<Request> = Channel.new(3)
+        spawn keep_stock(stock)
+        let tea = spawn deliver(stock, "tea", 10)
+        let more = spawn deliver(stock, "tea", 5)
+        let cups = spawn deliver(stock, "cup", 4)
+        tea.wait()
+        more.wait()
+        cups.wait()
+        print("${ask(stock, "tea")} ${ask(stock, "cup")} ${ask(stock, "pot")}")
+        // expect: 55 6 0
+        stock.close()
+    }
+}
+
+fn waiting() {
+    // A full channel holds up the sender.
+    scope {
+        let numbers: Channel<Int> = Channel.new(2)
+        spawn count_up(5, numbers)
+        sleep(Duration.seconds(1))
+        // expect: sent 0
+        // expect: sent 1
+        print("now")
+        // expect: now
+        while true {
+            match numbers.receive() {
+                Some(n) => print("got ${n}")
+                None => break
+            }
+        }
+        // expect: got 0
+        // expect: got 1
+        // expect: got 2
+        // expect: sent 2
+        // expect: sent 3
+        // expect: sent 4
+        // expect: got 3
+        // expect: got 4
+    }
+
+    // If several tasks wait, the next value goes to the one that has waited longest.
+    // The last two orders are for whoever has the next turn.
+    scope {
+        let orders: Channel<Order> = Channel.new(1)
+        for i in 0..3 { spawn pack(orders, "w${i}") }
+        sleep(Duration.seconds(1))
+        for i in 0..5 { orders.send(Order { id: i, items: [], price: 1d }) }
+        orders.close()
+    }
+    // expect: w0 packed 0  1
+    // expect: w0 packed 3  1
+    // expect: w0 packed 4  1
+    // expect: w1 packed 1  1
+    // expect: w2 packed 2  1
+    // expect: w0 is done
+    // expect: w1 is done
+    // expect: w2 is done
+
+    // Closed and empty: there is nothing to wait for.
+    let empty: Channel<Order> = Channel.new(1)
+    empty.close()
+    empty.close()
+    match empty.receive() {
+        Some(order) => print("order ${order.id}")
+        None => print("nothing")
+    }
+    // expect: nothing
+    for order in empty { print("never ${order.id}") }
+
+    // What was sent before is still there.
+    let numbers: Channel<Int> = Channel.new(1_000_000_000_000)
+    for i in 0..50 { numbers.send(i * i) }
+    numbers.close()
+    var total = 0
+    for _ in 0..3 { numbers.receive() }
+    for n in numbers { total += n }
+    print(total)
+    // expect: 40420
+}
+
+fn all_kinds() {
+    let events: Channel<Event> = Channel.new(4)
+    let same = events
+    same.send(Event.Line(Order { id: 7, items: ["a", "b"], price: 1.5d }))
+    same.send(Event.Failed(Err("late")))
+    same.send(Event.Quiet)
+    same.send(Event.Failed(Ok(3)))
+    events.close()
+    for event in events {
+        match event {
+            Line(order) => print("${order.id} ${order.items.len()}")
+            Failed(result) => match result {
+                Ok(n) => print("ok ${n}")
+                Err(text) => print(text)
+            }
+            Quiet => print("quiet")
+        }
+    }
+    // expect: 7 2
+    // expect: late
+    // expect: quiet
+    // expect: ok 3
+
+    // Everything in it is a value of its own.
+    var order = Order { id: 1, items: ["x"], price: 2d }
+    let orders: Channel<Order> = Channel.new(3)
+    orders.send(copy(order))
+    order.id = 2
+    order.items.push("y")
+    orders.send(order)
+    orders.close()
+    var kept: List<Order> = []
+    for order in orders {
+        var order = order
+        order.items.push("z")
+        kept.push(order)
+    }
+    for order in kept { print("${order.id} ${order.items.join("")}") }
+    // expect: 1 xz
+    // expect: 2 xyz
+
+    // Channels in other values are still the same ones.
+    let lanes: List<Channel<String>> = [Channel.new(5), Channel.new(5)]
+    let others = copy(lanes)
+    others[0].send("left")
+    others[1].send("right")
+    var by_name = ["l": lanes[0], "r": lanes[1]]
+    match by_name["r"].receive() { Some(text) => print(text), None => print("none") }
+    match by_name["l"].receive() { Some(text) => print(text), None => print("none") }
+    // expect: right
+    // expect: left
+
+    // A Channel can carry others.
+    let answers: Channel<Channel<Float>> = Channel.new(1)
+    let answer: Channel<Float> = Channel.new(1)
+    answers.send(answer)
+    match answers.receive() { Some(found) => found.send(2.5), None => print("none") }
+    match answer.receive() { Some(x) => print(x), None => print("none") }
+    // expect: 2.5
+}
+
+fn collect<T>(from: Channel<T>) -> List<T> {
+    var all: List<T> = []
+    for value in from { all.push(value) }
+    return all
+}
+
+fn channel_of<T>(values: take List<T>) -> Channel<T> {
+    var values = values
+    let made: Channel<T> = Channel.new(values.len())
+    while values.len() > 0 { made.send(values.remove(0)) }
+    made.close()
+    return made
+}
+
+struct Line<T> {
+    waiting: Channel<T>
+    name: String
+
+    fn new(name: String) -> Line<T> { return Line { waiting: Channel.new(2), name: name } }
+
+    fn next(self) -> Option<T> { return self.waiting.receive() }
+}
+
+fn generic() {
+    print(collect(channel_of(["a", "b", "c"])).join(" "))
+    // expect: a b c
+    print("${collect(channel_of([[1, 2], [3]])).len()}")
+    // expect: 2
+    let line: Line<Bool> = Line.new("first")
+    line.waiting.send(true)
+    match line.next() { Some(value) => print("${line.name} ${value}"), None => print("none") }
+    // expect: first true
+}
+
+fn endless(out: Channel<Int>) {
+    var n = 0
+    while true {
+        out.send(n)
+        n += 1
+    }
+}
+
+fn first(count: Int, from: Channel<Int>) -> List<Int> {
+    var found: List<Int> = []
+    for n in from {
+        if n % 2 == 0 { continue }
+        found.push(n)
+        if found.len() == count { break }
+    }
+    return found
+}
+
+fn listen(calls: Channel<Int>, name: String) -> Int {
+    for call in calls { return call }
+    return -1
+}
+
+fn stopping() {
+    // `break` leaves the values in the channel, and leaving the scope stops the sender.
+    let numbers: Channel<Int> = Channel.new(3)
+    while true {
+        scope {
+            spawn endless(numbers)
+            for n in first(3, numbers) { print(n) }
+            break
+        }
+    }
+    // expect: 1
+    // expect: 3
+    // expect: 5
+    match numbers.receive() { Some(n) => print("then ${n}"), None => print("none") }
+    // expect: then 6
+
+    // The first one that waits is stopped, so the next one gets the value.
+    scope {
+        let calls: Channel<Int> = Channel.new(1)
+        let a = spawn listen(calls, "a")
+        let b = spawn listen(calls, "b")
+        match a.wait_at_most(Duration.seconds(1)) { Some(n) => print(n), None => print("late") }
+        // expect: late
+        calls.send(8)
+        print(b.wait())
+        // expect: 8
+    }
+
+    // The same for one that waits to send.
+    scope {
+        let full: Channel<Int> = Channel.new(1)
+        full.send(0)
+        let stopped = spawn count_up(3, full)
+        sleep(Duration.seconds(1))
+        stopped.cancel()
+        // Its value never got in, so there is room again after this one.
+        match full.receive() { Some(n) => print("had ${n}"), None => print("none") }
+        // expect: had 0
+        full.send(9)
+        match full.receive() { Some(n) => print("had ${n}"), None => print("none") }
+        // expect: had 9
+    }
+}
+
+fn main() {
+    design()
+    waiting()
+    all_kinds()
+    generic()
+    stopping()
+}

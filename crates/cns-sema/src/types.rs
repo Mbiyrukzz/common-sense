@@ -7,8 +7,8 @@ use cns_syntax::ast::{self, Ident, Path, TypeExpr};
 use cns_syntax::{Diagnostic, Program, Span};
 
 use crate::hir::{
-    Compound, Constraint, Enum, EnumId, EnumKind, Field, List, Map, Param, ParamId, Struct,
-    StructId, Task, TraitId, Type, Variant,
+    Channel, Compound, Constraint, Enum, EnumId, EnumKind, Field, List, Map, Param, ParamId,
+    Struct, StructId, Task, TraitId, Type, Variant,
 };
 use crate::methods::TO_STRING;
 use crate::names::closest;
@@ -31,16 +31,19 @@ const PRIMITIVES: [(&str, Type); 8] = [
 /// there once a program uses it.
 pub const JSON: &str = "Json";
 
+pub const CHANNEL: &str = "Channel";
+
 /// What messages call the type that has a trait. It cannot be written.
 const SELF: &str = "Self";
 
 /// Built-in types that contain other types, with an example for each.
-const GENERICS: [(&str, Generic, &str); 5] = [
+const GENERICS: [(&str, Generic, &str); 6] = [
     ("Option", Generic::Option, "Option<Int>"),
     ("Result", Generic::Result, "Result<Int, String>"),
     ("List", Generic::List, "List<Int>"),
     ("Map", Generic::Map, "Map<String, Int>"),
     ("Task", Generic::Task, "Task<Int>"),
+    (CHANNEL, Generic::Channel, "Channel<Int>"),
 ];
 
 /// What a generic type is made from.
@@ -52,6 +55,7 @@ pub enum Generic {
     Map,
     /// Contains `Unit` if there is no result. No other type can do that.
     Task,
+    Channel,
     /// A declared struct or enum. The id stands for the type with its own
     /// parameters in it, such as `Pair<A, B>`.
     Struct(StructId),
@@ -86,10 +90,11 @@ pub struct Types<'a> {
     /// The declared enums, then every `Option`, `Result` and version of a
     /// generic one in use.
     pub enums: Vec<Enum>,
-    /// Every type of List, Map and Task in use.
+    /// Every type of List, Map, Task and Channel in use.
     pub lists: Vec<List>,
     pub maps: Vec<Map>,
     pub tasks: Vec<Task>,
+    pub channels: Vec<Channel>,
     /// The parameters of all generic functions and types.
     pub params: Vec<Param>,
     /// The parameters of each declared struct or enum that has any.
@@ -145,6 +150,8 @@ struct Instance {
 enum Requirement {
     /// This is the key of a Map.
     Key(Type, Span),
+    /// This is what a Channel carries.
+    Carried(Type, Span),
     /// These take the place of the parameters of a declared type.
     Args(Generic, Vec<Type>, Span),
 }
@@ -264,6 +271,7 @@ impl<'a> Types<'a> {
             lists: Vec::new(),
             maps: Vec::new(),
             tasks: Vec::new(),
+            channels: Vec::new(),
             params: Vec::new(),
             own_params: HashMap::new(),
             traits: traits.len(),
@@ -819,7 +827,7 @@ impl<'a> Types<'a> {
         let (generic, wanted, example) = match (builtin, found) {
             (Some(&(_, generic, example)), _) => {
                 let wanted = match generic {
-                    Generic::Option | Generic::List | Generic::Task => 1,
+                    Generic::Option | Generic::List | Generic::Task | Generic::Channel => 1,
                     _ => 2,
                 };
                 (Some(generic), wanted, example.to_string())
@@ -847,7 +855,7 @@ impl<'a> Types<'a> {
                     Some(similar) => format!("did you mean `{similar}`?"),
                     None => "define it with `struct` or `enum`; the built-in types are \
                              Int, Float, Decimal, Bool, String, Date, Time, Duration, \
-                             Json, Option, Result, List, Map and Task"
+                             Json, Option, Result, List, Map, Task and Channel"
                         .to_string(),
                 };
                 diags.push(
@@ -910,14 +918,18 @@ impl<'a> Types<'a> {
 
     /// True if there can be a Task somewhere in a value of this type.
     pub fn holds_task(&self, ty: Type) -> bool {
-        let all = Compound {
+        self.compound().holds_task(ty)
+    }
+
+    fn compound(&self) -> Compound<'_> {
+        Compound {
             structs: &self.structs,
             enums: &self.enums,
             lists: &self.lists,
             maps: &self.maps,
             tasks: &self.tasks,
-        };
-        all.holds_task(ty)
+            channels: &self.channels,
+        }
     }
 
     /// The built-in enum for JSON.
@@ -1011,6 +1023,13 @@ impl<'a> Types<'a> {
                 });
                 Type::Task(self.tasks.len() - 1)
             }
+            Generic::Channel => {
+                self.channels.push(Channel {
+                    item: args[0],
+                    is_open: instance.open,
+                });
+                Type::Channel(self.channels.len() - 1)
+            }
             // The successful case comes first; `?` relies on it.
             Generic::Option => {
                 let variants = vec![("Some", vec![args[0]]), ("None", vec![])];
@@ -1038,6 +1057,7 @@ impl<'a> Types<'a> {
         match generic {
             Generic::List | Generic::Task => {}
             Generic::Map => self.unchecked.push(Requirement::Key(args[0], span)),
+            Generic::Channel => self.unchecked.push(Requirement::Carried(args[0], span)),
             Generic::Option | Generic::Result => self.unmeasured.push((ty, span)),
             Generic::Struct(_) | Generic::Enum(_) => {
                 self.unfilled.push((ty, span));
@@ -1303,6 +1323,7 @@ impl<'a> Types<'a> {
     fn check_requirement(&mut self, required: Requirement, diags: &mut Vec<Diagnostic>) {
         let (ty, span) = match required {
             Requirement::Key(ty, span) => (ty, span),
+            Requirement::Carried(item, span) => return self.check_carried(item, span, diags),
             Requirement::Args(generic, args, span) => {
                 let found = Found {
                     params: self.declared_params(generic).to_vec(),
@@ -1331,6 +1352,40 @@ impl<'a> Types<'a> {
             )
             .help(help),
         );
+    }
+
+    /// Checks that a Channel can carry values of type `item`.
+    fn check_carried(&mut self, item: Type, span: Span, diags: &mut Vec<Diagnostic>) {
+        let all = self.compound();
+        if all.holds_task(item) {
+            let message = "a Channel cannot carry a Task";
+            diags.push(
+                Diagnostic::new("E0349", span, message, "a Task has to stay in its scope")
+                    .help("wait for the task first, and send the result"),
+            );
+            return;
+        }
+        let same = |ty| matches!(ty, Type::Channel(id) if all.channels[id].item == item);
+        let generic = self.generics.get(&item).map(|instance| instance.generic);
+        if !all.can_hold(item, same) || generic.is_some_and(|g| self.broken.contains(&g)) {
+            return;
+        }
+        // If the declaration of a generic type is wrong, saying it once is enough.
+        let declared = generic.filter(|_| self.declared_type(item) == Some(item));
+        let name = self.name(item);
+        diags.push(
+            Diagnostic::new(
+                "E0318",
+                span,
+                format!("a `Channel<{name}>` could end up in itself"),
+                format!("{name} can have such a Channel in it"),
+            )
+            .help(
+                "nobody could tell when it is no longer needed; a Channel can only carry \
+                 Channels for other types",
+            ),
+        );
+        self.broken.extend(declared);
     }
 
     pub fn not_allowed(

@@ -266,13 +266,28 @@ instructions! {
     /// Unlike with `Call`, collections among the arguments stay where they are.
     0x61 Native { func: Native, args: ArgsIdx, results: ArgsIdx }
 
+    // Channels. Collections among the values are moved, as with `Call`.
+
+    /// A Channel with room for this many values. Stops the program if that is less
+    /// than 1.
+    0x68 NewChannel { dst: Reg, size: Reg }
+    /// Waits until there is room. Stops the program if the Channel is closed, also
+    /// if that happens while it waits.
+    0x69 Send { channel: Reg, values: ArgsIdx }
+    /// Waits until there is something to receive, or the Channel is closed. The
+    /// results are an Option: 0 and the values, or 1 and zeros, empty strings and
+    /// the like.
+    0x6a Receive { channel: Reg, results: ArgsIdx }
+    /// Does nothing if the Channel is closed already.
+    0x6b Close { channel: Reg }
+
     // Lists and maps. `at` is the position of an element, counted from 0, and
     // `part` is one of the words or one of the objects that make up each
     // element. Collections that are stored in another one are moved there, as
     // with `Move`.
 
     /// An empty List or Map, depending on the type of `dst`. Can also be a Task
-    /// that never ends, for a value that is not used.
+    /// that never ends or a closed Channel, for a value that is not used.
     0x70 New { dst: Reg }
     0x71 Len { dst: Reg, src: Reg }
     /// The position of a key, or -1 if it is missing. The key of a List is the

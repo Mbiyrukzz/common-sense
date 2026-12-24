@@ -1,0 +1,13 @@
+// Nobody closes the channel, so the loop would wait forever.
+fn work(jobs: Channel<Int>) {
+    for job in jobs { print(job) }
+}
+
+fn main() {
+    scope { // expect-trap: R0017
+        let jobs: Channel<Int> = Channel.new(5)
+        spawn work(jobs)
+        jobs.send(1)
+        // expect: 1
+    }
+}

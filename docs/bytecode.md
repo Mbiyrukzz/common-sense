@@ -1,4 +1,4 @@
-# CSBC and CSVM, version 9
+# CSBC and CSVM, version 10
 
 The instruction set is defined in one table in
 `crates/cns-bytecode/src/instr.rs`. This document covers what the table does not.
@@ -46,9 +46,17 @@ The instruction set is defined in one table in
 - A task that waits for some time has an alarm. The VM looks at the clock at the end of each turn, if there are any
   alarms. If no task can run, it asks whoever runs it to wait until the next one is due. With a `SimulatedClock`, that
   moves the clock and takes no time.
+- A Channel is an object that holds values and a queue of the tasks that wait for it. Sharing it gives the same channel,
+  as it is never copied. `NewChannel` makes one, `Send` moves values into it, `Receive` gives an Option as described
+  above, and `Close` closes it. At any time, either senders or receivers wait for a Channel, never both.
+- A value goes directly to the task that has waited longest: `Send` writes it into the registers of a receiver, and
+  `Receive` moves the value of a waiting sender into the channel. If the task were only woken to look for
+  itself, it could be stopped before its turn. Then the others would go on waiting, with a value there for them.
 - The VM works on the registers of one task, and swaps them when its turn is over. An instruction
-  that has to wait does nothing, and runs again when the wait is over. A turn has 1,000 units of the budget, and
-  ends at the check for the budget. So programs without tasks do not pay for them.
+  that has to wait does nothing, and runs again when the wait is over. `Send` and `Receive` do not run again if
+  another task has done their work. A turn has 1,000 units of the budget, and ends at the check for the budget.
+  So programs without tasks do not pay for them. The instructions for channels take one unit each, so that
+  a random order can also change tasks there.
 - Only the seed decides who is next. Nothing in the VM depends on time or on addresses in memory,
   so a run with the same seed, clock and program is the same.
 - Functions for strings, decimals, dates, times and JSON are part of the VM, and called with `Native`. The table in
@@ -76,7 +84,7 @@ Little-endian. Lists and strings start with a u32 length.
 | magic | `CSBC` |
 | version | u16 |
 | source files | list of names |
-| collection types | list of: tag byte (0 List, 1 Map, 2 Task), key type for a Map, part types |
+| collection types | list of: tag byte (0 List, 1 Map, 2 Task, 3 Channel), key type for a Map, part types |
 | constants | list of: tag byte (0 Int, 1 Float, 2 String), then the value |
 | functions | list, see below |
 | entry | u16 function index |
@@ -104,7 +112,8 @@ trusts nothing in the file, and checks that:
 - every instruction gets operands of the right types, in the right file;
 - no register is read before it is written, or after a collection was moved out of
   it, on any path;
-- no collection is stored in itself, so counting references is enough to free it;
+- no collection is stored in itself, so counting references is enough to free it. A Channel can be changed
+  by all who share it, so its type may not lead back to itself;
 - execution cannot run past the end of a function;
 - every call matches the signature of the function it calls, also for `Native` and `Spawn`;
 - on every path, a function starts tasks only in a scope that it opened, and closes its scopes before it returns;
@@ -124,8 +133,8 @@ handled while running, by traps and limits.
 ## Limits
 
 An embedder can set the number of nested calls, total registers, tasks, string length,
-memory and a budget. They count for all tasks together. Memory counts everything in strings, lists and maps, and is
-checked before it is allocated. The budget counts calls and backward jumps. Code
+memory and a budget. They count for all tasks together. Memory counts everything in strings, lists, maps and channels, and is
+checked before it is allocated. The budget counts calls, backward jumps and uses of channels. Code
 cannot repeat without one of those, and what one instruction does is limited by the
 memory, so together they bound running time. Sorting is the exception, as many elements
 can share one long string. The budget therefore counts its comparisons too, by estimate.

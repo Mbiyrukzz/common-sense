@@ -68,8 +68,8 @@ pub enum Ty {
     Float,
     Bool,
     Str,
-    /// A List, Map or Task. Two of them are the same type if the index is the
-    /// same.
+    /// A List, Map, Task or Channel. Two of them are the same type if the index is
+    /// the same.
     Collection(CollectionIdx),
 }
 
@@ -88,8 +88,8 @@ impl fmt::Display for Ty {
     }
 }
 
-/// What a List or Map holds, or what a Task gives. An element that is a struct or
-/// enum consists of several values.
+/// What a List or Map holds, a Task gives or a Channel carries. An element that is a
+/// struct or enum consists of several values.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Collection {
     List(Files<Vec<Ty>>),
@@ -99,16 +99,20 @@ pub enum Collection {
     },
     /// The results of the function that the task runs. There may be none.
     Task(Files<Vec<Ty>>),
+    /// Unlike the others, all references to a Channel see the same one change. Its
+    /// values never have a Channel of the same type in them.
+    Channel(Files<Vec<Ty>>),
 }
 
 impl Collection {
-    /// The types of the values that make up one element, or the result of a task.
+    /// The types of the values that make up one element, or the result of a Task.
     /// For a Map this leaves out the key.
     pub fn parts(&self) -> &Files<Vec<Ty>> {
         match self {
             Collection::List(parts)
             | Collection::Map { value: parts, .. }
-            | Collection::Task(parts) => parts,
+            | Collection::Task(parts)
+            | Collection::Channel(parts) => parts,
         }
     }
 
@@ -117,6 +121,7 @@ impl Collection {
             Collection::List(_) => "List",
             Collection::Map { .. } => "Map",
             Collection::Task(_) => "Task",
+            Collection::Channel(_) => "Channel",
         }
     }
 }

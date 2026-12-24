@@ -1,0 +1,18 @@
+// Closed too early: this one still waits to send, and its value would be lost.
+fn fill(numbers: Channel<Int>) {
+    for i in 0..5 {
+        numbers.send(i) // expect-trap: R0018
+        print(i)
+    }
+}
+
+fn main() {
+    scope {
+        let numbers: Channel<Int> = Channel.new(2)
+        spawn fill(numbers)
+        sleep(Duration.milliseconds(1))
+        // expect: 0
+        // expect: 1
+        numbers.close()
+    }
+}

@@ -108,6 +108,16 @@ pub enum StmtKind {
     /// Stops a task.
     Cancel(LocalId),
     Sleep(LocalId),
+    Send {
+        channel: LocalId,
+        values: Vec<LocalId>,
+    },
+    /// `results` receives an Option.
+    Receive {
+        channel: LocalId,
+        results: Vec<LocalId>,
+    },
+    Close(LocalId),
     // These change a collection. Other collections are moved into it.
     SetPart {
         to: LocalId,
@@ -147,6 +157,7 @@ impl StmtKind {
             StmtKind::Call { args, .. } | StmtKind::Spawn { args, .. } => args.contains(&local),
             StmtKind::Wait { task, .. } => *task == local,
             StmtKind::Push { values, .. }
+            | StmtKind::Send { values, .. }
             | StmtKind::Insert { values, .. }
             | StmtKind::Put { values, .. } => values.contains(&local),
             _ => false,
@@ -160,7 +171,8 @@ impl StmtKind {
             | StmtKind::WaitAtMost { done: dst, .. } => *dst == local,
             StmtKind::Call { results, .. }
             | StmtKind::Native { results, .. }
-            | StmtKind::Wait { results, .. } => results.contains(&local),
+            | StmtKind::Wait { results, .. }
+            | StmtKind::Receive { results, .. } => results.contains(&local),
             _ => false,
         }
     }
@@ -183,6 +195,8 @@ pub enum Rvalue {
     Format(Vec<LocalId>),
     /// An empty collection.
     New,
+    /// A Channel of this size.
+    Channel(LocalId),
     Len(LocalId),
     /// The position of a key in a collection, or -1.
     Find(LocalId, LocalId),

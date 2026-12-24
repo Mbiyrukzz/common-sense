@@ -44,7 +44,13 @@ impl Checker<'_, '_> {
 
     /// Reports that the type of an empty literal is not known. `want` may still
     /// be some other type.
-    fn unknown_type(&mut self, what: &str, example: &str, want: Option<Type>, span: Span) -> Expr {
+    pub fn unknown_type(
+        &mut self,
+        what: &str,
+        example: &str,
+        want: Option<Type>,
+        span: Span,
+    ) -> Expr {
         match want {
             Some(Type::Error) => {}
             Some(other) => {
@@ -214,6 +220,10 @@ impl Checker<'_, '_> {
                 let result = self.types.tasks[id].result;
                 return self.task_method(base, result, name, args, span);
             }
+            Type::Channel(id) => {
+                let item = self.types.channels[id].item;
+                return self.channel_method(base, item, name, args, span);
+            }
             _ => {
                 for arg in args {
                     self.value(&arg.expr, None);
@@ -245,6 +255,9 @@ impl Checker<'_, '_> {
             Method::Push => &[item],
             Method::Insert => &[key, item],
             Method::Join => &[Type::String],
+            Method::Send | Method::Receive | Method::Close => {
+                unreachable!("not on a List or Map")
+            }
         };
         let values = self.method_args(name, args, params);
         if on.changes() {
@@ -268,6 +281,7 @@ impl Checker<'_, '_> {
             }
             Method::Keys => self.types.list(key, span, self.diags),
             Method::Values => self.types.list(item, span, self.diags),
+            Method::Send | Method::Receive | Method::Close => return error(span),
         };
         Expr {
             kind: ExprKind::Method {
@@ -381,13 +395,17 @@ impl Checker<'_, '_> {
         names: &[Ident],
         items: &Expr,
     ) -> (Option<LocalId>, Option<LocalId>) {
+        if let Type::Channel(id) = items.ty {
+            let item = self.types.channels[id].item;
+            return (None, self.received(names, item));
+        }
         let types = self.element_types(items.ty);
         if types.is_none() && items.ty != Type::Error {
             let mut diag = Diagnostic::new(
                 "E0332",
                 items.span,
                 format!("cannot loop over {}", self.types.name(items.ty)),
-                "`for` needs a List, a Map or a range",
+                "`for` needs a List, a Map, a Channel or a range",
             );
             if items.ty == Type::Int {
                 diag = diag.help("to count, write a range: `for i in 0..n`");

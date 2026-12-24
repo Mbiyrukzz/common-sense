@@ -1,0 +1,8 @@
+// options: --memory 1
+// What is in a channel counts like everything else.
+fn main() {
+    let texts: Channel<String> = Channel.new(1_000_000)
+    for i in 0..1_000_000 {
+        texts.send("text number ${i}") // expect-trap: R0010
+    }
+}

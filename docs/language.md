@@ -756,7 +756,7 @@ contain itself only by way of a List or Map, as in
 `struct Folder { folders: List<Folder> }`. A type holds at most 256 values,
 counting everything inside it and every variant, and nests at most 32 levels. A Decimal
 counts as two.
-What is in a List or Map does not count. A program has at most 64 MiB of source.
+What is in a List, Map or Channel does not count. A program has at most 64 MiB of source.
 
 A type written with all its parts, such as `Map<String, List<Int>>`, nests at most
 32 levels and names at most 200 types. A program uses at most 10,000 different
@@ -783,7 +783,7 @@ print(user.name)   // error: `user` was moved
 - The compiler follows every path, so moving in only one branch, or in a loop,
   is caught too.
 
-Everything else is never moved. It is copied when used.
+Everything else is never moved. It is copied when used. A copy of a Channel is the same channel.
 
 An element belongs to its List or Map. It can be read and changed in place, but to
 keep it elsewhere, copy it or take it out:
@@ -867,6 +867,7 @@ every path. Without one it returns nothing, and a call to it is not a value.
 - `for i in start..end { }`: Ints, end excluded, end evaluated once.
 - `for item in list { }`, or `for i, item in list { }` for the position as well.
 - `for key, value in map { }`. Use `_` for one that is not needed.
+- `for value in channel { }`, see [Channels](#channels)
 - `break`, `continue`, `return`
 - `scope { }` for [tasks](#tasks)
 
@@ -923,8 +924,8 @@ language, such as `print`.
 
 The arguments are evaluated first. A parameter that is only read gives the task the value as it was
 at that moment, whatever happens to the variable later. A `take` parameter moves the value into the task.
-A `mut` parameter is an error, as two tasks could change the same variable. So tasks never
-share anything that changes.
+A `mut` parameter is an error, as two tasks could change the same variable. The only thing that tasks
+share is a [channel](#channels).
 
 `spawn load_user(id)` gives a `Task<Result<User, Problem>>`, and one of a function without a result a `Task`.
 
@@ -978,16 +979,62 @@ jumps to the moment at which the next one goes on. So an hour of `sleep` is over
 the times are the same in every run. The price is that calculating takes no time. A task that calculates without end is
 never stopped by a time limit then; add `--budget` if that can happen.
 
+### Channels
+
+A channel hands values from one task to another:
+
+```
+fn pack(orders: Channel<Order>) {
+    for order in orders { print("packed ${order.id}") }
+}
+
+fn pack_all(orders: List<Order>) {
+    scope {
+        let queue: Channel<Order> = Channel.new(100)
+        for _ in 0..4 { spawn pack(queue) }
+        for order in orders { queue.send(copy(order)) }
+        queue.close()
+    }
+}
+```
+
+| | Does |
+|---|---|
+| `Channel.new(size)` | makes a channel with room for `size` values, at least 1. What it carries comes from the surroundings, as for `[]` |
+| `send(value)` | gives the value away. Waits while the channel is full |
+| `receive()` | takes out the oldest value, as an Option. Waits while the channel is empty, and gives `None` once it is also closed |
+| `close()` | says that nothing more will be sent. Closing it again does nothing |
+| `for value in channel { }` | receives until the channel is closed and empty |
+
+- A Channel is never moved. All copies are the same channel, and it can go anywhere: to tasks, out of a scope,
+  into a struct, or through another channel.
+- Each value goes to one task, which owns it. To change a value from a loop, write `var mine = value`.
+- Values from one sender arrive in the order in which it sent them. If several tasks wait for the same channel,
+  the one that has waited longest is first.
+- **The side that sends has to close the channel**, once all of its tasks are done. Without that, a loop over the
+  channel never ends, and neither does the scope around it. If that leaves every task waiting, the program stops
+  with R0017, and shows where each of them waits.
+- Sending to a closed channel stops the program with R0018. That includes a task that was already waiting to
+  send when the channel was closed, as its value would be lost.
+- If a task is stopped, a value that it has received is gone with it. What is still in the channel goes to the others.
+- A channel of Tasks is an error, and so is one whose values can contain a channel of the same type.
+- `receive()` can be used without its result, except if that is a Result.
+
+To wait for several things at once, let them all send to one channel, with an enum for what can happen.
+This is also how tasks work on the same data: one of them owns it, and the others ask. In
+`Take(String, Int, Channel<Int>)`, the channel is where the answer goes. `examples/warehouse.cns` does that.
+
 ### Order
 
 Tasks take turns, and do not run at the same moment. A turn is over when the task has to wait, or after 1,000
-calls and loop iterations, so one that calculates for long does not hold up the others.
+calls, loop iterations and uses of channels, so one that calculates for long does not hold up the others.
 It is first come, first served.
 
-What a task gives does not depend on the order. What can depend on it is which task prints first. `cns run --seed 42`
-lets them take turns in a random order, with turns of random length. The same number always gives the
-same order, so a run can be repeated. The clock then starts at 2000-01-01T00:00:00Z,
-or at the time from `--now`.
+What a task gives does not depend on the order, as long as it uses no channel that several tasks send to or receive
+from. What can depend on it is which task prints first, who gets a value, and which of two senders comes
+first. `cns run --seed 42` lets them take turns in a random order, with turns of random length. The same
+number always gives the same order, so a run can be repeated. The clock then starts at
+2000-01-01T00:00:00Z, or at the time from `--now`.
 
 ## Stopping
 
@@ -1004,15 +1051,17 @@ These stop the program and show the active calls:
 | R0007 | Output could not be written |
 | R0008 | No element at this position of a List |
 | R0009 | Key missing from a Map |
-| R0010 | Strings, lists and maps need more memory than allowed: 1 GiB, or what `--memory` says |
+| R0010 | Strings, lists, maps and channels need more memory than allowed: 1 GiB, or what `--memory` says |
 | R0011 | No such positions in a String for `slice` |
 | R0012 | `split` or `replace` looking for an empty String |
 | R0013 | Decimal result with too many digits |
 | R0014 | Rounding to a number of digits that a Decimal cannot have |
 | R0015 | `Date.new` of a day that does not exist |
 | R0016 | Date or Time outside of the years 1 to 9999 |
-| R0017 | Every task is waiting, and nothing can wake one. Tasks as described here cannot get there |
+| R0017 | Every task is waiting, and nothing can wake one. Often a channel that nobody closes |
+| R0018 | `send` to a closed channel, or one that was closed while waiting to send |
 | R0019 | More tasks at once than allowed: 100,000, or what `--tasks` says |
+| R0020 | `Channel.new` with a size below 1 |
 
 The limits on nested calls, on memory and on the budget count for all tasks together.
 

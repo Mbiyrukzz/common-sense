@@ -3,6 +3,7 @@ use std::collections::{HashMap, HashSet};
 use cns_syntax::ast::{self, BinOp, Ident, Path, UnOp};
 use cns_syntax::{Diagnostic, Program as Source, Span};
 
+use crate::channels::is_channel_method;
 use crate::generics::{Request, Versions};
 use crate::hir::*;
 use crate::methods::{TO_STRING, check_traits, declare_traits};
@@ -326,6 +327,7 @@ pub fn check(program: &Source) -> Result<Program, Vec<Diagnostic>> {
             lists: types.lists,
             maps: types.maps,
             tasks: types.tasks,
+            channels: types.channels,
             params: types.params,
             funcs,
             generic,
@@ -851,7 +853,7 @@ impl<'a> Checker<'a, '_> {
             | ExprKind::Wait(_)
             | ExprKind::WaitAtMost(..)
             | ExprKind::Cancel(_) => true,
-            ExprKind::Method { on, .. } => on.changes(),
+            ExprKind::Method { on, .. } => on.acts(),
             _ => false,
         };
         if !does_something && checked.ty != Type::Error {
@@ -892,10 +894,15 @@ impl<'a> Checker<'a, '_> {
         checked
     }
 
-    /// True for a Result, and for a task that would give one in time.
+    /// True for a Result, and for an Option with one that a task or a channel may
+    /// give.
     fn gives_result(&self, expr: &Expr) -> bool {
         let ty = match expr.kind {
-            ExprKind::WaitAtMost(..) => self.payload(expr.ty, 0),
+            ExprKind::WaitAtMost(..)
+            | ExprKind::Method {
+                on: Method::Receive,
+                ..
+            } => self.payload(expr.ty, 0),
             _ => Some(expr.ty),
         };
         ty.is_some_and(|ty| self.enum_kind(ty) == Some(EnumKind::Result))
@@ -1096,6 +1103,9 @@ impl<'a> Checker<'a, '_> {
             }
             ast::ExprKind::Call { name, args } => return self.call(name, args, want, span),
             ast::ExprKind::MethodCall { base, name, args } => {
+                if self.names_channel(base) {
+                    return self.on_channel(name, Some(args), want, span);
+                }
                 if let Some(ty) = self.type_used(base) {
                     return self.on_type(ty, name, Some(args), want, span);
                 }
@@ -1127,6 +1137,9 @@ impl<'a> Checker<'a, '_> {
                 return self.match_expr(value, arms, want, false, span);
             }
             ast::ExprKind::Field { base, name } => {
+                if self.names_channel(base) {
+                    return self.on_channel(name, None, want, span);
+                }
                 if let Some(ty) = self.type_used(base) {
                     return self.on_type(ty, name, None, want, span);
                 }
@@ -1285,6 +1298,10 @@ impl<'a> Checker<'a, '_> {
                     true => format!("change a copy: `var changed = copy({name})`"),
                     false => format!("copy it into a variable first: `var n = {name}`"),
                 },
+            ),
+            Binding::Received => (
+                "set by the loop",
+                format!("start the loop with `var {name} = {name}`"),
             ),
             Binding::Param(Mode::Read) if name == "self" => (
                 "a method only reads its value unless marked",
@@ -1468,6 +1485,14 @@ impl<'a> Checker<'a, '_> {
             );
             return error(expr.span);
         }
+        if let Type::Channel(_) = expr.ty {
+            let message = format!("{} has no text form", self.types.name(expr.ty));
+            self.diags.push(
+                Diagnostic::new("E0322", expr.span, message, "cannot be shown")
+                    .help("show the values that come out of it, in a loop or with `.receive()`"),
+            );
+            return error(expr.span);
+        }
         if let Type::Enum(_) = expr.ty {
             self.diags.push(
                 Diagnostic::new(
@@ -1517,7 +1542,12 @@ impl<'a> Checker<'a, '_> {
                 if self.task_result(base.ty).is_some() {
                     diag = diag.help("get the result first, with `.wait()`");
                 }
-                if matches!(base.ty, Type::List(_) | Type::Map(_) | Type::String) {
+                let has_method = match base.ty {
+                    Type::List(_) | Type::Map(_) | Type::String => true,
+                    Type::Channel(_) => is_channel_method(&name.name),
+                    _ => false,
+                };
+                if has_method {
                     diag = diag.help(format!("to call a method, write `.{}()`", name.name));
                 }
                 self.diags.push(diag);

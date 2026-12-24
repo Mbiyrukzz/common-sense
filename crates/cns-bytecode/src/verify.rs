@@ -10,7 +10,8 @@
 //! - execution cannot run past the end of a function;
 //! - every call matches the signature of the function it calls;
 //! - a task is only started in a scope, and a function closes the scopes that it
-//!   opened before it returns.
+//!   opened before it returns;
+//! - no Channel can get into itself, so counting references is enough to free it.
 
 use std::fmt;
 
@@ -107,7 +108,75 @@ fn check_collections(module: &Module) -> Result<(), &'static str> {
             return Err("this type cannot be the key of a map");
         }
     }
-    Ok(())
+    match carries_itself(&module.collections) {
+        true => Err("a Channel can carry a Channel of the same type"),
+        false => Ok(()),
+    }
+}
+
+/// True if the values of some Channel can have one of the same type in them. That
+/// is fine for a List, which gets a copy when it is changed.
+///
+/// Types that contain each other form a group. This finds the groups with Tarjan's
+/// algorithm, which looks at each type only once, however many there are.
+fn carries_itself(collections: &[Collection]) -> bool {
+    /// Comes after the numbers of all types whose group is not known yet.
+    const DONE: usize = usize::MAX;
+    // Types are numbered from 1 in the order in which they are found. `lowest` is
+    // the lowest number that is known to be in the same group.
+    let mut number = vec![0; collections.len()];
+    let mut lowest = vec![0; collections.len()];
+    let mut found = 0;
+    let mut open = Vec::new();
+    for start in 0..collections.len() {
+        // Each type on the way from `start`, and which of its parts is next.
+        let mut path = match number[start] {
+            0 => vec![(start, 0)],
+            _ => continue,
+        };
+        while let Some((ty, next)) = path.last_mut() {
+            let ty = *ty;
+            if *next == 0 {
+                found += 1;
+                (number[ty], lowest[ty]) = (found, found);
+                open.push(ty);
+            }
+            let part = collections[ty].parts().objects.get(*next);
+            *next += 1;
+            match part {
+                Some(&Ty::Collection(part)) => {
+                    let part = part.idx();
+                    if part == ty && matches!(collections[ty], Collection::Channel(_)) {
+                        return true;
+                    }
+                    match number[part] {
+                        0 => path.push((part, 0)),
+                        DONE => {}
+                        other => lowest[ty] = lowest[ty].min(other),
+                    }
+                }
+                Some(_) => {}
+                None => {
+                    path.pop();
+                    if let Some(&(before, _)) = path.last() {
+                        lowest[before] = lowest[before].min(lowest[ty]);
+                    }
+                    if lowest[ty] < number[ty] {
+                        continue;
+                    }
+                    let first = open.iter().rposition(|&other| other == ty);
+                    let group = open.split_off(first.unwrap_or(0));
+                    let is_channel =
+                        |&ty: &usize| matches!(collections[ty], Collection::Channel(_));
+                    if group.len() > 1 && group.iter().any(is_channel) {
+                        return true;
+                    }
+                    group.into_iter().for_each(|ty| number[ty] = DONE);
+                }
+            }
+        }
+    }
+    false
 }
 
 type Check<T = ()> = Result<T, (Option<usize>, String)>;
@@ -175,7 +244,7 @@ impl<'m> Checker<'m> {
             .ok_or_else(|| "argument list is out of range".to_string())
     }
 
-    /// The type of a List, Map or Task.
+    /// The type of a List, Map, Task or Channel.
     fn compound(&self, reg: Reg) -> Result<&'m Collection, String> {
         match self.reg(reg)? {
             // The index was checked together with the registers.
@@ -187,8 +256,18 @@ impl<'m> Checker<'m> {
     /// The type of a List or Map.
     fn collection(&self, reg: Reg) -> Result<&'m Collection, String> {
         match self.compound(reg)? {
-            Collection::Task(_) => Err(format!("{reg} is a Task, expected a List or Map")),
-            other => Ok(other),
+            other @ (Collection::List(_) | Collection::Map { .. }) => Ok(other),
+            other => Err(format!(
+                "{reg} is a {}, expected a List or Map",
+                other.kind()
+            )),
+        }
+    }
+
+    fn expect_channel(&self, reg: Reg) -> Result<&'m Files<Vec<Ty>>, String> {
+        match self.compound(reg)? {
+            Collection::Channel(parts) => Ok(parts),
+            other => Err(format!("{reg} is a {}, expected a Channel", other.kind())),
         }
     }
 
@@ -328,6 +407,17 @@ impl<'m> Checker<'m> {
                 self.expect(duration, Ty::Int)
             }
             Sleep { duration } => self.expect(duration, Ty::Int),
+            NewChannel { dst, size } => {
+                self.expect_channel(dst)?;
+                self.expect(size, Ty::Int)
+            }
+            Send { channel, values } => self.expect_list(values, self.expect_channel(channel)?),
+            Receive { channel, results } => {
+                let mut wanted = self.expect_channel(channel)?.clone();
+                wanted.words.insert(0, Ty::Int);
+                self.expect_list(results, &wanted)
+            }
+            Close { channel } => self.expect_channel(channel).map(|_| ()),
             Return { values } => self.expect_list(values, &self.func.results),
             Print { src } => self.expect_text(src),
             Native {
@@ -512,8 +602,8 @@ impl<'m> Checker<'m> {
             // Bounds were established by `check_types`.
             Regs::List(&self.func.args[start.idx()..start.idx() + count])
         };
-        // The values for one element of a collection.
-        let element = |reg: Reg, start: ArgsIdx| match self.collection(reg) {
+        // The values for one element of a collection, or what a Task or Channel gives.
+        let element = |reg: Reg, start: ArgsIdx| match self.compound(reg) {
             Ok(collection) => list(start, collection.parts().count().total()),
             Err(_) => unreachable!("established by `check_types`"),
         };
@@ -615,10 +705,7 @@ impl<'m> Checker<'m> {
             Wait { task, results } => Access {
                 reads: Regs::None,
                 moves: Regs::One([task]),
-                writes: match self.expect_task(task) {
-                    Ok(parts) => list(results, parts.count().total()),
-                    Err(_) => unreachable!("established by `check_types`"),
-                },
+                writes: element(task, results),
             },
             OpenScope {} | JoinScope {} | CancelScope {} => access(Regs::None, Regs::None),
             Cancel { task } => Access {
@@ -632,6 +719,20 @@ impl<'m> Checker<'m> {
                 duration,
             } => access(Regs::Two([task, duration]), Regs::One([done])),
             Sleep { duration } => access(Regs::One([duration]), Regs::None),
+            NewChannel { dst, size } => access(Regs::One([size]), Regs::One([dst])),
+            Send { channel, values } => Access {
+                reads: Regs::One([channel]),
+                moves: element(channel, values),
+                writes: Regs::None,
+            },
+            Receive { channel, results } => match self.expect_channel(channel) {
+                Ok(parts) => access(
+                    Regs::One([channel]),
+                    list(results, 1 + parts.count().total()),
+                ),
+                Err(_) => unreachable!("established by `check_types`"),
+            },
+            Close { channel } => access(Regs::One([channel]), Regs::None),
             JumpIf { cond, .. } | JumpIfNot { cond, .. } => access(Regs::One([cond]), Regs::None),
             Return { values } => {
                 access(list(values, self.func.results.count().total()), Regs::None)
@@ -1487,6 +1588,202 @@ mod tests {
         let mut module = with_tasks(vec![RET]);
         module.collections[2] = Collection::Task(Files::sort([Ty::Int; MAX_PARTS + 1]));
         rejects(module, "wrong number of parts");
+    }
+
+    /// A function with a Channel in `o0` that carries an Int and a String, and with
+    /// one in `o1` that carries the first kind.
+    fn with_channels(code: Vec<Instr>) -> Module {
+        let (first, second) = (CollectionIdx(0), CollectionIdx(1));
+        let regs = vec![
+            Ty::Collection(first),
+            Ty::Collection(second),
+            Ty::Str,
+            Ty::Int,
+            Ty::Bool,
+            Ty::Int,
+        ];
+        let mut main = func(regs, code);
+        let text = Reg::object(2);
+        // What to send or receive, first for `o0` and then for `o1`.
+        main.args = vec![R0, Reg::word(2), text, R0, O0, R1, R0, text];
+        let mut module = module(vec![main]);
+        let parts = [
+            Files::sort([Ty::Int, Ty::Str]),
+            Files::sort([Ty::Collection(first)]),
+        ];
+        module.collections = parts.map(Collection::Channel).to_vec();
+        module
+    }
+
+    fn new(dst: Reg) -> Instr {
+        Instr::NewChannel { dst, size: R0 }
+    }
+
+    fn send(channel: Reg, values: u16) -> Instr {
+        Instr::Send {
+            channel,
+            values: ArgsIdx(values),
+        }
+    }
+
+    fn receive(channel: Reg, results: u16) -> Instr {
+        Instr::Receive {
+            channel,
+            results: ArgsIdx(results),
+        }
+    }
+
+    #[test]
+    fn accepts_channels_and_round_trips() {
+        let (close, clear) = (Instr::Close { channel: O0 }, Instr::Clear { reg: O0 });
+        for code in [
+            // What was received can be sent on.
+            vec![
+                LOAD,
+                new(O0),
+                receive(O0, 0),
+                send(O0, 1),
+                close,
+                close,
+                RET,
+            ],
+            // Sending a Channel moves it, and receiving one writes it again.
+            vec![
+                LOAD,
+                new(O0),
+                new(O1),
+                send(O1, 4),
+                receive(O1, 3),
+                close,
+                RET,
+            ],
+            vec![Instr::New { dst: O0 }, clear, RET],
+        ] {
+            let module = with_channels(code);
+            assert_eq!(decode(&encode(&module)), Ok(module.clone()));
+            verify(module).unwrap();
+        }
+    }
+
+    #[test]
+    fn rejects_channels_that_are_used_wrongly() {
+        let close = |channel| Instr::Close { channel };
+        for (instr, message) in [
+            (new(Reg::object(2)), "o2 is Str, expected a collection"),
+            (Instr::NewChannel { dst: O0, size: R1 }, "expected Int"),
+            (send(O0, 3), "o0 is c0, expected Str"),
+            (send(O0, 7), "out of range"),
+            (send(O1, 1), "expected"),
+            (receive(O0, 5), "r1 is Bool, expected Int"),
+            (receive(O0, 6), "out of range"),
+            (receive(R0, 0), "expected a collection"),
+            (close(Reg::object(2)), "expected a collection"),
+            (Instr::Len { dst: R0, src: O0 }, "o0 is a Channel"),
+            (Instr::Cancel { task: O0 }, "o0 is a Channel"),
+            (send(O0, 1), "is read before it is written"),
+            (close(O0), "o0 is read before it is written"),
+        ] {
+            rejects(with_channels(vec![instr, RET]), message);
+        }
+        let code = vec![LOAD, new(O0), new(O1), send(O1, 4), close(O0), RET];
+        rejects(with_channels(code), "o0 is read before it is written");
+        for collection in [Collection::List, Collection::Task] {
+            let mut module = with_channels(vec![LOAD, new(O0), RET]);
+            module.collections[0] = collection(Files::sort([Ty::Int]));
+            rejects(module, "expected a Channel");
+        }
+        let mut module = with_channels(vec![RET]);
+        module.collections[0] = Collection::Channel(Files::default());
+        rejects(module, "wrong number of parts");
+    }
+
+    #[test]
+    fn no_channel_can_carry_itself() {
+        let ty = |index: usize| Ty::Collection(CollectionIdx(index as u16));
+        let list = |parts: &[usize]| Collection::List(Files::sort(parts.iter().map(|&i| ty(i))));
+        let channel =
+            |parts: &[usize]| Collection::Channel(Files::sort(parts.iter().map(|&i| ty(i))));
+        let last = || Collection::List(Files::sort([Ty::Int]));
+        let check = |collections: Vec<Collection>| {
+            let mut module = module(vec![func(vec![], vec![RET])]);
+            module.collections = collections;
+            verify(module).is_ok()
+        };
+        // Lists can contain themselves, also with a Channel next to that.
+        assert!(check(vec![list(&[0])]));
+        assert!(check(vec![list(&[0, 1]), channel(&[2]), last()]));
+        assert!(check(vec![
+            list(&[1]),
+            list(&[0, 2]),
+            channel(&[3]),
+            last()
+        ]));
+        // As can what is in a Channel.
+        assert!(check(vec![channel(&[1]), list(&[1, 2]), last()]));
+        assert!(check(vec![channel(&[1, 2]), channel(&[2]), last()]));
+
+        assert!(!check(vec![channel(&[0])]));
+        assert!(!check(vec![channel(&[1]), channel(&[0])]));
+        assert!(!check(vec![list(&[1]), channel(&[0])]));
+        assert!(!check(vec![
+            last(),
+            channel(&[0, 2]),
+            list(&[0, 3]),
+            list(&[2, 1])
+        ]));
+        // The way back from 2 leads to 1, which was looked at before.
+        assert!(!check(vec![list(&[1, 2]), list(&[0]), channel(&[1])]));
+
+        // Compared with trying every way for random types.
+        let mut state = 1_u64;
+        let mut below = |n: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % n as u64) as usize
+        };
+        let mut bad = 0;
+        for _ in 0..5_000 {
+            let count = 2 + below(6);
+            let mut all = vec![last()];
+            for _ in 1..count {
+                let parts: Vec<usize> = (0..1 + below(2)).map(|_| below(count)).collect();
+                all.push([list(&parts), channel(&parts)][below(2)].clone());
+            }
+            let leads_back = |start: usize| {
+                let (mut seen, mut left) = (vec![false; count], vec![start]);
+                while let Some(at) = left.pop() {
+                    for part in &all[at].parts().objects {
+                        let Ty::Collection(part) = part else { continue };
+                        if !std::mem::replace(&mut seen[part.idx()], true) {
+                            left.push(part.idx());
+                        }
+                    }
+                }
+                seen[start]
+            };
+            let is_bad = |i: usize| matches!(all[i], Collection::Channel(_)) && leads_back(i);
+            let is_bad = (0..count).any(is_bad);
+            assert_eq!(check(all.clone()), !is_bad, "{all:?}");
+            bad += usize::from(is_bad);
+        }
+        assert!((1_000..4_000).contains(&bad), "{bad}");
+    }
+
+    #[test]
+    fn long_chains_of_types_are_no_problem() {
+        let chain = |last: Ty| {
+            let mut module = module(vec![func(vec![], vec![RET])]);
+            let next = (1..60_000).map(|i| Ty::Collection(CollectionIdx(i)));
+            let types = next.chain([last]);
+            module.collections = types
+                .map(|ty| Collection::Channel(Files::sort([ty])))
+                .collect();
+            module
+        };
+        verify(chain(Ty::Int)).unwrap();
+        let first = Ty::Collection(CollectionIdx(0));
+        rejects(chain(first), "can carry a Channel of the same type");
     }
 
     #[test]

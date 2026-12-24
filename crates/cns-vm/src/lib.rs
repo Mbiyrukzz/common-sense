@@ -5,6 +5,7 @@
 //! fails. What a word is does not even get checked, see [`Word`].
 
 mod calendar;
+mod channel;
 mod clock;
 mod decimal;
 mod heap;
@@ -25,6 +26,7 @@ use cns_bytecode::{
 };
 
 pub use calendar::parse_time;
+use channel::Channel;
 pub use clock::{Clock, SimulatedClock};
 use heap::{Given, Handle, Key, List, Map, Meter, Object, Slot, Text, give, object};
 use native::Room;
@@ -42,7 +44,7 @@ pub struct Limits {
     pub max_tasks: usize,
     /// The longest string a program may build, in bytes.
     pub max_string: usize,
-    /// How many bytes all strings, lists and maps may use together. Counted
+    /// How many bytes all strings, lists, maps and channels may use together. Counted
     /// roughly, as the exact size depends on the allocator.
     pub max_memory: usize,
     /// How many calls and backward jumps may be made in total. This bounds
@@ -95,7 +97,9 @@ pub enum TrapKind {
     NoSuchDate { year: i64, month: i64, day: i64 },
     OutOfCalendar,
     Stuck,
+    ChannelClosed,
     TooManyTasks,
+    NoSuchSize { size: i64 },
 }
 
 impl TrapKind {
@@ -118,7 +122,9 @@ impl TrapKind {
             TrapKind::NoSuchDate { .. } => "R0015",
             TrapKind::OutOfCalendar => "R0016",
             TrapKind::Stuck => "R0017",
+            TrapKind::ChannelClosed => "R0018",
             TrapKind::TooManyTasks => "R0019",
+            TrapKind::NoSuchSize { .. } => "R0020",
         }
     }
 }
@@ -163,7 +169,11 @@ impl fmt::Display for TrapKind {
             }
             TrapKind::OutOfCalendar => "the result is not in the years 1 to 9999",
             TrapKind::Stuck => "every task is waiting, and nothing can wake one",
+            TrapKind::ChannelClosed => "cannot send, because the Channel is closed",
             TrapKind::TooManyTasks => "too many tasks at once",
+            TrapKind::NoSuchSize { size } => {
+                return write!(f, "a Channel needs room for at least 1 value, not {size}");
+            }
         })
     }
 }
@@ -276,6 +286,11 @@ fn empty(ty: &Collection, meter: &Rc<Meter>) -> Result<Slot, TrapKind> {
         Collection::List(_) => Object::List(List::new(width, meter)?).into(),
         Collection::Map { .. } => Object::Map(Box::new(Map::new(width, meter)?)).into(),
         Collection::Task(_) => Object::Task(Box::new(Handle::new(None, width, meter)?)).into(),
+        Collection::Channel(_) => {
+            let channel = Channel::new(1, width, meter)?;
+            channel.close();
+            Object::Channel(Box::new(channel)).into()
+        }
     })
 }
 
@@ -295,7 +310,8 @@ struct Vm<'m, 'o> {
     /// The constants that are strings. The others are `None` here.
     strings: Vec<Slot>,
     /// An empty collection of each type. All new ones start as a copy, which
-    /// allocates nothing until something is added. For a Task, one that never ends.
+    /// allocates nothing until something is added. For a Task, one that never ends,
+    /// and for a Channel, one that is closed.
     empty: Vec<Slot>,
     meter: Rc<Meter>,
     limits: &'m Limits,
@@ -595,7 +611,11 @@ impl<'m> Vm<'m, '_> {
                 | Instr::CancelScope {}
                 | Instr::Cancel { .. }
                 | Instr::WaitAtMost { .. }
-                | Instr::Sleep { .. } => pause!(Pause::Task),
+                | Instr::Sleep { .. }
+                | Instr::NewChannel { .. }
+                | Instr::Send { .. }
+                | Instr::Receive { .. }
+                | Instr::Close { .. } => pause!(Pause::Task),
 
                 _ => attempt!(collection(instr, func, regs, objs, &self.empty)),
             }

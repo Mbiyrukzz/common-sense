@@ -11,11 +11,12 @@ use cns_sema::hir::{Compound, Place, Program, Step, Type};
 /// - A List or Map is one slot. Its elements are laid out in the same way, but
 ///   in the collection itself.
 /// - A Task is one slot as well. Its result is somewhere else until it is done.
+/// - So is a Channel. The values in it are laid out like elements.
 pub struct Layouts<'p> {
     compound: Compound<'p>,
     structs: Vec<Option<StructLayout>>,
     enums: Vec<Option<EnumLayout>>,
-    /// The slot types of all lists, then of all maps, then of all tasks.
+    /// The slot types of all lists, then of all maps, tasks and channels.
     slots: Vec<Ty>,
     /// The collections by their numbers in bytecode. Those that contain a type
     /// parameter are at the end, and do not get into the bytecode.
@@ -29,12 +30,14 @@ pub struct Layouts<'p> {
     maps: Vec<(Type, Type)>,
     /// What each task gives.
     tasks: Vec<Type>,
+    /// What each channel carries.
+    channels: Vec<Type>,
 }
 
 /// What bytecode has to know about a type of collection.
 pub struct Contents<'a> {
     pub kind: Kind,
-    /// The slots of an element, or of the result of a task.
+    /// The slots of an element, of the result of a task or of a value in a channel.
     pub parts: &'a [Ty],
 }
 
@@ -43,6 +46,7 @@ pub enum Kind {
     /// With the slot of a key.
     Map(Ty),
     Task,
+    Channel,
 }
 
 struct StructLayout {
@@ -66,7 +70,10 @@ impl<'p> Layouts<'p> {
         let maps = maps.map(|(id, map)| (Type::Map(id), map.is_open));
         let tasks = program.tasks.iter().enumerate();
         let tasks = tasks.map(|(id, task)| (Type::Task(id), task.is_open));
-        let all: Vec<(Type, bool)> = lists.chain(maps).chain(tasks).collect();
+        let channels = program.channels.iter().enumerate();
+        let channels = channels.map(|(id, channel)| (Type::Channel(id), channel.is_open));
+        let all = lists.chain(maps).chain(tasks).chain(channels);
+        let all: Vec<(Type, bool)> = all.collect();
         let (mut order, mut slots) = (Vec::new(), vec![Ty::Int; all.len()]);
         let mut closed = 0;
         for wanted in [false, true] {
@@ -88,6 +95,7 @@ impl<'p> Layouts<'p> {
             lists: program.lists.iter().map(|list| list.item).collect(),
             maps: program.maps.iter().map(|m| (m.key, m.value)).collect(),
             tasks: program.tasks.iter().map(|task| task.result).collect(),
+            channels: program.channels.iter().map(|c| c.item).collect(),
         };
         for id in 0..program.structs.len() {
             layouts.add(Type::Struct(id), program);
@@ -157,6 +165,7 @@ impl<'p> Layouts<'p> {
             Type::List(id) => &self.slots[id..=id],
             Type::Map(id) => &self.slots[self.lists.len() + id..][..1],
             Type::Task(id) => &self.slots[self.lists.len() + self.maps.len() + id..][..1],
+            Type::Channel(id) => &self.slots[self.slots.len() - self.channels.len() + id..][..1],
             // Only in generic functions, which are not run. All that counts is
             // that there is something to keep track of.
             Type::Param(_) => &[Ty::Int],
@@ -177,6 +186,7 @@ impl<'p> Layouts<'p> {
                     (Kind::Map(self.slots(key)[0]), value)
                 }
                 Type::Task(id) => (Kind::Task, self.tasks[id]),
+                Type::Channel(id) => (Kind::Channel, self.channels[id]),
                 _ => unreachable!("only collections have a number"),
             };
             let parts = self.slots(item);

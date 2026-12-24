@@ -2,20 +2,23 @@
 //!
 //! Each task has registers and calls of its own. The VM works with those of one
 //! task at a time, and swaps them when its turn is over. That happens when the
-//! task has to wait, or when it has made a certain number of calls and backward
-//! jumps. All of this is in one thread, and nothing but the [`Order`] and the clock
-//! decide who is next. With a simulated clock, a run can be repeated exactly.
+//! task has to wait, or when it has made a certain number of calls, backward jumps
+//! and uses of channels. All of this is in one thread, and nothing but the [`Order`]
+//! and the clock decide who is next. With a simulated clock, a run can be repeated
+//! exactly.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::rc::{Rc, Weak};
 
-use cns_bytecode::{ArgsIdx, Files, Function, Instr};
+use cns_bytecode::{ArgsIdx, Files, Function, Instr, Ty};
 
-use crate::heap::{Handle, Object, Results, Slot, give, object};
+use crate::channel::Channel;
+use crate::heap::{Given, Handle, Object, Results, Slot, Text, give, object};
 use crate::word::Word;
 use crate::{Call, Caller, Stop, TrapKind, Vm};
 
-/// How many calls and backward jumps a turn has, if nothing else is asked for.
+/// How many calls, backward jumps and uses of channels a turn has, if nothing else
+/// is asked for.
 const TURN: u64 = 1_000;
 
 /// The first task, which runs the entry function.
@@ -59,6 +62,29 @@ pub struct Stack<'m> {
     pub callers: Vec<Caller<'m>>,
 }
 
+impl Stack<'_> {
+    /// Sends the values in registers of the innermost call, which is `at`.
+    fn send(&mut self, at: At, values: ArgsIdx, channel: &Channel) -> Result<(), TrapKind> {
+        let given = Given {
+            words: &self.words[at.base.words..],
+            objects: &mut self.objects[at.base.objects..],
+            regs: &at.func.args[values.idx()..][..channel.width().total()],
+        };
+        channel.push(given)
+    }
+
+    /// Writes an Option with the next value. There has to be one.
+    fn receive(&mut self, at: At, results: ArgsIdx, channel: &Channel) {
+        let results = &at.func.args[results.idx()..][..1 + channel.width().total()];
+        let (words, objects) = (
+            &mut self.words[at.base.words..],
+            &mut self.objects[at.base.objects..],
+        );
+        words[results[0].w()] = 0.into();
+        channel.pop(words, objects, &results[1..]);
+    }
+}
+
 /// Why a turn is over.
 pub enum Pause {
     Trap(TrapKind),
@@ -81,6 +107,8 @@ enum Waits {
     ForTask,
     /// For all tasks in its innermost scope.
     ForScope,
+    /// To send or receive something.
+    ForChannel,
 }
 
 /// A moment at which a task goes on, whatever it waits for.
@@ -202,6 +230,11 @@ impl<'m> Tasks<'m> {
     fn find(&mut self, id: TaskId) -> Option<&mut Task<'m>> {
         let task = self.all[id.index].as_mut();
         task.filter(|task| task.stamp == id.stamp)
+    }
+
+    fn is_there(&self, id: TaskId) -> bool {
+        let task = self.all[id.index].as_ref();
+        task.is_some_and(|task| task.stamp == id.stamp)
     }
 
     /// Lets the current task know when this one is done.
@@ -489,13 +522,22 @@ impl<'m> Vm<'m, '_> {
     /// Runs one of the instructions for tasks. Kept out of the main loop, like
     /// everything here.
     fn task(&mut self, at: &mut At<'m>) -> Result<(), TrapKind> {
-        match at.func.code[at.pc - 1] {
+        let instr = at.func.code[at.pc - 1];
+        // A turn can also end before any of these. Channels are where tasks meet, so
+        // this is where their order makes a difference.
+        if let Instr::Spawn { .. }
+        | Instr::Send { .. }
+        | Instr::Receive { .. }
+        | Instr::Close { .. } = instr
+        {
+            let Some(left) = self.budget.checked_sub(1) else {
+                return self.spent(1, at);
+            };
+            self.budget = left;
+        }
+        match instr {
             Instr::OpenScope {} => self.tasks.current().scopes.push(Vec::new()),
             Instr::Spawn { dst, func, args } => {
-                let Some(left) = self.budget.checked_sub(1) else {
-                    return self.spent(1, at);
-                };
-                self.budget = left;
                 let handle = self.spawn(&self.funcs[func.idx()], args, *at)?;
                 self.stack.objects[at.base.objects + dst.o()] = handle;
             }
@@ -561,8 +603,124 @@ impl<'m> Vm<'m, '_> {
                     return self.wait(Waits::ForTime, at);
                 }
             }
+            Instr::NewChannel { dst, size } => {
+                let size = self.stack.words[at.base.words + size.w()].int();
+                if size < 1 {
+                    return Err(TrapKind::NoSuchSize { size });
+                }
+                let Ty::Collection(ty) = at.func.regs.objects[dst.o()] else {
+                    unreachable!("verified to be a Channel");
+                };
+                let width = self.collections[ty.idx()].parts().count();
+                let size = usize::try_from(size).unwrap_or(usize::MAX);
+                let channel = Channel::new(size, width, &self.meter)?;
+                let channel = Object::Channel(Box::new(channel));
+                self.stack.objects[at.base.objects + dst.o()] = channel.into();
+            }
+            Instr::Send { channel, values } => {
+                let channel = self.stack.objects[at.base.objects + channel.o()].clone();
+                let channel = object(&channel).channel();
+                if channel.is_closed() {
+                    return Err(TrapKind::ChannelClosed);
+                }
+                if channel.is_full() {
+                    return self.wait_for(channel, at);
+                }
+                self.stack.send(*at, values, channel)?;
+                // Somebody who waits to receive gets the value at once. If they only
+                // got a turn to look for it, they could be cancelled before that, and
+                // the others would not know that it is there.
+                if let Some(index) = self.next_waiting(channel) {
+                    let task = self.tasks.task_mut(index);
+                    let Instr::Receive { results, .. } = task.at.func.code[task.at.pc] else {
+                        unreachable!("nobody waits to send if there is room");
+                    };
+                    task.stack.receive(task.at, results, channel);
+                    task.at.pc += 1;
+                    self.tasks.enqueue(index);
+                }
+            }
+            Instr::Receive {
+                channel: from,
+                results,
+            } => {
+                let channel = self.stack.objects[at.base.objects + from.o()].clone();
+                let channel = object(&channel).channel();
+                if !channel.is_empty() {
+                    self.stack.receive(*at, results, channel);
+                    // This made room for the value of somebody who waits to send.
+                    if let Some(index) = self.next_waiting(channel) {
+                        let task = self.tasks.task_mut(index);
+                        let Instr::Send { values, .. } = task.at.func.code[task.at.pc] else {
+                            unreachable!("nobody waits to receive if there is something");
+                        };
+                        task.stack.send(task.at, values, channel)?;
+                        task.at.pc += 1;
+                        self.tasks.enqueue(index);
+                    }
+                } else if channel.is_closed() {
+                    self.receive_nothing(*at, results, channel)?;
+                } else {
+                    return self.wait_for(channel, at);
+                }
+            }
+            Instr::Close { channel } => {
+                let channel = self.stack.objects[at.base.objects + channel.o()].clone();
+                let channel = object(&channel).channel();
+                channel.close();
+                // Their instructions run again, and find that it is closed.
+                while let Some(index) = self.next_waiting(channel) {
+                    self.tasks.enqueue(index);
+                }
+            }
             _ => unreachable!("the main loop runs all others"),
         }
+        Ok(())
+    }
+
+    /// Lets the others go on until somebody sends to this channel, receives from it
+    /// or closes it.
+    fn wait_for(&mut self, channel: &Channel, at: &mut At<'m>) -> Result<(), TrapKind> {
+        let me = self.tasks.id(self.tasks.current);
+        channel.add_waiting(me, |id| self.tasks.is_there(id));
+        self.wait(Waits::ForChannel, at)
+    }
+
+    /// The task that has waited longest for this channel, if there is one.
+    fn next_waiting(&mut self, channel: &Channel) -> Option<usize> {
+        loop {
+            let id = channel.next_waiting()?;
+            if self.tasks.is_there(id) {
+                return Some(id.index);
+            }
+        }
+    }
+
+    /// Writes an Option without a value.
+    fn receive_nothing(
+        &mut self,
+        at: At<'m>,
+        results: ArgsIdx,
+        channel: &Channel,
+    ) -> Result<(), TrapKind> {
+        let results = &at.func.args[results.idx()..][..1 + channel.width().total()];
+        for &reg in results {
+            let ty = at.func.ty(reg).expect("verified to exist");
+            let word = match ty {
+                Ty::Int => 0.into(),
+                Ty::Float => 0.0.into(),
+                Ty::Bool => false.into(),
+                Ty::Str | Ty::Collection(_) => {
+                    self.stack.objects[at.base.objects + reg.o()] = match ty {
+                        Ty::Collection(ty) => self.empty[ty.idx()].clone(),
+                        _ => Object::Text(Text::new(String::new(), &self.meter)?).into(),
+                    };
+                    continue;
+                }
+            };
+            self.stack.words[at.base.words + reg.w()] = word;
+        }
+        self.stack.words[at.base.words + results[0].w()] = 1.into();
         Ok(())
     }
 

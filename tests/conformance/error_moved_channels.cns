@@ -1,0 +1,41 @@
+// What is sent belongs to whoever receives it.
+struct Order { id: Int, items: List<String> }
+
+fn work(orders: Channel<Order>) { }
+
+fn forward(from: Channel<Order>, a: Channel<Order>, b: Channel<Order>) {
+    for order in from {
+        a.send(order)
+        b.send(order) // expect-error: E0501
+    }
+    for order in from {
+        if order.id > 5 { a.send(order) } else { b.send(order) }
+    }
+    for order in from {
+        for _ in 0..2 {
+            a.send(order) // expect-error: E0501
+        }
+    }
+    for order in from {
+        if order.id == 1 { a.send(order) }
+        print(order.id) // expect-error: E0501
+    }
+}
+
+fn main() {
+    let orders: Channel<Order> = Channel.new(5)
+    var order = Order { id: 1, items: [] }
+    orders.send(order)
+    print(order.id) // expect-error: E0501
+    order = Order { id: 2, items: [] }
+    orders.send(copy(order))
+    orders.send(order)
+    // The Channel itself is not moved.
+    let same = orders
+    scope {
+        spawn work(orders)
+        spawn work(orders)
+    }
+    orders.close()
+    same.close()
+}
