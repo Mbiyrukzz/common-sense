@@ -1,0 +1,51 @@
+// Loads many users at the same time, but never more than 4, since a database only has so
+// many connections.
+
+struct User {
+    id: Int
+    name: String
+}
+
+enum Problem {
+    Missing(Int)
+}
+
+// Stands for a query that takes a while.
+fn load_user(id: Int) -> Result<User, Problem> {
+    sleep(Duration.milliseconds(5))
+    if id > 100 { return Err(Problem.Missing(id)) }
+    return Ok(User { id: id, name: "User ${id}" })
+}
+
+fn load_users(ids: List<Int>) -> Result<List<User>, Problem> {
+    scope limit 4 {
+        var users: List<Task<Result<User, Problem>>> = []
+        // From the fifth on, `spawn` waits until another one is done.
+        for id in ids { users.push(spawn load_user(id)) }
+        return users.wait_all_ok()
+    }
+}
+
+fn show(ids: List<Int>) {
+    match load_users(ids) {
+        Ok(users) => {
+            // Stops the program if this is ever wrong.
+            assert(users.len() == ids.len())
+            print("${users.len()} users, from ${users[0].name} to ${users[users.len() - 1].name}")
+        }
+        Err(problem) => match problem {
+            Missing(id) => print("There is no user ${id}")
+        }
+    }
+}
+
+fn main() {
+    var ids: List<Int> = []
+    for id in 1..21 { ids.push(id) }
+    show(ids)
+
+    // The first one in the List counts, whichever fails first.
+    ids.insert(3, 404)
+    ids.insert(7, 500)
+    show(ids)
+}

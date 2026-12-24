@@ -83,7 +83,10 @@ pub enum StmtKind {
         args: Vec<LocalId>,
         results: Vec<LocalId>,
     },
-    OpenScope,
+    /// With a limit, only so many of its tasks run at once.
+    OpenScope {
+        limit: Option<LocalId>,
+    },
     /// Waits for the tasks in the innermost scope, and closes it.
     JoinScope,
     /// Stops the tasks in the innermost scope, and closes it.
@@ -223,6 +226,8 @@ pub enum Terminator {
         no: BlockId,
     },
     Return(Vec<LocalId>),
+    /// Stops the program, because the condition here is false.
+    Fail(Span),
     /// The block is not finished. Only blocks that cannot be reached may keep
     /// this.
     Open,
@@ -234,7 +239,7 @@ impl Terminator {
         let (first, second) = match *self {
             Terminator::Goto(next) => (Some(next), None),
             Terminator::Branch { yes, no, .. } => (Some(yes), Some(no)),
-            Terminator::Return(_) | Terminator::Open => (None, None),
+            Terminator::Return(_) | Terminator::Fail(_) | Terminator::Open => (None, None),
         };
         first.into_iter().chain(second)
     }

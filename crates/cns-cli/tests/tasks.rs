@@ -190,7 +190,11 @@ impl Writer {
                     self.out += "}\n";
                 }
                 2..=4 if depth > 0 => {
-                    self.out += "SCOPE {\n";
+                    let limit = [0, 0, 1, 2, 5][self.random.below(5)];
+                    match limit {
+                        0 => self.out += "SCOPE {\n",
+                        _ => writeln!(self.out, "SCOPE_LIMIT({limit}) {{").unwrap(),
+                    }
                     self.scopes += 1;
                     self.block(depth - 1);
                     self.scopes -= 1;
@@ -212,6 +216,7 @@ impl Writer {
                     self.wait(&name, kind);
                 }
                 8 if self.scopes > 0 => self.many(),
+                9 if self.scopes > 0 => self.many_risky(),
                 12 | 13 => {
                     let duration = self.duration();
                     writeln!(self.out, "sleep({duration})").unwrap();
@@ -305,28 +310,68 @@ impl Writer {
         let func = (self.func + 1..self.kinds.len()).find(|&i| self.kinds[i] == Kind::Number);
         let Some(func) = func else { return };
         let (name, count) = (self.name(), 1 + self.random.below(4));
-        let last = ["0", "LAST.len() - 1"][self.random.below(2)].replace("LAST", &name);
         writeln!(
             self.out,
             "var {name}: List<TASK<Int>> = []
-             for i in 0..{count} {{ {name}.push(SPAWN f{func}(total + i)) }}
-             while {name}.len() > 0 {{
-                 total = mix(total, {name}.remove({last})WAIT)
-             }}"
+             for i in 0..{count} {{ {name}.push(SPAWN f{func}(total + i)) }}"
+        )
+        .unwrap();
+        let get = match self.random.below(3) {
+            0 => format!("for x in {name}WAIT_ALL {{ total = mix(total, x) }}"),
+            one => {
+                let last = ["0", "LAST.len() - 1"][one - 1].replace("LAST", &name);
+                format!(
+                    "while {name}.len() > 0 {{
+                         total = mix(total, {name}.remove({last})WAIT)
+                     }}"
+                )
+            }
+        };
+        writeln!(self.out, "{get}").unwrap();
+    }
+
+    /// A List of tasks that can fail. If one does, the others are stopped.
+    fn many_risky(&mut self) {
+        let func = (self.func + 1..self.kinds.len()).find(|&i| self.kinds[i] == Kind::Risky);
+        let Some(func) = func else { return };
+        let calls: Vec<String> = (0..1 + self.random.below(4))
+            .map(|i| format!("SPAWN f{func}(total + {i})"))
+            .collect();
+        writeln!(
+            self.out,
+            "match ALL_OK([{}]) {{
+                 Ok(all) => {{ for x in all {{ total = mix(total, x) }} }}
+                 Err(text) => {{ total = mix(total, text.len()) }}
+             }}",
+            calls.join(", ")
         )
         .unwrap();
     }
 }
 
 fn with_tasks(source: &str) -> String {
+    let source = source.replace("SCOPE_LIMIT", "scope limit ");
     let source = source.replace("SCOPE", "scope").replace("SPAWN", "spawn");
-    source.replace("WAIT", ".wait()").replace("TASK", "Task")
+    let source = source.replace("WAIT_ALL", ".wait_all()");
+    let source = source.replace("WAIT", ".wait()").replace("TASK", "Task");
+    source.replace("ALL_OK", "all_ok")
+        + "fn all_ok(tasks: take List<Task<Result<Int, String>>>) -> Result<List<Int>, String> {
+               return tasks.wait_all_ok()
+           }"
 }
 
 fn without_tasks(source: &str) -> String {
+    let source = source.replace("SCOPE_LIMIT", "if 0 < ");
     let source = source.replace("SCOPE", "if true").replace("SPAWN ", "");
-    let source = source.replace("WAIT", "");
-    source.replace("List<TASK<Int>>", "List<Int>")
+    let source = source.replace("WAIT_ALL", "").replace("WAIT", "");
+    let source = source.replace("List<TASK<Int>>", "List<Int>");
+    source.replace("ALL_OK", "all_ok")
+        + "fn all_ok(results: take List<Result<Int, String>>) -> Result<List<Int>, String> {
+               var all: List<Int> = []
+               var left = results
+               while left.len() > 0 { all.push(left.remove(0)?) }
+               return Ok(all)
+           }"
 }
 
 /// Runs `test` for each number up to `count`, spread over the available cores, and
@@ -966,6 +1011,159 @@ fn a_stuck_program_shows_where_each_task_waits() {
     }
 }
 
+/// Counts how many tasks of a scope there are at each moment, by what they print
+/// when they start and end.
+#[test]
+fn a_limit_holds_in_every_order() {
+    let source = "
+        fn work(id: Int, turns: Int) -> Int {
+            print(\"+\")
+            for i in 0..turns { if i % 3 == id % 3 { sleep(Duration.milliseconds(id)) } }
+            print(\"-\")
+            return id
+        }
+        fn main() {
+            scope limit LIMIT {
+                var tasks: List<Task<Int>> = []
+                for id in 0..COUNT {
+                    tasks.push(spawn work(id, id * 7 % 5))
+                    if id % 4 == 3 {
+                        let stopped = spawn stopped_early()
+                        stopped.cancel()
+                    }
+                }
+                for id, given in tasks.wait_all() { assert(id == given) }
+            }
+        }
+        fn stopped_early() { while true { } }";
+    let full = for_many(60, |mut random| {
+        let (limit, count) = (1 + random.below(6), 1 + random.below(20));
+        let source = source.replace("LIMIT", &limit.to_string());
+        let module = compile(&source.replace("COUNT", &count.to_string()));
+        // It is not only the scope that holds them back.
+        let limits = Limits {
+            max_tasks: limit,
+            ..Limits::default()
+        };
+        let mut full = 0;
+        for seed in [None].into_iter().chain((0..15).map(Some)) {
+            let (out, trap) = run(&module, &limits, seed);
+            assert!(trap.is_none(), "{limit} {count} {seed:?} {trap:?}");
+            let (mut now, mut most) = (0, 0);
+            for line in out.lines() {
+                now = if line == "+" { now + 1 } else { now - 1 };
+                most = most.max(now);
+            }
+            assert_eq!(out.lines().count(), 2 * count);
+            assert!(now == 0 && most <= limit, "{limit} {count} {seed:?}\n{out}");
+            full += usize::from(most == limit);
+        }
+        full
+    });
+    assert!(full > 500, "only full {full} times");
+}
+
+/// As many as are allowed without asking for more.
+#[test]
+fn very_many_tasks_at_once() {
+    let source = "
+        struct User { id: Int, name: String }
+        fn load(id: Int) -> User {
+            sleep(Duration.seconds(1))
+            return User { id: id, name: \"user ${id}\" }
+        }
+        fn main() {
+            scope {
+                var users: List<Task<User>> = []
+                for id in 0..COUNT { users.push(spawn load(id)) }
+                let all = users.wait_all()
+                assert(all.len() == COUNT && all[COUNT - 1].name == \"user ${COUNT - 1}\")
+                print(\"done\")
+            }
+        }";
+    let limits = Limits::default();
+    let module = |count: usize| compile(&source.replace("COUNT", &count.to_string()));
+    let (out, trap) = run(&module(limits.max_tasks), &limits, None);
+    assert!(trap.is_none(), "{trap:?}");
+    assert_eq!(out, "done\n");
+    let (_, trap) = run(&module(limits.max_tasks + 1), &limits, None);
+    assert_eq!(trap.unwrap().kind.code(), "R0019");
+}
+
+/// The stock is in a channel, so that only one task has it at a time. One version puts
+/// it back while it calculates, which is no problem in the normal order.
+#[test]
+fn seeds_find_a_planted_mistake() {
+    let program = |hold: &str| {
+        "fn get(stock: Channel<Int>) -> Int {
+             return match stock.receive() { Some(count) => count, None => 0 }
+         }
+         fn buy(stock: Channel<Int>) {
+             let count = get(stock)
+             HOLD
+             stock.send(count - 1)
+         }
+         fn main() {
+             let stock: Channel<Int> = Channel.new(1)
+             stock.send(10)
+             scope { for _ in 0..2 { spawn buy(stock) } }
+             let left = get(stock)
+             print(\"${left} left\")
+             assert(left == 8)
+         }"
+        .replace("HOLD", hold)
+    };
+    let bad = program("stock.send(count)\nget(stock)");
+    let good = program("");
+    let file = |name: &str, source: &str| {
+        let file = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+        std::fs::write(&file, source).unwrap();
+        file
+    };
+    let (bad, good) = (file("seeds_bad.cns", &bad), file("seeds_good.cns", &good));
+    let cns = |options: &[&str], file: &std::path::Path| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_cns"));
+        let output = command.arg("run").args(options).arg(file).output().unwrap();
+        let text = |bytes| String::from_utf8(bytes).unwrap();
+        let code = output.status.code().unwrap();
+        (code, text(output.stdout), text(output.stderr))
+    };
+
+    let (code, out, err) = cns(&["--seeds", "300"], &good);
+    let all_good = "no seed from 1 to 300 stops the program\n";
+    assert_eq!((code, out.as_str(), err.as_str()), (0, all_good, ""));
+
+    assert_eq!(cns(&[], &bad), (0, "8 left\n".to_string(), String::new()));
+    let (code, out, err) = cns(&["--seeds", "300"], &bad);
+    assert_eq!((code, out.as_str()), (3, "9 left\n"), "{err}");
+    assert!(
+        err.contains("[R0021] Stopped: `left == 8` is false"),
+        "{err}"
+    );
+    let (report, hint) = err.trim_end().rsplit_once('\n').unwrap();
+    let (_, seed) = hint.rsplit_once(' ').unwrap();
+    let again = cns(&["--seed", seed], &bad);
+    assert_eq!(again, (3, out, format!("{report}\n")));
+    // It is the first one, and the last to be tried.
+    assert_eq!(cns(&["--seeds", seed], &bad).2, err);
+    let before = (seed.parse::<u64>().unwrap() - 1).to_string();
+    if before != "0" {
+        assert_eq!(cns(&["--seeds", &before], &bad).0, 0);
+    }
+
+    // The clock can be set as well.
+    let year = "fn main() { assert(Time.now().date().year() == 2030) }";
+    let year = file("seeds_year.cns", year);
+    let in_2030 = ["--now", "2030-06-01T00:00:00Z", "--seeds", "3"];
+    let all_good = "no seed from 1 to 3 stops the program\n".to_string();
+    assert_eq!(cns(&in_2030, &year), (0, all_good, String::new()));
+    assert_eq!(cns(&["--seeds", "3"], &year).0, 3);
+
+    // Nothing to try, or too much said.
+    assert_eq!(cns(&["--seeds", "0"], &good).0, 2);
+    assert_eq!(cns(&["--seeds", "5", "--seed", "1"], &good).0, 2);
+}
+
 /// Seeds are there to find programs that depend on the order. Tasks can only notice
 /// each other at a channel, so all orders have to be possible there.
 #[test]
@@ -985,9 +1183,8 @@ fn seeds_try_every_order_at_a_channel() {
             for name in all { print(name) }
         }",
     );
-    // Changing places at each step needs two of the shortest turns in a row, which only
-    // about one seed in a thousand gives.
-    let orders = (0..10_000).map(|seed| {
+    // Each of them often enough to be found without trying very many seeds.
+    let orders = (0..300).map(|seed| {
         let (out, trap) = run(&module, &Limits::default(), Some(seed));
         assert!(trap.is_none(), "{seed} {trap:?}");
         out.replace('\n', "")
@@ -996,4 +1193,44 @@ fn seeds_try_every_order_at_a_channel() {
     orders.sort_unstable();
     let all = ["aabb", "abab", "abba", "baab", "baba", "bbaa"];
     assert_eq!(orders, all);
+
+    // One task can also be far behind the others.
+    let module = compile(
+        "fn many(to: Channel<Int>) { for i in 0..20 { to.send(i) } }
+        fn one(to: Channel<Int>) { to.send(-1) }
+        fn main() {
+            let all: Channel<Int> = Channel.new(100)
+            scope {
+                spawn one(all)
+                spawn many(all)
+                spawn many(all)
+            }
+            all.close()
+            var last = 0
+            for n in all { last = n }
+            print(last)
+        }",
+    );
+    let runs = (0..300).map(|seed| run(&module, &Limits::default(), Some(seed)).0);
+    let late = runs.filter(|out| out == "-1\n").count();
+    assert!(late > 5, "only {late} times");
+}
+
+/// What `assert` says is what the program says.
+#[test]
+fn a_false_assert_shows_its_condition() {
+    for (condition, shown) in [
+        ("n > 3", "n > 3"),
+        ("  (n == 1) || n==2  ", "(n == 1) || n==2"),
+        ("[\"ü ü\"].len() == n", "[\"ü ü\"].len() == n"),
+        ("n > 3 &&  // comment\n n < 5", "n > 3 &&  // comment ..."),
+        ("n\n == 5", "n ..."),
+    ] {
+        let source = format!("fn main() {{ let n = 3\n assert({condition}) }}");
+        let (_, trap) = run(&compile(&source), &Limits::default(), None);
+        let trap = trap.unwrap();
+        assert_eq!(trap.kind.to_string(), format!("`{shown}` is false"));
+        let pos = trap.trace[0].pos.unwrap();
+        assert_eq!((pos.line, pos.col), (2, 2));
+    }
 }

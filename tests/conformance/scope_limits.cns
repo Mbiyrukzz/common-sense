@@ -1,0 +1,116 @@
+// options: --now 2026-01-01T00:00:00Z
+// With a limit, only so many tasks of a scope run at once.
+
+struct User {
+    id: Int
+    tags: List<String>
+}
+
+fn load(id: Int) -> User {
+    print("start ${id}")
+    sleep(Duration.seconds(10 - id))
+    print("end ${id}")
+    return User { id: id, tags: ["u${id}"] }
+}
+
+fn note(text: String) { print(text) }
+
+fn nested(name: String) {
+    // These do not count for the scope outside.
+    scope {
+        for i in 0..2 { spawn wait_and_print("${name}${i}") }
+    }
+}
+
+fn wait_and_print(name: String) {
+    print("${name} starts")
+    sleep(Duration.seconds(1))
+}
+
+fn text(n: Int) -> String {
+    print("argument ${n}")
+    return "task ${n}"
+}
+
+fn slow(time: Int) -> Int {
+    sleep(Duration.seconds(time))
+    return time
+}
+
+fn first_of(limit: Int) -> Int {
+    scope limit limit {
+        var last = 0
+        for time in [3, 1, 2] {
+            let task = spawn slow(time)
+            if time == 2 { return last + task.wait() }
+            last = time
+        }
+    }
+    return 0
+}
+
+fn main() {
+    // `limit` is still a name like any other.
+    let limit = 1
+    scope limit limit + 1 {
+        for id in 1..5 { spawn load(id) }
+        print("all started")
+    }
+    // expect: start 1
+    // expect: start 2
+    // expect: end 2
+    // expect: start 3
+    // expect: end 1
+    // expect: all started
+    // expect: start 4
+    // expect: end 3
+    // expect: end 4
+
+    // One after another. The arguments are evaluated before waiting.
+    scope limit 1 {
+        for n in 0..3 { spawn note(text(n)) }
+    }
+    // expect: argument 0
+    // expect: argument 1
+    // expect: task 0
+    // expect: argument 2
+    // expect: task 1
+    // expect: task 2
+
+    scope limit 2 {
+        for name in ["a", "b", "c"] { spawn nested(name) }
+    }
+    // expect: a0 starts
+    // expect: a1 starts
+    // expect: b0 starts
+    // expect: b1 starts
+    // expect: c0 starts
+    // expect: c1 starts
+
+    // A task that is stopped makes room as well.
+    scope limit 1 {
+        let long = spawn slow(1000)
+        long.cancel()
+        let other = spawn slow(1000)
+        match other.wait_at_most(Duration.seconds(1)) {
+            Some(_) => print("done")
+            None => print("too slow")
+        }
+        // The scope still waits for this one.
+        spawn note("last")
+    }
+    // expect: too slow
+    // expect: last
+
+    // Only the third one starts late. The scope is left while others run.
+    let start = Time.now()
+    print("${first_of(5)} ${first_of(1)} ${Time.now() - start}")
+    // expect: 3 3 8s
+
+    // Larger than any number of tasks.
+    scope limit 9223372036854775807 { spawn note("huge") }
+    // expect: huge
+    scope limit 1 { }
+    print("end")
+    // expect: end
+}

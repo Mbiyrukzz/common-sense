@@ -19,9 +19,11 @@ const BUILTINS: &[&str] = &[
     "to_decimal",
     "copy",
     "sleep",
+    "assert",
 ];
 /// How to get a Task from where it cannot be moved from. It cannot be copied.
-const TAKE_OUT: &str = "take it out of the List or Map first, with `remove`";
+const TAKE_OUT: &str = "take it out of the List or Map first, with `remove`; \
+                        to wait for a whole List, write `tasks.wait_all()`";
 /// Variants of the built-in enums, which are written without the enum's name.
 pub const BUILTIN_VARIANTS: &[&str] = &["Some", "None", "Ok", "Err"];
 
@@ -396,7 +398,7 @@ pub fn always_leaves(stmts: &[Stmt]) -> bool {
         StmtKind::While { cond, breaks, .. } => {
             matches!(cond.kind, ExprKind::Bool(true)) && !breaks
         }
-        StmtKind::Scope(body) => always_leaves(body),
+        StmtKind::Scope { body, .. } => always_leaves(body),
         StmtKind::Expr(expr) => match &expr.kind {
             ExprKind::Match(found) => found.arms.iter().all(|arm| match &arm.body {
                 ArmBody::Block(body) => always_leaves(body),
@@ -803,7 +805,12 @@ impl<'a> Checker<'a, '_> {
                     body,
                 }
             }
-            ast::StmtKind::Scope(body) => {
+            ast::StmtKind::Scope { limit, body } => {
+                let limit = limit.as_ref().map(|limit| {
+                    let limit = self.value(limit, Some(Type::Int));
+                    self.expect_type(&limit, Type::Int, |d| d);
+                    limit
+                });
                 let word = Span {
                     end: stmt.span.start + "scope".len() as u32,
                     ..stmt.span
@@ -811,7 +818,7 @@ impl<'a> Checker<'a, '_> {
                 self.task_scopes.push((self.locals.len(), word));
                 let body = self.block(body);
                 self.task_scopes.pop();
-                StmtKind::Scope(body)
+                StmtKind::Scope { limit, body }
             }
             ast::StmtKind::Break | ast::StmtKind::Continue => {
                 let breaks = matches!(stmt.kind, ast::StmtKind::Break);
@@ -868,15 +875,20 @@ impl<'a> Checker<'a, '_> {
             );
         } else if self.origin.is_none() && self.gives_result(&checked) {
             // Whether a type parameter happens to be a Result does not matter.
-            self.diags.push(
-                Diagnostic::new(
-                    "E0326",
-                    expr.span,
+            let (message, label, help) = match checked.ty {
+                Type::List(_) => (
+                    "these Results are ignored",
+                    "some may be errors",
+                    "`wait_all_ok()` gives the first error; or write `let _ = ...`",
+                ),
+                _ => (
                     "this Result is ignored",
                     "it may be an error",
-                )
-                .help("pass the error on with `?`, handle it with `match`, or write `let _ = ...`"),
-            );
+                    "pass the error on with `?`, handle it with `match`, or write `let _ = ...`",
+                ),
+            };
+            self.diags
+                .push(Diagnostic::new("E0326", expr.span, message, label).help(help));
         } else if let Some(result) = self.task_result(checked.ty)
             && self.enum_kind(result) == Some(EnumKind::Result)
             && self.origin.is_none()
@@ -894,16 +906,26 @@ impl<'a> Checker<'a, '_> {
         checked
     }
 
-    /// True for a Result, and for an Option with one that a task or a channel may
-    /// give.
+    /// True for a Result, and for an Option or List with some that tasks or a
+    /// channel may give.
     fn gives_result(&self, expr: &Expr) -> bool {
-        let ty = match expr.kind {
-            ExprKind::WaitAtMost(..)
-            | ExprKind::Method {
-                on: Method::Receive,
-                ..
-            } => self.payload(expr.ty, 0),
-            _ => Some(expr.ty),
+        let ty = match (&expr.kind, expr.ty) {
+            (
+                ExprKind::WaitAtMost(..)
+                | ExprKind::Method {
+                    on: Method::Receive,
+                    ..
+                },
+                ty,
+            ) => self.payload(ty, 0),
+            (
+                ExprKind::Method {
+                    on: Method::WaitAll,
+                    ..
+                },
+                Type::List(id),
+            ) => Some(self.types.lists[id].item),
+            (_, ty) => Some(ty),
         };
         ty.is_some_and(|ty| self.enum_kind(ty) == Some(EnumKind::Result))
     }
@@ -935,6 +957,15 @@ impl<'a> Checker<'a, '_> {
         let help = help.or_else(|| {
             let waits = self.task_result(expr.ty) == Some(want);
             waits.then(|| "get the result with `.wait()`".to_string())
+        });
+        let help = help.or_else(|| {
+            let item = |ty| match ty {
+                Type::List(id) => Some(self.types.lists[id].item),
+                _ => None,
+            };
+            let result = item(expr.ty).and_then(|ty| self.task_result(ty));
+            let waits = result.is_some() && result == item(want);
+            waits.then(|| "get the results with `.wait_all()`".to_string())
         });
         let help = help.or_else(|| {
             let shown = want == Type::String && self.types.allows(expr.ty, Constraint::Text);
@@ -1832,6 +1863,10 @@ impl<'a> Checker<'a, '_> {
             "sleep" => {
                 self.expect_type(&arg, Type::Duration, |d| d);
                 (ExprKind::Sleep(Box::new(arg)), Type::Unit)
+            }
+            "assert" => {
+                self.expect_type(&arg, Type::Bool, |d| d);
+                (ExprKind::Assert(Box::new(arg)), Type::Unit)
             }
             _ => unreachable!("{name} is not in BUILTINS"),
         };

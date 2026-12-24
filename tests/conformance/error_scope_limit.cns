@@ -1,0 +1,10 @@
+fn quiet() { }
+
+fn main() {
+    scope limit "3" { } // expect-error: E0310
+    scope limit 2.5 { spawn quiet() } // expect-error: E0310
+    scope limit true { } // expect-error: E0310
+    scope limit none { } // expect-error: E0311
+    // Outside of the scope that it opens.
+    scope limit [spawn quiet()].len() { } // expect-error: E0346
+}

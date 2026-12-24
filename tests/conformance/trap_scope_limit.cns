@@ -1,0 +1,11 @@
+fn note(n: Int) { print(n) }
+
+fn run(limit: Int) {
+    scope limit limit { spawn note(limit) } // expect-trap: R0020
+}
+
+fn main() {
+    run(1)
+    // expect: 1
+    run(0)
+}

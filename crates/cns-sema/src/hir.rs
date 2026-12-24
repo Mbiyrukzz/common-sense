@@ -413,7 +413,11 @@ pub enum StmtKind {
     },
     /// Waits for the tasks that were started in it, or cancels them if it is left
     /// before its end.
-    Scope(Vec<Stmt>),
+    Scope {
+        /// How many of its tasks may run at once.
+        limit: Option<Expr>,
+        body: Vec<Stmt>,
+    },
     Break,
     Continue,
 }
@@ -480,6 +484,8 @@ pub enum ExprKind {
     Sleep(Box<Expr>),
     /// A new Channel with room for this many values.
     Channel(Box<Expr>),
+    /// Stops the program if this is false.
+    Assert(Box<Expr>),
     Print(Box<Expr>),
     /// From a Float or Decimal.
     ToInt(Box<Expr>),
@@ -522,6 +528,11 @@ pub enum Method {
     Sort,
     /// On a List of String.
     Join,
+    // On a List of Tasks, which is given away.
+    /// Gives a List with the results, or nothing if the tasks do.
+    WaitAll,
+    /// Gives a Result: a List with all values, or the first error.
+    WaitAllOk,
     // On a Channel. These wait if they have to.
     Send,
     /// Gives an Option.
@@ -535,13 +546,15 @@ impl Method {
         use Method::*;
         match self {
             Push | Insert | Pop | RemoveAt | RemoveKey | Sort => true,
-            Len | Get | Has | Keys | Values | Join | Send | Receive | Close => false,
+            Len | Get | Has | Keys | Values | Join => false,
+            WaitAll | WaitAllOk | Send | Receive | Close => false,
         }
     }
 
     /// True if calling it does more than giving a value.
     pub fn acts(self) -> bool {
-        self.changes() || matches!(self, Method::Send | Method::Receive | Method::Close)
+        use Method::*;
+        self.changes() || matches!(self, WaitAll | WaitAllOk | Send | Receive | Close)
     }
 }
 
@@ -672,6 +685,7 @@ impl Expr {
             | ExprKind::Cancel(inner)
             | ExprKind::Sleep(inner)
             | ExprKind::Channel(inner)
+            | ExprKind::Assert(inner)
             | ExprKind::ToInt(inner)
             | ExprKind::ToFloat(inner) => inner.effects(visit),
             ExprKind::Binary(_, a, b) | ExprKind::WaitAtMost(a, b) => {

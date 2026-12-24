@@ -1,0 +1,26 @@
+// `assert` says what has to be true. If it is, nothing happens.
+
+fn positive(n: Int) -> Bool {
+    print("checking ${n}")
+    return n > 0
+}
+
+fn half(n: Int) -> Int {
+    assert(n % 2 == 0)
+    return n / 2
+}
+
+fn main() {
+    assert(true)
+    assert(positive(1) && positive(2))
+    // expect: checking 1
+    // expect: checking 2
+    assert(positive(3) || positive(4))
+    // expect: checking 3
+    assert(!positive(-1))
+    // expect: checking -1
+    assert("a" + "b" == "ab" &&
+        [1, 2].len() == 2)
+    print(half(8))
+    // expect: 4
+}

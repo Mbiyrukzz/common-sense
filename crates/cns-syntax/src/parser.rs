@@ -668,7 +668,19 @@ impl<'t> Parser<'t, '_> {
             Tok::If => self.if_stmt()?,
             Tok::Scope => {
                 self.advance();
-                StmtKind::Scope(self.block()?)
+                // Anywhere else, `limit` is a name like any other.
+                let limit = if self.eat(&Tok::Ident("limit".to_string())) {
+                    if self.peek() == &Tok::LBrace {
+                        return self.unexpected("a number, as in `scope limit 10 {`");
+                    }
+                    Some(self.header_expr()?)
+                } else if self.peek() == &Tok::LBrace {
+                    None
+                } else {
+                    return self.unexpected("`{` or `limit`");
+                };
+                let body = self.block()?;
+                StmtKind::Scope { limit, body }
             }
             Tok::While => {
                 self.advance();

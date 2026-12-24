@@ -137,6 +137,48 @@ impl Checker<'_, '_> {
         Expr { kind, ty, span }
     }
 
+    /// `tasks.wait_all()` and `tasks.wait_all_ok()`, on a List of `item`.
+    pub fn wait_for_all(
+        &mut self,
+        tasks: Expr,
+        on: Method,
+        item: Type,
+        name: &Ident,
+        args: &[ast::Arg],
+        span: Span,
+    ) -> Expr {
+        let tasks = self.consume(tasks);
+        let args = self.method_args(name, args, &[]);
+        if !self.check_items(on, item, name) {
+            return error(span);
+        }
+        let result = match item {
+            Type::Task(id) => self.types.tasks[id].result,
+            _ => return error(span),
+        };
+        let ty = if on == Method::WaitAllOk {
+            let (value, failure) = (self.payload(result, 0), self.payload(result, 1));
+            let (Some(value), Some(failure)) = (value, failure) else {
+                return error(span);
+            };
+            let values = self.types.list(value, span, self.diags);
+            self.types.result(values, failure, span, self.diags)
+        } else if result == Type::Unit {
+            Type::Unit
+        } else {
+            self.types.list(result, span, self.diags)
+        };
+        if !self.check_arg_count(name, args.len(), 0, None) {
+            return error(span);
+        }
+        let base = Box::new(tasks);
+        Expr {
+            kind: ExprKind::Method { on, base, args },
+            ty,
+            span,
+        }
+    }
+
     /// What a Task gives, if this is one and it gives something.
     pub fn task_result(&self, ty: Type) -> Option<Type> {
         match ty {

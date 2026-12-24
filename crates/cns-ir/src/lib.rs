@@ -8,6 +8,7 @@ mod layout;
 mod lower;
 pub mod mir;
 mod ownership;
+mod tasks;
 
 use cns_bytecode::Module;
 use cns_sema::hir;

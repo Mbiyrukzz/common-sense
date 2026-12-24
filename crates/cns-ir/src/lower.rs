@@ -93,7 +93,7 @@ struct Loop {
 }
 
 pub struct Lower<'a> {
-    program: &'a hir::Program,
+    pub program: &'a hir::Program,
     pub layouts: &'a Layouts<'a>,
     func: &'a hir::Func,
     /// Where each variable of the function starts.
@@ -370,8 +370,9 @@ impl Lower<'_> {
                 }
                 _ => self.for_each(items, *key, *item, body, span),
             },
-            hir::StmtKind::Scope(body) => {
-                self.emit(StmtKind::OpenScope, span);
+            hir::StmtKind::Scope { limit, body } => {
+                let limit = limit.as_ref().map(|limit| self.operand(limit).first);
+                self.emit(StmtKind::OpenScope { limit }, span);
                 self.scopes += 1;
                 self.stmts(body);
                 self.scopes -= 1;
@@ -619,59 +620,6 @@ impl Lower<'_> {
             results: (dst..dst + count).collect(),
         };
         self.emit(kind, span);
-    }
-
-    fn spawn(&mut self, func: hir::FuncId, args: &[Expr], task: LocalId, span: Span) {
-        let slots = self.operands(&args.iter().collect::<Vec<_>>());
-        let slots = slots.into_iter().zip(args);
-        let args = slots
-            .flat_map(|(slots, arg)| self.given(slots, arg.span))
-            .collect();
-        self.emit(StmtKind::Spawn { task, func, args }, span);
-    }
-
-    /// Waits for a task that may take too long, and is stopped then. The slots from
-    /// `dst` on receive an Option, or a Bool if the task gives nothing.
-    fn wait_at_most(&mut self, task: &Expr, duration: &Expr, ty: Type, dst: LocalId, span: Span) {
-        let slots = self.operands(&[task, duration]);
-        let (task, duration) = (slots[0].first, slots[1].first);
-        let in_time = match ty {
-            Type::Bool => dst,
-            _ => self.temp(Type::Bool).first,
-        };
-        let kind = StmtKind::WaitAtMost {
-            done: in_time,
-            task,
-            duration,
-        };
-        self.emit(kind, span);
-        let (yes, no, done) = (self.new_block(), self.new_block(), self.new_block());
-        let branch = Terminator::Branch {
-            cond: in_time,
-            yes,
-            no,
-        };
-        self.end(branch, span);
-
-        self.current = yes;
-        let mut results = Vec::new();
-        if ty != Type::Bool {
-            let (start, value) = self.layouts.payload(ty, 0)[0];
-            let first = dst + start;
-            results.extend(first..first + self.layouts.slots(value).len());
-        }
-        self.emit(StmtKind::Wait { task, results }, span);
-        if ty != Type::Bool {
-            self.finish_variant(ty, 0, dst, span);
-        }
-        self.end(Terminator::Goto(done), span);
-
-        self.current = no;
-        self.emit(StmtKind::Cancel(task), span);
-        if ty != Type::Bool {
-            self.finish_variant(ty, 1, dst, span);
-        }
-        self.goto_and_enter(done, span);
     }
 
     fn call(&mut self, func: hir::FuncId, args: &[Arg], dst: Slots, span: Span) {
@@ -1006,6 +954,14 @@ impl Lower<'_> {
                 return self.reuse_temps(outer_temps, span);
             }
             ExprKind::Channel(size) => Rvalue::Channel(self.operand(size).first),
+            ExprKind::Assert(cond) => {
+                let (yes, no) = (self.new_block(), self.new_block());
+                self.branch(cond, yes, no);
+                self.current = no;
+                self.end(Terminator::Fail(cond.span), span);
+                self.current = yes;
+                return self.reuse_temps(outer_temps, span);
+            }
             ExprKind::Print(value) => {
                 let slots = self.operand(value);
                 let text = self.shown(slots, value.ty, span);

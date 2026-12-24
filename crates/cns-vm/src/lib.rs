@@ -87,19 +87,39 @@ pub enum TrapKind {
     StringTooLong,
     BudgetSpent,
     Output(io::Error),
-    NoSuchPosition { at: i64, len: usize },
+    NoSuchPosition {
+        at: i64,
+        len: usize,
+    },
     NoSuchKey,
     OutOfMemory,
-    NoSuchSlice { start: i64, end: i64, len: usize },
+    NoSuchSlice {
+        start: i64,
+        end: i64,
+        len: usize,
+    },
     EmptyPattern,
     DecimalOverflow,
-    NoSuchPlaces { places: i64 },
-    NoSuchDate { year: i64, month: i64, day: i64 },
+    NoSuchPlaces {
+        places: i64,
+    },
+    NoSuchDate {
+        year: i64,
+        month: i64,
+        day: i64,
+    },
     OutOfCalendar,
     Stuck,
     ChannelClosed,
     TooManyTasks,
-    NoSuchSize { size: i64 },
+    NoSuchSize {
+        size: i64,
+    },
+    NoSuchLimit {
+        limit: i64,
+    },
+    /// With the text of the condition.
+    NotTrue(String),
 }
 
 impl TrapKind {
@@ -124,7 +144,8 @@ impl TrapKind {
             TrapKind::Stuck => "R0017",
             TrapKind::ChannelClosed => "R0018",
             TrapKind::TooManyTasks => "R0019",
-            TrapKind::NoSuchSize { .. } => "R0020",
+            TrapKind::NoSuchSize { .. } | TrapKind::NoSuchLimit { .. } => "R0020",
+            TrapKind::NotTrue(_) => "R0021",
         }
     }
 }
@@ -174,6 +195,10 @@ impl fmt::Display for TrapKind {
             TrapKind::NoSuchSize { size } => {
                 return write!(f, "a Channel needs room for at least 1 value, not {size}");
             }
+            TrapKind::NoSuchLimit { limit } => {
+                return write!(f, "a scope needs room for at least 1 task, not {limit}");
+            }
+            TrapKind::NotTrue(condition) => return write!(f, "`{condition}` is false"),
         })
     }
 }
@@ -604,7 +629,13 @@ impl<'m> Vm<'m, '_> {
                     attempt!(sort(list, func, objs, self.collections));
                 }
 
+                Instr::Fail { text } => {
+                    let text = object(&self.strings[text.idx()]).text().str();
+                    trap!(TrapKind::NotTrue(text.to_string()));
+                }
+
                 Instr::OpenScope {}
+                | Instr::OpenLimited { .. }
                 | Instr::Spawn { .. }
                 | Instr::Wait { .. }
                 | Instr::JoinScope {}

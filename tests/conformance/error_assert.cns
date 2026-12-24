@@ -1,0 +1,14 @@
+fn assert(n: Int) { } // expect-error: E0301
+
+fn check() -> Int {
+    assert(false)
+} // expect-error: E0303
+
+fn main() {
+    let n = 3
+    assert(n) // expect-error: E0310
+    assert() // expect-error: E0315
+    assert(n == 3, "three") // expect-error: E0315
+    let x = assert(true) // expect-error: E0312
+    asert(true) // expect-error: E0311
+}

@@ -1,0 +1,154 @@
+// options: --now 2026-01-01T00:00:00Z
+// Waiting for a whole List of tasks.
+
+struct User {
+    id: Int
+    tags: List<String>
+}
+
+enum Problem {
+    Missing(Int)
+    Refused(List<String>)
+}
+
+fn load(id: Int) -> User {
+    sleep(Duration.seconds(10 - id))
+    print("loaded ${id}")
+    return User { id: id, tags: ["u${id}"] }
+}
+
+fn find(id: Int) -> Result<User, Problem> {
+    sleep(Duration.seconds(id))
+    if id == 3 { return Err(Problem.Missing(id)) }
+    if id == 5 { return Err(Problem.Refused(["no", "${id}"])) }
+    print("found ${id}")
+    return Ok(User { id: id, tags: [] })
+}
+
+fn note(text: String) { print(text) }
+
+fn find_all(ids: List<Int>) -> Result<List<User>, Problem> {
+    scope limit 2 {
+        var users: List<Task<Result<User, Problem>>> = []
+        for id in ids { users.push(spawn find(id)) }
+        return users.wait_all_ok()
+    }
+}
+
+fn describe(problem: Problem) -> String {
+    return match problem {
+        Missing(id) => "missing ${id}"
+        Refused(why) => why.join(" ")
+    }
+}
+
+fn show(found: Result<List<User>, Problem>) {
+    match found {
+        Ok(users) => {
+            var ids: List<String> = []
+            for user in users { ids.push("${user.id}") }
+            print("[${ids.join(" ")}]")
+        }
+        Err(problem) => print(describe(problem))
+    }
+}
+
+// Works for tasks of any kind.
+fn every<T>(tasks: take List<Task<T>>) -> List<T> {
+    return tasks.wait_all()
+}
+
+fn first_error<T, E>(tasks: take List<Task<Result<T, E>>>) -> Option<E> {
+    return match tasks.wait_all_ok() {
+        Ok(_) => None
+        Err(error) => Some(error)
+    }
+}
+
+fn ids(all: List<Int>) -> Result<Int, Problem> {
+    scope {
+        var tasks: List<Task<Result<User, Problem>>> = []
+        for id in all { tasks.push(spawn find(id)) }
+        return Ok(tasks.wait_all_ok()?.len())
+    }
+}
+
+fn main() {
+    let start = Time.now()
+    scope {
+        var tasks: List<Task<User>> = []
+        for id in 1..4 { tasks.push(spawn load(id)) }
+        // In the order of the List, whichever is done first.
+        for i, user in tasks.wait_all() { print("${i} ${user.id} ${user.tags[0]}") }
+        // expect: loaded 3
+        // expect: loaded 2
+        // expect: loaded 1
+        // expect: 0 1 u1
+        // expect: 1 2 u2
+        // expect: 2 3 u3
+
+        // Usable again after it was given away.
+        tasks = [spawn load(9)]
+        print(every(tasks)[0].id)
+        // expect: loaded 9
+        // expect: 9
+
+        let none: List<Task<User>> = []
+        print(none.wait_all().len())
+        // expect: 0
+
+        // Tasks that give nothing.
+        [spawn note("a"), spawn note("b")].wait_all()
+        print("c")
+        // expect: a
+        // expect: b
+        // expect: c
+
+        // Results that nobody has looked at yet.
+        for found in [spawn find(1), spawn find(3)].wait_all() {
+            match found { Ok(user) => print(user.id), Err(_) => print("failed") }
+        }
+        // expect: found 1
+        // expect: 1
+        // expect: failed
+    }
+
+    show(find_all([]))
+    show(find_all([2, 1, 4]))
+    // expect: []
+    // expect: found 1
+    // expect: found 2
+    // expect: found 4
+    // expect: [2 1 4]
+
+    // The first error in the List counts, although the other one is there earlier. The
+    // tasks after it are stopped.
+    scope {
+        show([spawn find(1), spawn find(5), spawn find(3), spawn find(6)].wait_all_ok())
+        print("still in the scope")
+    }
+    // expect: found 1
+    // expect: no 5
+    // expect: still in the scope
+
+    scope {
+        match first_error([spawn find(3), spawn find(1)]) {
+            Some(problem) => print("first error: ${describe(problem)}")
+            None => print("none")
+        }
+    }
+    // expect: found 1
+    // expect: first error: missing 3
+
+    match ids([1, 2]) { Ok(n) => print("${n}"), Err(_) => print("failed") }
+    match ids([1, 3, 2]) { Ok(n) => print("${n}"), Err(_) => print("failed") }
+    // expect: found 1
+    // expect: found 2
+    // expect: 2
+    // expect: found 1
+    // expect: found 2
+    // expect: failed
+
+    print(Time.now() - start)
+    // expect: 31s
+}

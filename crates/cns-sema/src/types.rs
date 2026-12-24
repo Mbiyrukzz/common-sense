@@ -911,6 +911,16 @@ impl<'a> Types<'a> {
         self.apply(Generic::Option, vec![value], span, diags)
     }
 
+    pub fn result(
+        &mut self,
+        value: Type,
+        failure: Type,
+        span: Span,
+        diags: &mut Vec<Diagnostic>,
+    ) -> Type {
+        self.apply(Generic::Result, vec![value, failure], span, diags)
+    }
+
     /// The type of a task that runs a function with this result.
     pub fn task(&mut self, result: Type, span: Span, diags: &mut Vec<Diagnostic>) -> Type {
         self.apply(Generic::Task, vec![result], span, diags)

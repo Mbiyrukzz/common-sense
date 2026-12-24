@@ -27,14 +27,17 @@ Commands:
 
 Options for run:
   --budget <n>            Stop after n calls and loop iterations
-  --memory <mb>           Stop when strings, lists and maps need more than this
-                          many megabytes (default 1024)
+  --memory <mb>           Stop when strings, lists, maps and channels need more
+                          than this many megabytes (default 1024)
   --now <time>            Start with a clock that shows a time such as
                           2026-12-24T09:30:00Z. It stands still, except that it
                           jumps ahead when all tasks wait. So nothing takes any
                           time, and every run is the same
   --seed <n>              Let tasks take turns in a random order. The same n
                           always gives the same run. The clock is as with --now
+  --seeds <n>             Try the seeds 1 to n without showing what the program
+                          prints. If one stops the program, run that one again
+                          and show everything
   --tasks <n>             Stop when there are more than n tasks at once
                           (default 100000)
 
@@ -86,7 +89,9 @@ fn command(args: &[String]) -> Result<(), Failure> {
     };
     match name.as_str() {
         "run" => {
-            let flags = ["--budget", "--memory", "--now", "--seed", "--tasks"];
+            let flags = [
+                "--budget", "--memory", "--now", "--seed", "--seeds", "--tasks",
+            ];
             let options = Options::parse(rest, &flags)?;
             let mut limits = Limits::default();
             if let Some(n) = options.value("--budget") {
@@ -106,6 +111,15 @@ fn command(args: &[String]) -> Result<(), Failure> {
                 seed.map_err(|_| format!("invalid seed `{n}`; it is a number from 0 on"))
             });
             let seed = seed.transpose()?;
+            let seeds = options.value("--seeds").map(|n| {
+                let seeds = n.parse::<u64>().ok().filter(|&n| n > 0);
+                seeds.ok_or(format!("invalid number of seeds `{n}`"))
+            });
+            let seeds = seeds.transpose()?;
+            if seed.and(seeds).is_some() {
+                let message = "--seed runs one seed and --seeds tries many; use one of them";
+                return Err(Failure::Other(message.to_string()));
+            }
             let now = options.value("--now").map(|text| {
                 let time = cns_vm::parse_time(text);
                 time.ok_or(format!(
@@ -114,9 +128,10 @@ fn command(args: &[String]) -> Result<(), Failure> {
             });
             let now = now.transpose()?.or(seed.and(Some(SEED_TIME)));
             let module = load(&options.program()?.file, false)?;
-            match now {
-                Some(now) => run(&module, &limits, &SimulatedClock::new(now), seed),
-                None => run(&module, &limits, &RealClock(Instant::now()), seed),
+            match (seeds, now) {
+                (Some(seeds), now) => try_seeds(&module, &limits, now.unwrap_or(SEED_TIME), seeds),
+                (None, Some(now)) => run(&module, &limits, &SimulatedClock::new(now), seed),
+                (None, None) => run(&module, &limits, &RealClock(Instant::now()), seed),
             }
         }
         "check" => {
@@ -367,6 +382,31 @@ fn run(
             Err(Failure::Trapped)
         }
     }
+}
+
+/// Looks for a seed that stops the program, starting at 1.
+fn try_seeds(
+    module: &VerifiedModule,
+    limits: &Limits,
+    now: i64,
+    seeds: u64,
+) -> Result<(), Failure> {
+    let found = (1..=seeds).find(|&seed| {
+        let host = Host {
+            out: &mut io::sink(),
+            clock: &SimulatedClock::new(now),
+            seed: Some(seed),
+        };
+        cns_vm::run(module, limits, host).is_err()
+    });
+    let Some(seed) = found else {
+        println!("no seed from 1 to {seeds} stops the program");
+        return Ok(());
+    };
+    // A seed always gives the same run, so there was no need to keep the output.
+    let result = run(module, limits, &SimulatedClock::new(now), Some(seed));
+    eprintln!("This was seed {seed}. To repeat it, use --seed {seed}");
+    result
 }
 
 /// How many calls to show at each end of a long trace.

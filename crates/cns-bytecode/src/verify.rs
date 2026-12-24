@@ -395,7 +395,13 @@ impl<'m> Checker<'m> {
                 }
             }
             Wait { task, results } => self.expect_list(results, self.expect_task(task)?),
+            Fail { text } => match self.module.consts.get(text.idx()) {
+                Some(Const::Str(_)) => Ok(()),
+                Some(_) => Err(format!("{text} is not a String")),
+                None => Err(format!("{text} does not exist")),
+            },
             OpenScope {} | JoinScope {} | CancelScope {} => Ok(()),
+            OpenLimited { limit } => self.expect(limit, Ty::Int),
             Cancel { task } => self.expect_task(task).map(|_| ()),
             WaitAtMost {
                 done,
@@ -707,7 +713,10 @@ impl<'m> Checker<'m> {
                 moves: Regs::One([task]),
                 writes: element(task, results),
             },
-            OpenScope {} | JoinScope {} | CancelScope {} => access(Regs::None, Regs::None),
+            Fail { .. } | OpenScope {} | JoinScope {} | CancelScope {} => {
+                access(Regs::None, Regs::None)
+            }
+            OpenLimited { limit } => access(Regs::One([limit]), Regs::None),
             Cancel { task } => Access {
                 reads: Regs::None,
                 moves: Regs::One([task]),
@@ -831,7 +840,7 @@ impl<'m> Checker<'m> {
                 }
                 let instr = code[pc];
                 match instr {
-                    Instr::OpenScope {} => scopes += 1,
+                    Instr::OpenScope {} | Instr::OpenLimited { .. } => scopes += 1,
                     Instr::Spawn { .. } | Instr::JoinScope {} | Instr::CancelScope {}
                         if scopes == 0 =>
                     {
@@ -1471,6 +1480,10 @@ mod tests {
         }
     }
 
+    fn limited(limit: Reg) -> Instr {
+        Instr::OpenLimited { limit }
+    }
+
     fn wait(task: Reg, results: u16) -> Instr {
         Instr::Wait {
             task,
@@ -1502,6 +1515,7 @@ mod tests {
                 RET,
             ],
             vec![OPEN, OPEN, spawn(O0), CANCEL, JOIN, RET],
+            vec![LOAD, limited(R0), OPEN, spawn(O0), JOIN, JOIN, RET],
             // The task stays where it is until it is taken or stopped.
             vec![
                 LOAD,
@@ -1540,6 +1554,11 @@ mod tests {
             (vec![OPEN, JOIN, JOIN, RET], "no scope is open"),
             (vec![OPEN, RET], "returns with an open scope"),
             (vec![OPEN, OPEN, CANCEL, RET], "returns with an open scope"),
+            (vec![LOAD, limited(R0), RET], "returns with an open scope"),
+            (
+                vec![limited(R0), JOIN, RET],
+                "r0 is read before it is written",
+            ),
             // One more in each turn of a loop.
             (vec![OPEN, jump(0)], "different scopes are open"),
         ] {
@@ -1551,6 +1570,24 @@ mod tests {
         let code = vec![load, OPEN, skip(5), JOIN, RET, CANCEL, RET];
         let module = module(vec![func(vec![Ty::Bool], code)]);
         verify(module).unwrap();
+    }
+
+    #[test]
+    fn checks_what_failing_says() {
+        let fail = |text| Instr::Fail {
+            text: ConstIdx(text),
+        };
+        let with = |code| {
+            let mut module = module(vec![func(vec![Ty::Str], code)]);
+            module.consts = vec![Const::Int(1), Const::Str("n > 0".into())];
+            module
+        };
+        // Nothing comes after it, so open scopes do not matter.
+        let good = with(vec![OPEN, fail(1)]);
+        assert_eq!(decode(&encode(&good)), Ok(good.clone()));
+        verify(good).unwrap();
+        rejects(with(vec![fail(0)]), "is not a String");
+        rejects(with(vec![fail(2)]), "does not exist");
     }
 
     #[test]
@@ -1578,6 +1615,8 @@ mod tests {
             (at_most(R1, O0, R1), "r1 is Bool, expected Int"),
             (at_most(R1, O0, O0), "expected Int"),
             (Instr::Sleep { duration: R1 }, "r1 is Bool, expected Int"),
+            (limited(R1), "r1 is Bool, expected Int"),
+            (limited(O0), "expected Int"),
             (part, "o0 is a Task, expected a List or Map"),
             (Instr::Len { dst: R0, src: O0 }, "o0 is a Task"),
             (Instr::Sort { list: O0 }, "o0 is a Task"),

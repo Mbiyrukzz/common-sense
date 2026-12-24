@@ -1,0 +1,15 @@
+// The first task waits for something that comes only after the second one has started.
+fn read(from: Channel<Int>) {
+    for n in from { print(n) }
+}
+
+fn main() {
+    let numbers: Channel<Int> = Channel.new(1)
+    scope limit 1 {
+        spawn read(numbers)
+        numbers.send(1)
+        spawn read(numbers) // expect-trap: R0017
+        numbers.close()
+    }
+    // expect: 1
+}

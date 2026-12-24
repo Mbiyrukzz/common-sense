@@ -7,7 +7,7 @@ use cns_syntax::{Diagnostic, Span};
 use crate::check::{Checker, error};
 use crate::hir::*;
 use crate::names::closest;
-use crate::types::{Generic, Types};
+use crate::types::Types;
 
 /// How a function is used as a method, or on a type.
 #[derive(Clone, Copy)]
@@ -330,8 +330,7 @@ impl Checker<'_, '_> {
         let json = self.types.json(span, self.diags);
         let inner = match gives {
             Read => {
-                let args = vec![json, Type::String];
-                return self.types.apply(Generic::Result, args, span, self.diags);
+                return self.types.result(json, Type::String, span, self.diags);
             }
             MaybeList => self.types.list(json, span, self.diags),
             MaybeMap => self.types.map(Type::String, json, span, self.diags),

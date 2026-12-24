@@ -266,6 +266,7 @@ Positions count from 0. `list[i]` stops the program if there is no such element;
 | `remove(i)` | takes out the element at `i`, which must exist |
 | `sort()` | puts the elements in order, lowest first |
 | `join(separator)` | one String with all elements, and the separator between them |
+| `wait_all()` `wait_all_ok()` | wait for [many tasks](#many-tasks) |
 
 `sort` works on everything that is [`Sortable`](#generic-functions-and-types). NaN goes last. `join` works on String.
 
@@ -869,7 +870,7 @@ every path. Without one it returns nothing, and a call to it is not a value.
 - `for key, value in map { }`. Use `_` for one that is not needed.
 - `for value in channel { }`, see [Channels](#channels)
 - `break`, `continue`, `return`
-- `scope { }` for [tasks](#tasks)
+- `scope { }` and `scope limit n { }` for [tasks](#tasks)
 
 A loop goes over a List or Map as it was when the loop started. Changing the
 variable inside the loop does not affect the loop.
@@ -902,7 +903,11 @@ the sign of the left side.
 ## Built-in functions
 
 `print(value)`, `to_string(value)`, `to_int(Float or Decimal)`,
-`to_float(Int or Decimal)`, `to_decimal(Int)`, `copy(value)`, `sleep(Duration)`
+`to_float(Int or Decimal)`, `to_decimal(Int)`, `copy(value)`, `sleep(Duration)`, `assert(condition)`
+
+`assert` says what has to be true at this point. If it is not, that is a mistake in the program, which
+[stops](#stopping) and shows the condition. It is always checked. For what can go wrong without a mistake, such as wrong input,
+return a [Result](#option-and-result).
 
 ## Tasks
 
@@ -936,7 +941,8 @@ share is a [channel](#channels).
 | `cancel()` | stops the task and everything it has started, wherever they are |
 
 - A Task has one owner, like a List, but cannot be copied. All three methods take it, so waiting twice, or for a
-  task that was stopped, is an error. To wait for one in a List or Map, take it out with `remove` or `pop`.
+  task that was stopped, is an error. To wait for one in a List or Map, take it out with `remove` or `pop`. To wait for
+  a whole List, see [Many tasks](#many-tasks).
 - A Task stays in its scope. It cannot be returned from there or given to another task. A variable from
   outside of the scope that can hold a Task cannot be changed inside.
 - A Task that gives a Result cannot be ignored. Use it, or write `let _ = spawn save()`.
@@ -949,6 +955,36 @@ missing user means that the orders are no longer loaded. Either way, no task is 
 
 An error that [stops the program](#stopping) does so in any task. The calls that are shown go on where
 the task was started.
+
+### Many tasks
+
+```
+fn load_users(ids: List<Int>) -> Result<List<User>, Problem> {
+    scope limit 10 {
+        var users: List<Task<Result<User, Problem>>> = []
+        for id in ids { users.push(spawn load_user(id)) }
+        return users.wait_all_ok()
+    }
+}
+```
+
+With `limit 10`, `spawn` waits while ten tasks of this scope are running. So a long List cannot flood a database, or
+fill the memory with tasks.
+
+- The limit is any Int. It is evaluated once, before the scope opens. One below 1 stops the program with R0020.
+- Only the tasks of the scope itself count, and not those that they start.
+- The arguments of the call are evaluated before it waits.
+- If the tasks that are running need something that comes only after the next `spawn`, everything waits, and the program
+  stops with R0017.
+- `limit` has this meaning only after `scope`. Anywhere else, it is a name like any other.
+
+| Method of a List of tasks | Gives |
+|---|---|
+| `wait_all()` | a List with all results, in the order of the tasks. Nothing if the tasks give nothing |
+| `wait_all_ok()` | for tasks that give a Result: `Ok` with a List of all values, or the first `Err` in the order of the tasks |
+
+Both take the List, as `wait` takes a Task. After an `Err`, `wait_all_ok` stops the tasks that come after that one. Which
+error it gives does not depend on which came first, so it is the same in every run.
 
 ### Time limits
 
@@ -1036,6 +1072,49 @@ first. `cns run --seed 42` lets them take turns in a random order, with turns of
 number always gives the same order, so a run can be repeated. The clock then starts at
 2000-01-01T00:00:00Z, or at the time from `--now`.
 
+### Finding mistakes in the order
+
+Here, two tasks take the number out of a channel, which nobody else can do until it is back. But `buy` puts it back too
+early, and calculates with what may be an old number:
+
+```
+fn get(stock: Channel<Int>) -> Int {
+    return match stock.receive() { Some(count) => count, None => 0 }
+}
+
+fn buy(stock: Channel<Int>) {
+    let count = get(stock)
+    stock.send(count)      // should wait until the end
+    get(stock)
+    stock.send(count - 1)
+}
+
+fn main() {
+    let stock: Channel<Int> = Channel.new(1)
+    stock.send(10)
+    scope { for _ in 0..2 { spawn buy(stock) } }
+    assert(get(stock) == 8)
+}
+```
+
+This works as long as the first task gets that far in one turn, which it normally does. `--seeds` tries many orders:
+
+```
+$ cns run --seeds 1000 stock.cns
+[R0021] Stopped: `get(stock) == 8` is false
+  in main (stock.cns:16:5)
+This was seed 2. To repeat it, use --seed 2
+```
+
+`cns run --seeds 1000` tries the seeds 1 to 1000, up to the first one that stops the program. What the program prints is
+only shown for that one. Without `assert`, this finds programs that get stuck, send to a closed channel, or
+stop for any other reason, but not those that only give a wrong result.
+
+- An order that no seed has shown can still exist, so this finds mistakes, but cannot prove that there are none. More seeds
+  find rarer ones.
+- A program that may go on forever needs `--budget`, or the search does not end either.
+- Calculating takes no time with a seed. So this cannot find what goes wrong only because something is slow.
+
 ## Stopping
 
 These stop the program and show the active calls:
@@ -1061,7 +1140,8 @@ These stop the program and show the active calls:
 | R0017 | Every task is waiting, and nothing can wake one. Often a channel that nobody closes |
 | R0018 | `send` to a closed channel, or one that was closed while waiting to send |
 | R0019 | More tasks at once than allowed: 100,000, or what `--tasks` says |
-| R0020 | `Channel.new` with a size below 1 |
+| R0020 | `Channel.new` with a size below 1, or `scope limit` with a limit below 1 |
+| R0021 | The condition of an `assert` is false |
 
 The limits on nested calls, on memory and on the budget count for all tasks together.
 

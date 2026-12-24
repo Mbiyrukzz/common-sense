@@ -1,4 +1,4 @@
-# CSBC and CSVM, version 10
+# CSBC and CSVM, version 11
 
 The instruction set is defined in one table in
 `crates/cns-bytecode/src/instr.rs`. This document covers what the table does not.
@@ -41,6 +41,8 @@ The instruction set is defined in one table in
 - A task belongs to the innermost scope that is open in the task that started it. `OpenScope` opens one. `JoinScope`
   waits for all tasks in it and closes it, and `CancelScope` ends them and closes it. A task that ends has none open,
   so tasks form a tree.
+- `OpenLimited` opens a scope with a limit, and `Spawn` waits while it is full. Only the task that opened a scope starts
+  tasks in it, so when one of them ends, there is room for the next one until that task has its turn.
 - `Cancel` ends one task. `Sleep` waits for a number of microseconds. `WaitAtMost` waits for a task or for a number of
   microseconds, and says in a Bool which it was. The task stays in its register, so that `Wait` or `Cancel` can follow.
 - A task that waits for some time has an alarm. The VM looks at the clock at the end of each turn, if there are any
@@ -57,6 +59,9 @@ The instruction set is defined in one table in
   another task has done their work. A turn has 1,000 units of the budget, and ends at the check for the budget.
   So programs without tasks do not pay for them. The instructions for channels take one unit each, so that
   a random order can also change tasks there.
+- With a seed, the next task is a random one, and so is the length of its turn: 1, 2, 4 or up to 1,024 units. In half of
+  the seeds, all turns have one unit. Mistakes that need tasks to change places at every step would be very rare otherwise.
+- `Fail` stops the program, and names a constant with the text of the condition that is false.
 - Only the seed decides who is next. Nothing in the VM depends on time or on addresses in memory,
   so a run with the same seed, clock and program is the same.
 - Functions for strings, decimals, dates, times and JSON are part of the VM, and called with `Native`. The table in

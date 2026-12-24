@@ -241,11 +241,18 @@ instructions! {
     /// listed twice, the last one stays.
     0x53 Call { func: FuncIdx, args: ArgsIdx, results: ArgsIdx }
     0x54 Return { values: ArgsIdx }
+    /// Stops the program, because the condition with this text is false.
+    0x55 Fail { text: ConstIdx }
 
     // Tasks. A task belongs to the innermost open scope of the task that starts
     // it. Scopes are closed in the function that opened them.
+    /// Opens a scope in which only this many tasks run at once. Stops the program if
+    /// that is less than 1.
+    0x57 OpenLimited { limit: Reg }
+    /// Opens a scope without a limit.
     0x58 OpenScope {}
     /// Like `Call`, but in a new task. `dst` is the only reference to its results.
+    /// If the scope has a limit, this waits until another task in it is done.
     0x59 Spawn { dst: Reg, func: FuncIdx, args: ArgsIdx }
     /// Waits until a task is done. It is moved, as with `Move`.
     0x5a Wait { task: Reg, results: ArgsIdx }
@@ -329,7 +336,10 @@ impl Instr {
 
     /// True if execution never continues to the next instruction.
     pub fn ends_flow(self) -> bool {
-        matches!(self, Instr::Jump { .. } | Instr::Return { .. })
+        matches!(
+            self,
+            Instr::Jump { .. } | Instr::Return { .. } | Instr::Fail { .. }
+        )
     }
 }
 

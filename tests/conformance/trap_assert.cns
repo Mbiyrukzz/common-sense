@@ -1,0 +1,11 @@
+fn withdraw(balance: Int, amount: Int) -> Int {
+    let left = balance - amount
+    assert(left >= 0) // expect-trap: R0021
+    return left
+}
+
+fn main() {
+    print(withdraw(10, 3))
+    // expect: 7
+    print(withdraw(7, 8))
+}

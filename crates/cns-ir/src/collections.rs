@@ -326,6 +326,9 @@ impl Lower<'_> {
         if let Method::Send | Method::Receive | Method::Close = on {
             return self.channel_method(on, base, args, result, dst, span);
         }
+        if let Method::WaitAll | Method::WaitAllOk = on {
+            return self.wait_for_all(base, result, dst, on == Method::WaitAllOk, span);
+        }
         if !on.changes() {
             let exprs: Vec<&Expr> = std::iter::once(base).chain(args).collect();
             let operands = self.operands(&exprs);
@@ -393,6 +396,12 @@ impl Lower<'_> {
 
     /// Takes an element out of a collection.
     fn remove(&mut self, from: LocalId, at: LocalId, slots: Slots, span: Span) {
+        self.take(from, at, slots, span);
+        self.emit(StmtKind::Remove { from, at }, span);
+    }
+
+    /// Takes the contents of an element, and leaves an empty one there.
+    pub fn take(&mut self, from: LocalId, at: LocalId, slots: Slots, span: Span) {
         let part = Opened {
             from,
             at,
@@ -400,7 +409,6 @@ impl Lower<'_> {
             slots,
         };
         self.load(&part, true, span);
-        self.emit(StmtKind::Remove { from, at }, span);
     }
 
     /// Makes an Option with the element for a key. With `take`, the element is

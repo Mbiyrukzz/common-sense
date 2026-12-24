@@ -109,6 +109,8 @@ enum Waits {
     ForScope,
     /// To send or receive something.
     ForChannel,
+    /// To start another task in its innermost scope, which has a limit.
+    ForRoom,
 }
 
 /// A moment at which a task goes on, whatever it waits for.
@@ -132,12 +134,25 @@ struct Task<'m> {
     alarm: Option<Alarm>,
     /// How much the next instruction takes from the budget.
     needs: u64,
-    /// The tasks that have not ended, for each open scope.
-    scopes: Vec<Vec<usize>>,
+    /// The open scopes, innermost last.
+    scopes: Vec<Scope>,
     /// Who waits for this task, if somebody does.
     waiter: Option<TaskId>,
     /// Only missing for the first task.
     origin: Option<Origin<'m>>,
+}
+
+struct Scope {
+    /// The tasks that have not ended.
+    tasks: Vec<usize>,
+    /// How many there may be.
+    limit: usize,
+}
+
+impl Scope {
+    fn is_full(&self) -> bool {
+        self.tasks.len() >= self.limit
+    }
 }
 
 /// Where a task comes from.
@@ -203,7 +218,7 @@ impl<'m> Tasks<'m> {
             stamps: 0,
             calls: 0,
             registers: 0,
-            order: Order(seed),
+            order: Order::new(seed),
         }
     }
 
@@ -307,23 +322,27 @@ impl<'m> Tasks<'m> {
         task
     }
 
-    /// Takes a task that has ended out of its scope. If the scope waits for nothing
-    /// else, it is over.
+    /// Takes a task that has ended out of its scope. The one that opened the scope may
+    /// be waiting for that, to start another one or to close the scope.
     fn leave_scope(&mut self, origin: &Origin) {
         let parent = self.task_mut(origin.parent);
         let innermost = origin.scope + 1 == parent.scopes.len();
         let scope = &mut parent.scopes[origin.scope];
-        scope.swap_remove(origin.place);
-        let joins = scope.is_empty() && innermost;
+        scope.tasks.swap_remove(origin.place);
         // The last one is now where this one was.
-        let moved = scope.get(origin.place).copied();
-        let joins = joins && parent.waits == Waits::ForScope;
+        let moved = scope.tasks.get(origin.place).copied();
+        let goes_on = innermost
+            && match parent.waits {
+                Waits::ForScope => scope.tasks.is_empty(),
+                Waits::ForRoom => !scope.is_full(),
+                _ => false,
+            };
         if let Some(moved) = moved
             && let Some(other) = &mut self.task_mut(moved).origin
         {
             other.place = origin.place;
         }
-        if joins {
+        if goes_on {
             self.enqueue(origin.parent);
         }
     }
@@ -536,8 +555,19 @@ impl<'m> Vm<'m, '_> {
             self.budget = left;
         }
         match instr {
-            Instr::OpenScope {} => self.tasks.current().scopes.push(Vec::new()),
+            Instr::OpenScope {} => self.open_scope(usize::MAX),
+            Instr::OpenLimited { limit } => {
+                let limit = self.stack.words[at.base.words + limit.w()].int();
+                if limit < 1 {
+                    return Err(TrapKind::NoSuchLimit { limit });
+                }
+                self.open_scope(usize::try_from(limit).unwrap_or(usize::MAX));
+            }
             Instr::Spawn { dst, func, args } => {
+                let scope = self.tasks.current().scopes.last();
+                if scope.is_some_and(Scope::is_full) {
+                    return self.wait(Waits::ForRoom, at);
+                }
                 let handle = self.spawn(&self.funcs[func.idx()], args, *at)?;
                 self.stack.objects[at.base.objects + dst.o()] = handle;
             }
@@ -560,14 +590,15 @@ impl<'m> Vm<'m, '_> {
             }
             Instr::JoinScope {} => {
                 let scopes = &mut self.tasks.current().scopes;
-                if scopes.last().is_some_and(|scope| !scope.is_empty()) {
+                if scopes.last().is_some_and(|scope| !scope.tasks.is_empty()) {
                     return self.wait(Waits::ForScope, at);
                 }
                 scopes.pop();
             }
             Instr::CancelScope {} => {
-                let tasks = self.tasks.current().scopes.pop();
-                self.cancel(tasks.unwrap_or_default());
+                if let Some(scope) = self.tasks.current().scopes.pop() {
+                    self.cancel(scope.tasks);
+                }
             }
             Instr::Cancel { task } => {
                 let slot = self.stack.objects[at.base.objects + task.o()].take();
@@ -678,6 +709,11 @@ impl<'m> Vm<'m, '_> {
         Ok(())
     }
 
+    fn open_scope(&mut self, limit: usize) {
+        let tasks = Vec::new();
+        self.tasks.current().scopes.push(Scope { tasks, limit });
+    }
+
     /// Lets the others go on until somebody sends to this channel, receives from it
     /// or closes it.
     fn wait_for(&mut self, channel: &Channel, at: &mut At<'m>) -> Result<(), TrapKind> {
@@ -760,8 +796,8 @@ impl<'m> Vm<'m, '_> {
 
         let scopes = &mut self.tasks.current().scopes;
         let scope = scopes.len() - 1;
-        let place = scopes[scope].len();
-        scopes[scope].push(index);
+        let place = scopes[scope].tasks.len();
+        scopes[scope].tasks.push(index);
         let origin = Origin {
             parent,
             scope,
@@ -833,7 +869,7 @@ impl<'m> Vm<'m, '_> {
             let task = self.tasks.remove(index);
             self.tasks.calls -= task.stack.callers.len();
             self.tasks.registers -= task.at.registers();
-            tasks.extend(task.scopes.into_iter().flatten());
+            tasks.extend(task.scopes.into_iter().flat_map(|scope| scope.tasks));
         }
         self.share_room();
     }
@@ -841,12 +877,27 @@ impl<'m> Vm<'m, '_> {
 
 /// Decides who is next and for how long. With a seed, both are random but the
 /// same for each run with this seed. Otherwise it is first come, first served.
-struct Order(Option<u64>);
+struct Order {
+    /// Of the random generator. Missing without a seed.
+    state: Option<u64>,
+    /// True if every turn is as short as it can be.
+    short: bool,
+}
 
 impl Order {
+    /// Half of the seeds only have short turns. Some mistakes need tasks to change
+    /// places again and again, and others need one of them to get far ahead. If each
+    /// run did a bit of both, the first kind would hardly ever show.
+    fn new(seed: Option<u64>) -> Self {
+        let (state, short) = (seed, false);
+        let mut order = Order { state, short };
+        order.short = order.random().is_some_and(|n| n % 2 == 0);
+        order
+    }
+
     /// A SplitMix64 generator. Also gives good numbers for seeds that are small.
     fn random(&mut self) -> Option<u64> {
-        let state = self.0.as_mut()?;
+        let state = self.state.as_mut()?;
         *state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
         let mut n = *state;
         n = (n ^ (n >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
@@ -862,6 +913,10 @@ impl Order {
     /// Short turns are as likely as long ones, since mistakes often need one
     /// task to stop right after it started something.
     fn turn(&mut self) -> u64 {
-        self.random().map_or(TURN, |n| 1 << (n % 11))
+        match self.random() {
+            Some(_) if self.short => 1,
+            Some(n) => 1 << (n % 11),
+            None => TURN,
+        }
     }
 }

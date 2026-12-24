@@ -213,8 +213,11 @@ pub enum StmtKind {
         items: Expr,
         body: Block,
     },
-    /// `scope { ... }`
-    Scope(Block),
+    /// `scope { ... }`, or `scope limit 10 { ... }`
+    Scope {
+        limit: Option<Expr>,
+        body: Block,
+    },
     Break,
     Continue,
 }

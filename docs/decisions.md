@@ -242,15 +242,28 @@ never free it. Every other type is still possible, so a request can bring the ch
 **A loop over a channel that nobody closes is found while running.** The compiler cannot tell who sends last. The report
 names each task and where it waits.
 
+**`wait_all_ok` gives the first error in the order of the tasks.** The error that comes first in time would be there
+sooner, but it could be another one in each run. The tasks after the one that failed are stopped, because nobody
+can get their results any more.
+
+**`scope limit` makes `spawn` wait.** The other way is a queue of calls that have not started. That would take memory for
+each, and a loop over a million things would be done long before the work is.
+
+**`assert` is always checked, and shows its condition.** If a mistake only stopped the program while testing, it would do
+its damage when it matters. There is no text to write, since the condition says what was expected.
+
+**Half of the seeds only have turns of one step.** In the others, turns are of any length. With only those, two tasks
+that send twice each changed places every time in 1 of 900 seeds. Now it is 1 of 16, and two tasks that take
+two channels in a different order get stuck in 1 of 4 seeds instead of 1 of 22. Mistakes that need one task to be far
+behind became half as common, but still show in 1 of 10.
+
 **Speed is compared with jumps in the same places.** On many Intel processors since 2015, a jump that
 crosses a 32-byte line is slow. Any change to the interpreter moves all jumps, which made the same instructions up to
 25% faster or slower. Builds with `RUSTFLAGS="-C llvm-args=-x86-branches-within-32B-boundaries"` can be compared.
 
 ## Next, in order
 
-1. The rest of tasks: limits for how many run at once, waiting for many, and trying many orders. See the
-   [steps](tasks.md#steps).
-2. Effects (`net`, `fs`), inferred per function and enforced per package.
-3. HTTP and databases, and with them making JSON from structs and back.
+1. Effects (`net`, `fs`), inferred per function and enforced per package.
+2. HTTP and databases, and with them making JSON from structs and back.
 
 A JIT comes after these, using Cranelift.

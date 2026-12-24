@@ -19,6 +19,8 @@ const LIST_METHODS: &[(&str, Method)] = &[
     ("remove", Method::RemoveAt),
     ("sort", Method::Sort),
     ("join", Method::Join),
+    ("wait_all", Method::WaitAll),
+    ("wait_all_ok", Method::WaitAllOk),
 ];
 const MAP_METHODS: &[(&str, Method)] = &[
     ("len", Method::Len),
@@ -249,12 +251,16 @@ impl Checker<'_, '_> {
         let Some((key, item)) = self.element_types(base.ty) else {
             return error(span);
         };
+        if let Method::WaitAll | Method::WaitAllOk = on {
+            return self.wait_for_all(base, on, item, name, args, span);
+        }
         let params: &[Type] = match on {
             Method::Len | Method::Pop | Method::Sort | Method::Keys | Method::Values => &[],
             Method::Get | Method::Has | Method::RemoveAt | Method::RemoveKey => &[key],
             Method::Push => &[item],
             Method::Insert => &[key, item],
             Method::Join => &[Type::String],
+            Method::WaitAll | Method::WaitAllOk => unreachable!("checked before"),
             Method::Send | Method::Receive | Method::Close => {
                 unreachable!("not on a List or Map")
             }
@@ -281,7 +287,7 @@ impl Checker<'_, '_> {
             }
             Method::Keys => self.types.list(key, span, self.diags),
             Method::Values => self.types.list(item, span, self.diags),
-            Method::Send | Method::Receive | Method::Close => return error(span),
+            _ => return error(span),
         };
         Expr {
             kind: ExprKind::Method {
@@ -295,7 +301,7 @@ impl Checker<'_, '_> {
     }
 
     /// Checks that the elements of a List can do what one of its methods needs.
-    fn check_items(&mut self, on: Method, item: Type, name: &Ident) {
+    pub fn check_items(&mut self, on: Method, item: Type, name: &Ident) -> bool {
         let (fits, message, help) = match on {
             Method::Sort => (
                 self.types.allows(item, Constraint::Sortable),
@@ -307,10 +313,22 @@ impl Checker<'_, '_> {
                 format!("a List of {} cannot be joined", self.types.name(item)),
                 "`join` works on a List of String; add the text form of each element to one",
             ),
-            _ => return,
+            Method::WaitAll | Method::WaitAllOk if !matches!(item, Type::Task(_)) => (
+                item == Type::Error,
+                format!("a List of {} has no tasks", self.types.name(item)),
+                "this waits for the tasks in a List of Task",
+            ),
+            Method::WaitAllOk => (
+                self.task_result(item).is_some_and(|ty| {
+                    ty == Type::Error || self.enum_kind(ty) == Some(EnumKind::Result)
+                }),
+                "`wait_all_ok` needs tasks that give a Result".to_string(),
+                "use `wait_all`, which works with all tasks",
+            ),
+            _ => return true,
         };
         if fits {
-            return;
+            return true;
         }
         let known = self.types.constraint_help(item, Constraint::Sortable);
         let known = known.filter(|_| on == Method::Sort);
@@ -318,6 +336,7 @@ impl Checker<'_, '_> {
             Diagnostic::new("E0345", name.span, message, "not for these elements")
                 .help(known.unwrap_or(help.to_string())),
         );
+        false
     }
 
     /// Finds a built-in method, or reports that `ty` has no such method.

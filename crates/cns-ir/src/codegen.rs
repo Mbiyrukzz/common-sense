@@ -107,6 +107,16 @@ impl<'s> Lines<'s> {
         }
     }
 
+    /// What the source says there. If that is more than one line, only the first.
+    fn text(&self, span: Span) -> String {
+        let at = |position: u32| (position - self.source.start) as usize;
+        let text = &self.source.text[at(span.start)..at(span.end)];
+        match text.split_once('\n') {
+            Some((first, _)) => format!("{} ...", first.trim_end()),
+            None => text.to_string(),
+        }
+    }
+
     fn pos(&self, span: Span) -> Pos {
         let offset = (span.start - self.source.start) as usize;
         let line = self.starts.partition_point(|&start| start <= offset);
@@ -235,7 +245,7 @@ fn reachable(blocks: &[Block], next: &[BlockId]) -> Vec<BlockId> {
             Terminator::Goto(next) => work.push((next, false)),
             // `no` is visited first so that `yes` ends up right after `id`.
             Terminator::Branch { yes, no, .. } => work.extend([(yes, false), (no, false)]),
-            Terminator::Return(_) => {}
+            Terminator::Return(_) | Terminator::Fail(_) => {}
             Terminator::Open => unreachable!("reachable blocks are finished"),
         }
     }
@@ -312,7 +322,10 @@ impl Emitter<'_> {
                     from: self.reg(*from),
                     at: self.reg(*at),
                 },
-                StmtKind::OpenScope => Instr::OpenScope {},
+                StmtKind::OpenScope { limit: None } => Instr::OpenScope {},
+                StmtKind::OpenScope { limit: Some(limit) } => Instr::OpenLimited {
+                    limit: self.reg(*limit),
+                },
                 StmtKind::JoinScope => Instr::JoinScope {},
                 StmtKind::CancelScope => Instr::CancelScope {},
                 StmtKind::Cancel(task) => Instr::Cancel {
@@ -396,6 +409,10 @@ impl Emitter<'_> {
             Terminator::Return(values) => {
                 let values = self.arg_list(&values);
                 self.emit(Instr::Return { values }, span);
+            }
+            Terminator::Fail(condition) => {
+                let text = self.consts.add(Const::Str(self.lines.text(condition)));
+                self.emit(Instr::Fail { text }, span);
             }
             Terminator::Open => unreachable!("reachable blocks are finished"),
         }

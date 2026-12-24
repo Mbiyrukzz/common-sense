@@ -1,0 +1,5 @@
+fn main() {
+    scope limit { } // expect-error: E0201
+    scope 10 { } // expect-error: E0201
+    scope limit 1
+} // expect-error: E0201

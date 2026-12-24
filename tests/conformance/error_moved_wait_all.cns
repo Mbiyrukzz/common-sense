@@ -1,0 +1,29 @@
+fn load(id: Int) -> Int { return id }
+fn check(id: Int) -> Result<Int, String> { return Ok(id) }
+
+fn every<T>(tasks: take List<Task<T>>) -> List<T> {
+    let all = tasks.wait_all()
+    print(tasks.len()) // expect-error: E0501
+    return all
+}
+
+fn main() {
+    scope {
+        let tasks = [spawn load(1)]
+        print(tasks.wait_all().len())
+        print(tasks.len()) // expect-error: E0501
+
+        let more = [spawn check(1)]
+        for i in 0..2 {
+            let _ = more.wait_all_ok() // expect-error: E0501
+        }
+
+        // Has a new value each time.
+        var again = [spawn load(1)]
+        for i in 0..2 {
+            again.wait_all()
+            again = [spawn load(i)]
+        }
+        again.wait_all()
+    }
+}

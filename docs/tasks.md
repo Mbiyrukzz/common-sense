@@ -1,6 +1,6 @@
 # Tasks
 
-*Status: approved. The [steps](#steps) say what is implemented.*
+*Status: approved, and all [steps](#steps) are implemented. The [language reference](language.md#tasks) says how to use it.*
 
 A task is a call that runs alongside others. This document says how tasks look, what
 they may do, and in which order to build them. [Choices](#choices) gives the reasons, and says where this
@@ -119,7 +119,7 @@ a database, or fill the memory with tasks.
 | Method of a List of tasks | Gives |
 |---|---|
 | `wait_all()` | a List with all results, in the order of the tasks |
-| `wait_all_ok()` | `Ok` with all values, or the first `Err` in the order of the tasks |
+| `wait_all_ok()` | `Ok` with all values, or the first `Err` in the order of the tasks. Stops those after it |
 
 ## Channels
 
@@ -200,6 +200,7 @@ started, as that function is always still there:
 | R0018 | `send` on a closed channel |
 | R0019 | More tasks than allowed: 100,000, or what `--tasks` says |
 | R0020 | A size or limit below 1 |
+| R0021 | The condition of an `assert` is false |
 
 R0017 finds only programs that are stuck as a whole. If two tasks wait for each other while a third goes
 on, nothing is reported.
@@ -222,7 +223,7 @@ and the same seed always gives the same run. The price is that calculating takes
 such a run does not show that something is too slow.
 
 For `--seeds` to find more than crashes, a program needs a way to say what must be true. That
-would be `assert(condition)`, which stops it if the condition is false.
+is `assert(condition)`, which stops it if the condition is false.
 
 Later, the network and databases have to go through the same `Host` as the clock. Then failures
 of those can be simulated and repeated too.
@@ -289,10 +290,8 @@ Each is finished with its tests and a part in the language reference before the 
 2. *Done.* `sleep`, `cancel`, `wait_at_most`, and the simulated clock. *Test:* cancelling at every possible turn
    leaves no memory or task behind.
 3. *Done.* Channels. *Test:* random programs with several senders and receivers lose and repeat no value.
-4. `scope limit`, `wait_all`, `wait_all_ok`, `assert` and `--seeds`. *Test:* a program with a planted
+4. *Done.* `scope limit`, `wait_all`, `wait_all_ok`, `assert` and `--seeds`. *Test:* a program with a planted
    mistake in its order is found, and its seed repeats it. 100,000 tasks at once stay within the default memory.
-   Tasks that change places at every use of a channel are rare for now, about one seed in a thousand for two tasks that
-   send twice. `--seeds` should try such orders more often.
 
 Left for later: actors, containing errors in one task, several VMs, `receive` with a deadline, and tasks that can be
 saved and continued after a crash.
