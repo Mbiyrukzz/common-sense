@@ -1,0 +1,145 @@
+// `to_json` and `from_json` with functions that the compiler writes.
+
+struct Line: FromJson + ToJson {
+    item: String
+    count: Int
+    price: Decimal
+}
+
+struct Order: FromJson + ToJson {
+    id: Option<String>
+    lines: List<Line>
+    at: Date
+}
+
+// Text with ' for ", which is easier to read here.
+fn json(text: String) -> Result<Json, String> {
+    return text.replace("'", "\"").parse_json()
+}
+
+fn read(text: String) -> Result<Order, String> {
+    let order: Order = from_json(json(text)?)?
+    if order.lines.len() == 0 { return Err("an order needs at least one line") }
+    return Ok(order)
+}
+
+fn show(text: String) {
+    match read(text) {
+        Ok(order) => print(to_json(order))
+        Err(why) => print(why)
+    }
+}
+
+struct Everything: ToJson + FromJson {
+    int: Int
+    float: Float
+    decimal: Decimal
+    bool: Bool
+    string: String
+    date: Date
+    time: Time
+    json: Json
+    list: List<List<Int>>
+    map: Map<String, List<Float>>
+    option: Option<Bool>
+    twice: Option<Option<Int>>
+}
+
+struct Tree: ToJson + FromJson {
+    name: String
+    below: List<Tree>
+}
+
+struct Page<T: ToJson + FromJson>: ToJson + FromJson {
+    items: List<T>
+    next: Option<T>
+    named: Map<String, T>
+}
+
+// Has only one of them, and an own function that does not matter.
+struct Point: ToJson {
+    x: Int
+    y: Int
+
+    fn from_json(self) -> Int { return self.x }
+}
+
+fn both<T: ToJson + FromJson>(value: T) -> Result<T, String> {
+    let json = to_json(value)
+    print(json)
+    return from_json(json)
+}
+
+// Reads the first one of a list, as whatever is wanted.
+fn first<T: FromJson>(json: Json) -> Result<T, String> {
+    let items: List<Json> = from_json(json)?
+    for item in items { return Ok(from_json(item)?) }
+    return Err("there is none")
+}
+
+fn larger<T: Number>(a: T, b: T) -> T {
+    if a > b { return a }
+    return b
+}
+
+fn main() {
+    show("{'lines': [{'item': 'tea', 'count': 2, 'price': 19.90}], 'at': '2026-12-24'}") // expect: {"id":null,"lines":[{"item":"tea","count":2,"price":19.90}],"at":"2026-12-24"}
+    // The order does not matter, and neither do other fields.
+    show("{'at': '2026-12-24', 'more': [1], 'lines': [{'price': 5, 'item': 'tea', 'count': 2.0, 'price ': 1}], 'id': 'x'}") // expect: {"id":"x","lines":[{"item":"tea","count":2,"price":5}],"at":"2026-12-24"}
+    show("{'lines': [], 'at': '2026-12-24'}")       // expect: an order needs at least one line
+    show("[")                                       // expect: line 1, column 2: the text ends where a value should be
+
+    match try_all() {
+        Ok(text) => print(text)
+        Err(why) => print(why)                      // the last line below
+    }
+}
+
+fn try_all() -> Result<String, String> {
+    let all = Everything {
+        int: -9223372036854775807
+        float: 0.1
+        decimal: 19.90d
+        bool: true
+        string: "a \"b\"\n"
+        date: Date.new(2026, 12, 24)
+        time: Time.from_unix(1)
+        json: Json.Array([Json.Null])
+        list: [[1, 2], []]
+        map: ["b c": [1.0, -2.5e10], "a": []]
+        option: None
+        twice: Some(Some(3))
+    }
+    let again = both(all)?
+    print(to_string(to_json(again)) == to_string(to_json(all))) // expect: {"int":-9223372036854775807,"float":0.1,"decimal":19.90,"bool":true,"string":"a \"b\"\n","date":"2026-12-24","time":"1970-01-01T00:00:01Z","json":[null],"list":[[1,2],[]],"map":{"b c":[1.0,-25000000000.0],"a":[]},"option":null,"twice":3}
+    // expect: true
+    print("${again.int} ${again.float} ${again.decimal} ${again.string.len()} ${again.date} ${again.time}") // expect: -9223372036854775807 0.1 19.90 6 2026-12-24 1970-01-01T00:00:01Z
+
+    let tree = both(Tree { name: "a", below: [Tree { name: "b", below: [] }] })? // expect: {"name":"a","below":[{"name":"b","below":[]}]}
+    print(tree.below[0].name)                       // expect: b
+
+    // Also with the name of the type.
+    let direct = Tree.from_json(tree.below[0].to_json())?
+    print(direct.name)                              // expect: b
+
+    let page = both(Page { items: [1, 2], next: None, named: ["x": 3] })? // expect: {"items":[1,2],"next":null,"named":{"x":3}}
+    print(page.items[1] + page.named["x"])          // expect: 5
+    let pages: Page<Page<Tree>> = from_json(json("{'items': [{'items': [], 'next': {'name': 'c', 'below': []}, 'named': {}}], 'named': {}}")?)?
+    print(to_json(pages))                           // expect: {"items":[{"items":[],"next":{"name":"c","below":[]},"named":{}}],"next":null,"named":{}}
+
+    print(to_json([Some(Point { x: 1, y: 2 }), None])) // expect: [{"x":1,"y":2},null]
+    print(Point { x: 1, y: 2 }.from_json())         // expect: 1
+
+    // The other argument says what to read.
+    print(larger(from_json(Json.Number(7.0d))?, 5)) // expect: 7
+    print(larger(5.5d, from_json(Json.Number(7.0d))?)) // expect: 7.0
+
+    // What a function gives decides what is read.
+    let name: String = first(json("['a', 'b']")?)?
+    print(name)                                     // expect: a
+    let number: Decimal = first(json("[1.50]")?)?
+    print(number)                                   // expect: 1.50
+    let none: Option<Int> = first(json("[null]")?)?
+    print(to_json(none))                            // expect: null
+    return first(json("[]")?)                       // expect: there is none
+}

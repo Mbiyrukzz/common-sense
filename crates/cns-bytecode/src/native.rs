@@ -189,6 +189,9 @@ natives! {
     0x57 JsonString(Int, Bool, Int, Int, Str, JsonList, JsonMap) -> (Int, Str)
     0x58 JsonArray(Int, Bool, Int, Int, Str, JsonList, JsonMap) -> (Int, JsonList)
     0x59 JsonObject(Int, Bool, Int, Int, Str, JsonList, JsonMap) -> (Int, JsonMap)
+    /// The Decimal with the digits that a Float is shown with. Stops the program if there
+    /// is none.
+    0x5a FloatDigits(Float) -> (Int, Int)
 
     // Files, by their path. These give a Result: 0 and the value, or 1 and what went
     // wrong. That is an enum with the variants not found, not allowed, not text, and

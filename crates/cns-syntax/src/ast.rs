@@ -134,6 +134,8 @@ pub struct Func {
     /// False for a function in a trait that each type has to write itself, and for
     /// one of the standard library that is part of the VM.
     pub has_body: bool,
+    /// True if the compiler wrote this for a type that asks for it.
+    pub is_derived: bool,
     pub body: Block,
 }
 

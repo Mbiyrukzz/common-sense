@@ -238,7 +238,8 @@ These are built in, and their variants are written without the enum's name:
 error type.
 
 `None`, `Ok` and `Err` need to know their full type from where they are used: a
-declared variable, a parameter, a field or a return type.
+declared variable, a parameter, a field or a return type. A `?` in between does not change that, so in
+`let order: Order = from_json(json)?` it is known that `from_json` should make an `Order`.
 
 A call that returns a Result cannot be used as a statement. Handle the Result,
 or ignore it openly with `let _ = save()`.
@@ -355,6 +356,88 @@ fn read(json: Json) -> Option<User> {
 - Numbers are Decimals. Digits behind the point that do not fit are rounded, and a number with more
   than 34 digits before it is an error.
 - Text can be nested 128 levels deep. This does not apply to values that a program makes.
+
+### JSON from structs and back
+
+A struct that names `ToJson` can be turned into JSON, and one that names `FromJson` can be read from it:
+
+```
+struct Line: ToJson + FromJson {
+    item: String
+    count: Int
+}
+
+struct Order: ToJson + FromJson {
+    id: Option<String>
+    lines: List<Line>
+    at: Date
+}
+
+fn read(body: String) -> Result<Order, String> {
+    let order: Order = from_json(body.parse_json()?)?
+    if order.lines.len() == 0 { return Err("an order needs at least one line") }
+    return Ok(order)
+}
+
+let order = Order { id: None, lines: [Line { item: "tea", count: 2 }], at: Date.new(2026, 12, 24) }
+print(to_json(order))    // {"id":null,"lines":[{"item":"tea","count":2}],"at":"2026-12-24"}
+```
+
+`to_json(value)` gives a Json. `from_json(json)` gives a Result with whatever type is wanted there, or with a
+String that says what is wrong. If nothing else names the type, `Order.from_json(json)` does. `order.to_json()` works as well.
+
+| Type | JSON | When reading |
+|---|---|---|
+| Int, Decimal | a number | an Int has to be whole and fit, so `3.0` is fine and `3.5` is not |
+| Float | the number with the digits that `print` shows | the nearest Float |
+| Bool, String, Json | the same | |
+| Date, Time | a text, `"2026-12-24"` or `"2026-12-24T09:30:00Z"` | the same forms as `parse_date` and `parse_time` |
+| `Option<T>` | `null`, or the value | a field that is missing is `None` too |
+| `List<T>`, `Map<String, T>` | an array, an object | |
+| a struct with the trait | an object with its fields, in their order | other fields in the JSON are ignored |
+
+- Nothing else has a form in JSON, such as a Duration, a Map with other keys, or an enum. If a field has such a type, the
+  struct needs functions of its own.
+- `Some(None)` and `Some(Json.Null)` become `null` too, so they are read as `None`.
+- A Json cannot hold a Float that is NaN, infinite, or 1e34 and more. `to_json` [stops](#stopping) the program then. Of tiny
+  ones, it keeps 34 digits behind the point.
+
+The Result says where the first mistake is, and what should be there. It never shows the value, which can be a password:
+
+```
+lines[0].count: expected a whole number, found a text
+lines[2].item: missing
+prices["green tea"]: expected a number, found null
+expected an object, found a list
+```
+
+A struct or enum can have functions of its own instead. An enum needs them, and so does a struct with `private` fields, as the
+compiler would show these to others, or let others choose them:
+
+```
+enum Status: ToJson + FromJson {
+    Open
+    Shipped
+
+    fn to_json(self) -> Json {
+        return Json.String(match self { Open => "open", Shipped => "in-transit" })
+    }
+
+    fn from_json(json: Json) -> Result<Status, String> {
+        let text: String = from_json(json)?
+        if text == "open" { return Ok(Status.Open) }
+        if text == "in-transit" { return Ok(Status.Shipped) }
+        return Err("expected `open` or `in-transit`")
+    }
+}
+```
+
+Inside a function of its own, `from_json` and `to_json` still mean the built-in ones. The place of a mistake is put in front
+of what these functions say, as in `orders[0].status: expected a text, found null`. If their message starts with a place
+itself, such as `[2]: ` or `name: `, the two become one.
+
+`ToJson` and `FromJson` can be asked for like other [constraints](#generic-functions-and-types), also by a type or a
+trait: `struct Page<T: ToJson>: ToJson { items: List<T> }`. Without them, functions with these names are like any other.
 
 ## Files
 
@@ -532,6 +615,8 @@ has to be able to do:
 | `T: Sortable` | `<` `<=` `>` `>=`, `sort` on a List, `==` `!=` | numbers, String, dates and times |
 | `T: Number` | arithmetic, all of `Sortable`, text | Int, Float, Decimal |
 | `T: Text` | `print`, `to_string`, `"${...}"` | numbers, Bool, String, dates and times, Json, types with a [text form](#text-forms) |
+| `T: ToJson` | `to_json` | what has a [form in JSON](#json-from-structs-and-back) |
+| `T: FromJson` | `from_json` | the same |
 
 ```
 fn largest<T: Number>(items: List<T>, start: T) -> T {
@@ -586,6 +671,7 @@ print(save(mut note))
   [require others](#traits-that-require-others).
 - Functions in a trait have `self`, and no type parameters.
 - Built-in types have no traits, and only the declaration of a type can give it one.
+- For `ToJson` and `FromJson`, the [compiler writes the functions](#json-from-structs-and-back).
 - A trait is not a type. There is no `List<Storable>` with different types in it; use an
   enum for that.
 
@@ -1032,7 +1118,10 @@ the sign of the left side.
 ## Built-in functions
 
 `print(value)`, `to_string(value)`, `to_int(Float or Decimal)`,
-`to_float(Int or Decimal)`, `to_decimal(Int)`, `copy(value)`, `sleep(Duration)`, `assert(condition)`
+`to_float(Int or Decimal)`, `to_decimal(Int)`, `copy(value)`, `sleep(Duration)`, `assert(condition)`,
+`to_json(value)`, `from_json(json)`
+
+The last two are for [JSON](#json-from-structs-and-back).
 
 `assert` says what has to be true at this point. If it is not, that is a mistake in the program, which
 [stops](#stopping) and shows the condition. It is always checked. For what can go wrong without a mistake, such as wrong input,
@@ -1526,6 +1615,7 @@ These stop the program and show the active calls:
 | R0020 | `Channel.new` with a size below 1, or `scope limit` with a limit below 1 |
 | R0021 | The condition of an `assert` is false |
 | R0022 | A method, path, status or header that [HTTP](#http) does not have |
+| R0023 | `to_json` of a Float that a Json cannot hold |
 
 The limits on nested calls, on memory and on the budget count for all tasks together.
 

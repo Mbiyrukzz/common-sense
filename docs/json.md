@@ -2,8 +2,8 @@
 
 *Status: approved. The [steps](#steps) say what is implemented.*
 
-Today, a program takes a [Json](language.md#json) apart field by field, and builds one the same way. For a type with ten
-fields, that is twenty lines in which it is easy to mix up two names. This document says how the compiler can write them.
+A program can take a [Json](language.md#json) apart field by field, and build one the same way. For a type with ten
+fields, that is twenty lines in which it is easy to mix up two names. This document says how the compiler writes them.
 [Choices](#choices) gives the reasons.
 
 ## Example
@@ -69,8 +69,12 @@ its own:
 There is no usual form for a Duration, a Map with other keys, or an enum with values. If a type has one of these, the
 compiler says so, and the type needs a function of its own.
 
+What becomes `null` is always read as `None`. So an Option in another one, or with `Json.Null` in it, does not come back as it
+was.
+
 A Float can be something that a Json cannot hold: NaN, infinite, or with more than 34 digits before the point. Then
-`to_json` stops the program with a new code, R0023.
+`to_json` stops the program with a new code, R0023. A Json has 34 digits behind the point, and those of a tiny Float that are
+further behind are rounded.
 
 ### Other names
 
@@ -107,11 +111,14 @@ expected an object, found a list
 
 Only the first mistake is reported.
 
+A function of a type's own only says what is wrong, and the place is put in front. If its message starts with a place in that
+type, as in `password: too short`, both become one: `users[1].password: too short`.
+
 ## `?` passes on what is wanted
 
-`let order: Order = from_json(json)?` does not compile today. The type of the variable reaches a call such as
-`from_json(json)`, but not through the `?`. That will change: if `T` is wanted, `value?` wants a `Result<T, ...>` or an
-`Option<T>`. Programs that compile today mean the same as before. [Databases](databases.md) need this as well.
+In `let order: Order = from_json(json)?`, the type of the variable has to reach the call through the `?`. So if `T` is wanted,
+`value?` wants a `Result<T, ...>` or an `Option<T>`. Programs that compiled before this mean the same as they did.
+[Databases](databases.md) need this as well.
 
 ## With HTTP
 
@@ -140,15 +147,22 @@ depend on it.
 **`as`, not a comment or a second language.** Imports have it already with the same meaning. What it says is checked by
 the compiler.
 
+**A default from a trait does not count.** A trait can have a `to_json` with a body, for example one that shows nothing. If a
+type has that trait and `ToJson`, it has to write its own function. Else, the one of the compiler would win without a word, and
+show everything.
+
 **One mistake at a time.** A list of all of them is nice for a form that people fill in. But then a program needs one text for
 each field in the words of its users, and should check the values anyway.
 
 ## In the compiler
 
-- The compiler writes the functions as code of the language, so the VM stays as it is. It only gets one more function, which
+- The compiler writes the functions as code of the language, so the VM stays as it is. It only got one more function, which
   turns a Float into a number for JSON.
-- I wrote these functions by hand for an order with three lines. Parsing its 150 characters takes 12 µs, and making the
-  structs another 9 µs. Making the JSON and its text takes 25 µs.
+- Everything else, such as what to do with a List, is in `std/json.cns`. This is a file like `std/http.cns`, but no program can
+  import it, and it is only there if a program needs it.
+- What a type's own function does, such as writing a file, counts as an [effect](effects.md) of whoever turns it into JSON.
+- For an order with three lines, parsing its 150 characters takes about 4 µs, and making the structs another 5 µs. Making
+  the JSON and its text takes 6 µs. With functions written by hand, making the structs takes 4 µs.
 - Later, a function in the VM could go from the text straight to the struct, without a Json in between. Nothing in a program
   would have to change for that.
 
@@ -158,7 +172,7 @@ Each is finished with its tests and a part in the language reference before the 
 
 1. `?` passes on the type. `ToJson` and `FromJson` for structs with everything that can be in them, and the two functions.
    *Test:* for random types and values, reading what was written gives the same value again, and the JSON is what
-   Python reads as well. If one place in it is broken at random, the message names exactly this place.
+   Python reads as well. If one place in it is broken at random, the message names exactly this place. *Done.*
 2. Enums, `as`, and the functions of `http`. The examples use them. *Test:* as above, and all programs that call the
    functions of `http` with a Json give the same as before.
 

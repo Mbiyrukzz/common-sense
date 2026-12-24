@@ -9,6 +9,7 @@ use cns_syntax::{Diagnostic, Span};
 use crate::check::{Checker, Signature};
 use crate::effects::What;
 use crate::hir::*;
+use crate::json::Does;
 use crate::types::Found;
 
 /// How many versions of generic functions a program may need.
@@ -144,11 +145,14 @@ impl Checker<'_, '_> {
                 if self.is_builtin_variant(name) {
                     return name.name != "Some" || args.into_iter().any(|a| self.leaves_open(a));
                 }
+                if let Some(does) = self.converts(name) {
+                    return does != Does::To;
+                }
                 let func = self.signature(name);
                 func.is_some_and(|(_, func)| self.call_leaves_open(func, args))
             }
             ast::ExprKind::List(items) => items.iter().all(|item| self.leaves_open(item)),
-            ast::ExprKind::Spawn(call) => self.leaves_open(call),
+            ast::ExprKind::Spawn(inner) | ast::ExprKind::Try(inner) => self.leaves_open(inner),
             ast::ExprKind::Map(entries) => entries
                 .iter()
                 .all(|(key, value)| self.leaves_open(key) || self.leaves_open(value)),

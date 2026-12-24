@@ -8,6 +8,7 @@ pub mod effects;
 mod enums;
 mod generics;
 pub mod hir;
+mod json;
 mod methods;
 pub mod names;
 mod natives;

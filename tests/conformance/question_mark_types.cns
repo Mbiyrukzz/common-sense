@@ -1,0 +1,49 @@
+// `?` passes on which type is wanted, so that it is known what to look for behind it.
+
+fn none<T>() -> Option<T> { return None }
+
+fn empty<T>() -> Result<List<T>, String> { return Ok([]) }
+
+fn first<T>(list: List<T>) -> Option<T> {
+    for item in list { return Some(copy(item)) }
+    return None
+}
+
+struct Box<T> { value: Option<T>, list: List<T> }
+
+fn length(list: List<Decimal>) -> Int { return list.len() }
+
+fn results() -> Result<Int, String> {
+    let list: List<Int> = empty()?
+    let box: Box<String> = Box { value: None, list: empty()? }
+    var sum = length(empty()?)
+    sum = empty_of(list)?
+    let nested: List<List<Bool>> = [empty()?, [true]]
+    return Ok(list.len() + box.list.len() + sum + nested.len())
+}
+
+fn empty_of(list: List<Int>) -> Result<Int, String> {
+    let more: List<Int> = empty()?
+    return Ok(more.len() + list.len())
+}
+
+fn options() -> Option<Int> {
+    let known: List<Option<Int>> = [Some(5), None]
+    let one: Option<Int> = first(known)?
+    let again: Int = one?
+    print(again)                    // expect: 5
+    let never: Int = none()?
+    print("not reached")
+    return Some(never)
+}
+
+fn main() {
+    match options() {
+        Some(n) => print(n)
+        None => print("none")       // expect: none
+    }
+    match results() {
+        Ok(n) => print(n)           // expect: 2
+        Err(why) => print(why)
+    }
+}

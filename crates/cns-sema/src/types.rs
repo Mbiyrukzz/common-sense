@@ -114,6 +114,8 @@ pub struct Types<'a> {
     selves: Vec<ParamId>,
     /// The declared types with a `to_string` method.
     with_text: HashSet<Type>,
+    /// The declared types with `ToJson` or `FromJson`, and where they say so.
+    with_json: HashMap<(Type, Constraint), Span>,
     /// What the type parameters around the current code stand for.
     pub scope: HashMap<String, Type>,
     /// The type `Json`, if it was used before.
@@ -284,6 +286,7 @@ impl<'a> Types<'a> {
             requires: HashMap::new(),
             selves: Vec::new(),
             with_text: HashSet::new(),
+            with_json: HashMap::new(),
             scope: HashMap::new(),
             json: None,
             file_error: None,
@@ -1370,6 +1373,9 @@ impl<'a> Types<'a> {
     /// True if values of this type can do this.
     pub fn allows(&self, ty: Type, constraint: Constraint) -> bool {
         use Constraint::*;
+        if let ToJson | FromJson = constraint {
+            return self.obstacle(ty, constraint).is_none();
+        }
         match ty {
             Type::Error => true,
             Type::Param(id) => self.params[id].allows(constraint),
@@ -1389,6 +1395,80 @@ impl<'a> Types<'a> {
             Type::Enum(_) => matches!(constraint, Equal | Key) && self.parts(ty).is_empty(),
             _ => false,
         }
+    }
+
+    /// If `ty` cannot be turned into JSON, or not be read from it: the type because of which that
+    /// is so, which can be somewhere inside of `ty`.
+    pub fn obstacle(&self, ty: Type, constraint: Constraint) -> Option<Type> {
+        let allowed = match ty {
+            Type::Param(id) => self.params[id].allows(constraint),
+            Type::Error
+            | Type::Int
+            | Type::Float
+            | Type::Decimal
+            | Type::Bool
+            | Type::String
+            | Type::Date
+            | Type::Time => true,
+            Type::List(id) => return self.obstacle(self.lists[id].item, constraint),
+            Type::Map(id) if self.maps[id].key == Type::String => {
+                return self.obstacle(self.maps[id].value, constraint);
+            }
+            Type::Enum(id) if self.enums[id].kind == EnumKind::Option => {
+                return self.obstacle(*self.args(ty).first()?, constraint);
+            }
+            _ if self.is_json(ty) => true,
+            _ => {
+                let declared = self.declared_type(ty);
+                declared.is_some_and(|ty| self.with_json.contains_key(&(ty, constraint)))
+            }
+        };
+        (!allowed).then_some(ty)
+    }
+
+    /// Where a declared type says that it has one of the constraints for JSON.
+    pub fn asks_for(&self, declared: Type, constraint: Constraint) -> Option<Span> {
+        self.with_json.get(&(declared, constraint)).copied()
+    }
+
+    /// What to do about an `obstacle`.
+    pub fn json_help(&self, ty: Type, needed: Constraint) -> String {
+        if let Some(help) = self.constraint_help(ty, needed) {
+            return help;
+        }
+        let name = match needed {
+            Constraint::ToJson => "ToJson",
+            _ => "FromJson",
+        };
+        if let Some(declared) = self.declared_type(ty) {
+            let path = self.home(declared).map_or("", |home| self.path(home));
+            let ty = self.base_name(ty);
+            return match path.starts_with("std/") {
+                true => format!("`{ty}` is not made for this; use the parts of it that you need"),
+                false => format!(
+                    "give the type this trait: `{} {ty}: {name}`",
+                    keyword(declared)
+                ),
+            };
+        }
+        let help = match ty {
+            Type::Map(_) => "the keys of an object in JSON are always Strings",
+            Type::Duration => {
+                "there is no usual form for it; use a number, with a name that says what it \
+                 counts, such as `seconds`"
+            }
+            Type::Task(_) => "get the result first, with `.wait()`",
+            Type::Enum(id) if self.enums[id].kind == EnumKind::Result => {
+                "get the value first, with `?` or `match`"
+            }
+            _ => {
+                return format!(
+                    "numbers, Bool, String, Date, Time and Json have one, and so do types with \
+                     `{name}`"
+                );
+            }
+        };
+        help.to_string()
     }
 
     /// If `ty` is a parameter: how to say that it needs a constraint.
@@ -1515,10 +1595,17 @@ impl<'a> Types<'a> {
                 "that takes a number, Bool, String, Date, Time, Duration, or a type with a \
                  `to_string` method",
             ),
+            Constraint::ToJson => ("ToJson", ""),
+            Constraint::FromJson => ("FromJson", ""),
         };
         let (name, param) = (self.name(ty), &self.params[param].name);
-        let help = self.constraint_help(ty, constraint);
-        let help = help.unwrap_or(help_for_known.to_string());
+        let help = match self.obstacle(ty, constraint) {
+            Some(obstacle) if help_for_known.is_empty() => self.json_help(obstacle, constraint),
+            _ => {
+                let help = self.constraint_help(ty, constraint);
+                help.unwrap_or(help_for_known.to_string())
+            }
+        };
         Diagnostic::new(
             "E0334",
             span,

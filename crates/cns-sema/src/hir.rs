@@ -224,7 +224,7 @@ pub struct Param {
 }
 
 /// What a type has to be able to do to take the place of a parameter.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Constraint {
     /// `==` and `!=`
     Equal,
@@ -236,15 +236,21 @@ pub enum Constraint {
     Number,
     /// To be shown as text.
     Text,
+    /// To be turned into JSON. Declared types say so themselves.
+    ToJson,
+    /// The other way.
+    FromJson,
 }
 
 impl Constraint {
-    pub const ALL: [(&str, Constraint); 5] = [
+    pub const ALL: [(&str, Constraint); 7] = [
         ("Equal", Constraint::Equal),
         ("Key", Constraint::Key),
         ("Sortable", Constraint::Sortable),
         ("Number", Constraint::Number),
         ("Text", Constraint::Text),
+        ("ToJson", Constraint::ToJson),
+        ("FromJson", Constraint::FromJson),
     ];
 
     pub fn includes(self, other: Constraint) -> bool {

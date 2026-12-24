@@ -223,6 +223,7 @@ const IN_STD: &[(&str, &str, Native)] = &[
     ("std/http", "fits", Native::UrlFits),
     ("std/http", "path_parts", Native::UrlParts),
     ("std/http", "query_value", Native::UrlQuery),
+    ("std/json", "digits", Native::FloatDigits),
 ];
 
 pub fn in_std(module: &str, name: &str) -> Option<Native> {

@@ -92,7 +92,11 @@ impl Types<'_> {
         let mut seen = Vec::new();
         for wanted in traits {
             if let Some(constraint) = builtin_constraint(wanted) {
-                diags.push(cannot_add(wanted, constraint));
+                if !matches!(constraint, Constraint::ToJson | Constraint::FromJson) {
+                    diags.push(cannot_add(wanted, constraint));
+                } else if let Some(first) = self.with_json.insert((ty, constraint), wanted.span) {
+                    diags.push(twice("trait", &wanted.name.name, first));
+                }
                 continue;
             }
             let Some(found) = self.resolve_trait(wanted, diags) else {
@@ -561,6 +565,7 @@ fn cannot_add(wanted: &TypeExpr, constraint: Constraint) -> Diagnostic {
         Constraint::Equal | Constraint::Key => {
             "leave this out: enums without values have it, and no other declared type".to_string()
         }
+        Constraint::ToJson | Constraint::FromJson => unreachable!("types can have these"),
     };
     Diagnostic::new(
         "E0344",

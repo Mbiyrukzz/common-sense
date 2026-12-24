@@ -95,6 +95,10 @@ impl<'a> Registers<'a> {
         self.words[self.args[i].w()].int()
     }
 
+    fn float(&self, i: usize) -> f64 {
+        self.words[self.args[i].w()].float()
+    }
+
     fn decimal(&self, i: usize) -> Decimal {
         Decimal::from_words([self.int(i), self.int(i + 1)])
     }
@@ -421,6 +425,12 @@ pub fn call(
         Native::JsonString => regs.give_part(json::STRING),
         Native::JsonArray => regs.give_part(json::ARRAY),
         Native::JsonObject => regs.give_part(json::OBJECT),
+
+        Native::FloatDigits => {
+            let value = regs.float(0);
+            let digits = decimal::from_float(value).ok_or(TrapKind::NotInJson { value })?;
+            regs.give_decimal(Some(digits))
+        }
 
         Native::ReadFile => {
             let found = read(regs.str(0), room)?;

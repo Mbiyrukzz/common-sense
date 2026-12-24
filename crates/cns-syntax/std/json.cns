@@ -1,0 +1,191 @@
+// Turns values into JSON and back. The compiler calls these for types with `ToJson` and
+// `FromJson`, and a program cannot import this file.
+
+// For `to_json` and `from_json`, the compiler chooses one of the functions below, or that of the
+// type itself. To do so, it knows their names. In the same way, `if_missing` tells what a struct
+// gets for a field that is not there.
+
+// For the functions that the compiler writes for a struct.
+
+fn check_object(json: Json) -> Result<Bool, String> {
+    return match json {
+        Object(_) => Ok(true)
+        _ => Err(not_a("an object", json))
+    }
+}
+
+fn field<T: FromJson>(json: Json, name: String) -> Result<T, String> {
+    match json.get(name) {
+        Some(json) => {
+            let value: Result<T, String> = from_json(json)
+            return match value {
+                Ok(value) => Ok(value)
+                Err(why) => Err(within(name, why))
+            }
+        }
+        None => return if_missing(name)
+    }
+}
+
+// Into JSON.
+
+fn int_to(value: Int) -> Json { return Json.Number(to_decimal(value)) }
+fn float_to(value: Float) -> Json { return Json.Number(digits(value)) }
+fn decimal_to(value: Decimal) -> Json { return Json.Number(value) }
+fn bool_to(value: Bool) -> Json { return Json.Bool(value) }
+fn string_to(value: String) -> Json { return Json.String(value) }
+fn date_to(value: Date) -> Json { return Json.String("${value}") }
+fn time_to(value: Time) -> Json { return Json.String("${value}") }
+fn json_to(value: Json) -> Json { return copy(value) }
+
+fn option_to<T: ToJson>(value: Option<T>) -> Json {
+    return match value {
+        Some(value) => to_json(value)
+        None => Json.Null
+    }
+}
+
+fn list_to<T: ToJson>(list: List<T>) -> Json {
+    var all: List<Json> = []
+    for value in list { all.push(to_json(value)) }
+    return Json.Array(all)
+}
+
+fn map_to<T: ToJson>(map: Map<String, T>) -> Json {
+    var all: Map<String, Json> = [:]
+    for key, value in map { all[key] = to_json(value) }
+    return Json.Object(all)
+}
+
+// The number with the digits that `print` shows. This is part of the VM.
+fn digits(value: Float) -> Decimal
+
+// From JSON.
+
+fn int_from(json: Json) -> Result<Int, String> {
+    match json.int() { Some(value) => return Ok(value), None => {} }
+    let wanted = "a whole number"
+    return match json {
+        Number(value) => {
+            if value.round_down(0) == value { return Err("expected ${wanted}, found one that is too large") }
+            return Err("expected ${wanted}, found a fraction")
+        }
+        _ => Err(not_a(wanted, json))
+    }
+}
+
+fn float_from(json: Json) -> Result<Float, String> {
+    return match json.float() { Some(value) => Ok(value), None => Err(not_a("a number", json)) }
+}
+
+fn decimal_from(json: Json) -> Result<Decimal, String> {
+    return match json.decimal() { Some(value) => Ok(value), None => Err(not_a("a number", json)) }
+}
+
+fn bool_from(json: Json) -> Result<Bool, String> {
+    return match json.bool() { Some(value) => Ok(value), None => Err(not_a("a boolean", json)) }
+}
+
+fn string_from(json: Json) -> Result<String, String> {
+    return match json.string() { Some(value) => Ok(value), None => Err(not_a("a text", json)) }
+}
+
+fn date_from(json: Json) -> Result<Date, String> {
+    let wanted = "a date such as 2026-12-24"
+    return match json {
+        String(text) => match text.parse_date() {
+            Some(value) => Ok(value)
+            None => Err("expected ${wanted}, found another text")
+        }
+        _ => Err(not_a(wanted, json))
+    }
+}
+
+fn time_from(json: Json) -> Result<Time, String> {
+    let wanted = "a time such as 2026-12-24T09:30:00Z"
+    return match json {
+        String(text) => match text.parse_time() {
+            Some(value) => Ok(value)
+            None => Err("expected ${wanted}, found another text")
+        }
+        _ => Err(not_a(wanted, json))
+    }
+}
+
+fn json_from(json: Json) -> Result<Json, String> { return Ok(copy(json)) }
+
+fn option_from<T: FromJson>(json: Json) -> Result<Option<T>, String> {
+    return match json {
+        Null => Ok(None)
+        _ => Ok(Some(from_json(json)?))
+    }
+}
+
+fn list_from<T: FromJson>(json: Json) -> Result<List<T>, String> {
+    match json {
+        Array(items) => {
+            var all: List<T> = []
+            for i, item in items {
+                let value: Result<T, String> = from_json(item)
+                match value {
+                    Ok(value) => all.push(value)
+                    Err(why) => return Err(within("[${i}]", why))
+                }
+            }
+            return Ok(all)
+        }
+        _ => return Err(not_a("a list", json))
+    }
+}
+
+fn map_from<T: FromJson>(json: Json) -> Result<Map<String, T>, String> {
+    match json {
+        Object(fields) => {
+            var all: Map<String, T> = [:]
+            for key, field in fields {
+                let value: Result<T, String> = from_json(field)
+                match value {
+                    Ok(value) => all[key] = value
+                    Err(why) => return Err(within("[${Json.String(key)}]", why))
+                }
+            }
+            return Ok(all)
+        }
+        _ => return Err(not_a("an object", json))
+    }
+}
+
+// For fields that are not there.
+
+fn option_missing<T>(name: String) -> Result<Option<T>, String> { return Ok(None) }
+fn other_missing<T>(name: String) -> Result<T, String> { return Err("${name}: missing") }
+
+// Messages. They say what is wrong and never what the value was, as that can be a password.
+
+fn not_a(wanted: String, json: Json) -> String {
+    let found = match json {
+        Null => "null"
+        Bool(_) => "a boolean"
+        Number(_) => "a number"
+        String(_) => "a text"
+        Array(_) => "a list"
+        Object(_) => "an object"
+    }
+    return "expected ${wanted}, found ${found}"
+}
+
+// Adds where it is. `why` can already say that for something further inside, as in
+// `[0].count: missing` or `count: missing`.
+fn within(place: String, why: String) -> String {
+    if why.starts_with("[") { return "${place}${why}" }
+    let letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_"
+    var count = 0
+    for letter in why.chars() {
+        if !letters.contains(letter) {
+            if count > 0 && ":.[".contains(letter) { return "${place}.${why}" }
+            break
+        }
+        count += 1
+    }
+    return "${place}: ${why}"
+}

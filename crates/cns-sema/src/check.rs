@@ -1,12 +1,13 @@
 use std::collections::{HashMap, HashSet};
 
 use cns_syntax::ast::{self, BinOp, Ident, Path, UnOp};
-use cns_syntax::{Diagnostic, Program as Source, STD, Span};
+use cns_syntax::{Diagnostic, FROM_JSON, Program as Source, STD, STD_JSON, Span, TO_JSON};
 
 use crate::channels::is_channel_method;
 use crate::effects::{Effects, Use, What, Written};
 use crate::generics::{Request, Versions};
 use crate::hir::*;
+use crate::json::{Does, Json, wrong_form};
 use crate::methods::{TO_STRING, check_traits, declare_traits};
 use crate::names::closest;
 use crate::natives::{in_std, method_call, time_arithmetic, time_help};
@@ -18,6 +19,8 @@ const BUILTINS: &[&str] = &[
     "to_int",
     "to_float",
     "to_decimal",
+    TO_JSON,
+    FROM_JSON,
     "copy",
     "sleep",
     "assert",
@@ -38,6 +41,8 @@ pub struct Signature {
     pub has_body: bool,
     /// Set for a function of the standard library that is part of the VM.
     pub native: Option<Native>,
+    /// True if the compiler wrote it.
+    pub is_derived: bool,
     /// True if it is called on a value, which is then the first parameter.
     pub has_self: bool,
     /// Not set for a generic function: each version of it has its own.
@@ -156,15 +161,22 @@ pub fn check(program: &Source) -> Result<Program, Vec<Diagnostic>> {
         plain += usize::from(own.is_empty() && native.is_none());
         // The text form goes where the type goes.
         let is_text = of.is_some() && name.name == TO_STRING;
+        // So does what turns it into JSON or back, if the type says that it has this.
+        let does = Does::named(&name.name).zip(of.filter(|_| !in_trait));
+        let asked = does.and_then(|(does, (ty, _))| {
+            let span = types.asks_for(ty, does.needs()?)?;
+            Some((does, ty, span))
+        });
         let signature = Signature {
             module,
             public: match of {
                 Some((ty, _)) if in_trait => types.is_public(ty),
-                _ => func.public || is_text,
+                _ => func.public || is_text || asked.is_some(),
             },
             of: of.map(|(ty, _)| ty),
             has_body: true,
             native,
+            is_derived: func.is_derived,
             has_self: receiver.is_some(),
             id,
             own,
@@ -182,6 +194,18 @@ pub fn check(program: &Source) -> Result<Program, Vec<Diagnostic>> {
                     "not declared as it has to be",
                 )
                 .help("write `fn to_string(self) -> String`, or choose another name"),
+            );
+        }
+        if let Some((does, ty, asked)) = asked
+            && !func.is_derived
+            && !used.contains(&Type::Error)
+            && let Some(right) = wrong_form(does, ty, &signature, &mut types, &mut diags)
+        {
+            let message = format!("`{0}` is not what `{1}` asks for", name.name, does.name());
+            diags.push(
+                Diagnostic::new("E0342", name.span, message, "declared differently")
+                    .note(asked, "asked for here")
+                    .help(format!("write `{right}`")),
             );
         }
         signatures.push(signature);
@@ -237,6 +261,9 @@ pub fn check(program: &Source) -> Result<Program, Vec<Diagnostic>> {
         }
     }
 
+    let json = Json::new(program, &ids, &members);
+    // What the compiler wrote only makes sense if all that is declared does.
+    let skips_derived = !diags.is_empty();
     let mut versions = Versions::new(plain);
     let mut funcs = Vec::new();
     let mut generic = Vec::new();
@@ -249,6 +276,7 @@ pub fn check(program: &Source) -> Result<Program, Vec<Diagnostic>> {
             types: &mut types,
             ids: &ids,
             members: &members,
+            json,
             signatures: &signatures,
             versions: &mut versions,
             uses: &mut uses,
@@ -274,9 +302,14 @@ pub fn check(program: &Source) -> Result<Program, Vec<Diagnostic>> {
             name: name.clone(),
             module: item.module,
             span: signature.span,
-            in_std: in_std.map(|module| format!("{module}.{name}")),
+            in_std: in_std.map(|_| match module.path == STD_JSON {
+                // Programs only know these two.
+                true if name.ends_with("_to") => TO_JSON.to_string(),
+                true => FROM_JSON.to_string(),
+                false => format!("{}.{name}", module.path.trim_start_matches("std/")),
+            }),
         });
-        if signature.native.is_some() {
+        if signature.native.is_some() || skips_derived && signature.is_derived {
             continue;
         }
         let checked = checker.func(item.func, &signature.params, name);
@@ -326,6 +359,7 @@ pub fn check(program: &Source) -> Result<Program, Vec<Diagnostic>> {
             types: &mut types,
             ids: &ids,
             members: &members,
+            json,
             signatures: &signatures,
             versions: &mut versions,
             uses: &mut uses,
@@ -352,14 +386,7 @@ pub fn check(program: &Source) -> Result<Program, Vec<Diagnostic>> {
         true => {
             // This can lead to types that no code has.
             let counts = types.counts();
-            let found = Effects::find(
-                written,
-                &uses,
-                &signatures,
-                &members,
-                &mut types,
-                &mut diags,
-            );
+            let found = Effects::find(written, &uses, &signatures, json, &mut types, &mut diags);
             types.forget(counts);
             found
         }
@@ -468,6 +495,7 @@ pub struct Checker<'a, 'p> {
     pub types: &'a mut Types<'p>,
     ids: &'a HashMap<(usize, &'p str), usize>,
     pub members: &'a HashMap<(Type, &'p str), usize>,
+    pub json: Json<'a, 'p>,
     pub signatures: &'a [Signature],
     pub versions: &'a mut Versions,
     uses: &'a mut Vec<Use>,
@@ -543,7 +571,9 @@ impl<'a> Checker<'a, '_> {
         if self.lookup(&name.name).is_some() {
             return None;
         }
-        self.signature_in(self.types.module, &name.name)
+        let own = (self.types.module, name.name.as_str());
+        let (module, name) = self.hidden(&name.name).unwrap_or(own);
+        self.signature_in(module, name)
     }
 
     pub fn signature_in(&self, module: usize, name: &str) -> Option<(usize, &'a Signature)> {
@@ -1225,7 +1255,7 @@ impl<'a> Checker<'a, '_> {
             }
             ast::ExprKind::List(items) => return self.list(items, want, span),
             ast::ExprKind::Map(entries) => return self.map(entries, want, span),
-            ast::ExprKind::Try(inner) => return self.try_expr(inner, span),
+            ast::ExprKind::Try(inner) => return self.try_expr(inner, want, span),
             ast::ExprKind::Spawn(call) => return self.spawn(call, want, span),
             ast::ExprKind::Match { value, arms } => {
                 return self.match_expr(value, arms, want, false, span);
@@ -1843,6 +1873,9 @@ impl<'a> Checker<'a, '_> {
     }
 
     fn call(&mut self, name: &Ident, args: &[ast::Arg], want: Option<Type>, span: Span) -> Expr {
+        if let Some(does) = self.converts(name) {
+            return self.convert(does, name, args, want, span);
+        }
         if let Some(func) = self.signature(name) {
             return self.call_declared(func, name, None, args, want, span);
         }

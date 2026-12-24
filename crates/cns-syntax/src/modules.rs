@@ -4,13 +4,17 @@ use std::collections::HashMap;
 
 use crate::ast::{File, Import};
 use crate::source::{MAX_SOURCE, Sources};
-use crate::{Diagnostic, Span, lexer, parser};
+use crate::{Diagnostic, Span, derive, lexer, parser};
 
 /// What `Module::package` is for the standard library.
 pub const STD: usize = usize::MAX;
 
 /// The modules of the standard library.
 const STD_MODULES: &[(&str, &str)] = &[("http", include_str!("../std/http.cns"))];
+
+/// The path of a module that no program can import. It is there if something needs it.
+pub const STD_JSON: &str = "std/json";
+const JSON: &str = include_str!("../std/json.cns");
 
 /// Whether a source with this name is a part of the standard library.
 pub fn is_std(source: &str) -> bool {
@@ -86,6 +90,7 @@ pub fn load(
         packages,
         program: Program::default(),
         known: HashMap::new(),
+        needs_json: false,
         diags: Vec::new(),
     };
     if loader.add((0, path), name, text).is_none() {
@@ -98,6 +103,9 @@ pub fn load(
     loop {
         if next == loader.program.modules.len() {
             let Some((path, (name, text))) = others.next() else {
+                if std::mem::take(&mut loader.needs_json) && !loader.add_json() {
+                    loader.diags.push(too_large(Span::default()));
+                }
                 break;
             };
             let known = loader.known.contains_key(&(0, path.clone()));
@@ -128,6 +136,8 @@ struct Loader<'a> {
     /// The modules found so far, by package and path. The index is missing if
     /// there was a problem.
     known: HashMap<(usize, String), Option<usize>>,
+    /// Whether a module so far has something to do with `ToJson` or `FromJson`.
+    needs_json: bool,
     diags: Vec<Diagnostic>,
 }
 
@@ -135,8 +145,14 @@ impl Loader<'_> {
     fn add(&mut self, (package, path): (usize, &str), name: String, text: String) -> Option<usize> {
         let start = self.program.sources.add(name, text)?;
         let source = self.program.sources.files().last()?;
+        let before = self.diags.len();
         let tokens = lexer::lex(&source.text, start, &mut self.diags);
-        let file = parser::parse(&tokens, package == STD, &mut self.diags);
+        let mut file = parser::parse(&tokens, package == STD, &mut self.diags);
+        self.needs_json |= derive::needs_json(&tokens);
+        // After other mistakes, a part of the file can be missing.
+        if self.diags.len() == before {
+            derive::derive(&mut file, &mut self.diags);
+        }
         let index = self.program.modules.len();
         self.program.modules.push(Module {
             path: match package {
@@ -152,6 +168,15 @@ impl Loader<'_> {
         let key = (package, path.to_string());
         self.known.insert(key, Some(index));
         Some(index)
+    }
+
+    /// Adds the module that turns values into JSON and back. This gives false if there is no
+    /// more room for it.
+    fn add_json(&mut self) -> bool {
+        // An import of this path does not get here, but has an error.
+        let path = STD_JSON.trim_start_matches("std/");
+        let name = format!("<{STD_JSON}>");
+        self.add((STD, path), name, JSON.to_string()).is_some()
     }
 
     /// What an import in a file of `package` leads to.

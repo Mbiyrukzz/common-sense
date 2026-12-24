@@ -1,0 +1,138 @@
+// Types with functions of their own for JSON, and traits that ask for them.
+
+enum Status: ToJson + FromJson {
+    Open
+    Paid(Decimal)
+
+    fn to_json(self) -> Json {
+        return match self {
+            Open => Json.String("open")
+            Paid(amount) => Json.Object(["paid": to_json(amount)])
+        }
+    }
+
+    fn from_json(json: Json) -> Result<Status, String> {
+        match json {
+            String(text) => { if text == "open" { return Ok(Status.Open) } }
+            Object(_) => {
+                let paid: Map<String, Decimal> = from_json(json)?
+                match paid.get("paid") {
+                    Some(amount) => return Ok(Status.Paid(amount))
+                    None => {}
+                }
+            }
+            _ => {}
+        }
+        return Err("expected a status: \"open\", or how much was paid")
+    }
+}
+
+// The compiler writes nothing for a type with something private in it.
+struct User: ToJson + FromJson {
+    name: String
+    private password: String
+
+    fn to_json(self) -> Json { return Json.Object(["name": to_json(self.name)]) }
+
+    fn from_json(json: Json) -> Result<User, String> {
+        let new: NewUser = from_json(json)?
+        if new.password.len() < 8 { return Err("password: too short") }
+        return Ok(User { name: new.name, password: new.password })
+    }
+}
+
+struct NewUser: FromJson {
+    name: String
+    password: String
+}
+
+// Keys that are numbers.
+struct Counts: ToJson + FromJson {
+    by: Map<Int, Status>
+
+    fn to_json(self) -> Json {
+        var all: Map<String, Json> = [:]
+        for key, value in self.by { all["${key}"] = to_json(value) }
+        return Json.Object(all)
+    }
+
+    fn from_json(json: Json) -> Result<Counts, String> {
+        let all: Map<String, Status> = from_json(json)?
+        var by: Map<Int, Status> = [:]
+        for key, value in all {
+            match key.parse_int() {
+                Some(key) => by[key] = copy(value)
+                None => return Err("[${Json.String(key)}]: not a number")
+            }
+        }
+        return Ok(Counts { by: by })
+    }
+}
+
+struct Pair<A: ToJson, B: ToJson>: ToJson {
+    a: A
+    b: B
+
+    fn to_json(self) -> Json { return Json.Array([to_json(self.a), to_json(self.b)]) }
+}
+
+struct Order: ToJson + FromJson {
+    status: Status
+    by: List<Map<String, Option<User>>>
+    counts: Option<Counts>
+}
+
+// A trait can ask for it, so that whatever has the trait can be turned into JSON.
+trait Stored: ToJson + FromJson {
+    fn id(self) -> Int
+    fn line(self) -> String { return "${self.id()} ${to_json(self)}" }
+}
+
+struct Note: Stored + ToJson + FromJson {
+    number: Int
+    text: String
+
+    fn id(self) -> Int { return self.number }
+}
+
+fn save<T: Stored>(value: T) -> String { return "${value.id()}: ${to_json(value)}" }
+
+fn load<T: Stored>(text: String) -> Result<T, String> { return from_json(text.parse_json()?) }
+
+fn show(text: String) {
+    let order: Result<Order, String> = read(text)
+    match order {
+        Ok(order) => print(to_json(order))
+        Err(why) => print(why)
+    }
+}
+
+fn read<T: FromJson>(text: String) -> Result<T, String> {
+    return from_json(text.replace("'", "\"").parse_json()?)
+}
+
+fn main() {
+    show("{'status': 'open', 'by': [], 'counts': null}")    // expect: {"status":"open","by":[],"counts":null}
+    show("{'status': {'paid': 9.50}, 'by': [{'x': {'name': 'a', 'password': 'long enough'}, 'y': null}]}") // expect: {"status":{"paid":9.50},"by":[{"x":{"name":"a"},"y":null}],"counts":null}
+    show("{'status': 'open', 'by': [], 'counts': {'1': 'open', '-2': {'paid': 1}}}") // expect: {"status":"open","by":[],"counts":{"1":"open","-2":{"paid":1}}}
+
+    // Where it is stands in front of what they say, which can have a place itself.
+    show("{'status': 'closed'}")                    // expect: status: expected a status: "open", or how much was paid
+    show("{'status': {'paid': 'x'}}")               // expect: status["paid"]: expected a number, found a text
+    show("{'status': 'open', 'by': [{}, {'a b': {'name': 'a', 'password': 'short'}}]}") // expect: by[1]["a b"].password: too short
+    show("{'status': 'open', 'by': [{'a b': {'name': 'a'}}]}") // expect: by[0]["a b"].password: missing
+    show("{'status': 'open', 'by': [], 'counts': {'one': 'open'}}") // expect: counts["one"]: not a number
+    show("{'status': 'open', 'by': [], 'counts': {'1': 1}}") // expect: counts["1"]: expected a status: "open", or how much was paid
+
+    print(to_json(Pair { a: Status.Open, b: Pair { a: 1, b: [Date.new(2026, 1, 2)] } })) // expect: ["open",[1,["2026-01-02"]]]
+    print(Pair { a: 1, b: 2 }.to_json())            // expect: [1,2]
+
+    let note = Note { number: 7, text: "tea" }
+    print(note.line())                              // expect: 7 {"number":7,"text":"tea"}
+    print(save(note))                               // expect: 7: {"number":7,"text":"tea"}
+    let again: Result<Note, String> = load("{\"number\": 8, \"text\": \"\"}")
+    match again {
+        Ok(note) => print(save(note))               // expect: 8: {"number":8,"text":""}
+        Err(why) => print(why)
+    }
+}

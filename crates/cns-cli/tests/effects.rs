@@ -128,7 +128,7 @@ fn with_files(compiled: &Compiled, texts: &Texts) -> Vec<Texts> {
         let enums = file.enums.iter().flat_map(|decl| &decl.funcs);
         let traits = file.traits.iter().flat_map(|decl| &decl.funcs);
         let all = file.funcs.iter().chain(structs).chain(enums).chain(traits);
-        for func in all.filter(|func| func.has_body) {
+        for func in all.filter(|func| func.has_body && !func.is_derived) {
             let start = compiled.tree.sources.files()[m].start;
             let at = (func.body.span.start - start) as usize;
             let mut texts = texts.clone();
@@ -813,6 +813,76 @@ pub struct Clean: jobs.Job {
          > File.remove\n\
          jobs     none\n\
          tools    fs    Clean.run (../tools/src/lib.cns:7:22) > File.remove\n"
+    );
+}
+
+/// `to_json` and `from_json` call the functions of the types that they get, however deep these
+/// are in others.
+#[test]
+fn json_calls_functions_of_types() {
+    let logs = r#"pub struct Log: ToJson + FromJson {
+    text: String
+
+    fn to_json(self) -> Json {
+        let _ = File.write("log.txt", self.text)
+        return Json.Null
+    }
+
+    fn from_json(json: Json) -> Result<Log, String> {
+        return match File.read("log.txt") {
+            Ok(text) => Ok(Log { text: text })
+            Err(_) => Err("no log")
+        }
+    }
+}
+
+pub struct Plain: ToJson + FromJson { a: Int }
+"#;
+    let start = r#"import logs
+
+struct Pages<T: ToJson + FromJson>: ToJson + FromJson {
+    all: List<Option<T>>
+}
+
+fn save<T: ToJson>(value: T) -> Json { return to_json(value) }
+
+fn read<T: FromJson>() -> Result<T, String> { return from_json(Json.Null) }
+
+fn main() {
+    "#;
+    let check = |name: &str, last: &str, expected: &str| {
+        let line = if expected == "none" { "logs" } else { "logs!" };
+        let main = format!("{start}{last}\n}}\n");
+        let files = [
+            ("app/common.toml", needs("app", &[line])),
+            ("app/src/main.cns", main),
+            ("logs/common.toml", needs("logs", &[])),
+            ("logs/src/lib.cns", logs.to_string()),
+        ];
+        let files: Vec<(&str, &str)> = files.iter().map(|(a, b)| (*a, b.as_str())).collect();
+        let shown = shown(&folder(name, &files).join("app"), &[]);
+        let own = "logs    fs    Log.to_json (../logs/src/lib.cns:5:17) > File.write\n";
+        assert_eq!(shown, format!("app     {expected}\n{own}"));
+    };
+    check(
+        "json_to",
+        "let pages: Map<String, Pages<logs.Log>> = [:]\nprint(save(pages))",
+        "fs    main (src/main.cns:13:7) > save (src/main.cns:7:47) > to_json > \
+         Pages.to_json (src/main.cns:4:10) > to_json > \
+         logs.Log.to_json (../logs/src/lib.cns:5:17) > File.write",
+    );
+    check(
+        "json_from",
+        "let pages: Result<List<Pages<logs.Log>>, String> = read()",
+        "fs    main (src/main.cns:12:56) > read (src/main.cns:9:54) > from_json > \
+         Pages.from_json (src/main.cns:4:10) > from_json > \
+         logs.Log.from_json (../logs/src/lib.cns:10:22) > File.read",
+    );
+    check(
+        "json_none",
+        "let pages: Result<List<Pages<logs.Plain>>, String> = read()\n\
+         print(save([logs.Plain { a: 1 }]))",
+        "none",
     );
 }
 

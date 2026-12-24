@@ -2,14 +2,18 @@
 //! the diagnostic type shared by every compiler stage.
 
 pub mod ast;
+mod derive;
 pub mod diag;
 mod lexer;
 mod modules;
 mod parser;
 mod source;
 
+pub use derive::{FROM_JSON, HIDDEN, TO_JSON};
 pub use diag::{Diagnostic, Span};
-pub use modules::{ENTRY, Missing, Module, Package, Program, STD, Text, Wanted, is_std, load};
+pub use modules::{
+    ENTRY, Missing, Module, Package, Program, STD, STD_JSON, Text, Wanted, is_std, load,
+};
 pub use source::{MAX_SOURCE, Source, Sources};
 
 /// Parses a program that is a single piece of text. The program is only

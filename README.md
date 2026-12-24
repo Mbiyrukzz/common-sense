@@ -73,7 +73,8 @@ A real server gives the same answers as a simulated one to requests that arrive 
 survives broken ones. When a connection breaks, after any byte, a program that has sent a request
 knows whether the other side can have seen it. This is also tested with TLS, false certificates, and the
 server of Python, if there is one. With `--faults`, programs that pay twice are found, and those that do it
-right pass.
+right pass. Values of random types go into JSON and back, and if one place in the JSON is broken, the message names
+exactly this place.
 
 ## Documents
 

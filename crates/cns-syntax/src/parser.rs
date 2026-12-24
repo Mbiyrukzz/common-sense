@@ -557,6 +557,7 @@ impl<'t> Parser<'t, '_> {
             params,
             ret,
             has_body: false,
+            is_derived: false,
             body,
         })
     }

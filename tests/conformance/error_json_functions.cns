@@ -1,0 +1,78 @@
+// Mistakes in what types say about JSON.
+
+fn to_json(a: Int) -> Int { return a }          // expect-error: E0301
+fn from_json(a: Int) -> Int { return a }        // expect-error: E0301
+trait ToJson { fn a(self) }                     // expect-error: E0301
+
+struct Twice: ToJson + FromJson + ToJson {      // expect-error: E0317
+    a: Int
+}
+
+struct Same: FromJson { a: Int }
+struct Same: FromJson { b: String }             // expect-error: E0301
+
+struct Returns: ToJson + FromJson {
+    a: Int
+    fn to_json(self) -> String { return "" }    // expect-error: E0342
+    fn from_json(json: Json) -> Result<Returns, Int> { return Err(1) }  // expect-error: E0342
+}
+
+struct Takes: ToJson + FromJson {
+    a: Int
+    fn to_json(take self) -> Json { return Json.Null }  // expect-error: E0342
+    fn from_json(self, json: Json) -> Result<Takes, String> { return Err("") }  // expect-error: E0342
+}
+
+struct More<T: FromJson>: ToJson + FromJson {
+    a: Option<T>
+    fn to_json(self, b: Int) -> Json { return Json.Null }   // expect-error: E0342
+    fn from_json(json: String) -> Result<More<T>, String> { return Err("") }    // expect-error: E0342
+}
+
+struct Other: FromJson {
+    a: Int
+    fn from_json(json: Json) -> Result<Twice, String> { return Err("") }    // expect-error: E0342
+}
+
+struct OpenType: ToJson {
+    a: Int
+    fn to_json<T: Text>(self, value: T) -> Json { return Json.Null }    // expect-error: E0342
+}
+
+// Without the traits, these are functions like any other.
+struct Free {
+    a: Int
+    fn to_json(self) -> Int { return 1 }
+    fn from_json(self, b: Int) -> Int { return b }
+}
+
+struct Field: ToJson {                          // expect-error: E0317
+    to_json: Int
+}
+
+trait Shown: ToJson { fn show(self) }
+
+struct No: Shown {                              // expect-error: E0342
+    a: Int
+    fn show(self) { }
+}
+
+trait Hidden { fn to_json(self) -> Json { return Json.Null } }
+
+// Whoever wrote this may not want to show what is in it.
+struct Unclear: Hidden + ToJson { a: Int }      // expect-error: E0345
+
+struct Clear: Hidden + ToJson {
+    a: Int
+    fn to_json(self) -> Json { return Json.Bool(true) }
+}
+
+struct Default: Hidden { a: Int }
+
+fn main() {
+    print(Free { a: 1 }.to_json())
+    print(Clear { a: 1 }.to_json())
+    print(to_json(Clear { a: 1 }))
+    print(Default { a: 1 }.to_json())
+    print(to_json(Default { a: 1 }))            // expect-error: E0352
+}

@@ -1,0 +1,35 @@
+// Types from another file. Their functions for JSON can be used wherever the type can.
+import people
+
+struct Team: ToJson + FromJson {
+    lead: people.Person
+    rooms: List<people.Room>
+}
+
+fn read(text: String) -> Result<Team, String> {
+    return from_json(text.parse_json()?)
+}
+
+fn main() {
+    let team = Team { lead: people.new("Ann"), rooms: [people.Room { number: 4 }] }
+    print(to_json(team))                        // expect: {"lead":"Ann","rooms":[{"number":4}]}
+    print(team.lead.to_json())                  // expect: "Ann"
+    print(team.rooms[0].to_json())              // expect: {"number":4}
+
+    match read("{\"lead\": \"Bo\", \"rooms\": []}") {
+        Ok(team) => print(team.lead.name())     // expect: Bo
+        Err(why) => print(why)
+    }
+    match read("{\"lead\": \"\", \"rooms\": []}") {
+        Ok(team) => print(team.lead.name())
+        Err(why) => print(why)                  // expect: lead: nobody has an empty name
+    }
+    match people.Person.from_json(Json.String("Cy")) {
+        Ok(person) => print(person.name())      // expect: Cy
+        Err(why) => print(why)
+    }
+    match people.Room.from_json(Json.Null) {
+        Ok(room) => print(room.number)
+        Err(why) => print(why)                  // expect: expected an object, found null
+    }
+}

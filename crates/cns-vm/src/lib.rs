@@ -140,6 +140,10 @@ pub enum TrapKind {
     NotTrue(String),
     /// A part of a request or response that cannot be. Says which, and why.
     NotHttp(String),
+    /// A Float that a Json cannot hold.
+    NotInJson {
+        value: f64,
+    },
 }
 
 impl TrapKind {
@@ -167,6 +171,7 @@ impl TrapKind {
             TrapKind::NoSuchSize { .. } | TrapKind::NoSuchLimit { .. } => "R0020",
             TrapKind::NotTrue(_) => "R0021",
             TrapKind::NotHttp(_) => "R0022",
+            TrapKind::NotInJson { .. } => "R0023",
         }
     }
 }
@@ -221,6 +226,9 @@ impl fmt::Display for TrapKind {
             }
             TrapKind::NotTrue(condition) => return write!(f, "`{condition}` is false"),
             TrapKind::NotHttp(why) => why,
+            TrapKind::NotInJson { value } => {
+                return write!(f, "{value:?} cannot be a number in JSON");
+            }
         })
     }
 }

@@ -85,6 +85,7 @@ pub fn declare_traits<'p>(
                 of: Some(of),
                 has_body: false,
                 native: None,
+                is_derived: false,
                 has_self: true,
                 id: 0,
                 own: own.clone(),
@@ -125,7 +126,15 @@ pub fn check_traits<'p>(
         types.module = types.home(ty).unwrap_or_default();
         let own = types.own_params(ty).to_vec();
         types.enter_params(&own);
-        add_defaults(ty, &implemented, types, defaults, members, diags);
+        add_defaults(
+            ty,
+            &implemented,
+            types,
+            defaults,
+            members,
+            signatures,
+            diags,
+        );
         for &Has {
             ty: wanted,
             span,
@@ -229,6 +238,7 @@ fn add_defaults<'p>(
     types: &Types,
     defaults: &Defaults<'p>,
     members: &mut HashMap<(Type, &'p str), usize>,
+    signatures: &[Signature],
     diags: &mut Vec<Diagnostic>,
 ) {
     // Which traits have a function with each name.
@@ -241,7 +251,18 @@ fn add_defaults<'p>(
     found.sort_by_key(|&(name, index, _)| (name, index));
     for all in found.chunk_by(|a, b| a.0 == b.0) {
         let name = all[0].0;
-        if members.contains_key(&(ty, name)) {
+        if let Some(&own) = members.get(&(ty, name)) {
+            let own = &signatures[own];
+            if own.is_derived {
+                let (_, _, has) = all[0];
+                let other = types.name(has.ty);
+                let message = format!("both the compiler and `{other}` have a `{name}`");
+                diags.push(
+                    Diagnostic::new("E0345", own.span, message, "which one is meant?")
+                        .note(has.span, format!("gives the type `{other}`"))
+                        .help(format!("write `fn {name}` in `{}`", types.base_name(ty))),
+                );
+            }
             continue;
         }
         // A trait knows better than those it requires.
@@ -294,7 +315,15 @@ fn check_constraints(
                 format!("`{ty}` cannot be a key, which `{wanted}` requires"),
                 "of the declared types, only enums without values can",
             ),
-            _ => (
+            Constraint::ToJson => (
+                format!("`{ty}` is not `ToJson`, which `{wanted}` requires"),
+                "add `ToJson` to its traits",
+            ),
+            Constraint::FromJson => (
+                format!("`{ty}` is not `FromJson`, which `{wanted}` requires"),
+                "add `FromJson` to its traits",
+            ),
+            Constraint::Equal | Constraint::Sortable | Constraint::Number => (
                 format!("`{ty}` does not work with `==`, which `{wanted}` requires"),
                 "of the declared types, only enums without values do",
             ),

@@ -242,8 +242,19 @@ impl Checker<'_, '_> {
     }
 
     /// `inner?`
-    pub fn try_expr(&mut self, inner: &ast::Expr, span: Span) -> Expr {
-        let inner = self.value(inner, None);
+    pub fn try_expr(&mut self, inner: &ast::Expr, want: Option<Type>, span: Span) -> Expr {
+        // What is wanted here is in an Option or a Result there, of the kind that can be passed
+        // on from this function. If it can pass on nothing, that is reported below.
+        let passed = match self.enum_kind(self.ret) {
+            Some(EnumKind::Option) => None,
+            Some(EnumKind::Result) => self.payload(self.ret, 1),
+            _ => Some(Type::String),
+        };
+        let want = want.map(|want| match passed {
+            Some(error) => self.types.result(want, error, span, self.diags),
+            None => self.types.option(want, span, self.diags),
+        });
+        let inner = self.value(inner, want);
         if inner.ty == Type::Error {
             return error(span);
         }

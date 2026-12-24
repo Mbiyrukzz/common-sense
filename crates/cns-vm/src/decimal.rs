@@ -380,6 +380,19 @@ pub fn from_parts(negative: bool, whole: &str, fraction: &str, exponent: i64) ->
     }
 }
 
+/// The number with the digits that a Float is shown with. Those that are too far behind the
+/// point are rounded.
+pub fn from_float(value: f64) -> Option<Decimal> {
+    if !value.is_finite() {
+        return None;
+    }
+    let text = format!("{:?}", value.abs());
+    let (digits, exponent) = text.split_once('e').unwrap_or((&text, "0"));
+    let (whole, fraction) = digits.split_once('.').unwrap_or((digits, ""));
+    let exponent = exponent.parse().expect("Rust shows a whole number there");
+    from_parts(value.is_sign_negative(), whole, fraction, exponent)
+}
+
 /// The whole number that this is, if it is one and fits.
 pub fn whole(a: Decimal) -> Option<i64> {
     let whole = to_int(a)?;

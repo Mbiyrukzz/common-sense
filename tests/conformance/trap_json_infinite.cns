@@ -1,0 +1,8 @@
+struct Point: ToJson {
+    x: Float                        // expect-trap: R0023
+}
+
+fn main() {
+    let x = -1.0 / 0.0
+    print(Point { x: x }.to_json())
+}

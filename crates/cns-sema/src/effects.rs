@@ -5,13 +5,14 @@
 //! there it is as if that code called the method itself.
 
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
+use std::collections::{BTreeMap, BinaryHeap, HashSet};
 
 use cns_bytecode::{Effect, Native};
 use cns_syntax::{Diagnostic, Span};
 
 use crate::check::Signature;
 use crate::hir::{ParamId, Type};
+use crate::json::{Does, Json};
 use crate::natives::full_name;
 use crate::types::{Found, Types};
 
@@ -140,13 +141,13 @@ enum Part {
 
 impl Effects {
     /// Works out the effects of `funcs`. The first `funcs.len()` signatures are
-    /// theirs, and `members` tells which function is behind a method of a type.
-    /// This can make new types.
+    /// theirs, and `json` knows which function is behind a method of a type, or behind
+    /// `to_json` and `from_json`. This can make new types.
     pub fn find<'p>(
         funcs: Vec<Written>,
         uses: &[Use],
         signatures: &[Signature],
-        members: &HashMap<(Type, &'p str), usize>,
+        json: Json<'_, 'p>,
         types: &mut Types<'p>,
         diags: &mut Vec<Diagnostic>,
     ) -> Effects {
@@ -162,7 +163,7 @@ impl Effects {
         let mut search = Search {
             effects: &mut effects,
             signatures,
-            members,
+            json,
             types,
             diags,
             calls: vec![Vec::new(); count],
@@ -284,7 +285,7 @@ impl Effects {
 struct Search<'s, 'u, 'p> {
     effects: &'s mut Effects,
     signatures: &'s [Signature],
-    members: &'s HashMap<(Type, &'p str), usize>,
+    json: Json<'s, 'p>,
     types: &'s mut Types<'p>,
     diags: &'s mut Vec<Diagnostic>,
     /// For each function, the calls that lead to it.
@@ -389,8 +390,8 @@ impl<'u> Search<'_, 'u, '_> {
         }
     }
 
-    /// The function behind a method of a type, and what its parameters stand for.
-    /// There is none for built-in types, whose methods have no effects.
+    /// The function behind a method of a type, and what its parameters stand for. The methods
+    /// of built-in types have no effects, but turning what is in them into JSON can.
     fn method(
         &mut self,
         ty: Type,
@@ -398,9 +399,14 @@ impl<'u> Search<'_, 'u, '_> {
         from: usize,
         span: Span,
     ) -> Option<(usize, Vec<Type>)> {
-        let declared = self.types.declared_type(ty)?;
-        let index = *self.members.get(&(declared, name))?;
+        let Some(declared) = self.types.declared_type(ty) else {
+            return self.json.find(Does::named(name)?, ty, self.types);
+        };
+        let index = *self.json.members.get(&(declared, name))?;
         let signature = &self.signatures[index];
+        if !signature.has_self {
+            return Some((index, self.types.args(ty).to_vec()));
+        }
         let &(_, this) = signature.params.first()?;
         self.types.module = self.effects.funcs[from].module;
         let mut found = Found::new(&signature.own);

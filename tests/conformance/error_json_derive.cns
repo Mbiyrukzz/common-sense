@@ -1,0 +1,20 @@
+// Types for which the compiler does not write the functions.
+
+struct User: ToJson + FromJson {
+    name: String
+    private password: String                    // expect-error: E0351 E0351
+}
+
+struct Half: ToJson + FromJson {
+    private a: Int                              // expect-error: E0351
+    fn to_json(self) -> Json { return Json.Null }
+}
+
+enum Status: ToJson + FromJson { Open, Paid }   // expect-error: E0351 E0351
+
+enum Pair<A, B>: FromJson {                     // expect-error: E0351
+    First(A)
+    Second(B)
+}
+
+fn main() { }

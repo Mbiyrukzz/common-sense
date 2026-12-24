@@ -1,0 +1,20 @@
+pub struct Person: ToJson + FromJson {
+    private text: String
+
+    pub fn name(self) -> String { return self.text }
+
+    // Like `to_string`, these need no `pub`.
+    fn to_json(self) -> Json { return to_json(self.text) }
+
+    fn from_json(json: Json) -> Result<Person, String> {
+        let text: String = from_json(json)?
+        if text == "" { return Err("nobody has an empty name") }
+        return Ok(Person { text: text })
+    }
+}
+
+pub struct Room: ToJson + FromJson {
+    number: Int
+}
+
+pub fn new(name: String) -> Person { return Person { text: name } }

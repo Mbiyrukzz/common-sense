@@ -1,0 +1,78 @@
+// What has no form in JSON, and types that are not known.
+import std/http
+
+struct Plain { a: Int }
+
+struct Writes: ToJson {
+    a: Duration                             // expect-error: E0352
+    b: Map<Int, Int>                        // expect-error: E0352
+    c: List<Option<Plain>>                  // expect-error: E0352
+    d: http.Request                         // expect-error: E0352
+    e: Channel<Int>                         // expect-error: E0352
+    f: FileError                            // expect-error: E0352
+    g: Result<Int, String>                  // expect-error: E0352
+}
+
+struct Reads: FromJson {
+    a: List<Duration>                       // expect-error: E0352
+    b: Map<String, Map<Bool, Int>>          // expect-error: E0352
+    c: Plain                                // expect-error: E0352
+    d: OnlyWrites                           // expect-error: E0352
+    e: Int
+}
+
+// Nothing is said twice about one field.
+struct Both: ToJson + FromJson {
+    a: Duration                             // expect-error: E0352
+    b: Plain                                // expect-error: E0352 E0352
+}
+
+struct OnlyWrites: ToJson { a: Int }
+
+struct Open<T>: ToJson { a: T }             // expect-error: E0352
+
+struct Half<T: ToJson>: ToJson + FromJson { a: List<T> }    // expect-error: E0352
+
+struct Keys<K: Key + ToJson>: ToJson { a: Map<K, Int> }     // expect-error: E0352
+
+fn write<T: ToJson>(value: T) -> Json { return to_json(value) }
+
+fn read<T: FromJson>(json: Json) -> Result<T, String> { return from_json(json) }
+
+fn open<T: Text>(value: T) -> Json { return to_json(value) }    // expect-error: E0352
+
+fn values() {
+    let _ = to_json(Plain { a: 1 })                         // expect-error: E0352
+    let _ = to_json([Duration.seconds(1)])                  // expect-error: E0352
+    let _ = write(Plain { a: 1 })                           // expect-error: E0334
+    let _ = write(["a": Duration.seconds(1)])               // expect-error: E0334
+    let a: Result<Plain, String> = from_json(Json.Null)     // expect-error: E0352
+    let b: Result<OnlyWrites, String> = read(Json.Null)     // expect-error: E0334
+    let c: Result<Int, String> = OnlyWrites.from_json(Json.Null) // expect-error: E0316
+    let _ = Plain { a: 1 }.to_json()                        // expect-error: E0316
+    let _ = 5.to_json()                                     // expect-error: E0206
+}
+
+fn types() -> Result<Int, String> {
+    let a = from_json(Json.Null)                            // expect-error: E0323
+    let b = from_json(Json.Null)?                           // expect-error: E0323
+    from_json(Json.Null)                                    // expect-error: E0323
+    match from_json(Json.Null) { Ok(_) => {}, Err(_) => {} } // expect-error: E0323
+    let c: Int = from_json(Json.Null)                       // expect-error: E0323
+    let d: Result<Int, Int> = from_json(Json.Null)          // expect-error: E0310
+    let e: Result<Int, String> = from_json("5")             // expect-error: E0310
+    let f: Result<Int, String> = from_json("5".parse_json()) // expect-error: E0310
+    let g: Result<Int, String> = from_json()                // expect-error: E0315
+    let h = to_json(1, 2)                                   // expect-error: E0315
+    let i = to_json(None)                                   // expect-error: E0323
+    var j = 1
+    let k = to_json(mut j)                                  // expect-error: E0319
+    let l = to_json(unknown)                                // expect-error: E0311
+    let m: Unknown = from_json(Json.Null)?                  // expect-error: E0304
+    let _ = to_json                                         // expect-error: E0311
+    return 1                                                // expect-error: E0310
+}
+
+fn main() {
+    let a: Int = from_json(Json.Null)?                      // expect-error: E0325
+}

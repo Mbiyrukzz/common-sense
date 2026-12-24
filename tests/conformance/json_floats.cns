@@ -1,0 +1,25 @@
+// A Float becomes the number with the digits that `print` shows.
+
+fn show(value: Float) {
+    let json = to_json(value)
+    let back: Result<Float, String> = from_json(json)
+    match back {
+        Ok(back) => print("${json} ${back == value}")
+        Err(why) => print(why)
+    }
+}
+
+fn main() {
+    show(0.1 + 0.2)                 // expect: 0.30000000000000004 true
+    show(2.0)                       // expect: 2.0 true
+    show(-0.0)                      // expect: 0.0 true
+    show(1e15)                      // expect: 1000000000000000.0 true
+    show(1e16)                      // expect: 10000000000000000 true
+    show(-1.25e33)                  // expect: -1250000000000000000000000000000000 true
+    show(9.99e33)                   // expect: 9990000000000000000000000000000000 true
+    show(1.25e-7)                   // expect: 0.000000125 true
+    show(1e-34)                     // expect: 0.0000000000000000000000000000000001 true
+    // Digits that are further behind the point are rounded.
+    show(1.26e-33)                  // expect: 0.0000000000000000000000000000000013 false
+    show(1e-300)                    // expect: 0.0000000000000000000000000000000000 false
+}

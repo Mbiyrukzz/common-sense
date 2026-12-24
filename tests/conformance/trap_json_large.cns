@@ -1,0 +1,4 @@
+fn main() {
+    print(to_json([9.99e33]))       // expect: [9990000000000000000000000000000000]
+    print(to_json([1.0, -1e34]))    // expect-trap: R0023
+}

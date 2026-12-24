@@ -123,6 +123,9 @@ fn way(package: usize, func: usize, effect: Effect, compiled: &Compiled) -> Stri
 
 /// A function as the main file of `package` would call it.
 fn func_name(package: usize, func: &Written, program: &Program) -> String {
+    if let Some(name) = &func.in_std {
+        return name.clone();
+    }
     let module = &program.modules[func.module];
     let path = module.path.as_str();
     let is_main = match module.package {
