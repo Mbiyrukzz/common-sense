@@ -1,6 +1,6 @@
 # Effects
 
-*Status: implemented for files. How to use it is in the [language reference](language.md#effects). `net` comes with HTTP.*
+*Status: implemented for files and the network. How to use it is in the [language reference](language.md#effects).*
 
 An effect is something a function does to the world outside of the program, such as using files. The compiler
 works out which functions have which effects, and a package gets only those that it is allowed. This document
@@ -63,8 +63,7 @@ started to write files, the project would no longer compile, and the error would
 | `fs` | uses files |
 | `net` | uses the network, databases included |
 
-`fs` comes first, with the [functions for files](#files). `net` comes with HTTP, which gets a design of its
-own. Until then `allow = ["net"]` is an error, like everything in `common.toml` that would do nothing.
+`fs` came first, with the [functions for files](#files). `net` came with [HTTP](http.md).
 
 `print`, the clock and `sleep` are no effects. They reach only whoever runs the program, and `--now` and
 `--seed` already control the clock.

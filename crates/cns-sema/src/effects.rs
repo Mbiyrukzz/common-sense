@@ -49,15 +49,21 @@ pub struct Written {
     pub module: usize,
     /// Where its name is.
     pub span: Span,
+    /// For a function of the standard library: how programs call it, such as
+    /// `http.get`.
+    pub in_std: Option<String>,
 }
 
-/// How a function comes to an effect.
+/// How a function comes to an effect. For a program, the standard library is part
+/// of the language, so its functions that call each other count as one.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Way {
     /// The functions on the way, each with the call in it that leads on.
     pub steps: Vec<(usize, Span)>,
     /// What the last one calls.
     pub to: Native,
+    /// The function of the standard library that does so, if it is one.
+    std: Option<String>,
 }
 
 /// A call that leads from one function to another.
@@ -121,7 +127,8 @@ struct Site {
 impl Way {
     /// What the last function calls, as it is written in a program.
     pub fn target(&self) -> String {
-        full_name(self.to).unwrap_or_else(|| self.to.to_string())
+        let std = self.std.clone().or_else(|| full_name(self.to));
+        std.unwrap_or_else(|| self.to.to_string())
     }
 }
 
@@ -231,6 +238,17 @@ impl Effects {
         self.follow(vec![Part::Fact(fact), Part::Site(call.site)])
     }
 
+    /// Leaves out what the standard library does inside.
+    fn shorten(&self, mut steps: Vec<(usize, Span)>, to: Native) -> Way {
+        let in_std = |&(func, _): &(usize, Span)| self.funcs[func].in_std.as_ref();
+        steps.dedup_by(|step, before| in_std(step).and(in_std(before)).is_some());
+        let std = steps.last().and_then(in_std).cloned();
+        if std.is_some() {
+            steps.pop();
+        }
+        Way { steps, to, std }
+    }
+
     /// The way that consists of these parts, the last one first.
     fn follow(&self, mut next: Vec<Part>) -> Option<Way> {
         let mut steps = Vec::new();
@@ -242,7 +260,7 @@ impl Effects {
                     match known.why {
                         Why::Native(to, span) => {
                             steps.push((known.func, span));
-                            return Some(Way { steps, to });
+                            return Some(self.shorten(steps, to));
                         }
                         Why::Open(span) => steps.push((known.func, span)),
                         Why::Call { site, fact } => {

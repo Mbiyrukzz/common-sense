@@ -1,0 +1,47 @@
+// What is on its way counts as memory, but only until it is there or given up.
+// options: --now 2026-12-24T09:30:00Z --memory 8
+import std/http
+
+struct Size: http.Service {
+    name: String
+
+    fn answer(self, request: http.Request) -> http.Response {
+        var response = http.text(200, "${self.name}${request.body.len()}")
+        response.body += request.body
+        return response
+    }
+}
+
+fn send(body: String) -> Int {
+    var request = http.Request.new("POST", "http://localhost:8080/")
+    request.body = body
+    return match http.send(request, Duration.seconds(1)) {
+        Ok(response) => response.body.len()
+        Err(_) => 0
+    }
+}
+
+fn main() {
+    var body = "x"
+    while body.len() < 1_048_576 { body += body }
+    scope {
+        let server = spawn http.serve(8080, Size { name: "" })
+        var total = 0
+        for _ in 0..30 { total += send(body) }
+        print(total)                             // expect: 31457490
+        // Stopped before they arrive.
+        for _ in 0..30 {
+            let task = spawn send(body)
+            sleep(Duration.microseconds(500))
+            task.cancel()
+        }
+        // Stopped while the service answers.
+        for _ in 0..30 {
+            let task = spawn send(body)
+            sleep(Duration.milliseconds(1))
+            task.cancel()
+        }
+        print(send(body))                        // expect: 1048583
+        server.cancel()
+    }
+}

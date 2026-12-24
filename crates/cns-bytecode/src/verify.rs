@@ -595,6 +595,10 @@ impl<'m> Checker<'m> {
                     let parts = self.expect_list_type(reg)?;
                     return self.expect_same(reg, parts, &Files::sort([Ty::Str]));
                 }
+                Kind::Pairs => {
+                    let parts = self.expect_list_type(reg)?;
+                    return self.expect_same(reg, parts, &Files::sort([Ty::Str, Ty::Str]));
+                }
                 Kind::JsonList | Kind::JsonMap => return self.expect_json(reg, kind),
             };
             self.expect(reg, ty)

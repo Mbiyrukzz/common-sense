@@ -12,7 +12,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use ariadne::{Color, Config, IndexType, Label, Report, ReportKind};
 use cns_bytecode::{MAGIC, Module, VerifiedModule};
 use cns_syntax::{Diagnostic, Sources, Text};
-use cns_vm::{Clock, Disk, Host, Limits, Location, SimulatedClock, Trap, TrapKind};
+use cns_vm::{
+    Clock, Disk, Host, Limits, Location, Network, NoNetwork, SimulatedClock, SimulatedNetwork,
+    Trap, TrapKind,
+};
 
 use crate::disk::{RealDisk, SimulatedDisk};
 use crate::project::{Problem, Root, Target};
@@ -27,7 +30,7 @@ Commands:
   check [file]            Look for errors without running
   build [file] [-o out]   Compile to bytecode
   disasm [file]           Show the bytecode
-  effects [file]          Show which packages use files, and how
+  effects [file]          Show which packages use files or the network, and how
 
 Options for run:
   --budget <n>            Stop after n calls and loop iterations
@@ -37,10 +40,11 @@ Options for run:
                           2026-12-24T09:30:00Z. It stands still, except that it
                           jumps ahead when all tasks wait. So nothing takes any
                           time, and every run is the same. Files that the
-                          program changes stay as they are on the disk
+                          program changes stay as they are on the disk, and
+                          requests only reach the servers in the program itself
   --seed <n>              Let tasks take turns in a random order. The same n
-                          always gives the same run. The clock and the files are
-                          as with --now
+                          always gives the same run. The clock, the files and
+                          the network are as with --now
   --seeds <n>             Try the seeds 1 to n without showing what the program
                           prints. If one stops the program, run that one again
                           and show everything
@@ -137,13 +141,11 @@ fn command(args: &[String]) -> Result<(), Failure> {
             match (seeds, now) {
                 (Some(seeds), now) => try_seeds(&module, &limits, now.unwrap_or(SEED_TIME), seeds),
                 (None, Some(now)) => simulate(&module, &limits, now, seed),
-                (None, None) => run(
-                    &module,
-                    &limits,
-                    &RealClock(Instant::now()),
-                    &RealDisk,
-                    None,
-                ),
+                (None, None) => {
+                    let clock = &RealClock(Instant::now());
+                    let network = &NoNetwork(NOT_YET);
+                    run(&module, &limits, clock, &RealDisk, network, None)
+                }
             }
         }
         "check" => {
@@ -442,11 +444,14 @@ impl Clock for RealClock {
     }
 }
 
+const NOT_YET: &str = "only simulated runs have a network yet, see --now in `cns help`";
+
 fn run(
     module: &VerifiedModule,
     limits: &Limits,
     clock: &dyn Clock,
     disk: &dyn Disk,
+    network: &dyn Network,
     seed: Option<u64>,
 ) -> Result<(), Failure> {
     // Stdout is line-buffered, so output appears as the program produces it.
@@ -454,6 +459,8 @@ fn run(
         out: &mut io::stdout().lock(),
         clock,
         disk,
+        network,
+        failed: None,
         seed,
     };
     match cns_vm::run(module, limits, host) {
@@ -481,7 +488,9 @@ fn simulate(
     seed: Option<u64>,
 ) -> Result<(), Failure> {
     let disk = SimulatedDisk::default();
-    let result = run(module, limits, &SimulatedClock::new(now), &disk, seed);
+    let clock = SimulatedClock::new(now);
+    let network = SimulatedNetwork::default();
+    let result = run(module, limits, &clock, &disk, &network, seed);
     let changes = disk.changes();
     if !changes.is_empty() {
         eprintln!(
@@ -509,6 +518,8 @@ fn try_seeds(
             out: &mut io::sink(),
             clock: &SimulatedClock::new(now),
             disk: &SimulatedDisk::default(),
+            network: &SimulatedNetwork::default(),
+            failed: None,
             seed: Some(seed),
         };
         cns_vm::run(module, limits, host).is_err()
@@ -533,18 +544,32 @@ fn show_trap(trap: &Trap) {
         eprintln!("Also waiting:");
         show_trace(trace);
     }
+    if let Some(request) = &trap.request {
+        eprintln!("While answering {request}");
+    }
+    if trap.listening {
+        eprintln!("In a simulated run, only the program itself can send it requests");
+    }
 }
 
 fn show_trace(trace: &[Location]) {
+    // For a program, the standard library is a part of the language.
+    let mut started_task = false;
+    let shown = trace.iter().filter_map(|at| {
+        started_task |= at.started_task;
+        let is_own = !cns_syntax::is_std(&at.source);
+        is_own.then(|| (at, std::mem::take(&mut started_task)))
+    });
+    let trace: Vec<(&Location, bool)> = shown.collect();
     let hidden = trace.len().saturating_sub(2 * TRACE_ENDS);
-    for (i, at) in trace.iter().enumerate() {
+    for (i, &(at, started_task)) in trace.iter().enumerate() {
         if hidden > 0 && i == TRACE_ENDS {
             eprintln!("  ... {hidden} more calls ...");
         }
         if hidden > 0 && (TRACE_ENDS..TRACE_ENDS + hidden).contains(&i) {
             continue;
         }
-        let from = if at.started_task { "a task from " } else { "" };
+        let from = if started_task { "a task from " } else { "" };
         match at.pos {
             Some(pos) => {
                 let (line, col) = (pos.line, pos.col);

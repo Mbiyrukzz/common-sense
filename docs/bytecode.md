@@ -1,4 +1,4 @@
-# CSBC and CSVM, version 12
+# CSBC and CSVM, version 13
 
 The instruction set is defined in one table in
 `crates/cns-bytecode/src/instr.rs`. This document covers what the table does not.
@@ -57,22 +57,30 @@ The instruction set is defined in one table in
 - The VM works on the registers of one task, and swaps them when its turn is over. An instruction
   that has to wait does nothing, and runs again when the wait is over. `Send` and `Receive` do not run again if
   another task has done their work. A turn has 1,000 units of the budget, and ends at the check for the budget.
-  So programs without tasks do not pay for them. The instructions for channels and the functions for files take one unit
-  each, so that a random order can also change tasks there.
+  So programs without tasks do not pay for them. The instructions for channels and the functions for files and the network take
+  one unit each, so that a random order can also change tasks there.
 - With a seed, the next task is a random one, and so is the length of its turn: 1, 2, 4 or up to 1,024 units. In half of
   the seeds, all turns have one unit. Mistakes that need tasks to change places at every step would be very rare otherwise.
 - `Fail` stops the program, and names a constant with the text of the condition that is false.
 - Only the seed decides who is next. Nothing in the VM depends on time or on addresses in memory,
   so a run with the same seed, clock, files and program is the same.
-- Everything outside of the VM is behind `Host`: where the program prints, the clock, the seed, and a `Disk` with the
-  files. `cns` has two of those: one for the files of the computer, and one that keeps changes in memory.
-- Functions for strings, decimals, dates, times, JSON and files are part of the VM, and called with `Native`. The table in
+- Everything outside of the VM is behind `Host`: where the program prints, the clock, the seed, a `Disk` with the
+  files, and a `Network`. `cns` has two of the disks: one for the files of the computer, and one that keeps changes in
+  memory. The only network so far is `SimulatedNetwork`, which consists of the servers of the program.
+- Functions for strings, decimals, dates, times, JSON, files and HTTP are part of the VM, and called with `Native`. The table in
   `crates/cns-bytecode/src/native.rs` lists them with their signatures. A new
   one needs an entry there, but no new instruction. Unlike `Call`, `Native` leaves its
   arguments where they are. A result that may be missing is an Option as described
   above: 0 and the value, or 1 and a zero.
 - The functions for files give a Result: 0 and the value, or 1 and a FileError. That is an enum with the variants not
   found, not allowed, not text, and failed, which has a String.
+- The functions for the network belong to the task that calls them. `NextRequest` and `Exchange` wait like `Receive`, and
+  run again when there is something. A server, a request that is being answered, and one that was sent end with their task.
+- From `TakeRequest` until `GiveResponse`, a task answers a request. If it, or a task that it led to, has an error, the VM
+  cancels it and gives the response 500, as long as `Host::failed` is there to be told. The budget, the output, and
+  tasks that all wait concern everybody, so these errors always stop the program.
+- What a program sends is copied, and counts as memory until the answer is there or its task is gone. What arrives consists of
+  objects of the program from the start.
 - A Decimal is two Ints: the upper and lower half of `digits * 64 + places`, where `digits` is the
   number without its point. Any two Ints can be used as one. Those that stand for no
   Decimal count as 0. Arithmetic with Decimals is done by native functions.

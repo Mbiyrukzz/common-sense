@@ -1,0 +1,13 @@
+// Nobody can send this server a request.
+// options: --now 2026-12-24T09:30:00Z
+import std/http
+
+struct Shop: http.Service {
+    name: String
+
+    fn answer(self, request: http.Request) -> http.Response { return http.text(200, self.name) }
+}
+
+fn main() {
+    let _ = http.serve(8080, Shop { name: "tea" }) // expect-trap: R0017
+}

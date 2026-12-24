@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use cns_bytecode::Effect;
 use cns_sema::allow::{Allowed, Line};
-use cns_syntax::Package;
+use cns_syntax::{Package, STD};
 
 use common::{Compiled, JOBS, REPORT, Random, SHOP, cns, compile, finished, folder, follow, needs};
 
@@ -31,7 +31,8 @@ enum Method {
 /// A line in the body of a function.
 #[derive(Clone, Debug)]
 enum Op {
-    File,
+    /// Uses files or the network.
+    Use(Effect),
     /// Calls a function with values of these types.
     Call(usize, Vec<Ty>),
     Method(Ty, Method),
@@ -51,11 +52,11 @@ struct Body {
     ops: Vec<Op>,
 }
 
-/// Packages that use files here and there. The first one is the project, and the
+/// Packages that use files and the network here and there. The first one is the project, and the
 /// last one has the trait that all of them use.
 struct Packages {
-    /// For each package, the ones that it lists, and whether these may use files.
-    lines: Vec<BTreeMap<usize, bool>>,
+    /// For each package, the ones that it lists, and what it allows them.
+    lines: Vec<BTreeMap<usize, Vec<Effect>>>,
     /// The package of each struct, and whether it has a type parameter.
     structs: Vec<(usize, bool)>,
     /// The package of each function, and how many type parameters it has.
@@ -71,7 +72,9 @@ impl Packages {
         for (package, lines) in lines.iter_mut().enumerate() {
             for other in package + 1..count {
                 if other + 1 == count || random.percent(40) {
-                    lines.insert(other, random.percent(60));
+                    let mut allow = Effect::ALL.to_vec();
+                    allow.retain(|_| random.percent(60));
+                    lines.insert(other, allow);
                 }
             }
         }
@@ -92,8 +95,8 @@ impl Packages {
 
     fn write_bodies(&mut self, random: &mut Random) {
         let mut ops = Vec::new();
-        if random.percent(10) {
-            ops.push(Op::File);
+        if random.percent(15) {
+            ops.push(Op::Use(random.pick(&Effect::ALL)));
         }
         if random.percent(70) {
             ops.push(Op::Method(Ty::Param(0), Method::Run));
@@ -134,8 +137,8 @@ impl Packages {
     /// programs would need endlessly many types.
     fn struct_ops(&self, package: usize, is_generic: bool, random: &mut Random) -> Vec<Op> {
         let mut ops = Vec::new();
-        if random.percent(25) {
-            ops.push(Op::File);
+        if random.percent(35) {
+            ops.push(Op::Use(random.pick(&Effect::ALL)));
         }
         let plain = |random: &mut Random| {
             let known = 0..self.structs.len();
@@ -166,8 +169,8 @@ impl Packages {
 
     fn func_ops(&self, func: usize, package: usize, params: usize, random: &mut Random) -> Vec<Op> {
         let mut ops = Vec::new();
-        if random.percent(15) {
-            ops.push(Op::File);
+        if random.percent(25) {
+            ops.push(Op::Use(random.pick(&Effect::ALL)));
         }
         let more = if func == 0 { 2 } else { 0 };
         for _ in 0..more + random.below(4) {
@@ -252,7 +255,8 @@ impl Packages {
         let mut text = "{\n".to_string();
         for (i, op) in ops.iter().enumerate() {
             text += &match op {
-                Op::File => "let _ = File.remove(\"x\")".to_string(),
+                Op::Use(Effect::Files) => "let _ = File.remove(\"x\")".to_string(),
+                Op::Use(Effect::Network) => "let _ = http.get(\"x\")".to_string(),
                 Op::Call(func, types) => {
                     let name = Self::at(*package, self.funcs[*func].0, &format!("f{func}"));
                     let values = types.iter().map(|ty| self.value(*package, ty, params));
@@ -284,6 +288,12 @@ impl Packages {
         let job = Self::at(package, last, "Job");
         let listed = self.lines[package].keys();
         let mut text: String = listed.map(|other| format!("import p{other}\n")).collect();
+        // The standard library takes longer to compile than all the rest.
+        let own = self.bodies.iter().filter(|body| body.package == package);
+        let mut own = own.flat_map(|body| &body.ops);
+        if own.any(|op| matches!(op, Op::Use(Effect::Network))) {
+            text += "import std/http\n";
+        }
         for (i, body) in self.bodies.iter().enumerate() {
             if body.package != package {
                 continue;
@@ -358,13 +368,9 @@ impl Packages {
 
     fn lines(&self) -> Vec<Vec<Line>> {
         let lines = self.lines.iter().map(|lines| {
-            let lines = lines.iter().map(|(&package, &files)| Line {
+            let lines = lines.iter().map(|(&package, allow)| Line {
                 package,
-                allow: if files {
-                    vec![Effect::Files]
-                } else {
-                    Vec::new()
-                },
+                allow: allow.clone(),
             });
             lines.collect()
         });
@@ -386,39 +392,41 @@ impl std::fmt::Display for Packages {
 /// The rule of `docs/effects.md`, word by word and without any care for speed.
 struct Rule<'p> {
     packages: &'p Packages,
-    /// For each body: whether it uses files, and which methods of its type
+    effect: Effect,
+    /// For each body: whether it has the effect, and which methods of its type
     /// parameters it calls, itself or by way of others.
     sums: Vec<(bool, BTreeSet<(usize, Method)>)>,
 }
 
 impl<'p> Rule<'p> {
-    fn new(packages: &'p Packages) -> Self {
+    fn new(packages: &'p Packages, effect: Effect) -> Self {
         let mut rule = Rule {
             packages,
+            effect,
             sums: vec![(false, BTreeSet::new()); packages.bodies.len()],
         };
         let mut changed = true;
         while changed {
             changed = false;
             for i in 0..packages.bodies.len() {
-                let (mut files, mut opens) = rule.sums[i].clone();
+                let (mut has, mut opens) = rule.sums[i].clone();
                 for op in &packages.bodies[i].ops {
                     match op {
-                        Op::File => files = true,
+                        Op::Use(used) => has |= *used == effect,
                         Op::Method(ty, method) => {
-                            rule.method(ty, *method, &mut files, &mut opens);
+                            rule.method(ty, *method, &mut has, &mut opens);
                         }
                         Op::Call(func, types) => {
                             let (its, open) = rule.sums[rule.body(Place::Func(*func))].clone();
-                            files |= its;
+                            has |= its;
                             for (param, method) in open {
-                                rule.method(&types[param], method, &mut files, &mut opens);
+                                rule.method(&types[param], method, &mut has, &mut opens);
                             }
                         }
                     }
                 }
-                changed |= rule.sums[i] != (files, opens.clone());
-                rule.sums[i] = (files, opens);
+                changed |= rule.sums[i] != (has, opens.clone());
+                rule.sums[i] = (has, opens);
             }
         }
         rule
@@ -453,7 +461,7 @@ impl<'p> Rule<'p> {
         &self,
         ty: &Ty,
         method: Method,
-        files: &mut bool,
+        has: &mut bool,
         opens: &mut BTreeSet<(usize, Method)>,
     ) {
         match ty {
@@ -462,19 +470,19 @@ impl<'p> Rule<'p> {
             }
             Ty::Struct(of, inner) => {
                 let (body, param) = self.found(*of, inner, ty, method);
-                *files |= self.sums[body].0;
+                *has |= self.sums[body].0;
                 for (_, method) in self.sums[body].1.clone() {
-                    self.method(param.unwrap(), method, files, opens);
+                    self.method(param.unwrap(), method, has, opens);
                 }
             }
         }
     }
 
-    /// May a package call something of another one that uses files?
+    /// May a package call something of another one that has the effect?
     fn allows(&self, from: usize, to: usize) -> bool {
         match self.packages.lines[from].get(&to) {
             _ if from == to => true,
-            Some(&allowed) => allowed,
+            Some(allowed) => allowed.contains(&self.effect),
             None => self.reached(from).contains(&to),
         }
     }
@@ -486,7 +494,11 @@ impl<'p> Rule<'p> {
             before = reached.len();
             for package in reached.clone() {
                 let lines = self.packages.lines[package].iter();
-                reached.extend(lines.filter(|(_, allowed)| **allowed).map(|(&to, _)| to));
+                reached.extend(
+                    lines
+                        .filter(|(_, allowed)| allowed.contains(&self.effect))
+                        .map(|(&to, _)| to),
+                );
             }
         }
         reached
@@ -509,11 +521,11 @@ impl<'p> Rule<'p> {
             for (at, op) in body.ops.iter().enumerate() {
                 let mut needs = Vec::new();
                 match op {
-                    Op::File => {}
+                    Op::Use(_) => {}
                     Op::Method(ty, method) => self.chosen(ty, *method, &mut needs),
                     Op::Call(func, types) => {
-                        let (files, opens) = &self.sums[self.body(Place::Func(*func))];
-                        needs.extend(files.then_some(self.packages.funcs[*func].0));
+                        let (has, opens) = &self.sums[self.body(Place::Func(*func))];
+                        needs.extend(has.then_some(self.packages.funcs[*func].0));
                         for &(param, method) in opens {
                             self.chosen(&types[param], method, &mut needs);
                         }
@@ -529,13 +541,13 @@ impl<'p> Rule<'p> {
         missing
     }
 
-    /// The packages that use files if someone chooses this type and its method is
+    /// The packages that have the effect if someone chooses this type and its method is
     /// called.
     fn chosen(&self, ty: &Ty, method: Method, needs: &mut Vec<usize>) {
         let Ty::Struct(of, inner) = ty else { return };
         let (body, param) = self.found(*of, inner, ty, method);
-        let (files, opens) = &self.sums[body];
-        needs.extend(files.then_some(self.packages.bodies[body].package));
+        let (has, opens) = &self.sums[body];
+        needs.extend(has.then_some(self.packages.bodies[body].package));
         for &(_, method) in opens {
             self.chosen(param.unwrap(), method, needs);
         }
@@ -545,8 +557,8 @@ impl<'p> Rule<'p> {
 #[derive(Debug, Default)]
 struct Seen {
     accepted: usize,
-    /// Of these, the ones in which a package other than the project uses files.
-    with_files: usize,
+    /// Of these, the ones in which a package other than the project has the effect.
+    with_effect: usize,
     missing: usize,
     /// Of these, where only the type was chosen there, where the package is not
     /// listed, and where the finished code has the call.
@@ -554,23 +566,24 @@ struct Seen {
     unlisted: usize,
     followed: usize,
     /// Lines of the project that are needed, where they are not about the package
-    /// that uses files, and that are not needed.
+    /// that has the effect, and that are not needed.
     used_lines: usize,
     on_the_way: usize,
     unused_lines: usize,
 }
 
-fn compare(packages: &mut Packages, seen: &mut Seen) {
-    let compiled = packages.compile();
+fn compare(packages: &mut Packages, compiled: &Compiled, effect: Effect, seen: &mut Seen) {
     let (effects, lines) = (&compiled.checked.effects, packages.lines());
     let mut allowed = Allowed::new(&lines);
-    let missing = allowed.missing(effects, &compiled.tree);
-    let finished = finished(&compiled);
+    let mut missing = allowed.missing(effects, &compiled.tree);
+    assert!(missing.is_sorted_by_key(|m| m.call.span.start));
+    missing.retain(|m| m.effect == effect);
+    let finished = finished(compiled, effect);
     let home = |func: usize| compiled.tree.modules[effects.funcs[func].module].package;
 
     // The errors are the ones that they should be, each at the first line that
     // needs it.
-    let rule = Rule::new(packages);
+    let rule = Rule::new(packages, effect);
     let line = |span: cns_syntax::Span| {
         let source = &compiled.tree.sources.files()[compiled.tree.sources.index(span)];
         let rest = &source.text[(span.start - source.start) as usize..];
@@ -581,7 +594,6 @@ fn compare(packages: &mut Packages, seen: &mut Seen) {
     let found = missing.iter().map(|m| ((m.from, m.to), line(m.call.span)));
     let found: BTreeMap<(usize, usize), (usize, usize)> = found.collect();
     assert_eq!(found.len(), missing.len());
-    assert!(missing.is_sorted_by_key(|m| m.call.span.start));
     assert_eq!(found, rule.missing(), "{packages}");
 
     for missing in &missing {
@@ -595,12 +607,12 @@ fn compare(packages: &mut Packages, seen: &mut Seen) {
         let start: Vec<usize> = start.collect();
         if !start.is_empty() {
             seen.followed += 1;
-            follow(&compiled, &finished, start, &missing.way)
+            follow(compiled, &finished, start, &missing.way)
                 .unwrap_or_else(|problem| panic!("{problem}\n{packages}"));
         }
     }
 
-    // What really runs uses files only in packages that may.
+    // What really runs has the effect only in packages that may.
     if missing.is_empty() {
         seen.accepted += 1;
         let mut reached = BTreeSet::from([compiled.checked.main]);
@@ -611,26 +623,31 @@ fn compare(packages: &mut Packages, seen: &mut Seen) {
         }
         let users = reached
             .iter()
-            .filter(|&&func| !finished[func].files.is_empty());
-        let users: BTreeSet<usize> = users.map(|&func| home(finished[func].origin)).collect();
+            .filter(|&&func| !finished[func].uses.is_empty());
+        let users = users.map(|&func| home(finished[func].origin));
+        // What the standard library does counts for those that call it.
+        let users: BTreeSet<usize> = users.filter(|&package| package != STD).collect();
         assert!(users.is_subset(&rule.reached(0)), "{users:?}\n{packages}");
-        seen.with_files += usize::from(users.iter().any(|&package| package > 0));
+        seen.with_effect += usize::from(users.iter().any(|&package| package > 0));
     }
 
     // A line is used if it alone allows something that is needed.
     let unused = allowed.unused(effects, &compiled.tree);
-    let unused: Vec<usize> = unused.iter().map(|&(line, _)| line).collect();
+    let unused = unused.iter().filter(|(_, of)| *of == effect);
+    let unused: Vec<usize> = unused.map(|&(line, _)| line).collect();
     let own = packages.lines[0].clone();
     let mut with_only = |only: Option<usize>| {
         for (package, allowed) in packages.lines[0].iter_mut() {
-            *allowed = Some(*package) == only;
+            allowed.retain(|&other| other != effect);
+            allowed.extend((Some(*package) == only).then_some(effect));
         }
-        let missing = Rule::new(packages).missing().into_keys();
+        let missing = Rule::new(packages, effect).missing().into_keys();
         let missing = missing.filter(|(from, _)| *from == 0).map(|(_, to)| to);
         missing.collect::<BTreeSet<usize>>()
     };
     let without = with_only(None);
-    for (i, (&package, &allowed)) in own.iter().enumerate() {
+    for (i, (&package, allowed)) in own.iter().enumerate() {
+        let allowed = allowed.contains(&effect);
         let is_used = allowed && with_only(Some(package)).len() < without.len();
         if allowed {
             assert_eq!(is_used, !unused.contains(&i), "line {i} of the project");
@@ -649,10 +666,14 @@ fn packages_do_only_what_they_may() {
     let mut seen = Seen::default();
     for seed in 1..=3000_u64 {
         let mut random = Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
-        compare(&mut Packages::random(&mut random), &mut seen);
+        let mut packages = Packages::random(&mut random);
+        let compiled = packages.compile();
+        for effect in Effect::ALL {
+            compare(&mut packages, &compiled, effect, &mut seen);
+        }
     }
     println!("{seen:?}");
-    assert!(seen.with_files > 400 && seen.missing > 600 && seen.followed > 600);
+    assert!(seen.with_effect > 400 && seen.missing > 600 && seen.followed > 600);
     assert!(seen.chosen > 150 && seen.unlisted > 40 && seen.on_the_way > 10);
     assert!(seen.used_lines > 600 && seen.unused_lines > 600);
 }
@@ -712,6 +733,93 @@ fn a_package_needs_to_be_allowed() {
     let dir = shop("allowed", &["report!"]);
     let (code, out, err) = cns(&dir, &["run", "--now", time]);
     assert_eq!((code, out.as_str()), (0, "wrote 14 bytes\n"), "{err}");
+}
+
+/// What a service does counts for the package that chose it. The standard library in
+/// between is no package.
+#[test]
+fn services_need_what_they_do() {
+    let shop = r#"import std/http
+
+pub struct Shop: http.Service {
+    log: String
+
+    fn answer(self, request: http.Request) -> http.Response {
+        let _ = File.append(self.log, "${request.url}\n")
+        return http.text(200, "")
+    }
+}
+
+pub fn start() { let _ = http.serve(80, Shop { log: "a" }) }
+"#;
+    let main = r#"import shop
+import std/http
+
+fn main() {
+    let service = shop.Shop { log: "log.txt" }
+    print(service.answer(http.Request.new("GET", "/")).status)
+    let _ = http.serve(8080, service)
+}
+"#;
+    let app = |name: &str, allow: &str, main: &str| {
+        let toml = needs("app", &["shop"]).replace(" }", &format!("{allow} }}"));
+        let files = [
+            ("app/common.toml", &*toml),
+            ("app/src/main.cns", main),
+            ("shop/common.toml", &needs("shop", &[])),
+            ("shop/src/lib.cns", shop),
+        ];
+        folder(name, &files).join("app")
+    };
+    let dir = app("services", ", allow = [\"fs\"]", main);
+    let checked = cns(&dir, &["check"]);
+    assert_eq!(checked, (0, "no errors\n".to_string(), String::new()));
+    let table = "\
+app     fs     main (src/main.cns:6:11) > shop.Shop.answer (../shop/src/lib.cns:7:17) > File.append
+app     net    main (src/main.cns:7:13) > http.serve
+shop    fs     Shop.answer (../shop/src/lib.cns:7:17) > File.append
+shop    net    start (../shop/src/lib.cns:12:26) > http.serve
+";
+    let (code, out, err) = cns(&dir, &["effects"]);
+    assert_eq!((code, out.as_str(), err.as_str()), (0, table, ""));
+
+    // By way of the standard library.
+    let only_serves = main.replace("    print(service.answer", "    // print(service.answer");
+    let dir = app("services_only", "", &only_serves);
+    let (code, _, err) = cns(&dir, &["check"]);
+    assert_eq!(code, 1);
+    for part in [
+        "`shop` is not allowed to use files",
+        "src/main.cns:7:13",
+        "this leads to `File.append` by way of `shop.Shop.answer`",
+        "../shop/src/lib.cns:7:17",
+        "allow = [\"fs\"] }",
+    ] {
+        assert!(err.contains(part), "{part}: {err}");
+    }
+    assert!(err.ends_with("\n1 error\n"), "{err}");
+
+    // Both at once.
+    let dir = app(
+        "services_both",
+        "",
+        &main.replace("    let _ = http", "    shop.start()\n    // let _ = http"),
+    );
+    let (code, _, err) = cns(&dir, &["check"]);
+    assert_eq!(code, 1);
+    for part in [
+        "`shop` is not allowed to use files",
+        "`shop` is not allowed to use the network",
+        "this leads to `http.serve`",
+        "../shop/src/lib.cns:12:26",
+        "allow = [\"net\"] }",
+    ] {
+        assert!(err.contains(part), "{part}: {err}");
+    }
+    let dir = app("services_net", ", allow = [\"net\", \"fs\"]", &only_serves);
+    let (_, out, _) = cns(&dir, &["effects"]);
+    let unused = "\nAllowed in common.toml, but not needed:\n    `shop` may use the network\n";
+    assert!(out.ends_with(unused), "{out}");
 }
 
 /// `cns effects` helps to decide what to allow, so it shows everything first.
@@ -1017,15 +1125,18 @@ fn mistakes_in_allow_are_shown() {
         dir
     };
     for (allow, message, label) in [
-        ("allow = [\"net\"]", "unknown effect", "not supported yet"),
         ("allow = [\"env\"]", "unknown effect", "not supported yet"),
         ("allow = [\"run\"]", "unknown effect", "not supported yet"),
         (
             "allow = [\"files\"]",
             "unknown effect",
-            "there is only \"fs\"",
+            "there are \"fs\" and \"net\"",
         ),
-        ("allow = [1]", "unknown effect", "there is only \"fs\""),
+        (
+            "allow = [1]",
+            "unknown effect",
+            "there are \"fs\" and \"net\"",
+        ),
         (
             "allow = \"fs\"",
             "this does not say what `report` may do",

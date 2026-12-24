@@ -14,6 +14,7 @@ use cns_bytecode::{ArgsIdx, Files, Function, Instr, Ty};
 
 use crate::channel::Channel;
 use crate::heap::{Given, Handle, Object, Results, Slot, Text, give, object};
+use crate::requests::Links;
 use crate::word::Word;
 use crate::{Call, Caller, Stop, TrapKind, Vm};
 
@@ -63,6 +64,14 @@ pub struct Stack<'m> {
 }
 
 impl Stack<'_> {
+    /// The registers of the innermost call, which is `at`.
+    pub fn window(&mut self, at: At) -> (&mut [Word], &mut [Slot]) {
+        (
+            &mut self.words[at.base.words..],
+            &mut self.objects[at.base.objects..],
+        )
+    }
+
     /// Sends the values in registers of the innermost call, which is `at`.
     fn send(&mut self, at: At, values: ArgsIdx, channel: &Channel) -> Result<(), TrapKind> {
         let given = Given {
@@ -76,10 +85,7 @@ impl Stack<'_> {
     /// Writes an Option with the next value. There has to be one.
     fn receive(&mut self, at: At, results: ArgsIdx, channel: &Channel) {
         let results = &at.func.args[results.idx()..][..1 + channel.width().total()];
-        let (words, objects) = (
-            &mut self.words[at.base.words..],
-            &mut self.objects[at.base.objects..],
-        );
+        let (words, objects) = self.window(at);
         words[results[0].w()] = 0.into();
         channel.pop(words, objects, &results[1..]);
     }
@@ -91,15 +97,15 @@ pub enum Pause {
     /// The instruction needs more than what is left for this turn. It has done
     /// nothing yet.
     Spent(u64),
-    /// The instruction before `pc` is about tasks. The main loop would be slower
-    /// if it had to hand it over.
+    /// The instruction before `pc` is about tasks, or uses the network. The main loop
+    /// would be slower if it had to hand it over.
     Task,
     /// The first call of the task returned these values.
     Done(ArgsIdx),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Waits {
+pub enum Waits {
     /// It has its turn, or is in the queue for one.
     No,
     /// Only for its alarm.
@@ -111,6 +117,8 @@ enum Waits {
     ForChannel,
     /// To start another task in its innermost scope, which has a limit.
     ForRoom,
+    /// For a request or an answer.
+    ForNetwork,
 }
 
 /// A moment at which a task goes on, whatever it waits for.
@@ -140,6 +148,7 @@ struct Task<'m> {
     waiter: Option<TaskId>,
     /// Only missing for the first task.
     origin: Option<Origin<'m>>,
+    links: Links,
 }
 
 struct Scope {
@@ -206,6 +215,7 @@ impl<'m> Tasks<'m> {
             scopes: Vec::new(),
             waiter: None,
             origin: None,
+            links: Links::default(),
         };
         Tasks {
             all: vec![Some(main)],
@@ -252,9 +262,62 @@ impl<'m> Tasks<'m> {
         task.is_some_and(|task| task.stamp == id.stamp)
     }
 
+    /// The current task.
+    pub fn me(&self) -> TaskId {
+        self.id(self.current)
+    }
+
+    /// What the current task has to do with the network.
+    pub fn links(&mut self) -> &mut Links {
+        &mut self.current().links
+    }
+
+    /// The task that took a request for which the current one works, if there is one,
+    /// and which request that is.
+    pub fn answering(&self) -> Option<(TaskId, u64)> {
+        let mut index = self.current;
+        loop {
+            let task = self.task(index);
+            if let Some(request) = task.links.answers {
+                return Some((self.id(index), request));
+            }
+            index = task.origin.as_ref()?.parent;
+        }
+    }
+
+    /// Something has arrived for a task, which may be waiting for it.
+    pub fn arrived(&mut self, id: TaskId) {
+        if self
+            .find(id)
+            .is_some_and(|task| task.waits == Waits::ForNetwork)
+        {
+            self.enqueue(id.index);
+        }
+    }
+
+    /// True once this much time has passed since the current instruction first ran.
+    /// Otherwise there is an alarm for it, and the instruction has to wait.
+    pub fn time_is_up(&mut self, duration: i64, now: i64) -> bool {
+        let alarm = self.current().alarm.unwrap_or_else(|| {
+            self.alarm_count += 1;
+            Alarm {
+                time: now.saturating_add(duration),
+                number: self.alarm_count,
+            }
+        });
+        let is_up = alarm.time <= now;
+        self.current().alarm = (!is_up).then_some(alarm);
+        is_up
+    }
+
+    /// The current instruction no longer has to wait.
+    pub fn forget_alarm(&mut self) {
+        self.current().alarm = None;
+    }
+
     /// Lets the current task know when this one is done.
     fn notify(&mut self, id: Option<TaskId>) {
-        let me = self.id(self.current);
+        let me = self.me();
         // If it was cancelled, or somebody else has its results, it is never done.
         // Compiled programs do not wait for such a task.
         if let Some(task) = id.and_then(|id| self.find(id)) {
@@ -398,28 +461,57 @@ impl<'m> Vm<'m, '_> {
                 Pause::Done(_) if self.tasks.current == MAIN => {
                     if cfg!(debug_assertions) {
                         self.stack = Stack::default();
+                        let links = std::mem::take(self.tasks.links());
+                        self.let_go(links);
                         self.tasks.check_nothing_left();
+                        assert!(self.requests.is_idle(), "some requests are left");
                         assert_eq!(self.meter.used(), used, "some memory was not freed");
                     }
                     return Ok(());
                 }
                 Pause::Done(values) => self.finish(values, &mut at),
             };
-            if let Err(kind) = result {
-                return Err(self.stop(kind, at));
+            if let Err(kind) = result
+                && let Err(stop) = self.contain(kind, &mut at)
+            {
+                return Err(stop);
             }
         }
     }
 
+    /// Ends only the request for which the current task works, if it has such an
+    /// error and whoever runs the program wants that. The others go on.
     #[cold]
-    fn stop(mut self, kind: TrapKind, at: At<'m>) -> Stop<'m> {
+    fn contain(&mut self, kind: TrapKind, at: &mut At<'m>) -> Result<(), Stop<'m>> {
+        // The other tasks would fail with the same.
+        let is_for_all = matches!(
+            kind,
+            TrapKind::Stuck | TrapKind::BudgetSpent | TrapKind::Output(_)
+        );
+        let stop = self.stop(kind, *at);
+        if is_for_all || stop.request.is_none() {
+            return Err(stop);
+        }
+        let Some((task, request)) = self.tasks.answering() else {
+            return Err(stop);
+        };
+        let Some(failed) = &mut self.host.failed else {
+            return Err(stop);
+        };
+        failed(&stop.trap(self.module));
+        self.give_up(task, request);
+        self.next(at).map_err(|kind| self.stop(kind, *at))
+    }
+
+    fn stop(&mut self, kind: TrapKind, at: At<'m>) -> Stop<'m> {
         if !matches!(kind, TrapKind::Stuck) {
             self.set_aside(at);
-            let calls = self.tasks.trace(self.tasks.current, at.pc - 1);
             return Stop {
                 kind,
-                calls,
+                calls: self.tasks.trace(self.tasks.current, at.pc - 1),
                 waiting: Vec::new(),
+                request: self.request(),
+                listening: false,
             };
         }
         let tasks = &self.tasks;
@@ -429,6 +521,8 @@ impl<'m> Vm<'m, '_> {
             kind,
             calls: trace(MAIN),
             waiting: others.take(SHOWN).map(trace).collect(),
+            request: None,
+            listening: self.requests.are_expected(),
         }
     }
 
@@ -449,9 +543,10 @@ impl<'m> Vm<'m, '_> {
             if let Some(index) = self.tasks.pick() {
                 break index;
             }
-            let next = self.tasks.alarms.first_key_value();
-            let (alarm, _) = next.ok_or(TrapKind::Stuck)?;
-            self.host.clock.wait_until(alarm.time);
+            let alarm = self.tasks.alarms.first_key_value();
+            let alarm = alarm.map(|(alarm, _)| alarm.time);
+            let next = alarm.into_iter().chain(self.next_outside()).min();
+            self.host.clock.wait_until(next.ok_or(TrapKind::Stuck)?);
             self.wake();
         };
         let task = self.tasks.current();
@@ -465,9 +560,10 @@ impl<'m> Vm<'m, '_> {
         Ok(())
     }
 
-    /// Puts all tasks in the queue whose alarm is due.
+    /// Puts all tasks in the queue whose alarm is due, or for which something has
+    /// arrived.
     fn wake(&mut self) {
-        if self.tasks.alarms.is_empty() {
+        if self.tasks.alarms.is_empty() && self.requests.is_idle() {
             return;
         }
         let now = self.host.clock.elapsed();
@@ -476,23 +572,11 @@ impl<'m> Vm<'m, '_> {
         {
             self.tasks.enqueue(index);
         }
+        self.look_outside(now);
     }
 
-    /// True once this much time has passed since the current instruction first ran.
-    /// Otherwise there is an alarm for it, and the instruction has to wait.
     fn time_is_up(&mut self, duration: i64) -> bool {
-        let now = self.host.clock.elapsed();
-        let tasks = &mut self.tasks;
-        let alarm = tasks.current().alarm.unwrap_or_else(|| {
-            tasks.alarm_count += 1;
-            Alarm {
-                time: now.saturating_add(duration),
-                number: tasks.alarm_count,
-            }
-        });
-        let is_up = alarm.time <= now;
-        tasks.current().alarm = (!is_up).then_some(alarm);
-        is_up
+        self.tasks.time_is_up(duration, self.host.clock.elapsed())
     }
 
     /// Works out what the current task may use, given what the others have.
@@ -527,7 +611,7 @@ impl<'m> Vm<'m, '_> {
 
     /// Lets the other tasks go on until what the current instruction needs has
     /// happened. It runs again after that.
-    fn wait(&mut self, waits: Waits, at: &mut At<'m>) -> Result<(), TrapKind> {
+    pub fn wait(&mut self, waits: Waits, at: &mut At<'m>) -> Result<(), TrapKind> {
         at.pc -= 1;
         self.set_aside(*at);
         let task = self.tasks.current();
@@ -538,16 +622,17 @@ impl<'m> Vm<'m, '_> {
         self.next(at)
     }
 
-    /// Runs one of the instructions for tasks. Kept out of the main loop, like
-    /// everything here.
+    /// Runs one of the instructions for tasks, or one that uses the network. Kept out
+    /// of the main loop, like everything here.
     fn task(&mut self, at: &mut At<'m>) -> Result<(), TrapKind> {
         let instr = at.func.code[at.pc - 1];
-        // A turn can also end before any of these. Channels are where tasks meet, so
-        // this is where their order makes a difference.
+        // A turn can also end before any of these. Channels and the network are where
+        // tasks meet, so this is where their order makes a difference.
         if let Instr::Spawn { .. }
         | Instr::Send { .. }
         | Instr::Receive { .. }
-        | Instr::Close { .. } = instr
+        | Instr::Close { .. }
+        | Instr::Native { .. } = instr
         {
             let Some(left) = self.budget.checked_sub(1) else {
                 return self.spent(1, at);
@@ -568,7 +653,13 @@ impl<'m> Vm<'m, '_> {
                 if scope.is_some_and(Scope::is_full) {
                     return self.wait(Waits::ForRoom, at);
                 }
-                let handle = self.spawn(&self.funcs[func.idx()], args, *at)?;
+                let handle = match self.spawn(&self.funcs[func.idx()], args, *at) {
+                    // A server that has too much to do goes on when there is less.
+                    Err(TrapKind::TooManyTasks | TrapKind::OutOfMemory) if self.is_busy() => {
+                        return self.wait(Waits::ForRoom, at);
+                    }
+                    handle => handle?,
+                };
                 self.stack.objects[at.base.objects + dst.o()] = handle;
             }
             Instr::Wait { task, results } => {
@@ -604,12 +695,8 @@ impl<'m> Vm<'m, '_> {
                 let slot = self.stack.objects[at.base.objects + task.o()].take();
                 // A task cannot get hold of itself or of one that led to it: who
                 // has a Task can only give it to tasks that start later.
-                if let Some(id) = object(&slot).handle().task
-                    && let Some(task) = self.tasks.find(id)
-                    && let Some(origin) = task.origin.take()
-                {
-                    self.tasks.leave_scope(&origin);
-                    self.cancel(vec![id.index]);
+                if let Some(id) = object(&slot).handle().task {
+                    self.end(id);
                 }
             }
             Instr::WaitAtMost {
@@ -704,6 +791,11 @@ impl<'m> Vm<'m, '_> {
                     self.tasks.enqueue(index);
                 }
             }
+            Instr::Native {
+                func,
+                args,
+                results,
+            } => self.network(func, args, results, at)?,
             _ => unreachable!("the main loop runs all others"),
         }
         Ok(())
@@ -712,6 +804,13 @@ impl<'m> Vm<'m, '_> {
     fn open_scope(&mut self, limit: usize) {
         let tasks = Vec::new();
         self.tasks.current().scopes.push(Scope { tasks, limit });
+    }
+
+    /// Whether the current task takes requests, and some of those are not done.
+    fn is_busy(&mut self) -> bool {
+        let task = self.tasks.current();
+        let scope = task.scopes.last();
+        task.links.listens.is_some() && scope.is_some_and(|scope| !scope.tasks.is_empty())
     }
 
     /// Lets the others go on until somebody sends to this channel, receives from it
@@ -821,6 +920,7 @@ impl<'m> Vm<'m, '_> {
             scopes: Vec::new(),
             waiter: None,
             origin: Some(origin),
+            links: Links::default(),
         });
         debug_assert_eq!(added, index);
         self.tasks.enqueue(index);
@@ -853,6 +953,7 @@ impl<'m> Vm<'m, '_> {
         }
         self.stack = Stack::default();
 
+        self.let_go(task.links);
         self.tasks.leave_scope(&origin);
         if let Some(id) = task.waiter
             && let Some(waiter) = self.tasks.find(id)
@@ -863,12 +964,24 @@ impl<'m> Vm<'m, '_> {
         self.next(at)
     }
 
+    /// Ends a task that somebody has started, unless it is over. The current one has to
+    /// be set aside before that.
+    pub fn end(&mut self, id: TaskId) {
+        if let Some(task) = self.tasks.find(id)
+            && let Some(origin) = task.origin.take()
+        {
+            self.tasks.leave_scope(&origin);
+            self.cancel(vec![id.index]);
+        }
+    }
+
     /// Ends these tasks, and those that they started.
     fn cancel(&mut self, mut tasks: Vec<usize>) {
         while let Some(index) = tasks.pop() {
             let task = self.tasks.remove(index);
             self.tasks.calls -= task.stack.callers.len();
             self.tasks.registers -= task.at.registers();
+            self.let_go(task.links);
             tasks.extend(task.scopes.into_iter().flat_map(|scope| scope.tasks));
         }
         self.share_room();

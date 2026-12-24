@@ -1,0 +1,130 @@
+// A service that sells tea, and a test for it.
+//
+// Until services can run for real, only the test does something:
+//
+//     cns run --seeds 100 examples/stock_service.cns
+
+import std/http
+
+// The task that keeps the stock gets these from all requests.
+enum Ask {
+    // The answer is how many are left, or nothing if we do not sell this.
+    Count(String, Channel<Option<Int>>)
+    // The answer is whether there were enough.
+    Take(String, Int, Channel<Bool>)
+}
+
+fn keep_stock(asks: Channel<Ask>) {
+    var stock = ["tea": 10, "green tea": 3]
+    // Ends when the channel is closed.
+    for ask in asks {
+        match ask {
+            Count(item, answer) => answer.send(stock.get(item))
+            Take(item, count, answer) => {
+                let there = match stock.get(item) { Some(there) => there, None => 0 }
+                if there >= count { stock[item] = there - count }
+                answer.send(there >= count)
+            }
+        }
+    }
+}
+
+struct Shop: http.Service {
+    asks: Channel<Ask>
+
+    fn answer(self, request: http.Request) -> http.Response {
+        if request.is("GET", "/stock/_") { return self.count(request.part(1)) }
+        if request.is("POST", "/orders") { return self.order(request) }
+        return http.text(404, "there is nothing here")
+    }
+
+    fn count(self, item: String) -> http.Response {
+        let answer: Channel<Option<Int>> = Channel.new(1)
+        self.asks.send(Ask.Count(item, answer))
+        match answer.receive() {
+            Some(found) => match found {
+                Some(count) => return http.json(200, Json.Number(to_decimal(count)))
+                None => return http.text(404, "we do not sell ${item}")
+            }
+            None => return http.Response.new(500)
+        }
+    }
+
+    fn order(self, request: http.Request) -> http.Response {
+        let json = match request.body.parse_json() {
+            Ok(json) => json
+            Err(message) => return http.text(400, message)
+        }
+        let order = match read_order(json) {
+            Some(order) => order
+            None => return http.text(400, "an order has an `item` and a `count` from 1 on")
+        }
+        let answer: Channel<Bool> = Channel.new(1)
+        self.asks.send(Ask.Take(order.item, order.count, answer))
+        match answer.receive() {
+            Some(enough) => {
+                if enough { return http.Response.new(201) }
+                return http.text(409, "there is not enough left")
+            }
+            None => return http.Response.new(500)
+        }
+    }
+}
+
+struct Order {
+    item: String
+    count: Int
+}
+
+fn read_order(json: Json) -> Option<Order> {
+    let order = Order { item: json.get("item")?.string()?, count: json.get("count")?.int()? }
+    if order.count < 1 { return None }
+    return Some(order)
+}
+
+// Gives the status.
+fn order(item: String, count: Int) -> Int {
+    let json = Json.Object(["item": Json.String(item), "count": Json.Number(to_decimal(count))])
+    return match http.post("http://localhost:8080/orders", json) {
+        Ok(response) => response.status
+        Err(_) => 0
+    }
+}
+
+fn get(path: String) -> String {
+    return match http.get("http://localhost:8080${path}") {
+        Ok(response) => "${response.status} ${response.body}"
+        Err(error) => "${error}"
+    }
+}
+
+fn main() {
+    let asks: Channel<Ask> = Channel.new(100)
+    scope {
+        spawn keep_stock(asks)
+        let shop = Shop { asks: asks }
+
+        // `answer` is a method like any other, so most tests need no network.
+        let wrong = http.Request.new("POST", "/orders").with_json(Json.Object(["item": Json.String("tea")]))
+        assert(shop.answer(wrong).status == 400)
+        assert(shop.answer(http.Request.new("DELETE", "/stock/tea")).status == 404)
+
+        scope {
+            let server = spawn http.serve(8080, shop)
+            print(get("/stock/${http.encode("green tea")}"))
+            print(get("/stock/coffee"))
+
+            // Three want four of ten at the same time. Whoever is last gets none.
+            var results: List<Int> = []
+            scope {
+                results = [spawn order("tea", 4), spawn order("tea", 4), spawn order("tea", 4)].wait_all()
+            }
+            results.sort()
+            print(results.len())
+            for status in results { print(status) }
+            print(get("/stock/tea"))
+            server.cancel()
+        }
+        asks.close()
+    }
+}

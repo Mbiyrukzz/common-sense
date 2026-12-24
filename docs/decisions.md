@@ -282,13 +282,27 @@ own doing. A file comes from outside, and there is a Result to say so.
 
 **Pipes and devices are no files.** Reading one can take forever, and no other task could go on meanwhile.
 
+**The standard library is written in the language, and hidden.** `std/http` is a file like any other, with a few functions without a
+body that the VM has. But nobody wrote it for their program, so it does not appear in reports and ways to an effect. The error is
+shown where the program called it.
+
+**An error in a service ends only the request, except in a simulated run.** There somebody looks for mistakes, and a 500 that
+nobody reads would hide one. The [design for HTTP](http.md#choices) has the other choices.
+
+**A simulated request takes a millisecond.** Without that, a test would have to know when the server is ready. With a random time,
+tests that expect a certain time would only work with some seeds. The order in which requests are answered is random
+with a seed anyway, because the tasks are.
+
+**What nobody has asked for yet costs memory too.** A program can send the same large String a thousand times, and there is only one
+of it. But each request on its way is a copy, and that has to stay within `--memory`.
+
 **Speed is compared with jumps in the same places.** On many Intel processors since 2015, a jump that
 crosses a 32-byte line is slow. Any change to the interpreter moves all jumps, which made the same instructions up to
 25% faster or slower. Builds with `RUSTFLAGS="-C llvm-args=-x86-branches-within-32B-boundaries"` can be compared.
 
 ## Next, in order
 
-1. HTTP and the effect `net`. See the [design](http.md).
+1. Services that run for real, and then sending requests for real. See the [design](http.md#steps).
 2. Databases, and making JSON from structs and back.
 
 A JIT comes after these, using Cranelift.

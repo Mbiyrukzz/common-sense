@@ -10,8 +10,11 @@ mod clock;
 mod decimal;
 mod disk;
 mod heap;
+mod http;
 mod json;
 mod native;
+mod network;
+mod requests;
 mod tasks;
 mod text;
 mod word;
@@ -22,7 +25,7 @@ use std::io::{self, Write};
 use std::rc::Rc;
 
 use cns_bytecode::{
-    ArgsIdx, Collection, Const, Decimal, Files, Function, Instr, Module, Pos, Reg, Ty,
+    ArgsIdx, Collection, Const, Decimal, Effect, Files, Function, Instr, Module, Pos, Reg, Ty,
     VerifiedModule,
 };
 
@@ -31,7 +34,10 @@ use channel::Channel;
 pub use clock::{Clock, SimulatedClock};
 pub use disk::{Disk, FileError, NoDisk};
 use heap::{Given, Handle, Key, List, Map, Meter, Object, Slot, Text, give, object};
+pub use http::{Address, Headers, Request, Response, SendError};
 use native::Room;
+pub use network::{Event, Listen, Network, NoNetwork, SimulatedNetwork};
+use requests::Requests;
 use tasks::{At, Pause, Stack, Tasks};
 use word::Word;
 
@@ -75,6 +81,10 @@ pub struct Host<'a> {
     pub out: &'a mut dyn Write,
     pub clock: &'a dyn Clock,
     pub disk: &'a dyn Disk,
+    pub network: &'a dyn Network,
+    /// What to do with an error in the answer to a request. All others go on after
+    /// that. Without this, it stops the program like any other error.
+    pub failed: Option<&'a mut dyn FnMut(&Trap)>,
     /// Which order tasks take turns in. Without a seed it is first come, first
     /// served. With one it is random, but always the same for this seed.
     pub seed: Option<u64>,
@@ -123,6 +133,8 @@ pub enum TrapKind {
     },
     /// With the text of the condition.
     NotTrue(String),
+    /// A part of a request or response that cannot be. Says which, and why.
+    NotHttp(String),
 }
 
 impl TrapKind {
@@ -149,6 +161,7 @@ impl TrapKind {
             TrapKind::TooManyTasks => "R0019",
             TrapKind::NoSuchSize { .. } | TrapKind::NoSuchLimit { .. } => "R0020",
             TrapKind::NotTrue(_) => "R0021",
+            TrapKind::NotHttp(_) => "R0022",
         }
     }
 }
@@ -202,6 +215,7 @@ impl fmt::Display for TrapKind {
                 return write!(f, "a scope needs room for at least 1 task, not {limit}");
             }
             TrapKind::NotTrue(condition) => return write!(f, "`{condition}` is false"),
+            TrapKind::NotHttp(why) => why,
         })
     }
 }
@@ -215,6 +229,10 @@ pub struct Trap {
     pub trace: Vec<Location>,
     /// If all tasks are waiting: the same for some of the others.
     pub waiting: Vec<Vec<Location>>,
+    /// The request that the program was answering, such as `GET /stock`.
+    pub request: Option<String>,
+    /// True if all tasks are waiting, and one of them for requests.
+    pub listening: bool,
 }
 
 #[derive(Debug)]
@@ -236,11 +254,14 @@ pub fn run(module: &VerifiedModule, limits: &Limits, host: Host) -> Result<(), T
         kind,
         trace: Vec::new(),
         waiting: Vec::new(),
+        request: None,
+        listening: false,
     };
     let strings = module.consts.iter().map(|value| string(value, &meter));
     let empty = module.collections.iter().map(|ty| empty(ty, &meter));
     let entry = &module.funcs[module.entry.idx()];
     let vm = Vm {
+        module,
         funcs: &module.funcs,
         collections: &module.collections,
         numbers: module.consts.iter().map(number).collect(),
@@ -252,6 +273,7 @@ pub fn run(module: &VerifiedModule, limits: &Limits, host: Host) -> Result<(), T
         max_registers: limits.max_registers,
         stack: Stack::default(),
         tasks: Tasks::new(entry, host.seed),
+        requests: Requests::default(),
         budget: limits.budget.unwrap_or(u64::MAX),
         later: 0,
         host,
@@ -264,6 +286,8 @@ struct Stop<'m> {
     kind: TrapKind,
     calls: Vec<Call<'m>>,
     waiting: Vec<Vec<Call<'m>>>,
+    request: Option<String>,
+    listening: bool,
 }
 
 /// A function, and the instruction it is at.
@@ -289,6 +313,8 @@ impl Stop<'_> {
             kind: self.kind,
             trace: locate(self.calls),
             waiting: self.waiting.into_iter().map(locate).collect(),
+            request: self.request,
+            listening: self.listening,
         }
     }
 }
@@ -331,6 +357,7 @@ struct Caller<'m> {
 }
 
 struct Vm<'m, 'o> {
+    module: &'m Module,
     funcs: &'m [Function],
     collections: &'m [Collection],
     /// The constants that are numbers. The others are `EMPTY` here.
@@ -349,6 +376,7 @@ struct Vm<'m, 'o> {
     /// The registers and calls of the current task.
     stack: Stack<'m>,
     tasks: Tasks<'m>,
+    requests: Requests,
     /// What is left of the budget for this turn, and what is left after it.
     budget: u64,
     later: u64,
@@ -616,16 +644,13 @@ impl<'m> Vm<'m, '_> {
                     args,
                     results,
                 } => {
-                    // Tasks share the files, so it matters when they use them.
-                    if function.effect().is_some() {
-                        spend!(1);
+                    match function.effect() {
+                        None => {}
+                        // Tasks share the files, so it matters when they use them.
+                        Some(Effect::Files) => spend!(1),
+                        Some(Effect::Network) => pause!(Pause::Task),
                     }
-                    let room = Room {
-                        meter: &self.meter,
-                        max: self.limits.max_string,
-                        clock: self.host.clock,
-                        disk: self.host.disk,
-                    };
+                    let room = Room::new(&self.meter, self.limits, &self.host);
                     attempt!(native::call(
                         function, args, results, func, regs, objs, room
                     ));

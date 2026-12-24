@@ -105,6 +105,9 @@ fn run(module: &VerifiedModule, limits: &Limits, out: &mut dyn Write) -> Result<
         out,
         clock,
         disk: &Memory::default(),
+        network: &cns_vm::SimulatedNetwork::default(),
+        // More can go wrong if the others go on.
+        failed: Some(&mut |_| {}),
         seed,
     };
     cns_vm::run(module, limits, host)

@@ -696,8 +696,8 @@ fn main() {
   that are in a folder themselves.
 - What a module contains is written after its name: the last part of the path, or
   the name given with `as`. A variable with the same name hides the module.
-- Names of modules consist of `a` to `z`, digits and `_`. `std` is set aside for
-  the standard library.
+- Names of modules consist of `a` to `z`, digits and `_`.
+- `import std/http` imports a module of the standard library. This is the only one so far, see [HTTP](#http).
 - Files can import each other.
 
 Other modules can use only what is declared with `pub`:
@@ -805,9 +805,9 @@ contains everything it needs.
 
 ## Effects
 
-An effect is something a function does to the world outside of the program. So far there is one, `fs`: using
-[files](#files). `print`, the clock and `sleep` are no effects. The compiler works out which functions have which
-effects, and nothing in the source says so.
+An effect is something a function does to the world outside of the program. There are two: `fs` is using
+[files](#files), and `net` is using the network, with [HTTP](#http). `print`, the clock and `sleep` are no effects. The
+compiler works out which functions have which effects, and nothing in the source says so.
 
 `cns effects` shows the effects of the project and of each package it uses, directly or not:
 
@@ -818,7 +818,8 @@ money     none
 report    fs    save (../report/src/lib.cns:6:12) > File.write
 ```
 
-After each effect is the shortest way there. Here `main` calls `report.save` in line 4, which calls `File.write`.
+After each effect is the shortest way there. Here `main` calls `report.save` in line 4, which calls `File.write`. What
+the standard library does inside is left out.
 
 - A function has an effect if it calls something that has it, also with `spawn`.
 - All functions in the project and in the files it imports are looked at, even if nobody calls them. For a package of
@@ -846,7 +847,8 @@ pub fn retry<T: Job>(job: T, times: Int) -> Bool {
 
 ### allow
 
-The project itself can do everything. A package has no effects, unless its line in `common.toml` allows them:
+The project itself can do everything, and so can the standard library. A package has no effects, unless its line in
+`common.toml` allows them:
 
 ```
 [dependencies]
@@ -854,7 +856,7 @@ money = { path = "../money" }
 report = { path = "../report", allow = ["fs"] }
 ```
 
-Without this `allow`, `cns run`, `cns check` and `cns build` report the first call that needs it:
+For both effects, it would be `allow = ["fs", "net"]`. Without this `allow`, `cns run`, `cns check` and `cns build` report the first call that needs it:
 
 ```
 [E0602] Error: `report` is not allowed to use files
@@ -1190,7 +1192,7 @@ This is also how tasks work on the same data: one of them owns it, and the other
 ### Order
 
 Tasks take turns, and do not run at the same moment. A turn is over when the task has to wait, or after 1,000
-calls, loop iterations and uses of channels and files, so one that calculates for long does not hold up the others.
+calls, loop iterations and uses of channels, files and the network, so one that calculates for long does not hold up the others.
 It is first come, first served.
 
 What a task gives does not depend on the order, as long as it uses no channel that several tasks send to or receive
@@ -1242,6 +1244,179 @@ stop for any other reason, but not those that only give a wrong result.
 - A program that may go on forever needs `--budget`, or the search does not end either.
 - Calculating takes no time with a seed. So this cannot find what goes wrong only because something is slow.
 
+## HTTP
+
+Services can only be tried out for now, in [simulated runs](#simulated-runs). A real run gives an `Err` that says so.
+
+```
+import std/http
+
+struct Shop: http.Service {
+    stock: Map<String, Int>
+
+    fn answer(self, request: http.Request) -> http.Response {
+        if request.is("GET", "/stock/_") { return self.count(request.part(1)) }
+        return http.text(404, "there is nothing here")
+    }
+
+    fn count(self, item: String) -> http.Response {
+        return match self.stock.get(item) {
+            Some(count) => http.json(200, Json.Number(to_decimal(count)))
+            None => http.text(404, "we do not sell ${item}")
+        }
+    }
+}
+
+fn main() {
+    match http.serve(8080, Shop { stock: ["tea": 10] }) {
+        Ok(count) => print("answered ${count} requests")
+        Err(message) => print("cannot start: ${message}")
+    }
+}
+```
+
+A service is a type with the trait `http.Service`. Its method `answer` gets a request and gives the response.
+`http.serve(port, service)` waits for requests and answers them. Each gets a task of its own, so while one waits for
+something, the others go on.
+
+`self` cannot change in `answer`, as all requests use it at the same time. Data that changes belongs to a task, and requests
+ask that one through a [channel](#channels). `examples/stock_service.cns` does this, and has a test.
+
+### Requests and responses
+
+```
+struct Request {
+    method: String            // "GET"
+    url: String               // "/stock/tea?unit=kg", or all of it when sending
+    headers: List<Header>     // each with a `name` in small letters, and a `value`
+    body: String
+}
+
+struct Response {
+    status: Int
+    headers: List<Header>
+    body: String
+}
+```
+
+| For a request | Gives |
+|---|---|
+| `http.Request.new(method, url)` | a request without headers and body |
+| `is(method, path)` | whether it is this method and path. `_` stands for any one part of the path that is not empty |
+| `part(position)` | a part of the path: in `/stock/tea`, `part(0)` is `stock` and `part(1)` is `tea` |
+| `query(name)` | what the URL has for this name behind the `?`, as an Option |
+| `header(name)` | the first header with this name, as an Option. Capitals make no difference |
+| `with_header(name, value)` | the request with this header instead of those with the same name |
+| `with_json(json)` | the request with this body, and the header that says what it is |
+
+| For a response | Gives |
+|---|---|
+| `http.text(status, text)` `http.json(status, json)` | a response with this body, and the header that says what it is |
+| `http.Response.new(status)` | a response without a body |
+| `is_ok()` | whether the status is from 200 to 299 |
+| `header(name)` `with_header(name, value)` | the same as for a request |
+
+- `part` and `query` give the text that is meant, so `caf%C3%A9` is `café`. In `is`, the path is written like that too. `/`
+  is only a separator where it was sent as one.
+- To send several headers with the same name, add them to the List `headers`.
+- A program cannot set headers that say where a message ends or what happens to the connection, such as `content-length`,
+  nor `host`.
+- A `HEAD` request arrives as a `GET`, and its response goes out without the body.
+
+### Errors and limits
+
+An error in `answer`, or in a task that it started, ends only this request, and the client gets a 500. In a simulated run
+it stops the program like any other error. The report says which request it was:
+
+```
+[R0002] Stopped: division by zero
+  in Shop.average (shop.cns:14:20)
+  in Shop.answer (shop.cns:5:33)
+  in a task from main (shop.cns:24:11)
+While answering GET /average
+```
+
+What comes after the `?` in the URL is left out, as it can contain passwords. Memory and nested calls are limited for all
+tasks together. So a request that needs too much can make others fail, until it is stopped itself.
+
+`http.serve_with(settings, service)` is for everything that `http.serve` decides itself:
+
+```
+var settings = http.Settings.new(8080)
+settings.at_most = Duration.seconds(5)
+let result = http.serve_with(settings, shop)
+```
+
+| Field | Default | Says |
+|---|---|---|
+| `port` | | where to listen |
+| `host` | `"127.0.0.1"` | who can reach the service. The default is only this computer, `"0.0.0.0"` is everybody |
+| `max_requests` | 1,000 | how many are answered at the same time. More have to wait |
+| `max_body` | 1 MiB | how many bytes a body can have. If there are more, the client gets a 413 |
+| `at_most` | 30 seconds | how long a request can take, with the time it has to wait. After that its task is stopped, and the client gets a 503 |
+
+A request with more than 16 KiB before its body gets a 431.
+
+### Sending requests
+
+```
+fn price(item: String) -> Result<Decimal, String> {
+    let url = "https://prices.example/items/${http.encode(item)}"
+    let response = match http.get(url) {
+        Ok(response) => response
+        Err(error) => return Err("cannot ask for the price: ${error}")
+    }
+    if !response.is_ok() { return Err("the status was ${response.status}") }
+    return match response.body.parse_decimal() {
+        Some(price) => Ok(price)
+        None => Err("this is not a price: ${response.body}")
+    }
+}
+```
+
+| Call | Sends |
+|---|---|
+| `http.get(url)` | a `GET`, and waits at most 30 seconds |
+| `http.post(url, json)` | a `POST` with JSON, and waits as long |
+| `http.send(request, at_most)` | any request, and waits at most this Duration |
+
+All of them give a `Result<http.Response, http.Error>`. `http.encode(text)` makes a text fit for a part of a path, or for a
+value behind the `?`.
+
+```
+enum Error {
+    NotSent(String)      // the other side has not seen the request
+    NoAnswer(String)     // it may have seen it, but there is no answer
+    BadAnswer(String)    // the answer is no HTTP, too large or no text
+}
+```
+
+The Strings say why, and the error has them as its text form. After `NotSent`, a request can be sent again. After
+`NoAnswer`, nobody knows whether it did something. Any status is an `Ok`, also 404 and 500.
+
+### Simulated runs
+
+With `--now`, `--seed` and `--seeds`, no port is opened, and nothing leaves the program. The network then consists of
+the services that the program itself has started:
+
+```
+fn main() {
+    scope {
+        let server = spawn http.serve(8080, Shop { stock: ["tea": 10] })
+        match http.get("http://localhost:8080/stock/tea") {
+            Ok(response) => assert(response.body == "10")
+            Err(_) => assert(false)
+        }
+        server.cancel()
+    }
+}
+```
+
+- Each request takes a millisecond to arrive. The clock moves only when all tasks wait, so the service is ready by then.
+- With `settings.host = "prices.example"` and port 443, a service stands for `https://prices.example`. So a test can play
+  the other side. A URL for which there is no service gives `NotSent`.
+- `cns run --seeds 1000` tries many orders, and shows the first error in any service.
+
 ## Stopping
 
 These stop the program and show the active calls:
@@ -1257,7 +1432,7 @@ These stop the program and show the active calls:
 | R0007 | Output could not be written |
 | R0008 | No element at this position of a List |
 | R0009 | Key missing from a Map |
-| R0010 | Strings, lists, maps and channels need more memory than allowed: 1 GiB, or what `--memory` says |
+| R0010 | Strings, lists, maps, channels and requests on their way need more memory than allowed: 1 GiB, or what `--memory` says |
 | R0011 | No such positions in a String for `slice` |
 | R0012 | `split` or `replace` looking for an empty String |
 | R0013 | Decimal result with too many digits |
@@ -1269,6 +1444,7 @@ These stop the program and show the active calls:
 | R0019 | More tasks at once than allowed: 100,000, or what `--tasks` says |
 | R0020 | `Channel.new` with a size below 1, or `scope limit` with a limit below 1 |
 | R0021 | The condition of an `assert` is false |
+| R0022 | A method, path, status or header that [HTTP](#http) does not have |
 
 The limits on nested calls, on memory and on the budget count for all tasks together.
 

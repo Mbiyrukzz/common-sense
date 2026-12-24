@@ -131,7 +131,8 @@ pub struct Func {
     pub receiver: Option<Receiver>,
     pub params: Vec<Param>,
     pub ret: Option<TypeExpr>,
-    /// False for a function in a trait that each type has to write itself.
+    /// False for a function in a trait that each type has to write itself, and for
+    /// one of the standard library that is part of the VM.
     pub has_body: bool,
     pub body: Block,
 }

@@ -1,0 +1,125 @@
+// What a server answers without the service, and what it cannot do.
+// options: --seed 3
+import std/http
+
+struct Sleeper: http.Service {
+    time: Duration
+
+    fn answer(self, request: http.Request) -> http.Response {
+        scope {
+            // Ends with the request.
+            spawn rest(self.time)
+        }
+        if self.time > Duration.seconds(5) { print("this is too late") }
+        return http.text(200, "awake")
+    }
+}
+
+fn rest(time: Duration) { sleep(time) }
+
+fn text(result: Result<http.Response, http.Error>) -> String {
+    return match result {
+        Ok(response) => "${response.status} ${response.body}."
+        Err(error) => to_string(error)
+    }
+}
+
+fn result(result: Result<Int, String>) -> String {
+    return match result {
+        Ok(count) => "answered ${count}"
+        Err(why) => why
+    }
+}
+
+fn post(size: Int) -> String {
+    var body = "x"
+    while body.len() < size { body += body }
+    var request = http.Request.new("POST", "http://localhost:8080/")
+    request.body = body.slice(0, size)
+    return text(http.send(request, Duration.seconds(60)))
+}
+
+fn with_header(size: Int) -> String {
+    var value = "x"
+    while value.len() < size { value += value }
+    let request = http.Request.new("GET", "http://localhost:8080/").with_header("x", value.slice(0, size))
+    return text(http.send(request, Duration.seconds(60)))
+}
+
+fn time(count: Int) -> Duration {
+    let start = Time.now()
+    scope {
+        for _ in 0..count { let _ = spawn http.get("http://localhost:8080/") }
+    }
+    return Time.now() - start
+}
+
+// How long it takes until there is an answer.
+fn time_of(url: String) -> Duration {
+    let start = Time.now()
+    let _ = http.get(url)
+    return Time.now() - start
+}
+
+fn main() {
+    var settings = http.Settings.new(8080)
+    settings.max_body = 10
+    settings.max_requests = 3
+    settings.at_most = Duration.seconds(5)
+    scope {
+        let server = spawn http.serve_with(settings, Sleeper { time: Duration.seconds(1) })
+        print(post(10))                                   // expect: 200 awake.
+        print(post(11))                                   // expect: 413 .
+        // The first line has 16 bytes, and there are two line breaks at the end.
+        print(with_header(16_384 - 16 - 5 - 2))           // expect: 200 awake.
+        print(with_header(16_384 - 16 - 5 - 1))           // expect: 431 .
+        // Three at a time.
+        print(time(3))                                    // expect: 1.001s
+        print(time(4))                                    // expect: 2.001s
+        // Those that have to wait for five seconds are not answered any more.
+        print(time(30))                                   // expect: 5.001s
+
+        // A port and a host can only be used once.
+        print(result(http.serve(8080, Sleeper { time: Duration.seconds(1) }))) // expect: port 8080 is in use
+        settings.host = "0.0.0.0"
+        print(result(http.serve_with(settings, Sleeper { time: Duration.seconds(1) }))) // expect: port 8080 is in use
+        settings.host = "other.example"
+        let other = spawn http.serve_with(settings, Sleeper { time: Duration.seconds(7) })
+        print(text(http.get("http://other.example:8080"))) // expect: 503 .
+        sleep(Duration.seconds(10))
+        other.cancel()
+        // The time is up while the next request is still on its way.
+        settings.at_most = Duration.microseconds(1_500)
+        let strict = spawn http.serve_with(settings, Sleeper { time: Duration.seconds(1) })
+        let first = spawn time_of("http://other.example:8080")
+        sleep(Duration.milliseconds(2))
+        let second = spawn time_of("http://other.example:8080")
+        print("${first.wait()} ${second.wait()}")         // expect: 0.0025s 0.0025s
+        strict.cancel()
+        server.cancel()
+    }
+    print(result(http.serve(0, Sleeper { time: Duration.seconds(1) })))      // expect: there is no port 0
+    print(result(http.serve(65_536, Sleeper { time: Duration.seconds(1) }))) // expect: there is no port 65536
+    settings.max_requests = 0
+    print(result(http.serve_with(settings, Sleeper { time: Duration.seconds(1) }))) // expect: `max_requests` has to be at least 1
+
+    for url in ["", "/a", "ftp://a", "http://a b", "http://ann:x@a/", "http://a:0", "http://a/ü", "http://a/%x"] {
+        print(text(http.get(url)))
+    }
+    // expect: the URL `` does not start with `http://` or `https://`
+    // expect: the URL `/a` does not start with `http://` or `https://`
+    // expect: the URL `ftp://a` does not start with `http://` or `https://`
+    // expect: `a b` cannot be the name of a computer
+    // expect: a URL cannot contain a name or password here
+    // expect: there is no port `0`
+    // expect: a URL cannot contain `ü`; `http.encode` makes any text fit
+    // expect: the URL has a `%` that does not stand for text
+    let get = http.Request.new("get", "http://a")
+    print(text(http.send(get, Duration.seconds(1))))      // expect: `get` is not a method; they are in capitals, as in `GET`
+    let split = http.Request.new("GET", "http://a").with_header("a", "b\r\nc: d")
+    print(text(http.send(split, Duration.seconds(1))))    // expect: the header `a` cannot contain `\r`
+    let host = http.Request.new("GET", "http://a").with_header("Host", "b")
+    print(text(http.send(host, Duration.seconds(1))))     // expect: a program cannot set the header `host` itself
+    let never = http.Request.new("GET", "http://a")
+    print(text(http.send(never, Duration.seconds(0))))    // expect: there was no time to send it
+}

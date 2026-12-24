@@ -1,0 +1,19 @@
+// A path has fewer parts than expected.
+// options: --now 2026-12-24T09:30:00Z
+import std/http
+
+struct Shop: http.Service {
+    name: String
+
+    fn answer(self, request: http.Request) -> http.Response {
+        return http.text(200, request.part(1)) // expect-trap: R0008
+    }
+}
+
+fn main() {
+    scope {
+        let server = spawn http.serve(8080, Shop { name: "tea" })
+        let _ = http.get("http://localhost:8080/a")
+        server.cancel()
+    }
+}

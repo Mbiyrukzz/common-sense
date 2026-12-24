@@ -1,6 +1,7 @@
 # HTTP
 
-*Status: approved. The [steps](#steps) say what is implemented.*
+*Status: approved. The [steps](#steps) say what is implemented. How to use that is in the
+[language reference](language.md#http).*
 
 A backend answers requests, and sends some to others. This document says how both look, what happens when something goes
 wrong, and in which order to build it. [Choices](#choices) gives the reasons.
@@ -97,15 +98,16 @@ struct Request {
 | Method | Gives |
 |---|---|
 | `Request.new(method, url)` | a request without headers and body |
-| `is(method, path)` | whether it is this method and path. `_` stands for any one part of the path |
+| `is(method, path)` | whether it is this method and path. `_` stands for any one part of the path that is not empty |
 | `part(position)` | a part of the path: in `/stock/tea`, `part(0)` is `stock` and `part(1)` is `tea` |
 | `query(name)` | what the URL has for this name behind the `?`, as an Option |
 | `header(name)` | the first header with this name, as an Option. Capitals make no difference |
-| `with_header(name, value)` | the request with one more header |
+| `with_header(name, value)` | the request with this header instead of those with the same name |
 | `with_json(json)` | the request with this body, and the header that says what it is |
 
 - `part` and `query` give the text that is meant, so `caf%C3%A9` is `café`. `/` is only a separator where it was sent
   as one.
+- To send several headers with the same name, a program adds them to the List `headers`.
 - `is` stops the program if the method or path is one that no request can have, such as `"get"` or `"stock"`.
   Otherwise such a mistake would look like a wrong URL.
 - A `HEAD` request arrives as a `GET`, and its response goes out without the body.
@@ -155,6 +157,8 @@ While answering GET /average. The server goes on
 - Tasks that `answer` did not start are not covered. An error in `keep_stock` stops the program, because
   without it no request could be answered any more.
 - The program also stops if its budget is spent, or if its output cannot be written.
+- All tasks share the memory and the number of nested calls. A request that needs too much of them can make others fail as
+  well, but only until it is stopped itself. The server needs some for each new request, and waits if there is none.
 
 **In time.** Every request has to be answered within 30 seconds of its arrival. After that its task is stopped, and
 the client gets a 503. If the client leaves earlier, the task still goes on to its end.
@@ -291,6 +295,9 @@ and paths in an `if` can be read from top to bottom, and the first that fits cou
 patterns such as `"GET /stock/${item}"`. That would be useful for all Strings, so it belongs in a design of its own.
 `is` stays right either way.
 
+**`with_header` replaces.** Otherwise `with_json` after a header of one's own would send two that contradict each other.
+The few headers that may appear several times, such as `set-cookie`, go into the List.
+
 **The status is always written.** `http.json(200, ...)` is as short as a function for each status, and nobody has to
 look up which there are.
 
@@ -352,7 +359,7 @@ Each is finished with its tests and a part in the language reference before the 
 
 1. `std/http` with requests, responses and services; `serve` and `send` in simulated runs; containing errors; the
    effect `net`. A real run says that it is not supported yet. *Test:* random services and clients give the same
-   results with every seed. Services that fail leave no memory and no task behind.
+   results with every seed. Services that fail leave no memory and no task behind. *Done.*
 2. `serve` for real, with the settings, limits, and stopping. *Test:* random requests, whole and broken, cut into
    random pieces, get the same answers as in a simulated run. 10,000 connections stay open while others are answered.
 3. `send` for real, with `https`. *Test:* against our own server and against that of Python. Wrong certificates are

@@ -6,6 +6,17 @@ use crate::ast::{File, Import};
 use crate::source::{MAX_SOURCE, Sources};
 use crate::{Diagnostic, Span, lexer, parser};
 
+/// What `Module::package` is for the standard library.
+pub const STD: usize = usize::MAX;
+
+/// The modules of the standard library.
+const STD_MODULES: &[(&str, &str)] = &[("http", include_str!("../std/http.cns"))];
+
+/// Whether a source with this name is a part of the standard library.
+pub fn is_std(source: &str) -> bool {
+    source.starts_with("<std/")
+}
+
 /// A whole program as written.
 #[derive(Debug, Default)]
 pub struct Program {
@@ -19,7 +30,8 @@ pub struct Program {
 pub struct Module {
     /// Where it is, such as `shop/orders`.
     pub path: String,
-    /// The package that it is in, by its position among those of the program.
+    /// The package that it is in, by its position among those of the program, or
+    /// `STD`.
     pub package: usize,
     pub file: File,
     /// For each import in the file, which module that is.
@@ -124,11 +136,12 @@ impl Loader<'_> {
         let start = self.program.sources.add(name, text)?;
         let source = self.program.sources.files().last()?;
         let tokens = lexer::lex(&source.text, start, &mut self.diags);
-        let file = parser::parse(&tokens, &mut self.diags);
+        let file = parser::parse(&tokens, package == STD, &mut self.diags);
         let index = self.program.modules.len();
         self.program.modules.push(Module {
             path: match package {
                 0 => path.to_string(),
+                STD => format!("std/{path}"),
                 _ if path == ENTRY => self.packages[package].name.clone(),
                 _ => format!("{}/{path}", self.packages[package].name),
             },
@@ -162,8 +175,34 @@ impl Loader<'_> {
         }
     }
 
+    /// `import std/http`
+    fn import_std(&mut self, import: &Import) -> Option<usize> {
+        let name = import.path.strip_prefix("std/").unwrap_or_default();
+        if let Some(&known) = self.known.get(&(STD, name.to_string())) {
+            return known;
+        }
+        let found = STD_MODULES.iter().find(|(known, _)| *known == name);
+        let Some((_, text)) = found else {
+            let message = format!("cannot import `{}`", import.path);
+            let label = "there is no such module in the standard library";
+            self.diags.push(
+                Diagnostic::new("E0209", import.span, message, label)
+                    .help(format!("it has {}", std_modules())),
+            );
+            return None;
+        };
+        let index = self.add((STD, name), format!("<std/{name}>"), text.to_string());
+        if index.is_none() {
+            self.diags.push(too_large(import.span));
+        }
+        index
+    }
+
     fn import(&mut self, from: usize, import: &Import, find: &mut Find) -> Option<usize> {
         let path = import.path.as_str();
+        if path == "std" || path.starts_with("std/") {
+            return self.import_std(import);
+        }
         let wanted = self.wanted(self.program.modules[from].package, path);
         let key = (wanted.package, wanted.path.to_string());
         if let Some(&known) = self.known.get(&key) {
@@ -180,12 +219,6 @@ impl Loader<'_> {
         if !path.chars().all(allowed) {
             let diag = problem("not a name for a module".to_string())
                 .help("names of modules consist of lowercase letters a to z, digits and `_`");
-            self.diags.push(diag);
-            return None;
-        }
-        if path == "std" || path.starts_with("std/") {
-            let diag = problem("`std` is set aside for the standard library".to_string())
-                .help("there is no standard library yet");
             self.diags.push(diag);
             return None;
         }
@@ -206,6 +239,12 @@ impl Loader<'_> {
             }
         }
     }
+}
+
+/// Names of modules that exist, for the help of an error.
+fn std_modules() -> String {
+    let names = STD_MODULES.iter().map(|(name, _)| format!("`std/{name}`"));
+    names.collect::<Vec<_>>().join(", ")
 }
 
 fn too_large(span: Span) -> Diagnostic {

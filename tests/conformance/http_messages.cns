@@ -1,0 +1,58 @@
+// Requests, responses and URLs. None of this needs a network.
+import std/http
+
+fn show(value: Option<String>) -> String {
+    return match value {
+        Some(text) => "`${text}`"
+        None => "none"
+    }
+}
+
+fn main() {
+    let request = http.Request.new("GET", "/stock/caf%C3%A9%2Fbar?unit=kg&note=a+b%26c&unit=lb&empty")
+    print(request.method)                                    // expect: GET
+    print(request.is("GET", "/stock/_"))                     // expect: true
+    print(request.is("GET", "/_/café/bar"))                  // expect: false
+    print(request.is("GET", "/stock/café"))                  // expect: false
+    print(request.is("POST", "/stock/_"))                    // expect: false
+    print(request.part(0))                                   // expect: stock
+    print(request.part(1))                                   // expect: café/bar
+    print(show(request.query("unit")))                       // expect: `kg`
+    print(show(request.query("note")))                       // expect: `a b&c`
+    print(show(request.query("empty")))                      // expect: ``
+    print(show(request.query("Unit")))                       // expect: none
+
+    // The whole URL and only the end of it have the same path.
+    let far = http.Request.new("GET", "https://shop.example/stock/tea#top")
+    print(far.is("GET", "/stock/tea"))                       // expect: true
+    print(http.Request.new("GET", "https://shop.example").is("GET", "/")) // expect: true
+
+    // A name appears once. To send several, there is the list.
+    var changed = http.Request.new("POST", "/").with_header("X-Kind", "a").with_header("x-kind", "b")
+    print(changed.headers.len())                             // expect: 1
+    print(show(changed.header("X-KIND")))                    // expect: `b`
+    changed.headers.push(http.Header { name: "X-Kind", value: "c" })
+    print(show(changed.header("x-kind")))                    // expect: `b`
+    print(show(changed.header("kind")))                      // expect: none
+    let sent = changed.with_json(Json.Array([Json.Bool(true), Json.Null]))
+    print(sent.body)                                         // expect: [true,null]
+    print(show(sent.header("content-type")))                 // expect: `application/json`
+
+    let text = http.text(404, "nothing here")
+    print("${text.status} ${text.body} ${text.is_ok()}")     // expect: 404 nothing here false
+    print(show(text.header("Content-Type")))                 // expect: `text/plain; charset=utf-8`
+    let json = http.json(200, Json.Object(["a": Json.String("b")]))
+    print("${json.status} ${json.body} ${json.is_ok()}")     // expect: 200 {"a":"b"} true
+    let empty = http.Response.new(299).with_header("Location", "/a")
+    print("${empty.body}${empty.headers.len()} ${empty.is_ok()}") // expect: 1 true
+    print(show(empty.header("location")))                    // expect: `/a`
+    print(http.Response.new(300).is_ok())                    // expect: false
+
+    print(http.encode("a b/c?d=é&_~"))                       // expect: a%20b%2Fc%3Fd%3D%C3%A9%26_~
+    for text in ["", "a+b", "100%", "tea & \"milk\"\n"] {
+        let part = http.encode(text)
+        let request = http.Request.new("GET", "/x/${part}?a=${part}")
+        assert(request.part(1) == text)
+        assert(show(request.query("a")) == "`${text}`")
+    }
+}

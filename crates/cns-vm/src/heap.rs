@@ -108,6 +108,26 @@ pub fn give(slot: &mut Slot) -> Slot {
     }
 }
 
+/// Memory that counts for a program, although none of its objects use it.
+pub struct Charge {
+    bytes: usize,
+    meter: Rc<Meter>,
+}
+
+impl Charge {
+    pub fn new(bytes: usize, meter: &Rc<Meter>) -> Result<Self> {
+        meter.charge(bytes)?;
+        let meter = Rc::clone(meter);
+        Ok(Charge { bytes, meter })
+    }
+}
+
+impl Drop for Charge {
+    fn drop(&mut self) {
+        self.meter.refund(self.bytes);
+    }
+}
+
 #[derive(Debug)]
 pub struct Text {
     text: String,
@@ -356,10 +376,10 @@ impl List {
         Ok(())
     }
 
-    /// Adds an element that consists of one object.
-    pub fn push_object(&mut self, object: Slot) -> Result<()> {
+    /// Adds an element that consists of these objects.
+    pub fn push_objects<const N: usize>(&mut self, objects: [Slot; N]) -> Result<()> {
         self.grow()?;
-        self.parts.objects.push(object);
+        self.parts.objects.extend(objects);
         self.len += 1;
         Ok(())
     }

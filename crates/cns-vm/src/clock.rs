@@ -43,6 +43,6 @@ impl Clock for SimulatedClock {
     }
 
     fn wait_until(&self, elapsed: i64) {
-        self.elapsed.set(elapsed);
+        self.elapsed.set(elapsed.max(self.elapsed.get()));
     }
 }

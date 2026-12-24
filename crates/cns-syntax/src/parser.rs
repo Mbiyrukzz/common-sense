@@ -20,8 +20,10 @@ const RESERVED: &[&str] = &["const", "actor", "unsafe"];
 struct Reported;
 type Parse<T> = Result<T, Reported>;
 
-pub fn parse(tokens: &[Token], diags: &mut Vec<Diagnostic>) -> File {
+/// `in_std` allows functions without a body, which are part of the VM.
+pub fn parse(tokens: &[Token], in_std: bool, diags: &mut Vec<Diagnostic>) -> File {
     let mut p = Parser {
+        in_std,
         tokens,
         pos: 0,
         depth: 0,
@@ -65,6 +67,7 @@ pub fn parse(tokens: &[Token], diags: &mut Vec<Diagnostic>) -> File {
 }
 
 struct Parser<'t, 'd> {
+    in_std: bool,
     /// Always ends with `Eof`.
     tokens: &'t [Token],
     pos: usize,
@@ -497,6 +500,9 @@ impl<'t> Parser<'t, '_> {
 
     fn func(&mut self, public: bool, inside: bool) -> Parse<Func> {
         let mut func = self.func_head(public, inside)?;
+        if self.in_std && !inside && self.peek() != &Tok::LBrace {
+            return Ok(func);
+        }
         func.body = self.block()?;
         func.has_body = true;
         Ok(func)
@@ -1046,6 +1052,7 @@ impl<'t> Parser<'t, '_> {
                 StrTok::Text(text) => StrPart::Text(text.clone()),
                 StrTok::Hole(tokens) => {
                     let mut hole = Parser {
+                        in_std: self.in_std,
                         tokens,
                         pos: 0,
                         depth: self.depth,

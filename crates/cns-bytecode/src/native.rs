@@ -14,6 +14,8 @@ pub enum Kind {
     Str,
     /// Any List with elements that are one String each.
     Strs,
+    /// The same with two Strings each.
+    Pairs,
     /// A List whose elements have the parts of a Json: three Ints, with a Bool
     /// after the first, a String, a List like itself, and a `JsonMap`.
     JsonList,
@@ -25,7 +27,7 @@ impl Kind {
     pub fn is_object(self) -> bool {
         matches!(
             self,
-            Kind::Str | Kind::Strs | Kind::JsonList | Kind::JsonMap
+            Kind::Str | Kind::Strs | Kind::Pairs | Kind::JsonList | Kind::JsonMap
         )
     }
 }
@@ -201,22 +203,49 @@ natives! {
     /// Whether there was such a file.
     0x64 RemoveFile(Str) -> (Int, Bool, Int, Str)
     0x65 FileErrorToString(Int, Str) -> (Str)
+
+    // HTTP. Headers are Pairs of a name and a value.
+    /// Takes requests from now on. This gets the port, how many bytes a body can have,
+    /// how long an answer can take, and the host. Gives a Result: 0 and a number for
+    /// this server, or 1 and what went wrong.
+    0x70 Listen(Int, Int, Int, Str) -> (Int, Int, Str)
+    /// Waits for a request to a server. Gives an Option with a number for it.
+    0x71 NextRequest(Int) -> (Int, Int)
+    /// Gives an Option with the method, the URL, the headers and the body of a request.
+    /// Until it has a response, an error in this task ends only the request.
+    0x72 TakeRequest(Int) -> (Int, Str, Str, Pairs, Str)
+    /// Answers a request with a status, headers and a body.
+    0x73 GiveResponse(Int, Int, Pairs, Str) -> ()
+    /// Sends a request and waits for the answer. This gets how long to wait, and then
+    /// the same parts as above. Gives a Result: 0 with the status, headers and body, or
+    /// 1 and what went wrong. That is an enum with the variants not sent, no answer
+    /// and bad answer, which all have a String.
+    0x74 Exchange(Int, Str, Str, Pairs, Str) -> (Int, Int, Int, Pairs, Str, Str)
+    /// Makes a String fit for a part of a URL.
+    0x75 UrlEncode(Str) -> (Str)
+    /// Whether a request with this method and URL is for this method and path.
+    0x76 UrlFits(Str, Str, Str, Str) -> (Bool)
+    0x77 UrlParts(Str) -> (Strs)
+    /// The value for a name behind the `?`, if there is one.
+    0x78 UrlQuery(Str, Str) -> (Int, Str)
 }
 
 /// What a program can do to the world outside of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Effect {
     Files,
+    Network,
 }
 
 impl Effect {
-    pub const ALL: [Effect; 1] = [Effect::Files];
+    pub const ALL: [Effect; 2] = [Effect::Files, Effect::Network];
 }
 
 impl fmt::Display for Effect {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.pad(match self {
             Effect::Files => "fs",
+            Effect::Network => "net",
         })
     }
 }
@@ -227,6 +256,7 @@ impl Native {
         use Native::*;
         match self {
             ReadFile | WriteFile | AppendFile | ListFolder | RemoveFile => Some(Effect::Files),
+            Listen | NextRequest | TakeRequest | GiveResponse | Exchange => Some(Effect::Network),
             _ => None,
         }
     }

@@ -90,6 +90,7 @@ pub fn not_allowed(compiled: &Compiled) -> Vec<Diagnostic> {
 fn what_it_is(effect: Effect) -> &'static str {
     match effect {
         Effect::Files => "use files",
+        Effect::Network => "use the network",
     }
 }
 
@@ -109,6 +110,10 @@ fn way(package: usize, func: usize, effect: Effect, compiled: &Compiled) -> Stri
             continue;
         }
         let name = func_name(package, &effects.funcs[func], program);
+        if effects.funcs[func].in_std.is_some() {
+            text += &format!("{name} > ");
+            continue;
+        }
         let source = &program.sources.files()[program.sources.index(span)];
         let (line, column) = source.position(span);
         text += &format!("{name} ({}:{line}:{column}) > ", source.name);

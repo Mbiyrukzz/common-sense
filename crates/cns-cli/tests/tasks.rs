@@ -11,7 +11,7 @@ use cns_bytecode::{
     ArgsIdx, Collection, CollectionIdx, Files, FuncIdx, Function, Instr, Module, Reg, Ty,
     VerifiedModule,
 };
-use cns_vm::{Clock, Host, Limits, NoDisk, SimulatedClock, Trap, TrapKind};
+use cns_vm::{Clock, Host, Limits, NoDisk, SimulatedClock, SimulatedNetwork, Trap, TrapKind};
 
 /// A small deterministic random generator (xorshift), so failures reproduce.
 struct Random(u64);
@@ -56,6 +56,8 @@ fn run_at(
         out: &mut out,
         clock,
         disk: &NoDisk,
+        network: &SimulatedNetwork::default(),
+        failed: None,
         seed,
     };
     let trap = cns_vm::run(module, limits, host).err();

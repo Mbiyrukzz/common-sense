@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use cns_bytecode::{Effect, Native};
 use cns_sema::hir;
-use cns_syntax::{Diagnostic, Span};
+use cns_syntax::{Diagnostic, STD, Span};
 
 use common::{Compiled, JOBS, REPORT, Random, SHOP, cns, finished, folder, follow, needs};
 
@@ -36,26 +36,33 @@ struct Seen {
     /// Ways through a function that only calls a method of an open type.
     chosen: usize,
     longest: usize,
+    /// Programs that use the standard library.
+    with_std: usize,
 }
 
 /// Compares the effects of functions as they are written with the finished code.
-fn compare(compiled: &Compiled, seen: &mut Seen) -> Result<(), String> {
-    let (effects, finished) = (&compiled.checked.effects, finished(compiled));
+fn compare(compiled: &Compiled, effect: Effect, seen: &mut Seen) -> Result<(), String> {
+    let (effects, finished) = (&compiled.checked.effects, finished(compiled, effect));
+    let with_std = compiled.tree.modules.iter().any(|m| m.package == STD);
+    seen.with_std += usize::from(with_std);
     for (i, func) in compiled.checked.funcs.iter().enumerate() {
         let origin = finished[i].origin;
-        let found = effects.of(origin).any(|effect| effect == Effect::Files);
+        if effects.funcs[origin].in_std.is_some() {
+            continue;
+        }
+        let found = effects.of(origin).any(|found| found == effect);
         let name = &func.name;
         if func.is_instance {
             // It can do more than what is written in it, with the types it got.
             if found && finished[i].length.is_none() {
-                return Err(format!("`{name}` does not use files"));
+                return Err(format!("`{name}` does not have the effect {effect}"));
             }
             continue;
         }
         if found != finished[i].length.is_some() {
-            return Err(format!("does `{name}` use files? found: {found}"));
+            return Err(format!("does `{name}` have {effect}? found: {found}"));
         }
-        let Some(way) = effects.way(origin, Effect::Files) else {
+        let Some(way) = effects.way(origin, effect) else {
             seen.without += 1;
             continue;
         };
@@ -63,7 +70,8 @@ fn compare(compiled: &Compiled, seen: &mut Seen) -> Result<(), String> {
         seen.longest = seen.longest.max(way.steps.len());
         let is_open = |&(func, _): &(usize, Span)| effects.of(func).next().is_none();
         seen.chosen += usize::from(way.steps.iter().any(is_open));
-        if Some(way.steps.len()) != finished[i].length {
+        // What the standard library does inside does not make a way longer.
+        if !with_std && Some(way.steps.len()) != finished[i].length {
             return Err(format!("there is a shorter way from `{name}`"));
         }
         follow(compiled, &finished, vec![i], &way).map_err(|e| format!("from `{name}`: {e}"))?;
@@ -113,7 +121,8 @@ fn programs() -> Vec<(PathBuf, Texts)> {
 /// file before it does anything else.
 fn with_files(compiled: &Compiled, texts: &Texts) -> Vec<Texts> {
     let mut changed = Vec::new();
-    for (m, module) in compiled.tree.modules.iter().enumerate() {
+    let modules = compiled.tree.modules.iter().enumerate();
+    for (m, module) in modules.filter(|(_, module)| module.package != STD) {
         let file = &module.file;
         let structs = file.structs.iter().flat_map(|decl| &decl.funcs);
         let enums = file.enums.iter().flat_map(|decl| &decl.funcs);
@@ -146,14 +155,16 @@ fn effects_are_what_the_finished_code_does() {
             let compiled = compile(&texts).unwrap_or_else(|diags| {
                 panic!("{}: {diags:?}\n{texts:#?}", path.display());
             });
-            if let Err(problem) = compare(&compiled, &mut seen) {
-                panic!("{}: {problem}\n{texts:#?}", path.display());
+            for effect in Effect::ALL {
+                if let Err(problem) = compare(&compiled, effect, &mut seen) {
+                    panic!("{}: {problem}\n{texts:#?}", path.display());
+                }
             }
         }
     }
     println!("{count} programs, {seen:?}");
     assert!(count > 100 && seen.with > 1000 && seen.without > 1000);
-    assert!(seen.chosen > 20 && seen.longest > 3);
+    assert!(seen.chosen > 20 && seen.longest > 3 && seen.with_std > 50);
 }
 
 /// Random programs with traits, default methods, and generic types and functions
@@ -174,7 +185,7 @@ enum Kind {
 }
 
 impl Programs {
-    /// The body of a function: maybe the use of a file, then these lines.
+    /// The body of a function: maybe the use of a file or the network, then these lines.
     fn body(&mut self, percent: usize, lines: Vec<String>) -> String {
         let uses = [
             r#"let _ = File.read("a")"#,
@@ -182,6 +193,10 @@ impl Programs {
             r#"let _ = File.append("a", "b")"#,
             r#"let _ = File.list("a")"#,
             r#"let _ = File.remove("a")"#,
+            r#"let _ = http.get("a")"#,
+            r#"let _ = http.post("a", Json.Null)"#,
+            // Uses the network, and does what this type does in `answer`.
+            "let _ = http.serve(80, V { n: 1 })",
         ];
         let mut all = lines;
         if self.random.percent(percent) {
@@ -247,7 +262,11 @@ impl Programs {
     }
 
     fn write(&mut self) -> String {
-        let mut out = String::new();
+        let mut out = "import std/http\n".to_string();
+        let lines = vec!["return http.Response.new(200)".to_string()];
+        out += "struct V: http.Service {\nn: Int\n";
+        out += "fn answer(self, request: http.Request) -> http.Response ";
+        out += &format!("{}}}\n", self.body(50, lines));
         let lines = self.one_of(&["self.a()", "self.a3()", ""]);
         let a2 = self.body(15, lines);
         let lines = self.one_of(&["self.a()", "self.a2()", ""]);
@@ -353,8 +372,11 @@ fn effects_are_right_in_random_programs() {
     let mut seen = Seen::default();
     for seed in 1..=1500 {
         let source = Programs::program(seed);
-        if let Err(problem) = compare(&compiled(&source), &mut seen) {
-            panic!("seed {seed}: {problem}\n{source}");
+        let compiled = compiled(&source);
+        for effect in Effect::ALL {
+            if let Err(problem) = compare(&compiled, effect, &mut seen) {
+                panic!("seed {seed}: {problem}\n{source}");
+            }
         }
     }
     println!("{seen:?}");
@@ -487,7 +509,7 @@ fn main() { print("für ${pick(nothing(), one())}") }
     assert_eq!(way.target(), "File.read");
     let file = &compiled.tree.sources.files()[0];
     assert_eq!(file.position(way.steps[0].1), (18, 31));
-    compare(&compiled, &mut Seen::default()).unwrap();
+    compare(&compiled, Effect::Files, &mut Seen::default()).unwrap();
 }
 
 /// What the search looks at must not end up in the finished code.
@@ -571,15 +593,37 @@ fn main() { let _ = File.remove("x") }
 
 /// The functions of `File` have an effect, and nothing else has.
 #[test]
-fn only_files_have_an_effect() {
-    let source = r#"
+fn only_files_and_the_network_have_an_effect() {
+    let source = r#"import std/http
+
 fn read() { let _ = File.read("a") }
 fn write() { let _ = File.write("a", "b") }
 fn append() { let _ = File.append("a", "b") }
 fn list() { let _ = File.list("a") }
 fn remove() { let _ = File.remove("a") }
 
-fn others() {
+fn serve(service: Shop) { let _ = http.serve(1, service) }
+fn serve_with(service: Shop) { let _ = http.serve_with(http.Settings.new(1), service) }
+fn get() { let _ = http.get("a") }
+fn post() { let _ = http.post("a", Json.Null) }
+fn send(request: http.Request) { let _ = http.send(request, Duration.seconds(1)) }
+
+struct Shop: http.Service {
+    name: String
+    fn answer(self, request: http.Request) -> http.Response {
+        if request.is("GET", "/a/_") { return http.text(200, http.encode(request.part(1))) }
+        let request = http.Request.new("GET", "/a").with_header("a", "b").with_json(Json.Null)
+        let response = http.json(200, Json.Null).with_header("a", "b")
+        match request.header("a") { Some(_) => return response, None => { } }
+        match request.query("b") { Some(_) => return response, None => { } }
+        match response.header("a") { Some(_) => return response, None => { } }
+        if response.is_ok() { return response }
+        return http.Response.new(to_string(http.Error.NotSent("a")).len())
+    }
+}
+
+fn others(shop: Shop) {
+    let _ = shop.answer(http.Request.new("GET", "/"))
     print(Time.now())
     sleep(Duration.milliseconds(1))
     let _ = "1".parse_int()
@@ -591,20 +635,51 @@ fn others() {
 fn main() { }
 "#;
     let effects = compiled(source).checked.effects;
-    let mut found = Vec::new();
+    let mut found = BTreeMap::new();
     for (i, func) in effects.funcs.iter().enumerate() {
-        let way = effects.way(i, Effect::Files);
-        assert_eq!(way.is_some(), effects.of(i).next().is_some());
-        if let Some(way) = way {
-            assert_eq!(way.target(), format!("File.{}", func.name));
-            assert_eq!(way.steps.len(), 1);
-            found.push(way.to);
+        let ways = Effect::ALL.map(|effect| effects.way(i, effect));
+        let has: Vec<Effect> = effects.of(i).collect();
+        for (effect, way) in Effect::ALL.into_iter().zip(ways) {
+            assert_eq!(way.is_some(), has.contains(&effect));
+            let Some(way) = way else { continue };
+            if func.in_std.is_none() {
+                let from = match effect {
+                    Effect::Files => "File",
+                    Effect::Network => "http",
+                };
+                assert_eq!(way.target(), format!("{from}.{}", func.name));
+                assert_eq!(way.steps.len(), 1);
+                found.insert(way.target(), way.to);
+            }
         }
     }
-    let all = Native::ALL.iter().copied();
-    let all: Vec<Native> = all.filter(|native| native.effect().is_some()).collect();
-    assert_eq!(found, all);
-    assert_eq!(found.len(), 5);
+    let targets: Vec<&str> = found.keys().map(String::as_str).collect();
+    let expected = [
+        "File.append",
+        "File.list",
+        "File.read",
+        "File.remove",
+        "File.write",
+        "http.get",
+        "http.post",
+        "http.send",
+        "http.serve",
+        "http.serve_with",
+    ];
+    assert_eq!(targets, expected);
+    // The others are only of use with the number that `Listen` gives.
+    let inside = [
+        Native::NextRequest,
+        Native::TakeRequest,
+        Native::GiveResponse,
+    ];
+    for native in Native::ALL
+        .iter()
+        .filter(|native| native.effect().is_some())
+    {
+        let is_found = found.values().any(|to| to == native);
+        assert!(is_found != inside.contains(native), "{native:?}");
+    }
 }
 
 /// What `cns effects` shows, which has to work.

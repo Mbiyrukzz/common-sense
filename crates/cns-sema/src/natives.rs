@@ -212,6 +212,25 @@ pub fn full_name(func: Native) -> Option<String> {
     Some(format!("{FILE}.{name}"))
 }
 
+/// The functions that the modules of the standard library declare without a body.
+const IN_STD: &[(&str, &str, Native)] = &[
+    ("std/http", "listen", Native::Listen),
+    ("std/http", "next_request", Native::NextRequest),
+    ("std/http", "take_request", Native::TakeRequest),
+    ("std/http", "give_response", Native::GiveResponse),
+    ("std/http", "exchange", Native::Exchange),
+    ("std/http", "encode", Native::UrlEncode),
+    ("std/http", "fits", Native::UrlFits),
+    ("std/http", "path_parts", Native::UrlParts),
+    ("std/http", "query_value", Native::UrlQuery),
+];
+
+pub fn in_std(module: &str, name: &str) -> Option<Native> {
+    let mut all = IN_STD.iter();
+    let (.., func) = all.find(|(home, known, _)| *home == module && *known == name)?;
+    Some(*func)
+}
+
 /// The methods of a type, if it has any that are not about elements.
 fn methods(ty: Type, types: &Types) -> Option<&'static [Known]> {
     match ty {
@@ -414,12 +433,26 @@ impl Checker<'_, '_> {
             Does::Times(count) => with(BinOp::Mul, count),
             Does::Per(count) => with(BinOp::Div, count),
             Does::Call(func) => {
-                if func.effect().is_some() {
-                    self.note_use(What::Native(func), span);
-                }
+                self.note_effect(func, span);
                 ExprKind::Native(func, args)
             }
         };
         Expr { kind, ty, span }
+    }
+
+    fn note_effect(&mut self, func: Native, span: Span) {
+        if func.effect().is_some() {
+            self.note_use(What::Native(func), span);
+        }
+    }
+
+    /// Calls a function of the standard library that is part of the VM.
+    pub fn native_call(&mut self, func: Native, args: Vec<Arg>, span: Span) -> ExprKind {
+        self.note_effect(func, span);
+        let values = args.into_iter().map(|arg| match arg {
+            Arg::Value(value) => value,
+            Arg::Mut(_) => unreachable!("the standard library declares no such parameter"),
+        });
+        ExprKind::Native(func, values.collect())
     }
 }

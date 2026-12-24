@@ -1,7 +1,7 @@
 import shop/order            // expect-error: E0209
 import shop                  // expect-error: E0209
 import Shop/orders           // expect-error: E0209
-import std/http              // expect-error: E0209
+import std/nothing           // expect-error: E0209
 import missing/thing         // expect-error: E0209
 import shop/orders
 import shop/                 // the name has to follow

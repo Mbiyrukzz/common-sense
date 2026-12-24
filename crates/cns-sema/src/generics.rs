@@ -344,9 +344,12 @@ impl Checker<'_, '_> {
             return crate::check::error(span);
         }
         let ret = self.types.replace(signature.ret, &found, span, self.diags);
-        let id = self.function_for(index, types, name, span);
+        let kind = match signature.native {
+            Some(func) => self.native_call(func, checked, span),
+            None => ExprKind::Call(self.function_for(index, types, name, span), checked),
+        };
         Expr {
-            kind: ExprKind::Call(id, checked),
+            kind,
             ty: ret,
             span,
         }

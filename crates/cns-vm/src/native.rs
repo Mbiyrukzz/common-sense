@@ -13,7 +13,7 @@ use crate::decimal::{self, Rounding};
 use crate::heap::{List, Meter, Object, Slot, Text, object};
 use crate::json::{self, Json};
 use crate::word::Word;
-use crate::{Clock, Disk, FileError, TrapKind, text};
+use crate::{Clock, Disk, FileError, Host, Limits, TrapKind, http, text};
 
 type Result<T> = std::result::Result<T, TrapKind>;
 
@@ -27,7 +27,16 @@ pub struct Room<'a> {
     pub disk: &'a dyn Disk,
 }
 
-impl Room<'_> {
+impl<'a> Room<'a> {
+    pub fn new<'o: 'a>(meter: &'a Rc<Meter>, limits: &Limits, host: &Host<'o>) -> Self {
+        Room {
+            meter,
+            max: limits.max_string,
+            clock: host.clock,
+            disk: host.disk,
+        }
+    }
+
     /// A new string of `size` bytes, which `make` returns.
     pub fn text(&self, size: usize, make: impl FnOnce() -> String) -> Result<Slot> {
         if size > self.max {
@@ -43,29 +52,46 @@ impl Room<'_> {
         self.text(text.len(), || text.to_string())
     }
 
-    pub fn list<'t>(&self, texts: impl Iterator<Item = &'t str>) -> Result<Slot> {
+    pub fn list(&self, texts: impl Iterator<Item = impl AsRef<str>>) -> Result<Slot> {
         let width = Files {
             words: 0,
             objects: 1,
         };
         let mut list = List::new(width, self.meter)?;
         for text in texts {
-            list.push_object(self.copy(text)?)?;
+            list.push_objects([self.copy(text.as_ref())?])?;
         }
         Ok(Object::List(list).into())
     }
 }
 
 /// The arguments, by their position in the signature, and where the results go.
-struct Registers<'a> {
+pub struct Registers<'a> {
     args: &'a [Reg],
     results: &'a [Reg],
     words: &'a mut [Word],
     objects: &'a mut [Slot],
 }
 
-impl Registers<'_> {
-    fn int(&self, i: usize) -> i64 {
+impl<'a> Registers<'a> {
+    /// `caller` has the lists of the registers for `args` and `results`.
+    pub fn new(
+        func: Native,
+        args: ArgsIdx,
+        results: ArgsIdx,
+        caller: &'a Function,
+        words: &'a mut [Word],
+        objects: &'a mut [Slot],
+    ) -> Self {
+        Registers {
+            args: &caller.args[args.idx()..][..func.params().len()],
+            results: &caller.args[results.idx()..][..func.results().len()],
+            words,
+            objects,
+        }
+    }
+
+    pub fn int(&self, i: usize) -> i64 {
         self.words[self.args[i].w()].int()
     }
 
@@ -73,7 +99,7 @@ impl Registers<'_> {
         Decimal::from_words([self.int(i), self.int(i + 1)])
     }
 
-    fn slot(&self, i: usize) -> &Slot {
+    pub fn slot(&self, i: usize) -> &Slot {
         &self.objects[self.args[i].o()]
     }
 
@@ -81,7 +107,7 @@ impl Registers<'_> {
         object(self.slot(i)).text()
     }
 
-    fn str(&self, i: usize) -> &str {
+    pub fn str(&self, i: usize) -> &str {
         self.text(i).str()
     }
 
@@ -132,6 +158,21 @@ impl Registers<'_> {
         Ok(())
     }
 
+    /// Writes everything that the function gives.
+    pub fn give_all<const W: usize, const O: usize>(
+        &mut self,
+        words: [i64; W],
+        objects: [Slot; O],
+    ) {
+        debug_assert_eq!(self.results.len(), W + O);
+        for (reg, word) in self.results.iter().zip(words) {
+            self.words[reg.w()] = word.into();
+        }
+        for (reg, object) in self.results[W..].iter().zip(objects) {
+            self.objects[reg.o()] = object;
+        }
+    }
+
     /// `None` if there are too many digits.
     fn give_decimal(&mut self, value: Option<Decimal>) -> Result<()> {
         let words = value.ok_or(TrapKind::DecimalOverflow)?.words();
@@ -142,7 +183,7 @@ impl Registers<'_> {
     }
 
     /// Writes an Option. `zero` fills the place of a value that is missing.
-    fn give_option<const N: usize>(
+    pub fn give_option<const N: usize>(
         &mut self,
         value: Option<[impl Into<Word>; N]>,
         zero: impl Into<Word> + Copy,
@@ -235,12 +276,7 @@ pub fn call(
     objects: &mut [Slot],
     room: Room,
 ) -> Result<()> {
-    let mut regs = Registers {
-        args: &caller.args[args.idx()..][..func.params().len()],
-        results: &caller.args[results.idx()..][..func.results().len()],
-        words,
-        objects,
-    };
+    let mut regs = Registers::new(func, args, results, caller, words, objects);
     let room = &room;
     let decimals = |regs: &Registers| (regs.decimal(0), regs.decimal(2));
     let order = |regs: &Registers| decimal::compare(regs.decimal(0), regs.decimal(2));
@@ -399,7 +435,7 @@ pub fn call(
             regs.give_size(size, room)
         }
         Native::ListFolder => {
-            let list = |names: Vec<String>| room.list(names.iter().map(String::as_str));
+            let list = |names: Vec<String>| room.list(names.iter());
             let found = match room.disk.list(regs.str(0)) {
                 Ok(names) => Ok(list(names)?),
                 Err(error) => Err(error),
@@ -416,5 +452,31 @@ pub fn call(
             let error = FileError::from_parts(regs.int(0), regs.str(1));
             regs.give_object(room.copy(&error.to_string())?)
         }
+
+        Native::UrlEncode => {
+            let text = regs.str(0);
+            let encoded = room.text(http::encoded_size(text), || http::encode(text))?;
+            regs.give_object(encoded)
+        }
+        Native::UrlFits => {
+            let fits = http::fits(regs.str(0), regs.str(1), regs.str(2), regs.str(3))?;
+            regs.give(fits)
+        }
+        Native::UrlParts => {
+            room.meter.check(regs.str(0).len())?;
+            regs.give_object(room.list(http::parts(regs.str(0)))?)
+        }
+        Native::UrlQuery => {
+            room.meter.check(regs.str(0).len())?;
+            let value = http::query(regs.str(0), regs.str(1));
+            let text = room.copy(value.as_deref().unwrap_or_default())?;
+            regs.give_all([i64::from(value.is_none())], [text]);
+            Ok(())
+        }
+        Native::Listen
+        | Native::NextRequest
+        | Native::TakeRequest
+        | Native::GiveResponse
+        | Native::Exchange => unreachable!("the main loop hands these over"),
     }
 }

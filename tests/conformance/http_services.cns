@@ -1,0 +1,139 @@
+// Services and those who send them requests, in one program.
+// options: --now 2026-12-24T09:30:00Z
+import std/http
+
+struct Shop: http.Service {
+    stock: Map<String, Int>
+
+    fn answer(self, request: http.Request) -> http.Response {
+        if request.is("GET", "/stock/_") { return self.count(request.part(1)) }
+        if request.is("POST", "/echo") {
+            let kind = match request.header("x-kind") { Some(kind) => kind, None => "none" }
+            return http.text(201, "${kind}: ${request.body}").with_header("X-Url", request.url)
+        }
+        if request.is("GET", "/print") { print("seen") }
+        if request.is("GET", "/slow") {
+            sleep(Duration.seconds(10))
+            return http.text(200, "at last")
+        }
+        return http.text(404, "there is no ${request.method} ${request.url}")
+    }
+
+    fn count(self, item: String) -> http.Response {
+        return match self.stock.get(item) {
+            Some(count) => http.json(200, Json.Number(to_decimal(count)))
+            None => http.text(404, "we do not sell ${item}")
+        }
+    }
+}
+
+// Asks another service for each answer.
+struct Front: http.Service {
+    back: String
+
+    fn answer(self, request: http.Request) -> http.Response {
+        return match http.get("${self.back}${request.url}") {
+            Ok(response) => http.text(response.status, "it says ${response.body}")
+            Err(error) => http.text(502, to_string(error))
+        }
+    }
+}
+
+fn text(result: Result<http.Response, http.Error>) -> String {
+    return match result {
+        Ok(response) => "${response.status} ${response.body}"
+        Err(error) => match error {
+            NotSent(why) => "not sent: ${why}"
+            NoAnswer(why) => "no answer: ${why}"
+            BadAnswer(why) => "bad answer: ${why}"
+        }
+    }
+}
+
+fn get(url: String) -> String { return text(http.get(url)) }
+
+fn stop_early() -> String {
+    scope {
+        let slow = spawn http.get("http://localhost:8080/slow")
+        return match slow.wait_at_most(Duration.seconds(1)) {
+            Some(result) => text(result)
+            None => "gave up"
+        }
+    }
+}
+
+fn main() {
+    let start = Time.now()
+    let shop = Shop { stock: ["tea": 10, "café": 3] }
+    scope {
+        let server = spawn http.serve(8080, shop)
+        print(get("http://localhost:8080/stock/tea"))         // expect: 200 10
+        // It took this long to arrive.
+        print(Time.now() - start)                        // expect: 0.001s
+        print(get("http://LOCALHOST:8080/stock/${http.encode("café")}")) // expect: 200 3
+        print(get("http://127.0.0.1:8080/stock/milk"))        // expect: 404 we do not sell milk
+        print(get("http://[::1]:8080"))                       // expect: 404 there is no GET /
+        print(get("http://localhost:8080?a=b"))               // expect: 404 there is no GET /?a=b
+
+        let order = http.Request.new("POST", "http://localhost:8080/echo?a#b").with_header("X-Kind", " big ")
+        var with_body = copy(order)
+        with_body.body = "hello"
+        match http.send(with_body, Duration.seconds(1)) {
+            Ok(response) => {
+                print("${response.status} ${response.body}")  // expect: 201 big: hello
+                match response.header("x-url") { Some(url) => print(url), None => {} } // expect: /echo?a
+            }
+            Err(error) => print(error)
+        }
+        print(text(http.post("http://localhost:8080/echo", Json.Bool(true)))) // expect: 201 none: true
+        // Arrives as a GET, and the answer has everything but the body.
+        let head = http.Request.new("HEAD", "http://localhost:8080/stock/tea")
+        match http.send(head, Duration.seconds(1)) {
+            Ok(response) => print("${response.status}${response.body} ${response.headers.len()}") // expect: 200 1
+            Err(error) => print(error)
+        }
+        let patch = http.Request.new("PATCH", "http://localhost:8080/stock/tea")
+        print(text(http.send(patch, Duration.seconds(1))))    // expect: 404 there is no PATCH /stock/tea
+
+        // While one waits, the others are answered.
+        let slow = spawn http.get("http://localhost:8080/slow")
+        print(get("http://localhost:8080/stock/tea"))         // expect: 200 10
+        let hurry = http.Request.new("GET", "http://localhost:8080/slow")
+        print(text(http.send(hurry, Duration.milliseconds(1_500)))) // expect: no answer: there was no answer within 1.5s
+        print(text(slow.wait()))                              // expect: 200 at last
+        print(stop_early())                                   // expect: gave up
+
+        // The service only sees what was not stopped on its way.
+        for time in [500, 1_500] {
+            let task = spawn http.get("http://localhost:8080/print")
+            sleep(Duration.microseconds(time))
+            task.cancel()
+            print(time)
+        }
+        // expect: 500
+        // expect: seen
+        // expect: 1500
+
+        // Another service that stands for one of somebody else.
+        var settings = http.Settings.new(443)
+        settings.host = "prices.example"
+        let prices = spawn http.serve_with(settings, Front { back: "http://localhost:8080" })
+        print(get("https://prices.example/stock/tea"))        // expect: 200 it says 10
+        print(get("https://prices.example/a"))                // expect: 404 it says there is no GET /a
+        print(get("http://prices.example/a"))                 // expect: not sent: nothing answers at prices.example, port 80
+        print(get("https://prices.example:444/a"))            // expect: not sent: nothing answers at prices.example, port 444
+        print(get("https://localhost:8080/"))                 // expect: not sent: nothing answers at localhost, port 8080
+        prices.cancel()
+        print(get("https://prices.example/stock/tea"))        // expect: not sent: nothing answers at prices.example, port 443
+
+        // Who still waits for an answer gets none.
+        let lost = spawn http.get("http://localhost:8080/slow")
+        sleep(Duration.seconds(1))
+        server.cancel()
+        print(text(lost.wait()))                              // expect: no answer: the server closed the connection
+        // The port is free again.
+        let next = spawn http.serve(8080, Shop { stock: [:] })
+        print(get("http://localhost:8080/stock/tea"))         // expect: 404 we do not sell tea
+        next.cancel()
+    }
+}

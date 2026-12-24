@@ -9,7 +9,7 @@ mod parser;
 mod source;
 
 pub use diag::{Diagnostic, Span};
-pub use modules::{ENTRY, Missing, Module, Package, Program, Text, Wanted, load};
+pub use modules::{ENTRY, Missing, Module, Package, Program, STD, Text, Wanted, is_std, load};
 pub use source::{MAX_SOURCE, Source, Sources};
 
 /// Parses a program that is a single piece of text. The program is only

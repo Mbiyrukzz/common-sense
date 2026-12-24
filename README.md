@@ -30,10 +30,11 @@ cargo build --release
 | `cns check [file]` | Reports errors without running |
 | `cns build [file] [-o out]` | Compiles to bytecode |
 | `cns disasm [file]` | Shows the bytecode |
-| `cns effects [file]` | Shows which packages use files, how, and whether they may |
+| `cns effects [file]` | Shows which packages use files or the network, how, and whether they may |
 
 `cns help` lists the options of `run`, such as limits. `--seeds 1000` runs a program with tasks in many
-orders to find mistakes, and `--seed` repeats one of these runs exactly.
+orders to find mistakes, and `--seed` repeats one of these runs exactly. In such runs, services and
+those who send them requests are in the same program, as in `examples/stock_service.cns`.
 
 Without a file, these work on the project in the current folder: the one with a
 `common.toml`, which starts at `src/main.cns`. `examples/shop` is one. It uses
@@ -63,7 +64,8 @@ feature. Other tests damage source and bytecode at random and check that nothing
 crashes, and run random programs with tasks in many orders to check that the results stay the same and
 that channels lose nothing. Files in simulated runs are compared with real ones,
 and the effects that the compiler finds with what the finished code calls. In random projects,
-packages use files only where `common.toml` allows it.
+packages use files and the network only where `common.toml` allows it. Random services
+answer the same in every order, and leave nothing behind when they fail, are too slow or are stopped.
 
 ## Documents
 

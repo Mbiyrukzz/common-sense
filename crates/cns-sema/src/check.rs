@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use cns_syntax::ast::{self, BinOp, Ident, Path, UnOp};
-use cns_syntax::{Diagnostic, Program as Source, Span};
+use cns_syntax::{Diagnostic, Program as Source, STD, Span};
 
 use crate::channels::is_channel_method;
 use crate::effects::{Effects, Use, What, Written};
@@ -9,7 +9,7 @@ use crate::generics::{Request, Versions};
 use crate::hir::*;
 use crate::methods::{TO_STRING, check_traits, declare_traits};
 use crate::names::closest;
-use crate::natives::{method_call, time_arithmetic, time_help};
+use crate::natives::{in_std, method_call, time_arithmetic, time_help};
 use crate::types::{Found, Types, name_taken, private, twice};
 
 const BUILTINS: &[&str] = &[
@@ -36,6 +36,8 @@ pub struct Signature {
     /// False for a function in a trait as seen by generic code, where it depends
     /// on the type what is called.
     pub has_body: bool,
+    /// Set for a function of the standard library that is part of the VM.
+    pub native: Option<Native>,
     /// True if it is called on a value, which is then the first parameter.
     pub has_self: bool,
     /// Not set for a generic function: each version of it has its own.
@@ -146,8 +148,12 @@ pub fn check(program: &Source) -> Result<Program, Vec<Diagnostic>> {
                     .help("add `self`, or move the function out of the type"),
             );
         }
+        let native = match func.has_body {
+            true => None,
+            false => in_std(&program.modules[module].path, &name.name),
+        };
         let id = plain;
-        plain += usize::from(own.is_empty());
+        plain += usize::from(own.is_empty() && native.is_none());
         // The text form goes where the type goes.
         let is_text = of.is_some() && name.name == TO_STRING;
         let signature = Signature {
@@ -158,6 +164,7 @@ pub fn check(program: &Source) -> Result<Program, Vec<Diagnostic>> {
             },
             of: of.map(|(ty, _)| ty),
             has_body: true,
+            native,
             has_self: receiver.is_some(),
             id,
             own,
@@ -260,11 +267,18 @@ pub fn check(program: &Source) -> Result<Program, Vec<Diagnostic>> {
             Some(ty) => format!("{}.{}", checker.types.base_name(ty), item.func.name.name),
             None => item.func.name.name.clone(),
         };
+        let module = &program.modules[item.module];
+        let in_std = module.path.strip_prefix("std/");
+        let in_std = in_std.filter(|_| module.package == STD);
         written.push(Written {
             name: name.clone(),
             module: item.module,
             span: signature.span,
+            in_std: in_std.map(|module| format!("{module}.{name}")),
         });
+        if signature.native.is_some() {
+            continue;
+        }
         let checked = checker.func(item.func, &signature.params, name);
         match signature.own.is_empty() {
             true => funcs.push(checked),
@@ -381,13 +395,15 @@ pub struct Item<'p> {
     pub func: &'p ast::Func,
 }
 
-fn functions(program: &Source) -> Vec<Item<'_>> {
+fn functions<'p>(program: &'p Source) -> Vec<Item<'p>> {
     let mut all = Vec::new();
     // Declared types got their ids in this order.
     let (mut structs, mut enums, mut traits) = (0, 0, 0);
     for (module, source) in program.modules.iter().enumerate() {
-        let mut add = |of, funcs| {
-            let items = <[ast::Func]>::iter(funcs).filter(|func| func.has_body);
+        let mut add = |of: Option<(Type, &'p [ast::TypeParam])>, funcs| {
+            // Those in a trait without a body are written by each type.
+            let items = <[ast::Func]>::iter(funcs);
+            let items = items.filter(|func| func.has_body || of.is_none());
             all.extend(items.map(|func| Item { module, of, func }));
         };
         add(None, &source.file.funcs);

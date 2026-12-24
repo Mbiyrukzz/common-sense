@@ -1,0 +1,17 @@
+// Many requests at once, whose text is only there once in the program.
+// options: --now 2026-12-24T09:30:00Z --memory 50
+import std/http
+
+fn send(body: String) {
+    var request = http.Request.new("POST", "http://localhost:8080/")
+    request.body = body
+    let _ = http.send(request, Duration.seconds(1)) // expect-trap: R0010
+}
+
+fn main() {
+    var body = "x"
+    while body.len() < 1_048_576 { body += body }
+    scope {
+        for _ in 0..1_000 { spawn send(body) }
+    }
+}

@@ -1,0 +1,436 @@
+//! How tasks use the network: the servers of a program, the requests that they
+//! get, and those that the program sends.
+//!
+//! A task waits for the network as for a channel: its instruction runs again once
+//! there is something for it. What arrives counts as memory of the program from then
+//! on.
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::rc::Rc;
+
+use cns_bytecode::{ArgsIdx, Files, Native};
+
+use crate::heap::{Charge, List, Meter, OBJECT, Object, Slot, Text, object};
+use crate::http::{Headers, Request, Response, SendError, path};
+use crate::native::{Registers, Room};
+use crate::network::{Event, Listen, Network};
+use crate::tasks::{At, TaskId, Waits};
+use crate::{TrapKind, Vm, calendar};
+
+type Result<T> = std::result::Result<T, TrapKind>;
+
+/// What a task has to do with the network. All of it ends with the task.
+#[derive(Clone, Copy, Default)]
+pub struct Links {
+    /// The server for which it takes requests.
+    pub listens: Option<u64>,
+    /// The last request that it took, to answer it.
+    pub answers: Option<u64>,
+    /// The request that it has sent, while it waits for the answer.
+    pub sends: Option<u64>,
+}
+
+/// Everything that is going on.
+#[derive(Default)]
+pub struct Requests {
+    servers: BTreeMap<u64, Server>,
+    /// The requests that have no response yet.
+    arrived: BTreeMap<u64, Arrived>,
+    /// When the time is up for each of these.
+    deadlines: BTreeSet<(i64, u64)>,
+    sent: BTreeMap<u64, Sent>,
+    /// How many servers and sent requests there have been.
+    count: u64,
+}
+
+struct Server {
+    /// Who takes its requests.
+    task: TaskId,
+    /// Those that nobody has taken yet.
+    queue: VecDeque<u64>,
+    /// How many microseconds a request can take.
+    at_most: i64,
+}
+
+struct Arrived {
+    server: u64,
+    method: Slot,
+    url: Slot,
+    /// The headers and the body, until a task takes them.
+    rest: Option<[Slot; 2]>,
+    deadline: i64,
+    /// Who answers it.
+    task: Option<TaskId>,
+}
+
+struct Sent {
+    task: TaskId,
+    /// For what is on its way.
+    _charge: Charge,
+    answer: Option<Result<Answer>>,
+}
+
+/// What `Native::Exchange` gives.
+struct Answer {
+    words: [i64; 3],
+    objects: [Slot; 3],
+}
+
+impl Requests {
+    pub fn is_idle(&self) -> bool {
+        self.servers.is_empty() && self.arrived.is_empty() && self.sent.is_empty()
+    }
+
+    /// Whether there is a server that could get some.
+    pub fn are_expected(&self) -> bool {
+        !self.servers.is_empty()
+    }
+
+    fn number(&mut self) -> u64 {
+        self.count += 1;
+        self.count
+    }
+
+    /// Answers a request, unless that has already happened. Gives the task that was
+    /// about to do so.
+    fn respond(&mut self, id: u64, response: Response, network: &dyn Network) -> Option<TaskId> {
+        let arrived = self.arrived.remove(&id)?;
+        self.deadlines.remove(&(arrived.deadline, id));
+        // Those that were not taken in time are the first in the queue.
+        if let Some(server) = self.servers.get_mut(&arrived.server) {
+            server.queue.pop_front_if(|first| *first == id);
+        }
+        network.respond(id, response);
+        arrived.task
+    }
+
+    /// Waits no longer for the answer to a request.
+    fn hang_up(&mut self, id: u64, network: &dyn Network) {
+        self.sent.remove(&id);
+        network.hang_up(id);
+    }
+}
+
+/// About how much memory it takes to copy these headers.
+fn size(headers: &Slot) -> usize {
+    let texts = object(headers).objects().iter();
+    let sizes = texts.map(|text| size_of::<String>() + object(text).str().len());
+    sizes.fold(OBJECT, usize::saturating_add)
+}
+
+fn headers(slot: &Slot) -> Headers {
+    let (pairs, _) = object(slot).objects().as_chunks();
+    let text = |slot| object(slot).str().to_string();
+    let pairs = pairs.iter();
+    pairs
+        .map(|[name, value]| (text(name), text(value)))
+        .collect()
+}
+
+/// Text from outside, which belongs to the program from now on.
+fn text(text: String, meter: &Rc<Meter>) -> Result<Slot> {
+    Ok(Object::Text(Text::new(text, meter)?).into())
+}
+
+fn pairs(headers: Headers, meter: &Rc<Meter>) -> Result<Slot> {
+    let width = Files {
+        words: 0,
+        objects: 2,
+    };
+    let mut list = List::new(width, meter)?;
+    for (name, value) in headers {
+        list.push_objects([text(name, meter)?, text(value, meter)?])?;
+    }
+    Ok(Object::List(list).into())
+}
+
+impl Answer {
+    fn new(result: std::result::Result<Response, SendError>, meter: &Rc<Meter>) -> Result<Answer> {
+        let (response, why, words) = match result {
+            Ok(response) => {
+                let status = response.status.into();
+                (response, "", [0, status, 0])
+            }
+            Err(ref error) => {
+                let (variant, why) = error.parts();
+                (Response::empty(0), why, [1, 0, variant])
+            }
+        };
+        let objects = [
+            pairs(response.headers, meter)?,
+            text(response.body, meter)?,
+            text(why.to_string(), meter)?,
+        ];
+        Ok(Answer { words, objects })
+    }
+}
+
+impl<'m> Vm<'m, '_> {
+    /// Runs one of the native functions that use the network.
+    pub fn network(
+        &mut self,
+        func: Native,
+        args: ArgsIdx,
+        results: ArgsIdx,
+        at: &mut At<'m>,
+    ) -> Result<()> {
+        let network = self.host.network;
+        let now = self.host.clock.elapsed();
+        let room = Room::new(&self.meter, self.limits, &self.host);
+        let (words, objects) = self.stack.window(*at);
+        let mut regs = Registers::new(func, args, results, at.func, words, objects);
+        let (tasks, requests) = (&mut self.tasks, &mut self.requests);
+        let me = tasks.me();
+        // Programs only have numbers for servers and requests. Those that the compiler
+        // makes use them correctly. For others, any number has to do no harm.
+        match func {
+            Native::Listen => {
+                let server = requests.number();
+                let port = regs.int(0);
+                let known = u16::try_from(port).ok().filter(|&port| port > 0);
+                let result = match known {
+                    None => Err(format!("there is no port {port}")),
+                    Some(_) if tasks.links().listens.is_some() => {
+                        Err("this task has a server already".to_string())
+                    }
+                    Some(port) => {
+                        let max_body = usize::try_from(regs.int(1).max(0));
+                        let at = Listen {
+                            host: regs.str(3).to_string(),
+                            port,
+                            max_body: max_body.unwrap_or(usize::MAX),
+                        };
+                        network.listen(server, at)
+                    }
+                };
+                if result.is_ok() {
+                    tasks.links().listens = Some(server);
+                    let server_of_task = Server {
+                        task: me,
+                        queue: VecDeque::new(),
+                        at_most: regs.int(2),
+                    };
+                    requests.servers.insert(server, server_of_task);
+                }
+                let failed = i64::from(result.is_err());
+                let why = room.copy(&result.err().unwrap_or_default())?;
+                regs.give_all([failed, server as i64], [why]);
+            }
+            Native::NextRequest => {
+                let server = requests.servers.get_mut(&(regs.int(0) as u64));
+                let next = server.map(|server| {
+                    server.task = me;
+                    server.queue.pop_front()
+                });
+                if let Some(None) = next {
+                    return self.wait(Waits::ForNetwork, at);
+                }
+                return regs.give_option(next.flatten().map(|id| [id as i64]), 0);
+            }
+            Native::TakeRequest => {
+                let id = regs.int(0) as u64;
+                let arrived = requests.arrived.get_mut(&id);
+                let taken = arrived.and_then(|arrived| {
+                    let [headers, body] = arrived.rest.take()?;
+                    arrived.task = Some(me);
+                    Some([arrived.method.clone(), arrived.url.clone(), headers, body])
+                });
+                if taken.is_some() {
+                    tasks.links().answers = Some(id);
+                }
+                let missing = i64::from(taken.is_none());
+                let parts = match taken {
+                    Some(parts) => parts,
+                    None => {
+                        let nothing = room.copy("")?;
+                        let headers = pairs(Headers::new(), room.meter)?;
+                        [nothing.clone(), nothing.clone(), headers, nothing]
+                    }
+                };
+                regs.give_all([missing], parts);
+            }
+            Native::GiveResponse => {
+                let id = regs.int(0) as u64;
+                let body = regs.str(3);
+                let size = size(regs.slot(2)).saturating_add(body.len());
+                let _charge = Charge::new(size, room.meter)?;
+                let headers = headers(regs.slot(2));
+                let response = Response::new(regs.int(1), headers, body.to_string());
+                let response = response.map_err(TrapKind::NotHttp)?;
+                requests.respond(id, response, network);
+                self.take_events(now);
+            }
+            Native::Exchange => {
+                let at_most = regs.int(0);
+                let sends = tasks.links().sends;
+                let answer = match sends {
+                    Some(id) => requests
+                        .sent
+                        .get_mut(&id)
+                        .and_then(|sent| sent.answer.take()),
+                    None => {
+                        let [method, url, body] = [1, 2, 4].map(|i| regs.str(i));
+                        let texts = method.len() + url.len() + body.len();
+                        let size = size(regs.slot(3)).saturating_add(texts);
+                        let charge = Charge::new(size, room.meter)?;
+                        let mut request = Request {
+                            method: method.to_string(),
+                            url: url.to_string(),
+                            headers: headers(regs.slot(3)),
+                            body: body.to_string(),
+                        };
+                        let address = match at_most > 0 {
+                            true => request.prepare(),
+                            false => Err("there was no time to send it".to_string()),
+                        };
+                        let address = address.map_err(SendError::NotSent);
+                        let id = requests.number();
+                        match address.and_then(|to| network.send(id, to, request, now)) {
+                            Ok(()) => {
+                                tasks.links().sends = Some(id);
+                                let sent = Sent {
+                                    task: me,
+                                    _charge: charge,
+                                    answer: None,
+                                };
+                                requests.sent.insert(id, sent);
+                                None
+                            }
+                            Err(error) => Some(Answer::new(Err(error), room.meter)),
+                        }
+                    }
+                };
+                let answer = match answer {
+                    Some(answer) => answer,
+                    None if !tasks.time_is_up(at_most, now) => {
+                        return self.wait(Waits::ForNetwork, at);
+                    }
+                    None => {
+                        let time = calendar::duration_text(at_most);
+                        let why = format!("there was no answer within {time}");
+                        Answer::new(Err(SendError::NoAnswer(why)), room.meter)
+                    }
+                };
+                tasks.forget_alarm();
+                if let Some(id) = tasks.links().sends.take() {
+                    requests.hang_up(id, network);
+                }
+                let Answer { words, objects } = answer?;
+                regs.give_all(words, objects);
+            }
+            _ => unreachable!("only for functions that use the network"),
+        }
+        Ok(())
+    }
+
+    /// Deals with what has happened in the network, and with requests whose time is
+    /// up. The current task has been set aside, or has ended.
+    pub fn look_outside(&mut self, now: i64) {
+        while let Some(&(time, id)) = self.requests.deadlines.first()
+            && time <= now
+        {
+            let response = Response::empty(503);
+            if let Some(task) = self.requests.respond(id, response, self.host.network) {
+                self.end(task);
+            }
+        }
+        self.take_events(now);
+    }
+
+    fn take_events(&mut self, now: i64) {
+        while let Some(event) = self.host.network.poll(now) {
+            match event {
+                Event::Arrived {
+                    server,
+                    id,
+                    request,
+                } => {
+                    // Without memory for it, there is not much else to do.
+                    if self.arrive(server, id, request, now).is_err() {
+                        self.host.network.respond(id, Response::empty(503));
+                    }
+                }
+                Event::Answered { id, result } => {
+                    if let Some(sent) = self.requests.sent.get_mut(&id) {
+                        sent.answer = Some(Answer::new(result, &self.meter));
+                        self.tasks.arrived(sent.task);
+                    }
+                }
+            }
+        }
+    }
+
+    fn arrive(&mut self, number: u64, id: u64, request: Request, now: i64) -> Result<()> {
+        let Some(server) = self.requests.servers.get_mut(&number) else {
+            return Ok(());
+        };
+        let deadline = now.saturating_add(server.at_most);
+        let arrived = Arrived {
+            server: number,
+            method: text(request.method, &self.meter)?,
+            url: text(request.url, &self.meter)?,
+            rest: Some([
+                pairs(request.headers, &self.meter)?,
+                text(request.body, &self.meter)?,
+            ]),
+            deadline,
+            task: None,
+        };
+        server.queue.push_back(id);
+        self.tasks.arrived(server.task);
+        self.requests.arrived.insert(id, arrived);
+        self.requests.deadlines.insert((deadline, id));
+        Ok(())
+    }
+
+    /// When something happens next that has to do with the network.
+    pub fn next_outside(&self) -> Option<i64> {
+        if self.requests.is_idle() {
+            return None;
+        }
+        let deadline = self.requests.deadlines.first().map(|&(time, _)| time);
+        let next = self.host.network.next();
+        deadline.into_iter().chain(next).min()
+    }
+
+    /// The method and path of the request for which the current task works, if there
+    /// is one that has no response yet.
+    pub fn request(&self) -> Option<String> {
+        let (_, id) = self.tasks.answering()?;
+        let arrived = self.requests.arrived.get(&id)?;
+        // What comes after the path can contain passwords.
+        let path = path(object(&arrived.url).str());
+        Some(format!("{} {path}", object(&arrived.method).str()))
+    }
+
+    /// Ends a request because of an error, and everything that was done for it. The
+    /// current task has been set aside.
+    pub fn give_up(&mut self, task: TaskId, id: u64) {
+        let response = Response::empty(500);
+        self.requests.respond(id, response, self.host.network);
+        self.end(task);
+    }
+
+    /// To be called when a task is gone.
+    pub fn let_go(&mut self, links: Links) {
+        let (requests, network) = (&mut self.requests, self.host.network);
+        if let Some(id) = links.sends {
+            requests.hang_up(id, network);
+        }
+        if let Some(server) = links.listens {
+            requests.servers.remove(&server);
+            network.close(server);
+            requests
+                .arrived
+                .retain(|_, arrived| arrived.server != server);
+            let arrived = &requests.arrived;
+            requests
+                .deadlines
+                .retain(|(_, id)| arrived.contains_key(id));
+        }
+        // Compiled programs always give a response before the task is over.
+        if let Some(id) = links.answers {
+            requests.respond(id, Response::empty(500), network);
+        }
+    }
+}

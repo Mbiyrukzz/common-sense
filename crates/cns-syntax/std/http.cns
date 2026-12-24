@@ -1,0 +1,211 @@
+// Requests, responses and services. See `docs/http.md`.
+//
+// Functions without a body are part of the VM.
+
+pub struct Header {
+    name: String
+    value: String
+}
+
+pub struct Request {
+    method: String
+    url: String
+    headers: List<Header>
+    body: String
+
+    pub fn new(method: String, url: String) -> Request {
+        return Request { method: method, url: url, headers: [], body: "" }
+    }
+
+    // In the path, `_` stands for any one part.
+    pub fn is(self, method: String, path: String) -> Bool {
+        return fits(self.method, self.url, method, path)
+    }
+
+    pub fn part(self, position: Int) -> String {
+        return path_parts(self.url)[position]
+    }
+
+    pub fn query(self, name: String) -> Option<String> {
+        return query_value(self.url, name)
+    }
+
+    pub fn header(self, name: String) -> Option<String> {
+        return find(self.headers, name)
+    }
+
+    pub fn with_header(take self, name: String, value: String) -> Request {
+        var request = self
+        set(mut request.headers, name, value)
+        return request
+    }
+
+    pub fn with_json(take self, json: Json) -> Request {
+        var request = self.with_header("content-type", "application/json")
+        request.body = to_string(json)
+        return request
+    }
+}
+
+pub struct Response {
+    status: Int
+    headers: List<Header>
+    body: String
+
+    pub fn new(status: Int) -> Response {
+        return Response { status: status, headers: [], body: "" }
+    }
+
+    pub fn is_ok(self) -> Bool {
+        return self.status >= 200 && self.status <= 299
+    }
+
+    pub fn header(self, name: String) -> Option<String> {
+        return find(self.headers, name)
+    }
+
+    pub fn with_header(take self, name: String, value: String) -> Response {
+        var response = self
+        set(mut response.headers, name, value)
+        return response
+    }
+}
+
+pub fn text(status: Int, text: String) -> Response {
+    return with_body(status, "text/plain; charset=utf-8", text)
+}
+
+pub fn json(status: Int, json: Json) -> Response {
+    return with_body(status, "application/json", to_string(json))
+}
+
+fn with_body(status: Int, kind: String, body: String) -> Response {
+    let headers = [Header { name: "content-type", value: kind }]
+    return Response { status: status, headers: headers, body: body }
+}
+
+fn find(headers: List<Header>, name: String) -> Option<String> {
+    let wanted = name.to_lower()
+    for header in headers {
+        if header.name.to_lower() == wanted { return Some(header.value) }
+    }
+    return None
+}
+
+// Replaces all headers with this name.
+fn set(headers: mut List<Header>, name: String, value: String) {
+    let wanted = name.to_lower()
+    var kept: List<Header> = []
+    for header in headers {
+        if header.name.to_lower() != wanted { kept.push(copy(header)) }
+    }
+    kept.push(Header { name: wanted, value: value })
+    headers = kept
+}
+
+// Services
+
+pub trait Service {
+    fn answer(self, request: Request) -> Response
+}
+
+pub struct Settings {
+    port: Int
+    host: String
+    max_requests: Int
+    max_body: Int
+    at_most: Duration
+
+    pub fn new(port: Int) -> Settings {
+        return Settings {
+            port: port
+            host: "127.0.0.1"
+            max_requests: 1_000
+            max_body: 1_048_576
+            at_most: Duration.seconds(30)
+        }
+    }
+}
+
+pub fn serve<S: Service>(port: Int, service: S) -> Result<Int, String> {
+    return serve_with(Settings.new(port), service)
+}
+
+pub fn serve_with<S: Service>(settings: Settings, service: S) -> Result<Int, String> {
+    if settings.max_requests < 1 { return Err("`max_requests` has to be at least 1") }
+    let server = listen(settings.host, settings.port, settings.max_body, settings.at_most)?
+    var count = 0
+    scope limit settings.max_requests {
+        while true {
+            match next_request(server) {
+                Some(id) => { spawn handle(service, id) }
+                None => break
+            }
+            count += 1
+        }
+    }
+    return Ok(count)
+}
+
+fn handle<S: Service>(service: S, id: Int) {
+    match take_request(id) {
+        Some(request) => {
+            let response = service.answer(request)
+            give_response(id, response.status, response.headers, response.body)
+        }
+        // It had to wait for too long, and was answered without the program.
+        None => { }
+    }
+}
+
+// Gives a number for the server.
+fn listen(host: String, port: Int, max_body: Int, at_most: Duration) -> Result<Int, String>
+
+// Waits for a request. Gives a number for it, or nothing if the server has to stop.
+fn next_request(server: Int) -> Option<Int>
+
+// Gives what is in the request. From here until `give_response`, an error in this
+// task, or in those it starts, ends only the request.
+fn take_request(id: Int) -> Option<Request>
+
+fn give_response(id: Int, status: Int, headers: List<Header>, body: String)
+
+// Sending requests
+
+pub enum Error {
+    NotSent(String)
+    NoAnswer(String)
+    BadAnswer(String)
+
+    fn to_string(self) -> String {
+        return match self {
+            NotSent(why) => why
+            NoAnswer(why) => why
+            BadAnswer(why) => why
+        }
+    }
+}
+
+pub fn get(url: String) -> Result<Response, Error> {
+    return send(Request.new("GET", url), Duration.seconds(30))
+}
+
+pub fn post(url: String, json: Json) -> Result<Response, Error> {
+    return send(Request.new("POST", url).with_json(json), Duration.seconds(30))
+}
+
+pub fn send(request: Request, at_most: Duration) -> Result<Response, Error> {
+    return exchange(request.method, request.url, request.headers, request.body, at_most)
+}
+
+fn exchange(method: String, url: String, headers: List<Header>, body: String, at_most: Duration) -> Result<Response, Error>
+
+// URLs
+
+pub fn encode(text: String) -> String
+
+fn fits(method: String, url: String, wanted: String, path: String) -> Bool
+
+fn path_parts(url: String) -> List<String>
+
+fn query_value(url: String, name: String) -> Option<String>

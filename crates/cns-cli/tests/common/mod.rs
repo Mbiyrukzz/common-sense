@@ -1,7 +1,7 @@
 //! What the tests for effects share: compiling programs that are not on the disk,
 //! what the finished code does, and running `cns` in a folder.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -77,12 +77,13 @@ pub struct Finished {
     /// The function as it is written, by its position in `Effects::funcs`.
     pub origin: usize,
     pub calls: Vec<(usize, Position)>,
-    pub files: Vec<(Native, Position)>,
-    /// How many functions there are on the shortest way to one that uses files.
+    /// Where it uses native functions with the effect that this is about.
+    pub uses: Vec<(Native, Position)>,
+    /// How many functions there are on the shortest way to one that does.
     pub length: Option<usize>,
 }
 
-pub fn finished(compiled: &Compiled) -> Vec<Finished> {
+pub fn finished(compiled: &Compiled, effect: Effect) -> Vec<Finished> {
     let written = compiled.checked.effects.funcs.iter().enumerate();
     let written: HashMap<u32, usize> = written.map(|(i, f)| (f.span.start, i)).collect();
     let mut all: Vec<Finished> = Vec::new();
@@ -97,8 +98,8 @@ pub fn finished(compiled: &Compiled) -> Vec<Finished> {
                 Instr::Call { func, .. } | Instr::Spawn { func, .. } => {
                     found.calls.push((usize::from(func.0), at));
                 }
-                Instr::Native { func, .. } if func.effect() == Some(Effect::Files) => {
-                    found.files.push((*func, at));
+                Instr::Native { func, .. } if func.effect() == Some(effect) => {
+                    found.uses.push((*func, at));
                     found.length = Some(1);
                 }
                 _ => {}
@@ -139,6 +140,13 @@ fn position(sources: &Sources, span: Span) -> Position {
     source.position(Span::new(start, span.end as usize))
 }
 
+/// Whether a function is in the standard library. Ways only name the first of those
+/// that call each other.
+fn is_in_std(compiled: &Compiled, finished: &Finished) -> bool {
+    let func = &compiled.checked.effects.funcs[finished.origin];
+    func.in_std.is_some()
+}
+
 /// Follows a way in the finished code, starting in one of these functions. A
 /// generic function on it can be any version that is called there.
 pub fn follow(
@@ -153,18 +161,34 @@ pub fn follow(
             return Err(format!("the way is broken at {at}: {way:?}"));
         }
         let position = position(&compiled.tree.sources, span);
-        if at + 1 == way.steps.len() {
-            let files = |&i: &usize| finished[i].files.contains(&(way.to, position));
-            return match now.iter().any(files) {
+        let uses = |&i: &usize| finished[i].uses.contains(&(way.to, position));
+        let is_last = at + 1 == way.steps.len();
+        if is_last && now.iter().any(uses) {
+            return Ok(());
+        }
+        // The position in a function of the standard library is not in the way if
+        // others from there come after it.
+        let is_here = |i: usize, at: Position| at == position || is_in_std(compiled, &finished[i]);
+        let calls = now.iter().flat_map(|&i| {
+            let calls = finished[i].calls.iter();
+            calls.filter(move |&&(_, at)| is_here(i, at))
+        });
+        let mut next: Vec<usize> = calls.map(|&(callee, _)| callee).collect();
+        let mut reached = BTreeSet::new();
+        while let Some(i) = next.pop() {
+            if reached.insert(i) && is_in_std(compiled, &finished[i]) {
+                next.extend(finished[i].calls.iter().map(|&(callee, _)| callee));
+            }
+        }
+        if is_last {
+            let mut inside = reached.iter().map(|&i| &finished[i]);
+            let uses = |func: &Finished| func.uses.iter().any(|&(to, _)| to == way.to);
+            return match inside.any(|func| is_in_std(compiled, func) && uses(func)) {
                 true => Ok(()),
                 false => Err(format!("the way leads nowhere: {way:?}")),
             };
         }
-        let calls = now.iter().flat_map(|&i| &finished[i].calls);
-        let calls = calls.filter(|(_, at)| *at == position);
-        now = calls.map(|&(callee, _)| callee).collect();
-        now.sort_unstable();
-        now.dedup();
+        now = reached.into_iter().collect();
     }
     Err("a way without steps".to_string())
 }

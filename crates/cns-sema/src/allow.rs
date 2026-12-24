@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use cns_bytecode::Effect;
-use cns_syntax::Program;
+use cns_syntax::{Program, STD};
 
 use crate::effects::{Call, Effects, Way};
 
@@ -141,5 +141,7 @@ fn between_packages<'e>(
     let home = |func: usize| program.modules[effects.funcs[func].module].package;
     let calls = effects.calls();
     let calls = calls.map(move |call| (home(call.from), home(call.to), call));
-    calls.filter(|(from, to, _)| from != to)
+    // Nobody has to allow the standard library anything. It only calls others by way of
+    // types that somebody else chose, and that counts there.
+    calls.filter(|(from, to, _)| from != to && *to != STD)
 }
