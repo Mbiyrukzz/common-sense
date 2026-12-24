@@ -1,0 +1,8 @@
+// options: --memory 1
+fn main() {
+    var text = "a,"
+    for i in 0..13 { text += text }
+    print(text.split(",").len())  // expect: 8193
+    text += text
+    print(text.split(",").len())  // expect-trap: R0010
+}

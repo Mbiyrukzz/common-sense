@@ -1114,7 +1114,7 @@ impl<'a> Checker<'a, '_> {
                 };
             }
             Add | Sub | Mul | Div | Rem if is_number => Some(ty),
-            Lt | Le | Gt | Ge if is_number => Some(Type::Bool),
+            Lt | Le | Gt | Ge if self.types.allows(ty, Constraint::Sortable) => Some(Type::Bool),
             Eq | Ne if self.types.allows(ty, Constraint::Equal) => Some(Type::Bool),
             And | Or if ty == Type::Bool => Some(Type::Bool),
             _ => None,
@@ -1135,6 +1135,7 @@ impl<'a> Checker<'a, '_> {
                 match op {
                     And | Or => None,
                     Eq | Ne => self.types.constraint_help(ty, Constraint::Equal),
+                    Lt | Le | Gt | Ge => self.types.constraint_help(ty, Constraint::Sortable),
                     _ => self.types.constraint_help(ty, Constraint::Number),
                 }
             } else if op == Add && (ty == Type::String || right.ty == Type::String) {
@@ -1387,7 +1388,7 @@ impl<'a> Checker<'a, '_> {
                         false => "ask for a trait with a method that gives this".to_string(),
                     });
                 }
-                if matches!(base.ty, Type::List(_) | Type::Map(_)) {
+                if matches!(base.ty, Type::List(_) | Type::Map(_) | Type::String) {
                     diag = diag.help(format!("to call a method, write `.{}()`", name.name));
                 }
                 self.diags.push(diag);
@@ -1804,6 +1805,12 @@ fn conversion_help(expr: &Expr, want: Type) -> Option<String> {
         }
         (Type::Int | Type::Float | Type::Bool, Type::String, _) => {
             "convert it with `to_string(...)`".to_string()
+        }
+        (Type::String, Type::Int, _) => {
+            "`.parse_int()` reads a number, and gives an Option".to_string()
+        }
+        (Type::String, Type::Float, _) => {
+            "`.parse_float()` reads a number, and gives an Option".to_string()
         }
         _ => return None,
     })

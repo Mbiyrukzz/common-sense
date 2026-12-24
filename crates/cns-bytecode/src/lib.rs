@@ -8,11 +8,13 @@ use std::fmt;
 mod disasm;
 mod format;
 mod instr;
+mod native;
 mod verify;
 
 pub use disasm::disassemble;
 pub use format::{DecodeError, MAGIC, VERSION, decode, encode};
 pub use instr::{ArgsIdx, CollectionIdx, ConstIdx, FuncIdx, Instr, Reg, Target};
+pub use native::{Kind, Native};
 pub use verify::{VerifiedModule, VerifyError, verify};
 
 /// Something for words, and the same for objects.

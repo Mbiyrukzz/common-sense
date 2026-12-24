@@ -13,7 +13,7 @@
 use std::fmt;
 
 use crate::{
-    ArgsIdx, Collection, Const, Files, Function, Instr, MAX_PARTS, MAX_REGS, Module, Reg, Ty,
+    ArgsIdx, Collection, Const, Files, Function, Instr, Kind, MAX_PARTS, MAX_REGS, Module, Reg, Ty,
 };
 
 /// A module that passed verification. Only [`verify`] can create one.
@@ -266,7 +266,9 @@ impl<'m> Checker<'m> {
                 all(&[(dst, Ty::Bool), (a, Ty::Float), (b, Ty::Float)])
             }
             EqBool { dst, a, b } => all(&[(dst, Ty::Bool), (a, Ty::Bool), (b, Ty::Bool)]),
-            EqStr { dst, a, b } => all(&[(dst, Ty::Bool), (a, Ty::Str), (b, Ty::Str)]),
+            EqStr { dst, a, b } | LtStr { dst, a, b } | LeStr { dst, a, b } => {
+                all(&[(dst, Ty::Bool), (a, Ty::Str), (b, Ty::Str)])
+            }
             Not { dst, src } => all(&[(dst, Ty::Bool), (src, Ty::Bool)]),
             IntToFloat { dst, src } => all(&[(dst, Ty::Float), (src, Ty::Int)]),
             FloatToInt { dst, src } => all(&[(dst, Ty::Int), (src, Ty::Float)]),
@@ -300,6 +302,14 @@ impl<'m> Checker<'m> {
             }
             Return { values } => self.expect_list(values, &self.func.results),
             Print { src } => self.expect_text(src),
+            Native {
+                func,
+                args,
+                results,
+            } => {
+                self.expect_kinds(args, func.params())?;
+                self.expect_kinds(results, func.results())
+            }
             New { dst } => self.collection(dst).map(|_| ()),
             Len { dst, src } => {
                 self.collection(src)?;
@@ -366,6 +376,13 @@ impl<'m> Checker<'m> {
                 let (_, value) = self.expect_map(map)?;
                 self.expect_same(dst, self.expect_list_type(dst)?, value)
             }
+            Sort { list } => {
+                let mut parts = self.expect_list_type(list)?.iter();
+                match (parts.next(), parts.next()) {
+                    (Some(Ty::Int | Ty::Float | Ty::Str), None) => Ok(()),
+                    _ => Err(format!("{list} is a List that has no order")),
+                }
+            }
         }
     }
 
@@ -395,6 +412,24 @@ impl<'m> Checker<'m> {
         regs.iter()
             .zip(want.iter())
             .try_for_each(|(&reg, ty)| self.expect(reg, ty))
+    }
+
+    /// Checks registers against part of the signature of a native function.
+    fn expect_kinds(&self, start: ArgsIdx, want: &[Kind]) -> Result<(), String> {
+        let regs = self.arg_list(start, want.len())?;
+        regs.iter().zip(want).try_for_each(|(&reg, kind)| {
+            let ty = match kind {
+                Kind::Int => Ty::Int,
+                Kind::Float => Ty::Float,
+                Kind::Bool => Ty::Bool,
+                Kind::Str => Ty::Str,
+                Kind::Strs => {
+                    let parts = self.expect_list_type(reg)?;
+                    return self.expect_same(reg, parts, &Files::sort([Ty::Str]));
+                }
+            };
+            self.expect(reg, ty)
+        })
     }
 
     /// What `instr` does with registers.
@@ -448,6 +483,8 @@ impl<'m> Checker<'m> {
             | LeFloat { dst, a, b }
             | EqBool { dst, a, b }
             | EqStr { dst, a, b }
+            | LtStr { dst, a, b }
+            | LeStr { dst, a, b }
             | Find {
                 dst,
                 from: a,
@@ -496,7 +533,15 @@ impl<'m> Checker<'m> {
             Return { values } => {
                 access(list(values, self.func.results.count().total()), Regs::None)
             }
-            Print { src } => access(Regs::One([src]), Regs::None),
+            Print { src } | Sort { list: src } => access(Regs::One([src]), Regs::None),
+            Native {
+                func,
+                args,
+                results,
+            } => access(
+                list(args, func.params().len()),
+                list(results, func.results().len()),
+            ),
             Jump { .. } | Clear { .. } => access(Regs::None, Regs::None),
             Move { dst, src } => Access {
                 reads: Regs::None,
@@ -671,7 +716,7 @@ impl RegSet {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{CollectionIdx, ConstIdx, FuncIdx, Target, decode, encode};
+    use crate::{CollectionIdx, ConstIdx, FuncIdx, Native, Target, decode, encode};
 
     const R0: Reg = Reg::word(0);
     const R1: Reg = Reg::word(1);
@@ -1048,5 +1093,61 @@ mod tests {
             value: Files::sort([Ty::Int]),
         };
         rejects(with(map), "cannot be the key");
+    }
+
+    #[test]
+    fn checks_the_signature_of_native_functions() {
+        let load = |dst| Instr::LoadStr {
+            dst,
+            value: ConstIdx(0),
+        };
+        let native = |func| Instr::Native {
+            func,
+            args: ArgsIdx(0),
+            results: ArgsIdx(2),
+        };
+        let with = |types: &[Ty], args: &[Reg], func| {
+            let code = vec![load(O0), load(O1), native(func), RET];
+            let types = [&[Ty::Str, Ty::Str], types].concat();
+            with_args(types, args.to_vec(), code)
+        };
+        let good = with(&[Ty::Bool], &[O0, O1, R0], Native::Contains);
+        assert_eq!(decode(&encode(&good)), Ok(good.clone()));
+        assert!(verify(good).is_ok());
+
+        let found = [O0, O1, R0, R1];
+        assert!(verify(with(&[Ty::Int, Ty::Int], &found, Native::Find)).is_ok());
+        let wrong = with(&[Ty::Int, Ty::Float], &found, Native::Find);
+        rejects(wrong, "r1 is Float, expected Int");
+        let wrong = with(&[Ty::Int], &found[..3], Native::Find);
+        rejects(wrong, "out of range");
+        let wrong = with(&[Ty::Int], &[O0, R0, R0], Native::Contains);
+        rejects(wrong, "r0 is Int, expected Str");
+        // A list, but not of strings.
+        let wrong = with(&[TREE], &[O0, O1, Reg::object(2)], Native::Split);
+        rejects(wrong, "of the wrong type");
+        let code = vec![load(O0), native(Native::Contains), RET];
+        let unwritten = with_args(vec![Ty::Str, Ty::Str, Ty::Bool], vec![O0, O1, R0], code);
+        rejects(unwritten, "o1 is read");
+    }
+
+    #[test]
+    fn only_lists_of_plain_values_can_be_sorted() {
+        let sort = |parts: &[Ty]| {
+            let code = vec![Instr::New { dst: O0 }, Instr::Sort { list: O0 }, RET];
+            let mut module = module(vec![func(vec![Ty::Collection(CollectionIdx(2))], code)]);
+            let parts = Files::sort(parts.iter().copied());
+            module.collections.push(Collection::List(parts));
+            module
+        };
+        for ty in [Ty::Int, Ty::Float, Ty::Str] {
+            assert!(verify(sort(&[ty])).is_ok());
+        }
+        for parts in [&[Ty::Bool][..], &[TREE], &[Ty::Int, Ty::Int]] {
+            rejects(sort(parts), "has no order");
+        }
+        let map = Ty::Collection(CollectionIdx(1));
+        let code = vec![Instr::New { dst: O0 }, Instr::Sort { list: O0 }, RET];
+        rejects_code(vec![map], code, "expected a List");
     }
 }

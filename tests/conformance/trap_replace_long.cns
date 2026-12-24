@@ -1,0 +1,4 @@
+fn main() {
+    var long = "aaaaaaaaaaaaaaaa"
+    for i in 0..4 { long = long.replace("a", long) }  // expect-trap: R0005
+}

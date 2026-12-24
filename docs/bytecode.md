@@ -1,4 +1,4 @@
-# CSBC and CSVM, version 5
+# CSBC and CSVM, version 6
 
 The instruction set is defined in one table in
 `crates/cns-bytecode/src/instr.rs`. This document covers what the table does not.
@@ -35,6 +35,11 @@ The instruction set is defined in one table in
   done with, as one that is left behind would cause such a copy.
 - To change a list inside another one, it is taken out, changed, and put back.
 - Each call has its own registers, which are released when it returns.
+- Functions for strings are part of the VM, and called with `Native`. The table in
+  `crates/cns-bytecode/src/native.rs` lists them with their signatures. A new
+  one needs an entry there, but no new instruction. Unlike `Call`, `Native` leaves its
+  arguments where they are. A result that may be missing is an Option as described
+  above: 0 and the value, or 1 and a zero.
 
 ## File format
 
@@ -75,7 +80,7 @@ trusts nothing in the file, and checks that:
   it, on any path;
 - no collection is stored in itself, so counting references is enough to free it;
 - execution cannot run past the end of a function;
-- every call matches the signature of the function it calls;
+- every call matches the signature of the function it calls, also for `Native`;
 - the entry function takes and returns nothing.
 
 `cns` verifies code it has just compiled as well.
@@ -95,4 +100,5 @@ An embedder can set the number of nested calls, total registers, string length,
 memory and a budget. Memory counts everything in strings, lists and maps, and is
 checked before it is allocated. The budget counts calls and backward jumps. Code
 cannot repeat without one of those, and what one instruction does is limited by the
-memory, so together they bound running time.
+memory, so together they bound running time. Sorting is the exception, as many elements
+can share one long string. The budget therefore counts its comparisons too, by estimate.

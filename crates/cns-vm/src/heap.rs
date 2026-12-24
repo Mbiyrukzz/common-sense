@@ -8,7 +8,7 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use cns_bytecode::{Files, Reg};
+use cns_bytecode::{Files, Reg, Ty};
 
 use crate::TrapKind;
 use crate::word::Word;
@@ -38,7 +38,7 @@ impl Meter {
     }
 
     /// Fails if there is not enough memory left. Called before allocating.
-    fn check(&self, bytes: usize) -> Result<()> {
+    pub fn check(&self, bytes: usize) -> Result<()> {
         if self.used.get().saturating_add(bytes) > self.limit {
             return Err(TrapKind::OutOfMemory);
         }
@@ -96,16 +96,60 @@ pub fn give(slot: &mut Slot) -> Slot {
 #[derive(Debug)]
 pub struct Text {
     text: String,
+    /// The number of characters, or `UNKNOWN` until somebody asks.
+    len: Cell<usize>,
     meter: Rc<Meter>,
 }
+
+const UNKNOWN: usize = usize::MAX;
 
 impl Text {
     pub fn new(text: String, meter: &Rc<Meter>) -> Result<Self> {
         meter.charge(OBJECT + text.len())?;
         Ok(Text {
             text,
+            len: Cell::new(UNKNOWN),
             meter: Rc::clone(meter),
         })
+    }
+
+    pub fn str(&self) -> &str {
+        &self.text
+    }
+
+    /// The number of characters.
+    pub fn len(&self) -> usize {
+        if self.len.get() == UNKNOWN {
+            self.len.set(self.text.chars().count());
+        }
+        self.len.get()
+    }
+
+    /// True if every character takes up one byte, so that positions in the
+    /// text are the same as positions in its bytes.
+    pub fn is_ascii(&self) -> bool {
+        self.len() == self.text.len()
+    }
+
+    /// The number of characters before a byte.
+    pub fn position(&self, byte: usize) -> usize {
+        match self.is_ascii() {
+            true => byte,
+            false => self.text[..byte].chars().count(),
+        }
+    }
+
+    /// The characters from `start` up to `end`. Both have to exist.
+    pub fn slice(&self, start: usize, end: usize) -> &str {
+        if self.is_ascii() {
+            return &self.text[start..end];
+        }
+        let skip = |text: &str, count: usize| match text.char_indices().nth(count) {
+            Some((at, _)) => at,
+            None => text.len(),
+        };
+        let rest = &self.text[skip(&self.text, start)..];
+        &rest[..skip(rest, end - start)]
     }
 }
 
@@ -242,6 +286,28 @@ impl List {
         self.parts.push(given);
         self.len += 1;
         Ok(())
+    }
+
+    /// Adds an element that consists of one object.
+    pub fn push_object(&mut self, object: Slot) -> Result<()> {
+        self.grow()?;
+        self.parts.objects.push(object);
+        self.len += 1;
+        Ok(())
+    }
+
+    /// Puts elements that are one Int, Float or String in order. None of these
+    /// can be told apart from its equals, so it does not matter which goes first.
+    pub fn sort(&mut self, ty: Ty) {
+        let Parts { words, objects, .. } = &mut self.parts;
+        match ty {
+            Ty::Int => words.sort_unstable_by_key(|word| word.int()),
+            Ty::Float => words.sort_unstable_by(|a, b| {
+                let (a, b) = (a.float(), b.float());
+                a.is_nan().cmp(&b.is_nan()).then(a.total_cmp(&b))
+            }),
+            _ => objects.sort_unstable_by(|a, b| object(a).str().cmp(object(b).str())),
+        }
     }
 
     pub fn insert(&mut self, at: i64, given: Given) -> Result<()> {
@@ -463,11 +529,20 @@ impl From<Object> for Slot {
 
 /// What the instructions for strings, lists and maps read.
 impl Object {
-    pub fn str(&self) -> &str {
+    pub fn text(&self) -> &Text {
         match self {
-            Object::Text(text) => &text.text,
+            Object::Text(text) => text,
             _ => wrong_object(),
         }
+    }
+
+    pub fn str(&self) -> &str {
+        &self.text().text
+    }
+
+    /// The objects of all elements.
+    pub fn objects(&self) -> &[Slot] {
+        &self.parts().objects
     }
 
     pub fn map(&self) -> &Map {
@@ -778,6 +853,23 @@ mod tests {
 
     fn text_of(text: &Object, meter: &Rc<Meter>) -> Slot {
         Object::Text(Text::new(text.str().to_string(), meter).unwrap()).into()
+    }
+
+    #[test]
+    fn positions_in_a_text_count_characters() {
+        let meter = Meter::new(1 << 20);
+        for text in ["", "abc", "añ→😀z"] {
+            let chars: Vec<char> = text.chars().collect();
+            let text = Text::new(text.to_string(), &meter).unwrap();
+            assert_eq!(text.len(), chars.len());
+            for end in 0..=chars.len() {
+                for start in 0..=end {
+                    let expected: String = chars[start..end].iter().collect();
+                    assert_eq!(text.slice(start, end), expected);
+                }
+                assert_eq!(text.position(text.slice(0, end).len()), end);
+            }
+        }
     }
 
     /// Each string takes up as much as the largest of these.

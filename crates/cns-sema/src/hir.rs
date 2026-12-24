@@ -132,23 +132,30 @@ pub enum Constraint {
     Equal,
     /// To be the key of a Map. Also `Equal`.
     Key,
-    /// Arithmetic and comparisons. Also `Equal` and `Text`.
+    /// `<` and the like, and sorting. Also `Equal`.
+    Sortable,
+    /// Arithmetic and comparisons. Also `Sortable`, `Equal` and `Text`.
     Number,
     /// To be shown as text.
     Text,
 }
 
 impl Constraint {
-    pub const ALL: [(&str, Constraint); 4] = [
+    pub const ALL: [(&str, Constraint); 5] = [
         ("Equal", Constraint::Equal),
         ("Key", Constraint::Key),
+        ("Sortable", Constraint::Sortable),
         ("Number", Constraint::Number),
         ("Text", Constraint::Text),
     ];
 
     pub fn includes(self, other: Constraint) -> bool {
         use Constraint::*;
-        self == other || matches!((self, other), (Key, Equal) | (Number, Equal | Text))
+        self == other
+            || matches!(
+                (self, other),
+                (Key | Sortable, Equal) | (Number, Sortable | Equal | Text)
+            )
     }
 }
 
@@ -158,9 +165,9 @@ impl Param {
         all.any(|c| c.includes(constraint))
     }
 
-    /// Numbers and keys never move. Anything else might.
+    /// What can be sorted or be a key never moves. Anything else might.
     pub fn moves(&self) -> bool {
-        !self.allows(Constraint::Number) && !self.allows(Constraint::Key)
+        !self.allows(Constraint::Sortable) && !self.allows(Constraint::Key)
     }
 }
 
@@ -342,7 +349,7 @@ pub enum ExprKind {
     List(Vec<Expr>),
     /// Keys and values, in evaluation order.
     Map(Vec<(Expr, Expr)>),
-    /// If the method changes the List or Map, its base has a `root`.
+    /// A built-in method. If it changes the List or Map, its base has a `root`.
     Method {
         on: Method,
         base: Box<Expr>,
@@ -389,6 +396,31 @@ pub enum Method {
     RemoveKey,
     Keys,
     Values,
+    /// On a List of something `Sortable`.
+    Sort,
+    /// On a String, except for `Join`.
+    Text(TextMethod),
+}
+
+/// What only reads Strings, and gives something new.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextMethod {
+    Len,
+    Contains,
+    StartsWith,
+    EndsWith,
+    Find,
+    Slice,
+    Split,
+    Chars,
+    /// On a List of Strings.
+    Join,
+    Trim,
+    ToUpper,
+    ToLower,
+    Replace,
+    ParseInt,
+    ParseFloat,
 }
 
 impl Method {
@@ -396,8 +428,8 @@ impl Method {
     pub fn changes(self) -> bool {
         use Method::*;
         match self {
-            Push | Insert | Pop | RemoveAt | RemoveKey => true,
-            Len | Get | Has | Keys | Values => false,
+            Push | Insert | Pop | RemoveAt | RemoveKey | Sort => true,
+            Len | Get | Has | Keys | Values | Text(_) => false,
         }
     }
 }

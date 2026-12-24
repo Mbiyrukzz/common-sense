@@ -17,6 +17,8 @@ const LIST_METHODS: &[(&str, Method)] = &[
     ("insert", Method::Insert),
     ("pop", Method::Pop),
     ("remove", Method::RemoveAt),
+    ("sort", Method::Sort),
+    ("join", Method::Text(TextMethod::Join)),
 ];
 const MAP_METHODS: &[(&str, Method)] = &[
     ("len", Method::Len),
@@ -158,12 +160,16 @@ impl Checker<'_, '_> {
         let Some((key_ty, ty)) = types else {
             if base.ty != Type::Error {
                 let name = self.types.name(base.ty);
-                self.diags.push(Diagnostic::new(
+                let mut diag = Diagnostic::new(
                     "E0331",
                     base.span,
                     format!("{name} has no elements"),
                     "`[...]` works on List and Map",
-                ));
+                );
+                if base.ty == Type::String {
+                    diag = diag.help("take a part with `.slice(start, end)`, or use `.chars()`");
+                }
+                self.diags.push(diag);
             }
             return error(span);
         };
@@ -197,6 +203,9 @@ impl Checker<'_, '_> {
         if let Type::Param(id) = base.ty {
             return self.param_method(base, id, name, args, want, span);
         }
+        if base.ty == Type::String {
+            return self.text_method(base, name, args, span);
+        }
         let methods = match base.ty {
             Type::List(_) => LIST_METHODS,
             Type::Map(_) => MAP_METHODS,
@@ -218,25 +227,7 @@ impl Checker<'_, '_> {
                 return error(span);
             }
         };
-        let found = methods.iter().find(|(known, _)| *known == name.name);
-        let Some(&(_, on)) = found else {
-            for arg in args {
-                self.value(&arg.expr, None);
-            }
-            let names = || methods.iter().map(|&(known, _)| known);
-            let help = match closest(&name.name, names()) {
-                Some(similar) => format!("did you mean `{similar}`?"),
-                None => format!("its methods: {}", names().collect::<Vec<_>>().join(", ")),
-            };
-            self.diags.push(
-                Diagnostic::new(
-                    "E0316",
-                    name.span,
-                    format!("{} has no method `{}`", self.types.name(base.ty), name.name),
-                    "unknown method",
-                )
-                .help(help),
-            );
+        let Some(on) = self.known_method(base.ty, methods, name, args) else {
             return error(span);
         };
 
@@ -244,34 +235,25 @@ impl Checker<'_, '_> {
             return error(span);
         };
         let params: &[Type] = match on {
-            Method::Len | Method::Pop | Method::Keys | Method::Values => &[],
+            Method::Len | Method::Pop | Method::Sort | Method::Keys | Method::Values => &[],
             Method::Get | Method::Has | Method::RemoveAt | Method::RemoveKey => &[key],
             Method::Push => &[item],
             Method::Insert => &[key, item],
+            Method::Text(_) => &[Type::String],
         };
-        let mut values = Vec::new();
-        for (i, arg) in args.iter().enumerate() {
-            let want = params.get(i).copied();
-            let value = self.value(&arg.expr, want);
-            if arg.mutable {
-                self.not_changed(name, value.span, None);
-            }
-            let value = self.consume(value);
-            if let Some(want) = want {
-                self.expect_type(&value, want, |d| d);
-            }
-            values.push(value);
-        }
+        let values = self.method_args(name, args, params);
         if on.changes() {
             self.check_target(&base, name, "changed by this method");
         }
+        self.check_items(on, item, name);
         if !self.check_arg_count(name, args.len(), params.len(), None) {
             return error(span);
         }
         let ty = match on {
             Method::Len => Type::Int,
             Method::Has => Type::Bool,
-            Method::Push | Method::Insert => Type::Unit,
+            Method::Push | Method::Insert | Method::Sort => Type::Unit,
+            Method::Text(_) => Type::String,
             Method::RemoveAt => item,
             Method::Get | Method::Pop | Method::RemoveKey => {
                 self.types.option(item, span, self.diags)
@@ -288,6 +270,56 @@ impl Checker<'_, '_> {
             ty,
             span,
         }
+    }
+
+    /// Finds a built-in method, or reports that `ty` has no such method.
+    pub fn known_method<M: Copy>(
+        &mut self,
+        ty: Type,
+        methods: &[(&str, M)],
+        name: &Ident,
+        args: &[ast::Arg],
+    ) -> Option<M> {
+        let found = methods.iter().find(|(known, _)| *known == name.name);
+        if let Some(&(_, on)) = found {
+            return Some(on);
+        }
+        for arg in args {
+            self.value(&arg.expr, None);
+        }
+        let names = || methods.iter().map(|&(known, _)| known);
+        let help = match closest(&name.name, names()) {
+            Some(similar) => format!("did you mean `{similar}`?"),
+            None => format!("its methods: {}", names().collect::<Vec<_>>().join(", ")),
+        };
+        self.diags.push(
+            Diagnostic::new(
+                "E0316",
+                name.span,
+                format!("{} has no method `{}`", self.types.name(ty), name.name),
+                "unknown method",
+            )
+            .help(help),
+        );
+        None
+    }
+
+    /// Checks the arguments of a built-in method, but not how many there are.
+    pub fn method_args(&mut self, name: &Ident, args: &[ast::Arg], params: &[Type]) -> Vec<Expr> {
+        let mut values = Vec::new();
+        for (i, arg) in args.iter().enumerate() {
+            let want = params.get(i).copied();
+            let value = self.value(&arg.expr, want);
+            if arg.mutable {
+                self.not_changed(name, value.span, None);
+            }
+            let value = self.consume(value);
+            if let Some(want) = want {
+                self.expect_type(&value, want, |d| d);
+            }
+            values.push(value);
+        }
+        values
     }
 
     /// Checks that `target` is a variable, or a part of one, that may change.
@@ -325,6 +357,9 @@ impl Checker<'_, '_> {
             );
             if items.ty == Type::Int {
                 diag = diag.help("to count, write a range: `for i in 0..n`");
+            }
+            if items.ty == Type::String {
+                diag = diag.help("loop over its characters: `for c in text.chars()`");
             }
             self.diags.push(diag);
         }

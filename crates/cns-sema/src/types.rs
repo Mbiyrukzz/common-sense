@@ -1166,7 +1166,8 @@ impl<'a> Types<'a> {
             Type::Param(id) => self.params[id].allows(constraint),
             Type::Int => true,
             Type::Float => constraint != Key,
-            Type::Bool | Type::String => constraint != Number,
+            Type::Bool => !matches!(constraint, Sortable | Number),
+            Type::String => constraint != Number,
             Type::Struct(_) | Type::Enum(_) if constraint == Text => {
                 let declared = self.declared_type(ty);
                 declared.is_some_and(|declared| self.with_text.contains(&declared))
@@ -1256,6 +1257,7 @@ impl<'a> Types<'a> {
                 "Key",
                 "that takes Int, Bool, String, or an enum without values",
             ),
+            Constraint::Sortable => ("Sortable", "that takes Int, Float or String"),
             Constraint::Number => ("Number", "that takes Int or Float"),
             Constraint::Text => (
                 "Text",

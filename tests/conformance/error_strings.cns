@@ -1,0 +1,47 @@
+struct Point { x: Int }
+struct Name: Sortable { text: String }          // expect-error: E0344
+trait Ranked: Sortable { fn rank(self) -> Int } // expect-error: E0344
+trait Sortable { fn rank(self) -> Int }         // expect-error: E0301
+enum Size { Small, Large }
+
+fn sort_any<T>(items: mut List<T>) { items.sort() }          // expect-error: E0345
+fn less<T: Key>(a: T, b: T) -> Bool { return a < b }         // expect-error: E0313
+fn add<T: Sortable>(a: T, b: T) -> T { return a + b }        // expect-error: E0313
+fn show<T: Sortable>(a: T) { print(a) }                      // expect-error: E0322
+fn sorted<T: Sortable>(items: List<T>) { }
+
+fn main() {
+    let text = "abc"
+    print(text.length())              // expect-error: E0316
+    print(text.len)                   // expect-error: E0316
+    print(text[0])                    // expect-error: E0331
+    for c in text { }                 // expect-error: E0332
+    text.trim()                       // expect-error: E0307
+    print(text.contains())            // expect-error: E0315
+    print(text.slice(1))              // expect-error: E0315
+    print(text.slice("a", 2))         // expect-error: E0310
+    print(text.replace("a", 1))       // expect-error: E0310
+    print(text.split(mut text).len()) // expect-error: E0319
+    print(text.find("a"))             // expect-error: E0322
+    let n: Int = text                 // expect-error: E0310
+    let m: Int = text.parse_int()     // expect-error: E0310
+    print(to_int("5"))                // expect-error: E0310
+
+    print("a" < 1)                    // expect-error: E0313
+    print(true < false)               // expect-error: E0313
+    print(Size.Small < Size.Large)    // expect-error: E0313
+    print([1, 2].join(","))           // expect-error: E0345
+    print(["a"].join(1))              // expect-error: E0310
+    let names = ["b", "a"]
+    names.sort()                      // expect-error: E0306
+    ["b", "a"].sort()                 // expect-error: E0319
+    var points = [Point { x: 1 }]
+    points.sort()                     // expect-error: E0345
+    var flags = [true, false]
+    flags.sort()                      // expect-error: E0345
+    var sizes = [Size.Small]
+    sizes.sort()                      // expect-error: E0345
+    sorted(flags)                     // expect-error: E0334
+    var numbers = [2, 1]
+    let done = numbers.sort()         // expect-error: E0312
+}

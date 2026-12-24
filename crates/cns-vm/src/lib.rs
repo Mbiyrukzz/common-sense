@@ -5,8 +5,10 @@
 //! fails. What a word is does not even get checked, see [`Word`].
 
 mod heap;
+mod text;
 mod word;
 
+use std::cmp::Ordering;
 use std::fmt;
 use std::io::{self, Write};
 use std::rc::Rc;
@@ -16,6 +18,7 @@ use cns_bytecode::{
 };
 
 use heap::{Given, Key, List, Map, Meter, Object, Slot, Text, give, object};
+use text::Room;
 use word::Word;
 
 /// Bounds on what a program may use.
@@ -32,7 +35,8 @@ pub struct Limits {
     pub max_memory: usize,
     /// How many calls and backward jumps may be made in total. This bounds
     /// running time, since code cannot repeat without one of them, and what a
-    /// single instruction does is bounded by the memory.
+    /// single instruction does is bounded by the memory. Sorting is not, as many
+    /// elements can share one long string, so its comparisons count as well.
     pub budget: Option<u64>,
 }
 
@@ -61,6 +65,8 @@ pub enum TrapKind {
     NoSuchPosition { at: i64, len: usize },
     NoSuchKey,
     OutOfMemory,
+    NoSuchSlice { start: i64, end: i64, len: usize },
+    EmptyPattern,
 }
 
 impl TrapKind {
@@ -76,6 +82,8 @@ impl TrapKind {
             TrapKind::NoSuchPosition { .. } => "R0008",
             TrapKind::NoSuchKey => "R0009",
             TrapKind::OutOfMemory => "R0010",
+            TrapKind::NoSuchSlice { .. } => "R0011",
+            TrapKind::EmptyPattern => "R0012",
         }
     }
 }
@@ -96,6 +104,14 @@ impl fmt::Display for TrapKind {
             }
             TrapKind::NoSuchKey => "the Map does not have this key",
             TrapKind::OutOfMemory => "the program needs more memory than it may use",
+            TrapKind::NoSuchSlice { start, end, len } => {
+                let plural = if *len == 1 { "" } else { "s" };
+                return write!(
+                    f,
+                    "cannot take {start} to {end} out of a String of {len} character{plural}"
+                );
+            }
+            TrapKind::EmptyPattern => "the String to look for is empty",
         })
     }
 }
@@ -129,6 +145,7 @@ pub fn run(module: &VerifiedModule, limits: &Limits, out: &mut dyn Write) -> Res
     let empty = module.collections.iter().map(|ty| empty(ty, &meter));
     let vm = Vm {
         funcs: &module.funcs,
+        collections: &module.collections,
         numbers: module.consts.iter().map(number).collect(),
         strings: strings.collect::<Result<_, _>>().map_err(start)?,
         empty: empty.collect::<Result<_, _>>().map_err(start)?,
@@ -199,6 +216,7 @@ struct Caller<'m> {
 
 struct Vm<'m, 'o> {
     funcs: &'m [Function],
+    collections: &'m [Collection],
     /// The constants that are numbers. The others are `EMPTY` here.
     numbers: Vec<Word>,
     /// The constants that are strings. The others are `None` here.
@@ -246,8 +264,8 @@ impl<'m> Vm<'m, '_> {
             };
         }
         macro_rules! spend {
-            () => {
-                match self.budget.checked_sub(1) {
+            ($amount:expr) => {
+                match self.budget.checked_sub($amount) {
                     Some(left) => self.budget = left,
                     None => trap!(TrapKind::BudgetSpent),
                 }
@@ -257,7 +275,7 @@ impl<'m> Vm<'m, '_> {
             ($to:expr) => {{
                 let to = $to.idx();
                 if to < pc {
-                    spend!();
+                    spend!(1);
                 }
                 pc = to;
             }};
@@ -339,6 +357,12 @@ impl<'m> Vm<'m, '_> {
                     let same = object(&objs[a.o()]).str() == object(&objs[b.o()]).str();
                     regs[dst.w()] = same.into();
                 }
+                Instr::LtStr { dst, a, b } => {
+                    regs[dst.w()] = compare(objs, a, b).is_lt().into();
+                }
+                Instr::LeStr { dst, a, b } => {
+                    regs[dst.w()] = compare(objs, a, b).is_le().into();
+                }
                 Instr::Not { dst, src } => regs[dst.w()] = (!regs[src.w()].bool()).into(),
 
                 Instr::IntToFloat { dst, src } => {
@@ -376,7 +400,7 @@ impl<'m> Vm<'m, '_> {
                     args,
                     results,
                 } => {
-                    spend!();
+                    spend!(1);
                     let callee = &self.funcs[callee.idx()];
                     let own = func.regs.count();
                     let next = Files {
@@ -460,6 +484,24 @@ impl<'m> Vm<'m, '_> {
                     }
                 }
 
+                Instr::Native {
+                    func: native,
+                    args,
+                    results,
+                } => {
+                    let room = Room {
+                        meter: &self.meter,
+                        max: self.limits.max_string,
+                    };
+                    attempt!(text::call(native, args, results, func, regs, objs, room));
+                }
+                Instr::Sort { list } => {
+                    // About how many comparisons it takes.
+                    let len = object(&objs[list.o()]).len() as u64;
+                    spend!(len * u64::from(len.checked_ilog2().unwrap_or(0)));
+                    attempt!(sort(list, func, objs, self.collections));
+                }
+
                 _ => attempt!(collection(instr, func, regs, objs, &self.empty)),
             }
         }
@@ -507,6 +549,30 @@ fn format(
         }
     }
     Ok(text)
+}
+
+/// How two strings are ordered.
+#[inline(never)]
+fn compare(objs: &[Slot], a: Reg, b: Reg) -> Ordering {
+    object(&objs[a.o()]).str().cmp(object(&objs[b.o()]).str())
+}
+
+/// Sorts the list in a register. Kept out of the main loop, which gets slower if
+/// it has much code in it.
+#[inline(never)]
+fn sort(
+    list: Reg,
+    func: &Function,
+    objs: &mut [Slot],
+    collections: &[Collection],
+) -> Result<(), TrapKind> {
+    let Ty::Collection(idx) = func.regs.objects[list.o()] else {
+        unreachable!("verified to be a collection");
+    };
+    let mut parts = collections[idx.idx()].parts().iter();
+    let item = parts.next().expect("verified to have one part");
+    heap::list_mut(&mut objs[list.o()])?.sort(item);
+    Ok(())
 }
 
 /// Runs one of the instructions for lists and maps.

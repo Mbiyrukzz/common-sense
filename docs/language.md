@@ -15,10 +15,50 @@ be spread over several [modules](#modules).
 | `Int` | 64-bit signed integers |
 | `Float` | 64-bit IEEE 754 numbers |
 | `Bool` | `true`, `false` |
-| `String` | Immutable UTF-8 text |
+| `String` | Immutable UTF-8 text, see [Strings](#strings) |
 
 Types are never converted implicitly. Use `to_float`, `to_int` (drops the
 fraction) and `to_string`.
+
+## Strings
+
+```
+let line = " port = 8080 "
+let parts = line.split("=")
+print(parts[0].trim())               // port
+
+match parts[1].trim().parse_int() {
+    Some(port) => print(port + 1)    // 8081
+    None => print("not a number")
+}
+```
+
+| Method | Gives |
+|---|---|
+| `len()` | number of characters |
+| `contains(part)` `starts_with(part)` `ends_with(part)` | a Bool |
+| `find(part)` | `Some(position)` of the first `part`, or `None` |
+| `slice(start, end)` | the characters from `start` up to `end`, which is left out |
+| `split(separator)` | a List of what is between the separators |
+| `chars()` | a List with a String for each character |
+| `trim()` | the text without white space at both ends |
+| `to_upper()` `to_lower()` | the text in capitals, or without them |
+| `replace(part, other)` | the text with `other` in place of every `part` |
+| `parse_int()` `parse_float()` | `Some(number)`, or `None` if the text is anything else |
+
+A String never changes, so these all give a new value. To put many Strings together, collect
+them in a List and use [`join`](#lists).
+
+- Positions count characters from 0. A character is a Unicode code point, so some
+  emoji and accented letters count as several.
+- `slice` stops the program if there are no such positions, or if `end` comes before `start`.
+- Every String contains the empty one, but `split` and `replace` stop the program if
+  asked to look for it.
+- `parse_int` takes digits, with a `-` in front if needed. `parse_float` also takes a
+  fraction and an exponent, as in `-1.5e3`. Neither takes white space, so `trim` first. A number
+  that does not fit gives `None`.
+- `<`, `<=`, `>` and `>=` compare the first character that differs, by its Unicode number. So
+  `"Z" < "a"`, and `"10" < "9"`.
 
 ## Structs
 
@@ -127,6 +167,10 @@ Positions count from 0. `list[i]` stops the program if there is no such element;
 | `insert(i, value)` | adds before position `i` |
 | `pop()` | takes out the last element, as an Option |
 | `remove(i)` | takes out the element at `i`, which must exist |
+| `sort()` | puts the elements in order, lowest first |
+| `join(separator)` | one String with all elements, and the separator between them |
+
+`sort` works on Int, Float and String. NaN goes last. `join` works on String.
 
 ## Maps
 
@@ -275,7 +319,8 @@ has to be able to do:
 |---|---|---|
 | `T: Equal` | `==` `!=` | Int, Float, Bool, String, enums without values |
 | `T: Key` | keys of a Map, `==` `!=` | Int, Bool, String, enums without values |
-| `T: Number` | arithmetic, comparisons, text | Int, Float |
+| `T: Sortable` | `<` `<=` `>` `>=`, `sort` on a List, `==` `!=` | Int, Float, String |
+| `T: Number` | arithmetic, all of `Sortable`, text | Int, Float |
 | `T: Text` | `print`, `to_string`, `"${...}"` | Int, Float, Bool, String, types with a [text form](#text-forms) |
 
 ```
@@ -289,8 +334,8 @@ fn largest<T: Number>(items: List<T>, start: T) -> T {
 ```
 
 Others can be defined as [traits](#traits). Several are joined with `+`, as in
-`<T: Key + Text>`. Values of a type with `Key`
-or `Number` do not move. A literal such as `0` is an Int, not a `T`, so a function
+`<T: Key + Text>`. Values of a type with `Key`,
+`Sortable` or `Number` do not move. A literal such as `0` is an Int, not a `T`, so a function
 like this takes its starting value as a parameter.
 
 A mistake in generic code is reported there, not where the code is used. Every
@@ -685,7 +730,7 @@ From tightest to loosest:
 | `-x` `!x` | numbers; `Bool` |
 | `*` `/` `%` | two Ints or two Floats |
 | `+` `-` | the same; `+` also joins Strings |
-| `<` `<=` `>` `>=` | two Ints or two Floats |
+| `<` `<=` `>` `>=` | two Ints, two Floats or two Strings |
 | `==` `!=` | two values of one type, except structs, enums with values, lists and maps |
 | `&&` | Bool; the right side runs only if needed |
 | <code>&#124;&#124;</code> | Bool; the right side runs only if needed |
@@ -714,6 +759,8 @@ These stop the program and show the active calls:
 | R0008 | No element at this position of a List |
 | R0009 | Key missing from a Map |
 | R0010 | Strings, lists and maps need more memory than allowed: 1 GiB, or what `--memory` says |
+| R0011 | No such positions in a String for `slice` |
+| R0012 | `split` or `replace` looking for an empty String |
 
 ## Reserved words
 

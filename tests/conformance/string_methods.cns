@@ -1,0 +1,109 @@
+struct User { name: String, tags: List<String> }
+
+fn show(items: List<String>) { print("${items.len()}: [${items.join("|")}]") }
+
+fn position(text: String, part: String) -> String {
+    return match text.find(part) {
+        Some(at) => "at ${at}"
+        None => "nowhere"
+    }
+}
+
+fn int(text: String) -> String {
+    return match text.parse_int() {
+        Some(n) => "${n}"
+        None => "no Int"
+    }
+}
+
+fn float(text: String) -> String {
+    return match text.parse_float() {
+        Some(x) => "${x}"
+        None => "no Float"
+    }
+}
+
+fn sum(text: String) -> Option<Int> {
+    var total = 0
+    for part in text.split(",") {
+        total += part.trim().parse_int()?
+    }
+    return Some(total)
+}
+
+fn main() {
+    let text = "Common Sense"
+    print(text.len())                          // expect: 12
+    print("".len())                            // expect: 0
+    print("${text.contains("on S")} ${text.contains("on s")}")            // expect: true false
+    print("${text.starts_with("Com")} ${text.starts_with("Sense")}")      // expect: true false
+    print("${text.ends_with("Sense")} ${text.ends_with("Com")}")          // expect: true false
+    print("${text.contains("")} ${"".starts_with("")} ${"".contains("a")}") // expect: true true false
+
+    print(position(text, "n"))                 // expect: at 5
+    print(position(text, "Sense"))             // expect: at 7
+    print(position(text, ""))                  // expect: at 0
+    print(position(text, "x"))                 // expect: nowhere
+
+    print(text.slice(0, 6))                    // expect: Common
+    print(text.slice(7, text.len()))           // expect: Sense
+    print("[${text.slice(3, 3)}]")             // expect: []
+    print("[${text.slice(12, 12)}]")           // expect: []
+
+    // Positions count characters, however many bytes these take up.
+    let mixed = "añ→😀z"
+    print(mixed.len())                         // expect: 5
+    print(mixed.slice(1, 4))                   // expect: ñ→😀
+    print(mixed.slice(4, 5))                   // expect: z
+    print("[${mixed.slice(5, 5)}]")            // expect: []
+    print(position(mixed, "z"))                // expect: at 4
+    print(position(mixed, "→"))                // expect: at 2
+    show(mixed.chars())                        // expect: 5: [a|ñ|→|😀|z]
+
+    show("a,b,,c".split(","))                  // expect: 4: [a|b||c]
+    show(",a,".split(","))                     // expect: 3: [|a|]
+    show("a, b".split(", "))                   // expect: 2: [a|b]
+    show("abc".split("x"))                     // expect: 1: [abc]
+    show("".split(","))                        // expect: 1: []
+    show("aaa".split("aa"))                    // expect: 2: [|a]
+    show("".chars())                           // expect: 0: []
+    let none: List<String> = []
+    print("[${none.join(", ")}]")              // expect: []
+    print(["a", "b", "c"].join(""))            // expect: abc
+    print(["only"].join(", "))                 // expect: only
+
+    print("[${"  a b \t\n".trim()}]")          // expect: [a b]
+    print("[${"   ".trim()}] [${"ab".trim()}]")  // expect: [] [ab]
+    print("${"Straße ñ".to_upper()} ${"ÀB C".to_lower()}")  // expect: STRASSE Ñ àb c
+    print("${"abc".to_upper()} ${"ABC1".to_lower()}")       // expect: ABC abc1
+    print("ΟΔΟΣ".to_lower())                   // expect: οδος
+
+    print("a-b-c".replace("-", ", "))          // expect: a, b, c
+    print("a-b-c".replace("-", ""))            // expect: abc
+    print("abc".replace("x", "y"))             // expect: abc
+    print("aaa".replace("aa", "b"))            // expect: ba
+
+    print("${int("42")} ${int("-7")} ${int("007")}")                // expect: 42 -7 7
+    print("${int("9223372036854775807")} ${int("9223372036854775808")}") // expect: 9223372036854775807 no Int
+    print("${int("")}, ${int(" 1")}, ${int("+1")}, ${int("1.0")}")  // expect: no Int, no Int, no Int, no Int
+    print("${float("2.5")} ${float("-3")} ${float("1e3")}")         // expect: 2.5 -3.0 1000.0
+    print("${float("inf")}, ${float(".5")}, ${float("1e999")}")     // expect: no Float, no Float, no Float
+    for line in ["1, 2, 39", "1, two"] {
+        match sum(line) {
+            Some(total) => print(total)        // expect: 42
+            None => print("not all numbers")   // expect: not all numbers
+        }
+    }
+
+    // On parts of other values, and on the variable that gets the result.
+    var user = User { name: " Ann ", tags: "b a".split(" ") }
+    user.name = user.name.trim()
+    user.tags[0] = user.tags[0].to_upper()
+    user.tags.push(user.name.slice(0, 1))
+    print("${user.name} ${user.tags.join(" ")}")  // expect: Ann B a A
+    var word = "level"
+    word += word.to_upper().replace("L", word)
+    print(word)                                // expect: levellevelEVElevel
+    print("a b".split(" ").len())              // expect: 2
+    print("x=1".split("=")[1].len())           // expect: 1
+}

@@ -49,7 +49,7 @@ when a missing element is a bug, the second for when it is expected. The same go
 for maps.
 
 **Methods that change a List or Map are not marked at the call.** Their names say
-so, and there are only four: `push`, `insert`, `pop` and `remove`. Methods written in
+so, and there are only five: `push`, `insert`, `pop`, `remove` and `sort`. Methods written in
 Common Sense work the same way, so that `stack.push(1)` looks the same for every
 type. The value before the dot is what the call is about, while a change to
 one of the arguments is easy to miss.
@@ -61,6 +61,21 @@ means that only the file of a type can add methods to it.
 **A type has a text form only if it says so.** Printing every field by default would
 put passwords in logs. `to_string` is a normal method, so there is no other
 mechanism to learn.
+
+**Positions in a String count characters.** Counting bytes is faster, but then
+a position can be in the middle of a character, and mistakes only show up with text that is
+not English. The VM remembers whether a String is plain ASCII, in which
+case there is no difference in speed.
+
+**A String has no `text[i]` and no loop of its own.** What an element would be is not
+obvious: a byte, a character, or a String. `chars()` and `slice` say it.
+
+**`parse_int` gives an Option, `to_int` does not.** Text usually comes from outside, so it
+is normal that it is not a number.
+
+**Strings are ordered by the numbers of their characters.** The order in a dictionary depends
+on the language, and changes between versions of its rules. This one is always the same, so
+it is fit for keys and files, but not for showing names to people.
 
 **Maps keep the order in which entries were added.** A program then does the same
 thing on every run, which replaying failures depends on.
@@ -82,7 +97,7 @@ price is more bytecode.
 not in its callers, and changing a function's body cannot break them. This is why
 what a type must be able to do has to be written down.
 
-**Four constraints, built in.** `Equal`, `Key`, `Number` and `Text` cover what the
+**Five constraints, built in.** `Equal`, `Key`, `Sortable`, `Number` and `Text` cover what the
 operators do. A type written in Common Sense can have `Text`, by way of `to_string`.
 Anything else is a trait.
 
@@ -162,9 +177,10 @@ verifier can go unnoticed for numbers, which is why the tests run with tags.
 
 ## Next, in order
 
-1. Tasks: `scope`, `spawn`, channels, deadlines. The scheduler takes a seed, the
+1. The rest of the basics: exact decimals, dates and JSON.
+2. Tasks: `scope`, `spawn`, channels, deadlines. The scheduler takes a seed, the
    clock and network can be simulated, and any failure can be replayed.
-2. Effects (`net`, `fs`), inferred per function and enforced per package.
-3. HTTP and databases.
+3. Effects (`net`, `fs`), inferred per function and enforced per package.
+4. HTTP and databases.
 
 A JIT comes after these, using Cranelift.

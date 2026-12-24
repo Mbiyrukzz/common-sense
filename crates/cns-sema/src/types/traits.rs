@@ -125,8 +125,8 @@ impl Types<'_> {
         let mut seen = Vec::new();
         for wanted in &decl.requires {
             match builtin_constraint(wanted) {
-                Some(Constraint::Number) => {
-                    diags.push(cannot_add(wanted, Constraint::Number));
+                Some(constraint @ (Constraint::Number | Constraint::Sortable)) => {
+                    diags.push(cannot_add(wanted, constraint));
                 }
                 Some(constraint) => requires.constraints.push(constraint),
                 None => {
@@ -557,6 +557,7 @@ fn cannot_add(wanted: &TypeExpr, constraint: Constraint) -> Diagnostic {
             format!("leave this out, and write a method `fn {TO_STRING}(self) -> String`")
         }
         Constraint::Number => "only Int and Float are numbers".to_string(),
+        Constraint::Sortable => "only Int, Float and String have it".to_string(),
         Constraint::Equal | Constraint::Key => {
             "leave this out: enums without values have it, and no other declared type".to_string()
         }

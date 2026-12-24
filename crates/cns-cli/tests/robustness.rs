@@ -443,6 +443,30 @@ fn deeply_nested_matches_are_an_error_not_a_crash() {
     }
 }
 
+/// Many elements can share one long string, so the memory does not limit how
+/// long it takes to compare them.
+#[test]
+fn sorting_uses_up_the_budget() {
+    let source = "fn main() {
+        var numbers: List<Int> = []
+        for i in 0..10_000 { numbers.push(i) }
+        numbers.sort()
+        print(numbers[0])
+    }";
+    let module = cns_bytecode::verify(compile(source).unwrap()).unwrap();
+    let run = |budget| {
+        let limits = Limits {
+            budget: Some(budget),
+            ..Limits::default()
+        };
+        let result = cns_vm::run(&module, &limits, &mut std::io::sink());
+        result.map_err(|trap| trap.kind.code())
+    };
+    // The loop takes 10,000 of it.
+    assert_eq!(run(50_000), Err("R0006"));
+    assert_eq!(run(200_000), Ok(()));
+}
+
 /// Runs `body` with a list of 10,000 numbers and too little memory to copy it.
 fn run_without_room_for_a_copy(body: &str) -> Result<(), String> {
     let source = format!(
@@ -488,6 +512,7 @@ fn changing_a_list_does_not_copy_it() {
 
     for body in [
         "var a = make(); a.push(1); a[0] = 2; a[1] += 1; a.insert(0, 1); a.remove(0); a.pop()",
+        "var a = make(); a.sort(); a.push(1); var b = [a]; b[0].sort(); b[0].push(1)",
         "var a = make(); var b = a; b.push(1); a = b; a.push(1)",
         "var a = make(); add(mut a); a.push(count(a)); add(mut a)",
         "var a = make(); a = grow(a); a = grow(a)",

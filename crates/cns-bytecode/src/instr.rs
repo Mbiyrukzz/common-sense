@@ -1,6 +1,7 @@
 use std::fmt;
 
 use crate::format::{DecodeError, Reader};
+use crate::native::Native;
 
 macro_rules! index {
     ($(#[$doc:meta])* $name:ident($int:ty), $prefix:literal) => {
@@ -220,6 +221,9 @@ instructions! {
     0x36 EqBool { dst: Reg, a: Reg, b: Reg }
     0x37 EqStr { dst: Reg, a: Reg, b: Reg }
     0x38 Not { dst: Reg, src: Reg }
+    /// Strings are compared character by character, by Unicode number.
+    0x39 LtStr { dst: Reg, a: Reg, b: Reg }
+    0x3a LeStr { dst: Reg, a: Reg, b: Reg }
 
     0x40 IntToFloat { dst: Reg, src: Reg }
     /// Drops the fraction; stops the program if the result does not fit.
@@ -239,6 +243,9 @@ instructions! {
     0x54 Return { values: ArgsIdx }
 
     0x60 Print { src: Reg }
+    /// Calls a function of the VM. Its signature gives the length of both lists.
+    /// Unlike with `Call`, collections among the arguments stay where they are.
+    0x61 Native { func: Native, args: ArgsIdx, results: ArgsIdx }
 
     // Lists and maps. `at` is the position of an element, counted from 0, and
     // `part` is one of the words or one of the objects that make up each
@@ -271,6 +278,9 @@ instructions! {
     0x7d Keys { dst: Reg, map: Reg }
     /// The values of a Map as a List, in the same order.
     0x7e Values { dst: Reg, map: Reg }
+    /// Puts a List of Ints, Floats or Strings in order, the lowest first. NaN
+    /// goes last.
+    0x7f Sort { list: Reg }
 }
 
 impl Instr {

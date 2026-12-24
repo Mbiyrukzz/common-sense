@@ -1,0 +1,49 @@
+// Counts the words in a text, and reads settings written as `name = value`.
+
+fn words(text: String) -> List<String> {
+    var found: List<String> = []
+    for part in text.to_lower().replace("\n", " ").split(" ") {
+        let word = part.trim()
+        if word != "" { found.push(word) }
+    }
+    return found
+}
+
+fn count(words: List<String>) -> Map<String, Int> {
+    var counts: Map<String, Int> = [:]
+    for word in words {
+        if !counts.has(word) { counts[word] = 0 }
+        counts[word] += 1
+    }
+    return counts
+}
+
+fn setting(text: String, name: String) -> Result<Int, String> {
+    for line in text.split("\n") {
+        let parts = line.split("=")
+        if parts.len() == 2 && parts[0].trim() == name {
+            return match parts[1].trim().parse_int() {
+                Some(value) => Ok(value)
+                None => Err("`${name}` is not a number: ${parts[1].trim()}")
+            }
+        }
+    }
+    return Err("no setting `${name}`")
+}
+
+fn main() {
+    let counts = count(words("The cat saw the dog\nand the dog saw a cat"))
+    var names = counts.keys()
+    names.sort()
+    for name in names {
+        print("${name}: ${counts[name]}")
+    }
+
+    let settings = "port = 8080\nworkers = many"
+    for name in ["port", "workers", "timeout"] {
+        match setting(settings, name) {
+            Ok(value) => print("${name} is ${value}")
+            Err(problem) => print(problem)
+        }
+    }
+}

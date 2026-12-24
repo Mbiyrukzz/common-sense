@@ -1,0 +1,5 @@
+fn main() {
+    let text = "abc"
+    print(text.slice(1, 2))  // expect: b
+    print(text.slice(2, 1))  // expect-trap: R0011
+}

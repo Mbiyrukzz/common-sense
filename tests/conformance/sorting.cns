@@ -1,0 +1,68 @@
+struct Team { names: List<String> }
+
+fn show<T: Text>(items: List<T>) {
+    var texts: List<String> = []
+    for item in items { texts.push(to_string(item)) }
+    print(texts.join(" "))
+}
+
+fn sorted<T: Sortable>(items: List<T>) -> List<T> {
+    var result = copy(items)
+    result.sort()
+    return result
+}
+
+fn largest<T: Sortable>(items: List<T>) -> Option<T> {
+    var best = items.get(0)?
+    for item in items {
+        if item > best { best = item }
+    }
+    return Some(best)
+}
+
+fn is_same<T: Sortable>(a: T, b: T) -> Bool { return a == b }
+
+// Every `Number` is `Sortable` as well.
+fn middle<T: Number>(items: List<T>) -> T { return sorted(items)[items.len() / 2] }
+
+fn main() {
+    print("${"a" < "b"} ${"b" < "a"} ${"a" < "a"}")        // expect: true false false
+    print("${"a" <= "a"} ${"b" > "a"} ${"a" >= "b"}")      // expect: true true false
+    print("${"" < "a"} ${"ab" < "b"} ${"ab" > "a"}")       // expect: true true true
+    // By the number of each character, so capitals come first.
+    print("${"Z" < "a"} ${"z" < "é"} ${"é" < "😀"} ${"10" < "9"}")  // expect: true true true true
+    if "b" >= "a" && !("b" < "a") { print("fine") }        // expect: fine
+
+    var numbers = [3, -1, 2, 3, 0]
+    numbers.sort()
+    show(numbers)                       // expect: -1 0 2 3 3
+    var names = ["Cy", "ann", "Bo", "", "Ann", "Bo"]
+    names.sort()
+    print(names.join(","))              // expect: ,Ann,Bo,Bo,Cy,ann
+    let nan = 0.0 / 0.0
+    var floats = [nan, 1.5, 0.0, -0.0, -2.0, -nan, 1.0 / 0.0]
+    floats.sort()
+    print("${floats[0]} ${floats[3]} ${floats[4]} ${floats[6]}")  // expect: -2.0 1.5 inf NaN
+    var none: List<Int> = []
+    none.sort()
+    print(none.len())                   // expect: 0
+
+    // Only the variable changes, not its copies.
+    var letters = ["b", "a"]
+    let before = copy(letters)
+    letters.sort()
+    print("${letters.join("")} ${before.join("")}")        // expect: ab ba
+
+    var teams = ["x": Team { names: ["Di", "Cy"] }]
+    teams["x"].names.sort()
+    print(teams["x"].names.join(" "))   // expect: Cy Di
+
+    show(sorted(["b", "c", "a"]))       // expect: a b c
+    show(sorted([2.5, 1.5]))            // expect: 1.5 2.5
+    print(middle([9, 1, 5]))            // expect: 5
+    print(is_same("a", "a"))            // expect: true
+    match largest(["pear", "plum", "fig"]) {
+        Some(name) => print(name)       // expect: plum
+        None => { }
+    }
+}

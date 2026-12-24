@@ -1,4 +1,4 @@
-use cns_bytecode::Ty;
+use cns_bytecode::{Native, Ty};
 use cns_sema::hir::{BinOp, FuncId, LocalId, UnOp};
 use cns_syntax::Span;
 
@@ -75,6 +75,12 @@ pub enum StmtKind {
         args: Vec<LocalId>,
         results: Vec<LocalId>,
     },
+    /// Unlike with `Call`, nothing is moved.
+    Native {
+        func: Native,
+        args: Vec<LocalId>,
+        results: Vec<LocalId>,
+    },
     // These change a collection. Other collections are moved into it.
     SetPart {
         to: LocalId,
@@ -100,6 +106,7 @@ pub enum StmtKind {
         from: LocalId,
         at: LocalId,
     },
+    Sort(LocalId),
 }
 
 impl StmtKind {
@@ -119,7 +126,9 @@ impl StmtKind {
     pub fn writes(&self, local: LocalId) -> bool {
         match self {
             StmtKind::Assign(dst, _) => *dst == local,
-            StmtKind::Call { results, .. } => results.contains(&local),
+            StmtKind::Call { results, .. } | StmtKind::Native { results, .. } => {
+                results.contains(&local)
+            }
             _ => false,
         }
     }
