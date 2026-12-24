@@ -263,7 +263,7 @@ crosses a 32-byte line is slow. Any change to the interpreter moves all jumps, w
 
 ## Next, in order
 
-1. Effects (`net`, `fs`), inferred per function and enforced per package.
+1. Effects (`net`, `fs`), inferred per function and enforced per package. See the [design](effects.md).
 2. HTTP and databases, and with them making JSON from structs and back.
 
 A JIT comes after these, using Cranelift.

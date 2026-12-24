@@ -68,6 +68,7 @@ that channels lose nothing.
 - [Bytecode and VM](docs/bytecode.md)
 - [Design decisions and next steps](docs/decisions.md)
 - [Design for tasks](docs/tasks.md)
+- [Design for effects](docs/effects.md)
 # common-sense
 # common-sense
 # common-sense
