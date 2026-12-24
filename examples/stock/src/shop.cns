@@ -7,22 +7,39 @@ pub enum Ask {
     // The answer is how many are left, or nothing if we do not sell this.
     Count(String, Channel<Option<Int>>)
     // The answer is whether there were enough.
-    Take(String, Int, Channel<Bool>)
+    Take(Order, Channel<Bool>)
+}
+
+// If a customer gets no answer, the order may have arrived or not. With an id, they can send it
+// again: the same id gets the same answer, and nothing is taken twice.
+pub struct Order {
+    id: Option<String>
+    item: String
+    count: Int
 }
 
 pub fn keep_stock(asks: Channel<Ask>) {
     var stock = ["tea": 10, "green tea": 3]
+    var done: Map<String, Bool> = [:]
     // Ends when the channel is closed.
     for ask in asks {
         match ask {
             Count(item, answer) => answer.send(stock.get(item))
-            Take(item, count, answer) => {
-                let there = match stock.get(item) { Some(there) => there, None => 0 }
-                if there >= count { stock[item] = there - count }
-                answer.send(there >= count)
+            Take(order, answer) => {
+                let known = match order.id { Some(id) => done.get(id), None => None }
+                let enough = match known { Some(enough) => enough, None => sell(mut stock, order) }
+                match order.id { Some(id) => done[id] = enough, None => {} }
+                answer.send(enough)
             }
         }
     }
+}
+
+fn sell(stock: mut Map<String, Int>, order: Order) -> Bool {
+    let there = match stock.get(order.item) { Some(there) => there, None => 0 }
+    if there < order.count { return false }
+    stock[order.item] = there - order.count
+    return true
 }
 
 pub struct Shop: http.Service {
@@ -56,7 +73,7 @@ pub struct Shop: http.Service {
             None => return http.text(400, "an order has an `item` and a `count` from 1 on")
         }
         let answer: Channel<Bool> = Channel.new(1)
-        self.asks.send(Ask.Take(order.item, order.count, answer))
+        self.asks.send(Ask.Take(order, answer))
         match answer.receive() {
             Some(enough) => {
                 if enough { return http.Response.new(201) }
@@ -67,13 +84,9 @@ pub struct Shop: http.Service {
     }
 }
 
-struct Order {
-    item: String
-    count: Int
-}
-
 fn read_order(json: Json) -> Option<Order> {
-    let order = Order { item: json.get("item")?.string()?, count: json.get("count")?.int()? }
+    let id = match json.get("id") { Some(id) => id.string(), None => None }
+    let order = Order { id: id, item: json.get("item")?.string()?, count: json.get("count")?.int()? }
     if order.count < 1 { return None }
     return Some(order)
 }

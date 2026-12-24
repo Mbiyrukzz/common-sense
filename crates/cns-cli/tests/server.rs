@@ -1125,10 +1125,12 @@ fn the_example_works() {
     std::fs::write(folder("example", "").join("shop.cns"), read("shop.cns")).unwrap();
     let server = Server::start("example", &main);
     assert_eq!(get(&server, "/stock/tea").body, "10");
-    let customer = read("customer.cns").replace("8080", &server.port.to_string());
+    let customer = folder("customer", &read("customer.cns"));
+    let buying = read("buying.cns").replace("8080", &server.port.to_string());
+    std::fs::write(customer.join("buying.cns"), buying).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_cns"))
         .args(["run", "main.cns"])
-        .current_dir(folder("customer", &customer))
+        .current_dir(customer)
         .output()
         .unwrap();
     let out = String::from_utf8(output.stdout).unwrap();

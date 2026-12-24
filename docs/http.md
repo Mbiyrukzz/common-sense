@@ -269,6 +269,10 @@ fn main() {
 service has seen them, and some are slow. The seed decides which, so each failure can be repeated. This finds payments
 that are made twice because the program did not expect to lose an answer.
 
+Two kinds came up only when this was built. A request can get lost without anybody having seen it, so that who assumes
+that it worked is wrong too. And it can arrive after the program has given up. That finds programs that ask whether
+the first payment arrived, hear that it did not, and pay again. After a run, `cns` lists the requests that went wrong.
+
 ## What this does not do
 
 - Bodies are text. Images and other files need a type for bytes, which does not exist yet.
@@ -393,7 +397,7 @@ Each is finished with its tests and a part in the language reference before the 
    refused, and for every moment at which a connection can break, `NotSent` is only given if the other side has seen
    nothing. *Done.*
 4. `--faults`. *Test:* a program that pays twice after a lost answer is found, and its seed repeats it. One that does it
-   right passes.
+   right passes. *Done.*
 
 Left for later: bytes, uploads and streams, WebSockets, `match` on Strings, several VMs, containing errors in other
 tasks, a `main` that sets the exit code, and limiting `net` to addresses. Databases and making JSON from structs get

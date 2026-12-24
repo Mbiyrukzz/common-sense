@@ -255,6 +255,41 @@ fn every_order_gives_the_same_answers() {
     assert!(requests > 2_000, "only {requests} requests were sent");
 }
 
+/// If a request goes wrong, who sent it is told so. Everything else is as it was.
+#[test]
+fn faults_only_change_answers() {
+    let limits = &Limits::default();
+    let fault = "simulated fault";
+    let faults = for_many(400, |mut random| {
+        let source = services(&mut random);
+        let module = compile(&only(&source, "net"));
+        let wanted = run(&module, limits, None, &SimulatedClock::new(0));
+        let mut faults = 0;
+        for seed in 0..12 {
+            let run = || {
+                let network = SimulatedNetwork::with_faults(seed);
+                let clock = &SimulatedClock::new(0);
+                let ended = run_with(&module, limits, Some(seed), clock, &network);
+                assert!(ended.trap.is_none(), "{seed:?} {:?}\n{source}", ended.trap);
+                assert!(ended.failed.is_empty(), "{:?}\n{source}", ended.failed);
+                (ended.out, network.faults())
+            };
+            let (out, lines) = run();
+            assert_eq!(out.lines().count(), wanted.out.lines().count(), "{source}");
+            for (found, wanted) in out.lines().zip(wanted.out.lines()) {
+                let is_right = found == wanted || found.contains(fault);
+                assert!(is_right, "{seed}: {found}, not {wanted}\n{source}");
+            }
+            // Those that were only late are in the list, but not in the output.
+            assert!(!out.contains(fault) || !lines.is_empty(), "{source}");
+            faults += out.matches(fault).count();
+            assert_eq!(run(), (out, lines), "{seed}\n{source}");
+        }
+        faults
+    });
+    assert!(faults > 1_500, "there were only {faults} faults");
+}
+
 /// Answers some requests, and fails in others, each in one of these ways.
 const FAILING: &str = r#"import std/http
 
@@ -616,10 +651,8 @@ fn ask(url: String, body: String) -> String {
 fn limit() -> Duration { return Time.now() - Time.from_unix(0) }
 "#;
 
-#[test]
-fn servers_and_clients_can_be_stopped_at_every_turn() {
-    let source = WORLD.to_string()
-        + r#"
+/// Goes with `WORLD`. Stops all of it after some time.
+const STOPPED: &str = r#"
         fn world() -> List<String> {
             scope {
                 let back = spawn http.serve(8080, Back { name: "back" })
@@ -647,6 +680,10 @@ fn servers_and_clients_can_be_stopped_at_every_turn() {
                 next.cancel()
             }
         }"#;
+
+#[test]
+fn servers_and_clients_can_be_stopped_at_every_turn() {
+    let source = WORLD.to_string() + STOPPED;
     let module = compile(&source);
     let limits = Limits {
         max_tasks: 30,
@@ -674,6 +711,43 @@ fn servers_and_clients_can_be_stopped_at_every_turn() {
             }
             // Much of the time everybody only waits.
             limit += 1 + random.below(25) as i64;
+        }
+    });
+    assert!(stopped > 10_000, "only stopped {stopped} times");
+}
+
+/// The same if requests go wrong at the same time. Some of them arrive when all those who
+/// wanted something are gone.
+#[test]
+fn programs_with_faults_can_be_stopped_at_every_turn() {
+    let module = compile(&(WORLD.to_string() + STOPPED));
+    let limits = Limits {
+        max_tasks: 30,
+        max_memory: 200_000,
+        ..Limits::default()
+    };
+    let stopped = for_many(300, |mut random| {
+        let seed = random.next();
+        let (mut limit, mut stopped) = (0, 0);
+        loop {
+            let clock = CountingClock {
+                looks: Cell::new(0),
+                limit,
+            };
+            let network = SimulatedNetwork::with_faults(seed);
+            let ended = run_with(&module, &limits, Some(seed), &clock, &network);
+            assert!(ended.trap.is_none(), "{seed} {limit} {:?}", ended.trap);
+            assert!(ended.failed.is_empty(), "{seed} {limit} {:?}", ended.failed);
+            let (first, last) = ended.out.trim_end().rsplit_once('\n').unwrap();
+            let is_fault = ["simulated fault", "within 1s"].map(|text| last.ends_with(text));
+            assert!(last == "200 23!" || is_fault.contains(&true), "{last}");
+            if first != "stopped" {
+                assert_eq!(first.lines().count(), 3, "{seed} {limit} {first}");
+                return stopped;
+            }
+            stopped += 1;
+            // Some answers are a minute late.
+            limit += 1 + random.below(25) as i64 + limit / 20;
         }
     });
     assert!(stopped > 10_000, "only stopped {stopped} times");

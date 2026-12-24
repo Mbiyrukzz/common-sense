@@ -1416,7 +1416,7 @@ enum Error {
 
 The Strings say why, and the error has them as its text form. After `NotSent`, a request can be sent again. After
 `NoAnswer`, nobody knows whether it did something. Any status is an `Ok`, also 404 and 500. `examples/stock` has a
-customer who orders something and deals with all of these.
+customer who orders something and deals with all of these. [`--faults`](#requests-that-go-wrong) shows whether a program does.
 
 - If the time is up, it is a `NotSent` as long as there was no connection, and a `NoAnswer` after that.
 - A redirect is an answer like the others, with the new URL in the header `location`. It is not followed.
@@ -1451,6 +1451,52 @@ fn main() {
 - With `settings.host = "prices.example"` and port 443, a service stands for `https://prices.example`. So a test can play
   the other side. A URL for which there is no service gives `NotSent`.
 - `cns run --seeds 1000` tries many orders, and shows the first error in any service.
+
+### Requests that go wrong
+
+With `--faults`, one in ten requests in a simulated run goes wrong. This program tries again after each error:
+
+```
+fn pay() -> Bool {
+    for i in 0..3 {
+        match http.post("http://localhost:8080/payments", Json.Null) {
+            Ok(_) => return true
+            Err(_) => {}    // try again
+        }
+    }
+    return false
+}
+```
+
+A test with a bank that counts its payments works with every order. But if an answer gets lost, `pay` pays twice:
+
+```
+$ cns run --seeds 1000 --faults pay.cns
+[R0021] Stopped: `count <= 1` is false
+  in main (pay.cns:33:5)
+These requests went wrong because of --faults:
+  POST localhost:8080/payments, sent after 0s, arrives, but its answer gets lost
+This was seed 27. To repeat it, use --seed 27 --faults
+```
+
+These can happen, all equally often. What takes longer does so by a millisecond up to about a minute:
+
+| What goes wrong | The program gets | The service sees the request |
+|---|---|---|
+| There is no connection | `NotSent` | never |
+| It takes long until there is one | the answer, or `NotSent` if the time is up | only if the program still waits |
+| The connection breaks before the request arrives | `NoAnswer` | never |
+| The connection breaks, but the request is on its way | `NoAnswer` | later |
+| The request takes long | the answer, or `NoAnswer` if the time is up | later, even if nobody waits any more |
+| The connection breaks before the answer is there | `NoAnswer` | yes |
+| The answer takes long | the answer, or `NoAnswer` if the time is up | yes |
+
+- `NoAnswer` alone does not say whether something was done. It does not help to ask the service either, as the request can
+  still arrive after that. What helps is an id in the request, with which the service does the same thing only once.
+  `examples/stock` works like this, and `src/faults.cns` tests it.
+- A program that gives up after a few tries should be able to say that it does not know what happened.
+- A test should wait a few minutes before it counts, as in `sleep(Duration.minutes(5))`. That takes no time here.
+- `--faults` needs `--seed` or `--seeds`, as the seed decides what goes wrong. Files never fail this way.
 
 ## Stopping
 

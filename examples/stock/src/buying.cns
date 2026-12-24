@@ -1,0 +1,40 @@
+// Orders something from the service, again and again until it is certain what came of it.
+
+import std/http
+
+pub enum Outcome {
+    Ordered
+    NotOrdered(String)
+    // Somebody has to look whether it was ordered.
+    Unknown
+}
+
+// The service carries out orders with the same id only once. So each needs one of its own.
+pub fn order(id: String, item: String, count: Int) -> Outcome {
+    let order = Json.Object([
+        "id": Json.String(id),
+        "item": Json.String(item),
+        "count": Json.Number(to_decimal(count)),
+    ])
+    var may_be_there = false
+    for i in 0..5 {
+        match http.post("http://localhost:8080/orders", order) {
+            Ok(response) => {
+                if response.is_ok() { return Outcome.Ordered }
+                return Outcome.NotOrdered(response.body)
+            }
+            Err(error) => {
+                match error {
+                    NotSent(_) => {}
+                    // Without an id, trying again now could order twice.
+                    NoAnswer(_) => may_be_there = true
+                    BadAnswer(_) => may_be_there = true
+                }
+                print("${error}, trying again")
+                sleep(Duration.seconds(1))
+            }
+        }
+    }
+    if may_be_there { return Outcome.Unknown }
+    return Outcome.NotOrdered("nobody is there")
+}

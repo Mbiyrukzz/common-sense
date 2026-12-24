@@ -34,7 +34,8 @@ cargo build --release
 
 `cns help` lists the options of `run`, such as limits. `--seeds 1000` runs a program with tasks in many
 orders to find mistakes, and `--seed` repeats one of these runs exactly. In such runs, services and
-those who send them requests are in the same program, as in `examples/stock/src/test.cns`.
+those who send them requests are in the same program, as in `examples/stock/src/test.cns`. With
+`--faults`, some requests get lost or come late, as in `examples/stock/src/faults.cns`.
 
 Without a file, these work on the project in the current folder: the one with a
 `common.toml`, which starts at `src/main.cns`. `examples/stock` is one, with a service that answers
@@ -71,7 +72,8 @@ answer the same in every order, and leave nothing behind when they fail, are too
 A real server gives the same answers as a simulated one to requests that arrive in any pieces, and
 survives broken ones. When a connection breaks, after any byte, a program that has sent a request
 knows whether the other side can have seen it. This is also tested with TLS, false certificates, and the
-server of Python, if there is one.
+server of Python, if there is one. With `--faults`, programs that pay twice are found, and those that do it
+right pass.
 
 ## Documents
 

@@ -1,9 +1,10 @@
 //! What a program sees of the network.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use crate::clock::Clock;
+use crate::faults::{Fault, Faults};
 use crate::http::{Address, MAX_ANSWER_HEAD, MAX_HEAD, Request, Response, SendError};
 
 /// Where a server listens, and what it accepts.
@@ -123,25 +124,41 @@ pub struct SimulatedNetwork(RefCell<State>);
 #[derive(Default)]
 struct State {
     servers: BTreeMap<u64, Listen>,
-    /// The requests on their way. As their ids grow, those that were sent first
-    /// come first.
+    /// What is on its way, by the id of the request.
     travelling: BTreeMap<u64, Travelling>,
+    /// When each of these is there. As ids grow, what was sent first comes first.
+    times: BTreeSet<(i64, u64)>,
     /// The requests that have arrived and have no response yet.
     open: BTreeMap<u64, Open>,
-    /// Answers that are there already.
-    answers: VecDeque<(u64, Result<Response, SendError>)>,
+    /// Answers that are there already, except that some come this much later.
+    answers: VecDeque<(u64, Answer, i64)>,
+    /// Missing if nothing goes wrong.
+    faults: Option<Faults>,
 }
 
+type Answer = Result<Response, SendError>;
+
 struct Travelling {
-    /// When it arrives.
+    /// When it is there.
     time: i64,
-    outgoing: Outgoing,
+    what: Load,
+}
+
+enum Load {
+    Request {
+        outgoing: Outgoing,
+        fault: Option<Fault>,
+        /// True if it arrives even if the program gives up.
+        is_out: bool,
+    },
+    Answer(Answer),
 }
 
 struct Open {
     server: u64,
     /// True if the response must not have a body.
     only_head: bool,
+    fault: Option<Fault>,
 }
 
 /// Whether a host is this computer.
@@ -174,10 +191,63 @@ impl Listen {
     }
 }
 
+/// Why a program has no answer.
+fn broken() -> SendError {
+    SendError::NoAnswer("the connection broke, which is a simulated fault".to_string())
+}
+
 impl State {
+    fn start(&mut self, id: u64, time: i64, what: Load) {
+        self.times.insert((time, id));
+        self.travelling.insert(id, Travelling { time, what });
+    }
+
+    /// Something is there. This gives nothing if nobody can notice that.
+    fn end(&mut self, id: u64, travelling: Travelling) -> Option<Event> {
+        let (outgoing, fault) = match travelling.what {
+            Load::Request {
+                outgoing, fault, ..
+            } => (outgoing, fault),
+            Load::Answer(result) => return Some(Event::Answered { id, result }),
+        };
+        // Without a connection, nothing can go wrong with one.
+        let is_there = self.servers.values().any(|to| to.is_for(&outgoing.to));
+        if let Some(faults) = self.faults.as_mut().filter(|_| !is_there) {
+            faults.is_for_nobody(id);
+        }
+        let error = match fault.filter(|_| is_there) {
+            Some(Fault::NotSent) => {
+                let why = "there is no connection, which is a simulated fault";
+                SendError::NotSent(why.to_string())
+            }
+            Some(Fault::Lost) => broken(),
+            Some(Fault::Orphan(late)) => {
+                self.arrive_at(travelling.time.saturating_add(late), id, outgoing);
+                broken()
+            }
+            Some(Fault::Late(late)) => {
+                self.arrive_at(travelling.time.saturating_add(late), id, outgoing);
+                return None;
+            }
+            fault => return self.arrive(id, outgoing, fault),
+        };
+        let result = Err(error);
+        Some(Event::Answered { id, result })
+    }
+
+    /// Lets a request arrive then, whatever the program does.
+    fn arrive_at(&mut self, time: i64, id: u64, outgoing: Outgoing) {
+        let what = Load::Request {
+            outgoing,
+            fault: None,
+            is_out: true,
+        };
+        self.start(id, time, what);
+    }
+
     /// A request reaches the place that it was sent to.
-    fn arrive(&mut self, id: u64, travelling: Travelling) -> Event {
-        let Outgoing { to, request, .. } = travelling.outgoing;
+    fn arrive(&mut self, id: u64, outgoing: Outgoing, fault: Option<Fault>) -> Option<Event> {
+        let Outgoing { to, request, .. } = outgoing;
         let found = self.servers.iter().find(|(_, server)| server.is_for(&to));
         let result = match found {
             None => {
@@ -189,20 +259,54 @@ impl State {
                 Some(status) => Ok(Response::empty(status)),
                 None => {
                     let only_head = request.method == "HEAD";
-                    self.open.insert(id, Open { server, only_head });
+                    let open = Open {
+                        server,
+                        only_head,
+                        fault,
+                    };
+                    self.open.insert(id, open);
                     let mut request = request;
                     if only_head {
                         request.method = "GET".to_string();
                     }
-                    return Event::Arrived {
+                    return Some(Event::Arrived {
                         server,
                         id,
                         request,
-                    };
+                    });
                 }
             },
         };
-        Event::Answered { id, result }
+        self.answer(id, result, fault);
+        None
+    }
+
+    /// Sends an answer back.
+    fn answer(&mut self, id: u64, result: Answer, fault: Option<Fault>) {
+        let (result, late) = match fault {
+            Some(Fault::NoAnswer) => (Err(broken()), 0),
+            Some(Fault::LateAnswer(late)) => (result, late),
+            _ => (result, 0),
+        };
+        self.answers.push_back((id, result, late));
+    }
+}
+
+impl SimulatedNetwork {
+    /// Lets some requests go wrong. The same ones do for the same seed.
+    pub fn with_faults(seed: u64) -> Self {
+        let faults = Some(Faults::new(seed));
+        SimulatedNetwork(RefCell::new(State {
+            faults,
+            ..State::default()
+        }))
+    }
+
+    /// A line for each request that went wrong.
+    pub fn faults(&self) -> Vec<String> {
+        let state = self.0.borrow();
+        let faults = state.faults.as_ref();
+        faults.map_or_else(Vec::new, Faults::lines)
     }
 }
 
@@ -227,7 +331,7 @@ impl Network for SimulatedNetwork {
         let cut = state.open.extract_if(.., |_, open| open.server == server);
         state.answers.extend(cut.map(|(id, _)| {
             let why = "the server closed the connection".to_string();
-            (id, Err(SendError::NoAnswer(why)))
+            (id, Err(SendError::NoAnswer(why)), 0)
         }));
     }
 
@@ -241,39 +345,69 @@ impl Network for SimulatedNetwork {
                 true => Err(SendError::head_too_large()),
                 false => Ok(response),
             };
-            state.answers.push_back((id, result));
+            state.answer(id, result, open.fault);
         }
     }
 
     fn send(&self, id: u64, outgoing: Outgoing, now: i64) -> Result<(), SendError> {
-        let time = now.saturating_add(TRAVEL);
-        let travelling = Travelling { time, outgoing };
-        self.0.borrow_mut().travelling.insert(id, travelling);
+        let mut state = self.0.borrow_mut();
+        let faults = state.faults.as_mut();
+        let fault = faults.and_then(|faults| faults.pick(id, &outgoing, now));
+        let late = match fault {
+            Some(Fault::SlowStart(late)) => late,
+            _ => 0,
+        };
+        let what = Load::Request {
+            outgoing,
+            fault,
+            is_out: false,
+        };
+        state.start(id, now.saturating_add(TRAVEL).saturating_add(late), what);
         Ok(())
     }
 
     fn hang_up(&self, id: u64) -> bool {
-        self.0.borrow_mut().travelling.remove(&id).is_some()
+        let mut state = self.0.borrow_mut();
+        let Some(travelling) = state.travelling.get(&id) else {
+            return false;
+        };
+        let (time, is_unseen) = match travelling.what {
+            Load::Request { is_out: true, .. } => return false,
+            Load::Request { .. } => (travelling.time, true),
+            Load::Answer(_) => (travelling.time, false),
+        };
+        state.travelling.remove(&id);
+        state.times.remove(&(time, id));
+        is_unseen
     }
 
     fn poll(&self, now: i64) -> Option<Event> {
         let mut state = self.0.borrow_mut();
-        if let Some((id, result)) = state.answers.pop_front() {
-            return Some(Event::Answered { id, result });
+        loop {
+            if let Some((id, result, late)) = state.answers.pop_front() {
+                if late == 0 {
+                    return Some(Event::Answered { id, result });
+                }
+                state.start(id, now.saturating_add(late), Load::Answer(result));
+                continue;
+            }
+            let &(time, id) = state.times.first()?;
+            if time > now {
+                return None;
+            }
+            state.times.pop_first();
+            let travelling = state.travelling.remove(&id);
+            let travelling = travelling.expect("it has a time");
+            if let Some(event) = state.end(id, travelling) {
+                return Some(event);
+            }
         }
-        let first = state.travelling.first_entry()?;
-        if first.get().time > now {
-            return None;
-        }
-        let (id, travelling) = first.remove_entry();
-        Some(state.arrive(id, travelling))
     }
 
     fn wait(&self, until: Option<i64>, clock: &dyn Clock) -> bool {
         let state = self.0.borrow();
-        let first = state.travelling.first_key_value();
         let next = match state.answers.is_empty() {
-            true => first.map(|(_, travelling)| travelling.time),
+            true => state.times.first().map(|&(time, _)| time),
             false => Some(i64::MIN),
         };
         wait_for_first([until, next], clock)

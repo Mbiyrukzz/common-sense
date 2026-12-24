@@ -63,7 +63,8 @@ The instruction set is defined in one table in
   the seeds, all turns have one unit. Mistakes that need tasks to change places at every step would be very rare otherwise.
 - `Fail` stops the program, and names a constant with the text of the condition that is false.
 - Only the seed decides who is next. Nothing in the VM depends on time or on addresses in memory,
-  so a run with the same seed, clock, files and program is the same.
+  so a run with the same seed, clock, files and program is the same. With `--faults`, the seed also decides which requests go
+  wrong, in `faults.rs`. The VM itself knows nothing of that: only `SimulatedNetwork` does.
 - Everything outside of the VM is behind `Host`: where the program prints, the clock, the seed, a `Disk` with the
   files, and a `Network`. `cns` has two of the disks: one for the files of the computer, and one that keeps changes in
   memory. There are also two networks. `SimulatedNetwork` consists of the servers of the program. The real one has a thread for

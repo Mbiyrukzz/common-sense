@@ -14,6 +14,7 @@ use cns_bytecode::{ArgsIdx, Files, Function, Instr, Ty};
 
 use crate::channel::Channel;
 use crate::heap::{Given, Handle, Object, Results, Slot, Text, give, object};
+use crate::random::Random;
 use crate::requests::Links;
 use crate::word::Word;
 use crate::{Call, Caller, Host, Stop, TrapKind, Vm};
@@ -1001,8 +1002,8 @@ impl<'m> Vm<'m, '_> {
 /// Decides who is next and for how long. With a seed, both are random but the
 /// same for each run with this seed. Otherwise it is first come, first served.
 struct Order {
-    /// Of the random generator. Missing without a seed.
-    state: Option<u64>,
+    /// Missing without a seed.
+    random: Option<Random>,
     /// True if every turn is as short as it can be.
     short: bool,
 }
@@ -1012,33 +1013,23 @@ impl Order {
     /// places again and again, and others need one of them to get far ahead. If each
     /// run did a bit of both, the first kind would hardly ever show.
     fn new(seed: Option<u64>) -> Self {
-        let (state, short) = (seed, false);
-        let mut order = Order { state, short };
-        order.short = order.random().is_some_and(|n| n % 2 == 0);
-        order
-    }
-
-    /// A SplitMix64 generator. Also gives good numbers for seeds that are small.
-    fn random(&mut self) -> Option<u64> {
-        let state = self.state.as_mut()?;
-        *state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
-        let mut n = *state;
-        n = (n ^ (n >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        n = (n ^ (n >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        Some(n ^ (n >> 31))
+        let mut random = seed.map(Random::new);
+        let short = random.as_mut().is_some_and(|random| random.below(2) == 0);
+        Order { random, short }
     }
 
     /// A position in a queue of this length.
     fn pick(&mut self, len: usize) -> usize {
-        self.random().map_or(0, |n| (n % len as u64) as usize)
+        let random = self.random.as_mut();
+        random.map_or(0, |random| random.below(len as u64) as usize)
     }
 
     /// Short turns are as likely as long ones, since mistakes often need one
     /// task to stop right after it started something.
     fn turn(&mut self) -> u64 {
-        match self.random() {
+        match self.random.as_mut().map(|random| random.below(11)) {
             Some(_) if self.short => 1,
-            Some(n) => 1 << (n % 11),
+            Some(n) => 1 << n,
             None => TURN,
         }
     }

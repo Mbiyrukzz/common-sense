@@ -38,6 +38,10 @@ Commands:
 
 Options for run:
   --budget <n>            Stop after n calls and loop iterations
+  --faults                Let some requests go wrong in the simulated network: one
+                          in ten is not sent, gets lost, has no answer or takes
+                          long. This needs --seed or --seeds, which decide
+                          which ones
   --memory <mb>           Stop when strings, lists, maps and channels need more
                           than this many megabytes (default 1024)
   --now <time>            Start with a clock that shows a time such as
@@ -106,7 +110,7 @@ fn command(args: &[String]) -> Result<(), Failure> {
             let flags = [
                 "--budget", "--memory", "--now", "--seed", "--seeds", "--tasks",
             ];
-            let options = Options::parse(rest, &flags)?;
+            let options = Options::parse(rest, &flags, &["--faults"])?;
             let mut limits = Limits::default();
             if let Some(n) = options.value("--budget") {
                 let budget = n.parse().map_err(|_| format!("invalid budget `{n}`"))?;
@@ -134,6 +138,11 @@ fn command(args: &[String]) -> Result<(), Failure> {
                 let message = "--seed runs one seed and --seeds tries many; use one of them";
                 return Err(Failure::Other(message.to_string()));
             }
+            let faults = options.has("--faults");
+            if faults && seed.or(seeds).is_none() {
+                let message = "--faults needs --seed or --seeds, which decide what goes wrong";
+                return Err(Failure::Other(message.to_string()));
+            }
             let now = options.value("--now").map(|text| {
                 let time = cns_vm::parse_time(text);
                 time.ok_or(format!(
@@ -142,9 +151,15 @@ fn command(args: &[String]) -> Result<(), Failure> {
             });
             let now = now.transpose()?.or(seed.and(Some(SEED_TIME)));
             let module = load(&options.program()?)?;
+            let simulation = Simulation {
+                module: &module,
+                limits: &limits,
+                now: now.unwrap_or(SEED_TIME),
+                faults,
+            };
             match (seeds, now) {
-                (Some(seeds), now) => try_seeds(&module, &limits, now.unwrap_or(SEED_TIME), seeds),
-                (None, Some(now)) => simulate(&module, &limits, now, seed),
+                (Some(seeds), _) => simulation.try_seeds(seeds),
+                (None, Some(_)) => simulation.show(seed),
                 (None, None) => {
                     let clock = &RealClock(Instant::now());
                     let network = &RealNetwork::new();
@@ -157,12 +172,12 @@ fn command(args: &[String]) -> Result<(), Failure> {
                         failed: Some(&mut |trap| show_trap(trap, true)),
                         seed: None,
                     };
-                    run(&module, &limits, host)
+                    show_result(cns_vm::run(&module, &limits, host))
                 }
             }
         }
         "check" => {
-            let options = Options::parse(rest, &[])?;
+            let options = Options::parse(rest, &[], &[])?;
             let target = options.target()?;
             let whole = target.project.is_some();
             let module = match read(&target)? {
@@ -174,7 +189,7 @@ fn command(args: &[String]) -> Result<(), Failure> {
             Ok(())
         }
         "build" => {
-            let options = Options::parse(rest, &["-o"])?;
+            let options = Options::parse(rest, &["-o"], &[])?;
             let target = options.program()?;
             let out = match (options.value("-o"), &target.project) {
                 (Some(path), _) => PathBuf::from(path),
@@ -193,13 +208,13 @@ fn command(args: &[String]) -> Result<(), Failure> {
             Ok(())
         }
         "disasm" => {
-            let options = Options::parse(rest, &[])?;
+            let options = Options::parse(rest, &[], &[])?;
             // Not verified on purpose: this is how to inspect a broken module.
             let module = read_module(&options.program()?)?;
             print_all(&cns_bytecode::disassemble(&module))
         }
         "effects" => {
-            let options = Options::parse(rest, &[])?;
+            let options = Options::parse(rest, &[], &[])?;
             let target = options.target()?;
             let whole = target.project.is_some();
             let Input::Source(text) = read(&target)? else {
@@ -234,26 +249,36 @@ fn command(args: &[String]) -> Result<(), Failure> {
 
 struct Options {
     file: Option<PathBuf>,
+    /// Those that were given and have no value.
+    switches: Vec<String>,
     /// The flags that were given, with their values.
     values: Vec<(String, String)>,
 }
 
 impl Options {
-    fn parse(args: &[String], flags: &[&str]) -> Result<Options, String> {
+    /// `flags` have a value, and `switches` have none.
+    fn parse(args: &[String], flags: &[&str], switches: &[&str]) -> Result<Options, String> {
         let mut file = None;
+        let mut given_switches = Vec::new();
         let mut values = Vec::new();
         let mut args = args.iter();
         while let Some(arg) = args.next() {
             if flags.contains(&arg.as_str()) {
                 let given = args.next().ok_or(format!("{arg} needs a value"))?;
                 values.push((arg.clone(), given.clone()));
+            } else if switches.contains(&arg.as_str()) {
+                given_switches.push(arg.clone());
             } else if arg.starts_with('-') {
                 return Err(format!("unknown option `{arg}`"));
             } else if file.replace(PathBuf::from(arg)).is_some() {
                 return Err("only one file can be given".to_string());
             }
         }
-        Ok(Options { file, values })
+        Ok(Options {
+            file,
+            switches: given_switches,
+            values,
+        })
     }
 
     fn target(&self) -> Result<Target, Problem> {
@@ -277,6 +302,10 @@ impl Options {
             ))),
             false => Ok(target),
         }
+    }
+
+    fn has(&self, switch: &str) -> bool {
+        self.switches.iter().any(|given| given == switch)
     }
 
     /// The value of a flag. If it was given twice, the last one counts.
@@ -462,8 +491,9 @@ impl Clock for RealClock {
     }
 }
 
-fn run(module: &VerifiedModule, limits: &Limits, host: Host) -> Result<(), Failure> {
-    match cns_vm::run(module, limits, host) {
+/// Shows why a program was stopped, if it was.
+fn show_result(result: Result<(), Trap>) -> Result<(), Failure> {
+    match result {
         Ok(()) => Ok(()),
         // The reader went away, as in `cns run x.cns | head`. Not an error.
         Err(Trap {
@@ -477,67 +507,95 @@ fn run(module: &VerifiedModule, limits: &Limits, host: Host) -> Result<(), Failu
     }
 }
 
-/// How many files to show that a simulated run would have changed.
-const MAX_CHANGES: usize = 10;
+/// How many changed files and faults to show after a simulated run.
+const MAX_LINES: usize = 10;
 
 /// Runs a program in a way that can be repeated exactly.
-fn simulate(
-    module: &VerifiedModule,
-    limits: &Limits,
+struct Simulation<'a> {
+    module: &'a VerifiedModule,
+    limits: &'a Limits,
+    /// What the clock shows first.
     now: i64,
-    seed: Option<u64>,
-) -> Result<(), Failure> {
-    let disk = SimulatedDisk::default();
-    let host = Host {
-        out: &mut io::stdout().lock(),
-        clock: &SimulatedClock::new(now),
-        disk: &disk,
-        network: &SimulatedNetwork::default(),
-        failed: None,
-        seed,
-    };
-    let result = run(module, limits, host);
-    let changes = disk.changes();
-    if !changes.is_empty() {
-        eprintln!(
-            "This run was simulated, and nothing on the disk has changed. These files would have:"
-        );
-        for path in changes.iter().take(MAX_CHANGES) {
-            eprintln!("  {path}");
-        }
-        if changes.len() > MAX_CHANGES {
-            eprintln!("  ... {} more ...", changes.len() - MAX_CHANGES);
-        }
-    }
-    result
+    /// Whether some requests go wrong.
+    faults: bool,
 }
 
-/// Looks for a seed that stops the program, starting at 1.
-fn try_seeds(
-    module: &VerifiedModule,
-    limits: &Limits,
-    now: i64,
-    seeds: u64,
-) -> Result<(), Failure> {
-    let found = (1..=seeds).find(|&seed| {
+impl Simulation<'_> {
+    fn run(
+        &self,
+        seed: Option<u64>,
+        out: &mut dyn Write,
+        disk: &SimulatedDisk,
+        network: &SimulatedNetwork,
+    ) -> Result<(), Trap> {
         let host = Host {
-            out: &mut io::sink(),
-            clock: &SimulatedClock::new(now),
-            disk: &SimulatedDisk::default(),
-            network: &SimulatedNetwork::default(),
+            out,
+            clock: &SimulatedClock::new(self.now),
+            disk,
+            network,
             failed: None,
-            seed: Some(seed),
+            seed,
         };
-        cns_vm::run(module, limits, host).is_err()
-    });
-    let Some(seed) = found else {
-        println!("no seed from 1 to {seeds} stops the program");
-        return Ok(());
-    };
-    // A seed always gives the same run, so there was no need to keep the output.
-    let result = simulate(module, limits, now, Some(seed));
-    eprintln!("This was seed {seed}. To repeat it, use --seed {seed}");
-    result
+        cns_vm::run(self.module, self.limits, host)
+    }
+
+    fn network(&self, seed: Option<u64>) -> SimulatedNetwork {
+        let seed = seed.filter(|_| self.faults);
+        seed.map_or_else(SimulatedNetwork::default, SimulatedNetwork::with_faults)
+    }
+
+    /// Runs the program once, and shows everything.
+    fn show(&self, seed: Option<u64>) -> Result<(), Failure> {
+        let (disk, network) = (SimulatedDisk::default(), self.network(seed));
+        let result = self.run(seed, &mut io::stdout().lock(), &disk, &network);
+        let result = show_result(result);
+        let changes = disk.changes();
+        if !changes.is_empty() {
+            let mut lines = vec![
+                "This run was simulated, and nothing on the disk has changed. These files would have:"
+                    .to_string(),
+            ];
+            let shown = changes.iter().take(MAX_LINES);
+            lines.extend(shown.map(|path| format!("  {path}")));
+            let hidden = changes.len().saturating_sub(MAX_LINES);
+            if hidden > 0 {
+                lines.push(format!("  ... {hidden} more ..."));
+            }
+            say(&lines.join("\n"));
+        }
+        let faults = network.faults();
+        if !faults.is_empty() {
+            let mut lines = vec!["These requests went wrong because of --faults:".to_string()];
+            // The last ones are the most likely reason if the program has stopped.
+            let hidden = faults.len().saturating_sub(MAX_LINES);
+            if hidden > 0 {
+                lines.push(format!("  ... {hidden} more ..."));
+            }
+            lines.extend(faults[hidden..].iter().map(|fault| format!("  {fault}")));
+            say(&lines.join("\n"));
+        }
+        result
+    }
+
+    /// Looks for a seed that stops the program, starting at 1.
+    fn try_seeds(&self, seeds: u64) -> Result<(), Failure> {
+        let stops = |&seed: &u64| {
+            let (disk, network) = (SimulatedDisk::default(), self.network(Some(seed)));
+            let result = self.run(Some(seed), &mut io::sink(), &disk, &network);
+            result.is_err()
+        };
+        let Some(seed) = (1..=seeds).find(stops) else {
+            println!("no seed from 1 to {seeds} stops the program");
+            return Ok(());
+        };
+        // A seed always gives the same run, so there was no need to keep the output.
+        let result = self.show(Some(seed));
+        let more = if self.faults { " --faults" } else { "" };
+        say(&format!(
+            "This was seed {seed}. To repeat it, use --seed {seed}{more}"
+        ));
+        result
+    }
 }
 
 /// How many calls to show at each end of a long trace.

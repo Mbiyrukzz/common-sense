@@ -318,13 +318,24 @@ most programs. The connection is not used again after that. So nobody can hide s
 **What nobody has asked for yet costs memory too.** A program can send the same large String a thousand times, and there is only one
 of it. But each request on its way is a copy, and that has to stay within `--memory`.
 
+**A request can arrive after the program has given up on it.** In a real network, it can wait somewhere for a while. If
+`--faults` left this out, a program that asks whether its payment arrived, and pays again if not, would seem to be right.
+
+**One request in ten goes wrong with `--faults`.** With half of them, programs that try again a few times would mostly run out of
+tries, and what comes after a success would hardly be tested. With one in a thousand, most seeds would show nothing.
+
+**The seed decides about faults and about the order apart from each other.** Both have a random generator of their own. So a
+program that sends one more request does not get another order of its tasks just because of that.
+
+**Without a service, there is no simulated fault.** A program that is told that a connection broke would believe that somebody
+may have seen its request. That is only true if somebody is there.
+
 **Speed is compared with jumps in the same places.** On many Intel processors since 2015, a jump that
 crosses a 32-byte line is slow. Any change to the interpreter moves all jumps, which made the same instructions up to
 25% faster or slower. Builds with `RUSTFLAGS="-C llvm-args=-x86-branches-within-32B-boundaries"` can be compared.
 
 ## Next, in order
 
-1. Requests that fail at random in simulated runs. See the [design](http.md#steps).
-2. Databases, and making JSON from structs and back.
+Databases, and making JSON from structs and back. Each gets a design first.
 
 A JIT comes after these, using Cranelift.

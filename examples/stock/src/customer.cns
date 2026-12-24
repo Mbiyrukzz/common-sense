@@ -3,31 +3,15 @@
 //     cns run
 //     cns run src/customer.cns
 
-import std/http
-
-fn order(item: String, count: Int) -> String {
-    let order = Json.Object(["item": Json.String(item), "count": Json.Number(to_decimal(count))])
-    for i in 0..5 {
-        match http.post("http://localhost:8080/orders", order) {
-            Ok(response) => {
-                if response.is_ok() { return "ordered" }
-                return "not ordered, ${response.body}"
-            }
-            Err(error) => match error {
-                // The service has not seen it, so it is safe to try again.
-                NotSent(why) => {
-                    print("${why}, trying again")
-                    sleep(Duration.seconds(1))
-                }
-                // Trying again could order twice.
-                NoAnswer(why) => return "maybe ordered, somebody has to look: ${why}"
-                BadAnswer(why) => return "maybe ordered, somebody has to look: ${why}"
-            }
-        }
-    }
-    return "not ordered, nobody is there"
-}
+import buying
 
 fn main() {
-    for i in 0..3 { print(order("tea", 4)) }
+    let customer = "customer of ${Time.now()}"
+    for i in 0..3 {
+        match buying.order("${customer}, order ${i}", "tea", 4) {
+            Ordered => print("ordered")
+            NotOrdered(why) => print("not ordered, ${why}")
+            Unknown => print("maybe ordered, somebody has to look")
+        }
+    }
 }
