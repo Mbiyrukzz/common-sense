@@ -1,0 +1,53 @@
+// How messages name a place. The own function of a type can start its message with one.
+
+struct Inner: FromJson {
+    message: String
+    fn from_json(json: Json) -> Result<Inner, String> {
+        return Err(match json { String(text) => text, _ => "not a text" })
+    }
+}
+
+struct Outer: FromJson { inner: Inner }
+struct Other: FromJson { inner: Inner as "in ner" }
+
+fn show(message: String) {
+    let json = Json.Object(["inner": Json.String(message), "in ner": Json.String(message)])
+    let outer: Result<Outer, String> = from_json(json)
+    let other: Result<Other, String> = from_json(json)
+    match outer { Ok(_) => print("?"), Err(why) => print(why) }
+    match other { Ok(_) => print("?"), Err(why) => print(why) }
+}
+
+
+fn main() {
+    show("too short")
+    // expect: inner: too short
+    // expect: ["in ner"]: too short
+    show("message: too short")
+    // expect: inner.message: too short
+    // expect: ["in ner"].message: too short
+    show("message.a[3].b: too short")
+    // expect: inner.message.a[3].b: too short
+    // expect: ["in ner"].message.a[3].b: too short
+    show("lines[3]: too short")
+    // expect: inner.lines[3]: too short
+    // expect: ["in ner"].lines[3]: too short
+    show("[3]: too short")
+    // expect: inner[3]: too short
+    // expect: ["in ner"][3]: too short
+    show("größe: too short")
+    // expect: inner.größe: too short
+    // expect: ["in ner"].größe: too short
+    show(": a")
+    // expect: inner: : a
+    // expect: ["in ner"]: : a
+    show("in-transit: a")
+    // expect: inner: in-transit: a
+    // expect: ["in ner"]: in-transit: a
+    show("wrong")
+    // expect: inner: wrong
+    // expect: ["in ner"]: wrong
+    show("one two: a")
+    // expect: inner: one two: a
+    // expect: ["in ner"]: one two: a
+}

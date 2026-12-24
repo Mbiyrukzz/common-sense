@@ -12,7 +12,7 @@ pub enum Ask {
 
 // If a customer gets no answer, the order may have arrived or not. With an id, they can send it
 // again: the same id gets the same answer, and nothing is taken twice.
-pub struct Order {
+pub struct Order: FromJson + ToJson {
     id: Option<String>
     item: String
     count: Int
@@ -56,7 +56,7 @@ pub struct Shop: http.Service {
         self.asks.send(Ask.Count(item, answer))
         match answer.receive() {
             Some(found) => match found {
-                Some(count) => return http.json(200, Json.Number(to_decimal(count)))
+                Some(count) => return http.json(200, count)
                 None => return http.text(404, "we do not sell ${item}")
             }
             None => return http.Response.new(500)
@@ -64,13 +64,10 @@ pub struct Shop: http.Service {
     }
 
     fn order(self, request: http.Request) -> http.Response {
-        let json = match request.body.parse_json() {
-            Ok(json) => json
+        let order = match read_order(request.body) {
+            Ok(order) => order
+            // Such as `count: missing`.
             Err(message) => return http.text(400, message)
-        }
-        let order = match read_order(json) {
-            Some(order) => order
-            None => return http.text(400, "an order has an `item` and a `count` from 1 on")
         }
         let answer: Channel<Bool> = Channel.new(1)
         self.asks.send(Ask.Take(order, answer))
@@ -84,9 +81,8 @@ pub struct Shop: http.Service {
     }
 }
 
-fn read_order(json: Json) -> Option<Order> {
-    let id = match json.get("id") { Some(id) => id.string(), None => None }
-    let order = Order { id: id, item: json.get("item")?.string()?, count: json.get("count")?.int()? }
-    if order.count < 1 { return None }
-    return Some(order)
+fn read_order(body: String) -> Result<Order, String> {
+    let order: Order = from_json(body.parse_json()?)?
+    if order.count < 1 { return Err("count: has to be at least 1") }
+    return Ok(order)
 }

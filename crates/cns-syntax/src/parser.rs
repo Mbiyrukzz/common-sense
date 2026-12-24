@@ -234,8 +234,7 @@ impl<'t> Parser<'t, '_> {
             path.push_str(&name.name);
             span = span.to(name.span);
         }
-        if self.peek() == &Tok::Ident("as".to_string()) && !self.token().newline {
-            self.advance();
+        if self.eat_as() {
             name = self.ident("a name for the module")?;
         }
         self.end_of_stmt()?;
@@ -267,7 +266,13 @@ impl<'t> Parser<'t, '_> {
             let name = self.ident("a field name")?;
             self.expect(Tok::Colon)?;
             let ty = self.ty()?;
-            fields.push(Field { private, name, ty });
+            let in_json = self.name_in_json()?;
+            fields.push(Field {
+                private,
+                name,
+                ty,
+                in_json,
+            });
             self.end_of_field()?;
         }
         self.advance();
@@ -305,7 +310,12 @@ impl<'t> Parser<'t, '_> {
                 }
                 self.expect(Tok::RParen)?;
             }
-            variants.push(Variant { name, payload });
+            let in_json = self.name_in_json()?;
+            variants.push(Variant {
+                name,
+                payload,
+                in_json,
+            });
             self.end_of_field()?;
         }
         self.advance();
@@ -490,6 +500,36 @@ impl<'t> Parser<'t, '_> {
     }
 
     /// Fields are separated by commas, line breaks or both.
+    /// `as`, which is a name like any other in all other places.
+    fn eat_as(&mut self) -> bool {
+        let is_as = self.peek() == &Tok::Ident("as".to_string()) && !self.token().newline;
+        if is_as {
+            self.advance();
+        }
+        is_as
+    }
+
+    /// `as "name"` behind a field or variant, if it has another name in JSON.
+    fn name_in_json(&mut self) -> Parse<Option<Ident>> {
+        if !self.eat_as() {
+            return Ok(None);
+        }
+        let span = self.span();
+        let Tok::Str(parts) = self.peek() else {
+            return self.unexpected("the name in JSON, such as `\"name\"`");
+        };
+        let name = match &parts[..] {
+            [StrTok::Text(text)] => text.clone(),
+            _ => {
+                let message = "a name in JSON is always the same";
+                let label = "`${...}` cannot be used here";
+                return self.fail(Diagnostic::new("E0201", span, message, label));
+            }
+        };
+        self.advance();
+        Ok(Some(Ident { name, span }))
+    }
+
     fn end_of_field(&mut self) -> Parse<()> {
         if self.eat(&Tok::Comma) || self.token().newline || self.peek() == &Tok::RBrace {
             Ok(())

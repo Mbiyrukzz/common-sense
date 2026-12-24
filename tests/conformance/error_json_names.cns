@@ -1,0 +1,31 @@
+// Names in JSON that cannot be right.
+
+struct Twice: ToJson + FromJson {
+    a: Int as "x"
+    b: Int as "x"                               // expect-error: E0353
+    c: Int
+    d: Int as "c"                               // expect-error: E0353
+    e: Int as "f"
+    f: Int                                      // expect-error: E0353
+}
+
+enum Same: ToJson {
+    A as "B"
+    B                                           // expect-error: E0353
+}
+
+// Nothing uses the names of these.
+struct Plain { a: Int as "A", b: Int as "A" }   // expect-error: E0354
+enum Kind { A as "a" }                          // expect-error: E0354
+
+struct Own: ToJson {
+    a: Int as "A"                               // expect-error: E0354
+    fn to_json(self) -> Json { return Json.Null }
+}
+
+struct Fine: ToJson + FromJson {
+    a: Int as "A"
+    fn to_json(self) -> Json { return Json.Null }
+}
+
+fn main() { }

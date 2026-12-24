@@ -50,7 +50,7 @@ Each version is done when its last line is true, and not on a certain day. Every
 
 ### 0.2: a service that keeps its data
 
-1. [JSON from structs and back](json.md).
+1. [JSON from structs and back](json.md). *Done.*
 2. [Databases](databases.md): SQLite, PostgreSQL and MySQL, in real and simulated runs.
 3. `Env.get`, for settings and passwords, with the effect `env`. It is a part of the fourth step for databases.
 

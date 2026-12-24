@@ -40,9 +40,9 @@ pub struct Request {
         return request
     }
 
-    pub fn with_json(take self, json: Json) -> Request {
+    pub fn with_json<T: ToJson>(take self, value: T) -> Request {
         var request = self.with_header("content-type", "application/json")
-        request.body = to_string(json)
+        request.body = to_string(to_json(value))
         return request
     }
 }
@@ -75,8 +75,8 @@ pub fn text(status: Int, text: String) -> Response {
     return with_body(status, "text/plain; charset=utf-8", text)
 }
 
-pub fn json(status: Int, json: Json) -> Response {
-    return with_body(status, "application/json", to_string(json))
+pub fn json<T: ToJson>(status: Int, value: T) -> Response {
+    return with_body(status, "application/json", to_string(to_json(value)))
 }
 
 fn with_body(status: Int, kind: String, body: String) -> Response {
@@ -190,8 +190,8 @@ pub fn get(url: String) -> Result<Response, Error> {
     return send(Request.new("GET", url), Duration.seconds(30))
 }
 
-pub fn post(url: String, json: Json) -> Result<Response, Error> {
-    return send(Request.new("POST", url).with_json(json), Duration.seconds(30))
+pub fn post<T: ToJson>(url: String, value: T) -> Result<Response, Error> {
+    return send(Request.new("POST", url).with_json(value), Duration.seconds(30))
 }
 
 pub fn send(request: Request, at_most: Duration) -> Result<Response, Error> {

@@ -1157,6 +1157,7 @@ fn the_example_works() {
     let customer = folder("customer", &read("customer.cns"));
     let buying = read("buying.cns").replace("8080", &server.port.to_string());
     std::fs::write(customer.join("buying.cns"), buying).unwrap();
+    std::fs::write(customer.join("shop.cns"), read("shop.cns")).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_cns"))
         .args(["run", "main.cns"])
         .current_dir(customer)

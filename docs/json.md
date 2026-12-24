@@ -1,6 +1,7 @@
 # JSON from structs and back
 
-*Status: approved. The [steps](#steps) say what is implemented.*
+*Status: approved, and all [steps](#steps) are implemented. The
+[language reference](language.md#json-from-structs-and-back) says how to use it.*
 
 A program can take a [Json](language.md#json) apart field by field, and build one the same way. For a type with ten
 fields, that is twenty lines in which it is easy to mix up two names. This document says how the compiler writes them.
@@ -92,7 +93,8 @@ struct Parcel: FromJson {
 }
 ```
 
-Two fields with the same name in JSON are an error.
+Two fields or variants with the same name in JSON are an error. So is an `as` that has no effect, because the type has no
+function that the compiler writes.
 
 ### Private fields
 
@@ -110,6 +112,8 @@ expected an object, found a list
 ```
 
 Only the first mistake is reported.
+
+A name that is not like one in a program stands in brackets, as the key of a Map does: `["created-at"]: missing`.
 
 A function of a type's own only says what is wrong, and the place is put in front. If its message starts with a place in that
 type, as in `password: too short`, both become one: `users[1].password: too short`.
@@ -174,7 +178,7 @@ Each is finished with its tests and a part in the language reference before the 
    *Test:* for random types and values, reading what was written gives the same value again, and the JSON is what
    Python reads as well. If one place in it is broken at random, the message names exactly this place. *Done.*
 2. Enums, `as`, and the functions of `http`. The examples use them. *Test:* as above, and all programs that call the
-   functions of `http` with a Json give the same as before.
+   functions of `http` with a Json give the same as before. *Done.*
 
 Left for later: enums with values, all mistakes at once, a Duration, and a description of the types for others, such as
 OpenAPI.

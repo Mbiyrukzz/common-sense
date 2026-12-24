@@ -395,9 +395,10 @@ String that says what is wrong. If nothing else names the type, `Order.from_json
 | `Option<T>` | `null`, or the value | a field that is missing is `None` too |
 | `List<T>`, `Map<String, T>` | an array, an object | |
 | a struct with the trait | an object with its fields, in their order | other fields in the JSON are ignored |
+| an enum with the trait | a text with the name of the variant | any other text is an error |
 
-- Nothing else has a form in JSON, such as a Duration, a Map with other keys, or an enum. If a field has such a type, the
-  struct needs functions of its own.
+- Nothing else has a form in JSON, such as a Duration, a Map with other keys, or an enum with values. If a field has such a
+  type, the struct needs functions of its own.
 - `Some(None)` and `Some(Json.Null)` become `null` too, so they are read as `None`.
 - A Json cannot hold a Float that is NaN, infinite, or 1e34 and more. `to_json` [stops](#stopping) the program then. Of tiny
   ones, it keeps 34 digits behind the point.
@@ -411,29 +412,44 @@ prices["green tea"]: expected a number, found null
 expected an object, found a list
 ```
 
-A struct or enum can have functions of its own instead. An enum needs them, and so does a struct with `private` fields, as the
-compiler would show these to others, or let others choose them:
+If a field or variant has another name in JSON, that stands behind `as`. Messages use this name too:
 
 ```
 enum Status: ToJson + FromJson {
+    Open as "open"
+    Shipped as "in-transit"
+}
+
+struct Parcel: ToJson + FromJson {
+    status: Status
+    created_at: Time as "createdAt"
+}
+```
+
+For `{"status": "sent"}`, the message is `status: expected "open" or "in-transit", found another text`. A name that is not like one
+in a program stands in brackets there, as in `["in-transit"]: missing`.
+
+A struct or enum can have functions of its own instead. An enum with values needs them, and so does a struct with `private`
+fields, as the compiler would show these to others, or let others choose them:
+
+```
+enum Payment: ToJson + FromJson {
     Open
-    Shipped
+    Paid(Date)
 
     fn to_json(self) -> Json {
-        return Json.String(match self { Open => "open", Shipped => "in-transit" })
+        return match self { Open => Json.Null, Paid(on) => to_json(on) }
     }
 
-    fn from_json(json: Json) -> Result<Status, String> {
-        let text: String = from_json(json)?
-        if text == "open" { return Ok(Status.Open) }
-        if text == "in-transit" { return Ok(Status.Shipped) }
-        return Err("expected `open` or `in-transit`")
+    fn from_json(json: Json) -> Result<Payment, String> {
+        let paid: Option<Date> = from_json(json)?
+        return Ok(match paid { Some(on) => Payment.Paid(on), None => Payment.Open })
     }
 }
 ```
 
 Inside a function of its own, `from_json` and `to_json` still mean the built-in ones. The place of a mistake is put in front
-of what these functions say, as in `orders[0].status: expected a text, found null`. If their message starts with a place
+of what these functions say, as in `orders[0].payment: expected a text, found a number`. If their message starts with a place
 itself, such as `[2]: ` or `name: `, the two become one.
 
 `ToJson` and `FromJson` can be asked for like other [constraints](#generic-functions-and-types), also by a type or a
@@ -1348,7 +1364,7 @@ struct Shop: http.Service {
 
     fn count(self, item: String) -> http.Response {
         return match self.stock.get(item) {
-            Some(count) => http.json(200, Json.Number(to_decimal(count)))
+            Some(count) => http.json(200, count)
             None => http.text(404, "we do not sell ${item}")
         }
     }
@@ -1404,15 +1420,17 @@ struct Response {
 | `query(name)` | what the URL has for this name behind the `?`, as an Option |
 | `header(name)` | the first header with this name, as an Option. Capitals make no difference |
 | `with_header(name, value)` | the request with this header instead of those with the same name |
-| `with_json(json)` | the request with this body, and the header that says what it is |
+| `with_json(value)` | the request with this body, and the header that says what it is |
 
 | For a response | Gives |
 |---|---|
-| `http.text(status, text)` `http.json(status, json)` | a response with this body, and the header that says what it is |
+| `http.text(status, text)` `http.json(status, value)` | a response with this body, and the header that says what it is |
 | `http.Response.new(status)` | a response without a body |
 | `is_ok()` | whether the status is from 200 to 299 |
 | `header(name)` `with_header(name, value)` | the same as for a request |
 
+- `http.json`, `http.post` and `with_json` take a Json and everything else with a [form in JSON](#json-from-structs-and-back),
+  such as a List, or a struct with `ToJson`. `from_json(request.body.parse_json()?)?` reads a body.
 - `part` and `query` give the text that is meant, so `caf%C3%A9` is `café`. In `is`, the path is written like that too. `/`
   is only a separator where it was sent as one.
 - To send several headers with the same name, add them to the List `headers`.
@@ -1489,7 +1507,7 @@ fn price(item: String) -> Result<Decimal, String> {
 | Call | Sends |
 |---|---|
 | `http.get(url)` | a `GET`, and waits at most 30 seconds |
-| `http.post(url, json)` | a `POST` with JSON, and waits as long |
+| `http.post(url, value)` | a `POST` with JSON, and waits as long |
 | `http.send(request, at_most)` | any request, and waits at most this Duration |
 
 All of them give a `Result<http.Response, http.Error>`. `http.encode(text)` makes a text fit for a part of a path, or for a

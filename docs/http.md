@@ -21,7 +21,7 @@ struct Shop: http.Service {
 
     fn count(self, item: String) -> http.Response {
         return match self.stock.get(item) {
-            Some(count) => http.json(200, Json.Number(to_decimal(count)))
+            Some(count) => http.json(200, count)
             None => http.text(404, "we do not sell ${item}")
         }
     }
@@ -103,7 +103,7 @@ struct Request {
 | `query(name)` | what the URL has for this name behind the `?`, as an Option |
 | `header(name)` | the first header with this name, as an Option. Capitals make no difference |
 | `with_header(name, value)` | the request with this header instead of those with the same name |
-| `with_json(json)` | the request with this body, and the header that says what it is |
+| `with_json(value)` | the request with this body, and the header that says what it is |
 
 - `part` and `query` give the text that is meant, so `caf%C3%A9` is `café`. `/` is only a separator where it was sent
   as one.
@@ -125,7 +125,7 @@ struct Response {
 | | Gives |
 |---|---|
 | `http.text(status, text)` | a response with text |
-| `http.json(status, json)` | a response with JSON |
+| `http.json(status, value)` | a response with JSON |
 | `http.Response.new(status)` | a response without a body |
 | `is_ok()` | whether the status is from 200 to 299 |
 | `header(name)` `with_header(name, value)` | the same as for a request |
@@ -202,7 +202,7 @@ fn price(item: String) -> Result<Decimal, String> {
 | Call | Sends |
 |---|---|
 | `http.get(url)` | a `GET`, and waits at most 30 seconds |
-| `http.post(url, json)` | a `POST` with JSON, and waits as long |
+| `http.post(url, value)` | a `POST` with JSON, and waits as long |
 | `http.send(request, at_most)` | any request, and waits at most this Duration |
 
 All of them give a `Result<http.Response, http.Error>`. The error has a text form. `http.encode(text)` makes a text fit

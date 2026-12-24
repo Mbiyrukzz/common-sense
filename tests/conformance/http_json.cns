@@ -1,0 +1,63 @@
+// The functions of `http` that write JSON take any value that has a form there.
+// options: --now 2026-12-24T09:30:00Z
+
+import std/http
+
+struct Item: ToJson + FromJson {
+    name: String
+    kind: Kind
+}
+
+enum Kind: ToJson + FromJson { Tea as "tea", Cup as "cup" }
+
+struct Secret: ToJson {
+    private code: Int
+    fn to_json(self) -> Json { return Json.String("hidden") }
+}
+
+struct Echo: http.Service {
+    more: Item
+
+    fn answer(self, request: http.Request) -> http.Response {
+        let item = match read(request.body) {
+            Ok(item) => item
+            Err(why) => return http.json(400, ["error": why])
+        }
+        return http.json(200, [item, copy(self.more)])
+    }
+}
+
+fn read(body: String) -> Result<Item, String> { return from_json(body.parse_json()?) }
+
+fn post<T: ToJson>(value: T) {
+    match http.post("http://localhost:80/", value) {
+        Ok(response) => print("${response.status} ${response.body}")
+        Err(error) => print(error)
+    }
+}
+
+fn main() {
+    let request = http.Request.new("POST", "/")
+    let item = Item { name: "Earl Grey", kind: Kind.Tea }
+    print(request.with_json(item).body)         // expect: {"name":"Earl Grey","kind":"tea"}
+    print(item.name)                            // expect: Earl Grey
+    print(http.json(200, item).body)            // expect: {"name":"Earl Grey","kind":"tea"}
+    print(http.json(200, Secret { code: 5 }).body) // expect: "hidden"
+    print(http.json(200, "a \"b\"").body)       // expect: "a \"b\""
+    print(http.json(200, 1.50d).body)           // expect: 1.50
+    print(http.json(200, [Some(1), None]).body) // expect: [1,null]
+    print(http.json(200, ["a": [Date.new(2026, 12, 24)]]).body) // expect: {"a":["2026-12-24"]}
+    // A Json stays what it is.
+    let json = Json.Array([Json.Null, Json.Number(1d)])
+    print(http.json(200, json).body)            // expect: [null,1]
+    print(http.json(200, to_json(item)).body)   // expect: {"name":"Earl Grey","kind":"tea"}
+    print(json)                                 // expect: [null,1]
+
+    scope {
+        let server = spawn http.serve(80, Echo { more: Item { name: "a \"cup\"", kind: Kind.Cup } })
+        post(item)                              // expect: 200 [{"name":"Earl Grey","kind":"tea"},{"name":"a \"cup\"","kind":"cup"}]
+        post(["name": "a"])                     // expect: 400 {"error":"kind: missing"}
+        post(json)                              // expect: 400 {"error":"expected an object, found a list"}
+        server.cancel()
+    }
+}

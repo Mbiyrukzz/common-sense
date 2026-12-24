@@ -7,8 +7,8 @@ import shop
 
 // Gives the status.
 fn order(item: String, count: Int) -> Int {
-    let json = Json.Object(["item": Json.String(item), "count": Json.Number(to_decimal(count))])
-    return match http.post("http://localhost:8080/orders", json) {
+    let order = shop.Order { id: None, item: item, count: count }
+    return match http.post("http://localhost:8080/orders", order) {
         Ok(response) => response.status
         Err(_) => 0
     }
@@ -28,8 +28,8 @@ fn main() {
         let tea_shop = shop.Shop { asks: asks }
 
         // `answer` is a method like any other, so most tests need no network.
-        let wrong = http.Request.new("POST", "/orders").with_json(Json.Object(["item": Json.String("tea")]))
-        assert(tea_shop.answer(wrong).status == 400)
+        let wrong = tea_shop.answer(http.Request.new("POST", "/orders").with_json(["item": "tea"]))
+        assert(wrong.status == 400 && wrong.body == "count: missing")
         assert(tea_shop.answer(http.Request.new("DELETE", "/stock/tea")).status == 404)
 
         scope {

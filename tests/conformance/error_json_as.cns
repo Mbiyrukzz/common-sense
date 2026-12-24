@@ -1,0 +1,20 @@
+// `as` with something else than a name in JSON.
+
+struct A: ToJson { a: Int as b }                // expect-error: E0201
+
+struct B: ToJson { a: Int as "b${1}" }          // expect-error: E0201
+
+struct C: ToJson { a: Int as }                  // expect-error: E0201
+
+struct D: ToJson { a as "b": Int }              // expect-error: E0201
+
+enum E: ToJson { A "b" }                        // expect-error: E0201
+
+enum F: ToJson { A as "b" as "c" }              // expect-error: E0201
+
+enum G: ToJson {
+    A
+    as "b"                                      // expect-error: E0201
+}
+
+fn main() { }

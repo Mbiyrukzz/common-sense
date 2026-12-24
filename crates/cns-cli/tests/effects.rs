@@ -839,6 +839,7 @@ fn json_calls_functions_of_types() {
 pub struct Plain: ToJson + FromJson { a: Int }
 "#;
     let start = r#"import logs
+import std/http
 
 struct Pages<T: ToJson + FromJson>: ToJson + FromJson {
     all: List<Option<T>>
@@ -867,21 +868,39 @@ fn main() {
     check(
         "json_to",
         "let pages: Map<String, Pages<logs.Log>> = [:]\nprint(save(pages))",
-        "fs    main (src/main.cns:13:7) > save (src/main.cns:7:47) > to_json > \
-         Pages.to_json (src/main.cns:4:10) > to_json > \
+        "fs    main (src/main.cns:14:7) > save (src/main.cns:8:47) > to_json > \
+         Pages.to_json (src/main.cns:5:10) > to_json > \
          logs.Log.to_json (../logs/src/lib.cns:5:17) > File.write",
     );
     check(
         "json_from",
         "let pages: Result<List<Pages<logs.Log>>, String> = read()",
-        "fs    main (src/main.cns:12:56) > read (src/main.cns:9:54) > from_json > \
-         Pages.from_json (src/main.cns:4:10) > from_json > \
+        "fs    main (src/main.cns:13:56) > read (src/main.cns:10:54) > from_json > \
+         Pages.from_json (src/main.cns:5:10) > from_json > \
          logs.Log.from_json (../logs/src/lib.cns:10:22) > File.read",
     );
     check(
         "json_none",
         "let pages: Result<List<Pages<logs.Plain>>, String> = read()\n\
          print(save([logs.Plain { a: 1 }]))",
+        "none",
+    );
+    let request = "http.Request.new(\"POST\", \"/\")";
+    check(
+        "json_response",
+        "print(http.json(200, [logs.Log { text: \"a\" }]).body)",
+        "fs    main (src/main.cns:13:11) > http.json > \
+         logs.Log.to_json (../logs/src/lib.cns:5:17) > File.write",
+    );
+    check(
+        "json_request",
+        &format!("print({request}.with_json(logs.Log {{ text: \"a\" }}).body)"),
+        "fs    main (src/main.cns:13:11) > http.Request.with_json > \
+         logs.Log.to_json (../logs/src/lib.cns:5:17) > File.write",
+    );
+    check(
+        "json_http_none",
+        &format!("print({request}.with_json(http.json(200, logs.Plain {{ a: 1 }}).status).body)"),
         "none",
     );
 }

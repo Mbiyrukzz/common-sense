@@ -99,6 +99,8 @@ pub struct Variant {
     pub name: Ident,
     /// The types of the values that come with this variant.
     pub payload: Vec<TypeExpr>,
+    /// Its name in JSON if that is another one, as in `Open as "open"`.
+    pub in_json: Option<Ident>,
 }
 
 #[derive(Debug)]
@@ -119,6 +121,8 @@ pub struct Field {
     pub private: bool,
     pub name: Ident,
     pub ty: TypeExpr,
+    /// Its name in JSON if that is another one, as in `created_at: Time as "createdAt"`.
+    pub in_json: Option<Ident>,
 }
 
 #[derive(Debug)]

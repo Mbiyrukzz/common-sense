@@ -20,10 +20,25 @@ fn field<T: FromJson>(json: Json, name: String) -> Result<T, String> {
             let value: Result<T, String> = from_json(json)
             return match value {
                 Ok(value) => Ok(value)
-                Err(why) => Err(within(name, why))
+                Err(why) => Err(within(place(name), why))
             }
         }
         None => return if_missing(name)
+    }
+}
+
+// For those that it writes for an enum. This tells what is wrong with a value that is none of
+// these names.
+fn none_of(names: List<String>, json: Json) -> String {
+    var wanted = ""
+    for i, name in names {
+        if i > 0 && i < names.len() - 1 { wanted += ", " }
+        if i > 0 && i == names.len() - 1 { wanted += " or " }
+        wanted += "${Json.String(name)}"
+    }
+    return match json {
+        String(_) => "expected ${wanted}, found another text"
+        _ => not_a(wanted, json)
     }
 }
 
@@ -146,7 +161,7 @@ fn map_from<T: FromJson>(json: Json) -> Result<Map<String, T>, String> {
                 let value: Result<T, String> = from_json(field)
                 match value {
                     Ok(value) => all[key] = value
-                    Err(why) => return Err(within("[${Json.String(key)}]", why))
+                    Err(why) => return Err(within(in_brackets(key), why))
                 }
             }
             return Ok(all)
@@ -158,7 +173,7 @@ fn map_from<T: FromJson>(json: Json) -> Result<Map<String, T>, String> {
 // For fields that are not there.
 
 fn option_missing<T>(name: String) -> Result<Option<T>, String> { return Ok(None) }
-fn other_missing<T>(name: String) -> Result<T, String> { return Err("${name}: missing") }
+fn other_missing<T>(name: String) -> Result<T, String> { return Err("${place(name)}: missing") }
 
 // Messages. They say what is wrong and never what the value was, as that can be a password.
 
@@ -174,18 +189,30 @@ fn not_a(wanted: String, json: Json) -> String {
     return "expected ${wanted}, found ${found}"
 }
 
+// How a field is called in a message: `count`, or `["in-transit"]` if it is not a name that a
+// program could have.
+fn place(name: String) -> String {
+    if name != "" && after_name(name) == "" { return name }
+    return in_brackets(name)
+}
+
+fn in_brackets(name: String) -> String { return "[${Json.String(name)}]" }
+
 // Adds where it is. `why` can already say that for something further inside, as in
 // `[0].count: missing` or `count: missing`.
 fn within(place: String, why: String) -> String {
     if why.starts_with("[") { return "${place}${why}" }
-    let letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_"
-    var count = 0
-    for letter in why.chars() {
-        if !letters.contains(letter) {
-            if count > 0 && ":.[".contains(letter) { return "${place}.${why}" }
-            break
-        }
-        count += 1
-    }
+    let next = after_name(why)
+    if next != "" && !why.starts_with(next) && ":.[".contains(next) { return "${place}.${why}" }
     return "${place}: ${why}"
+}
+
+// The first character that cannot be in a name, or nothing.
+fn after_name(text: String) -> String {
+    let letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_"
+    for letter in text.chars() {
+        // Those after `~` can be letters of other languages.
+        if letter <= "~" && !letters.contains(letter) { return letter }
+    }
+    return ""
 }

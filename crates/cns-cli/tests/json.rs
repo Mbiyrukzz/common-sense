@@ -26,13 +26,22 @@ enum Type {
     Option(Box<Type>),
     /// By position. If it is generic, with what its parameter stands for.
     Struct(usize, Option<Box<Type>>),
+    /// By position, too.
+    Enum(usize),
     /// The parameter of the struct that this is in.
     Param,
 }
 
-struct Struct {
+/// What a program declares.
+#[derive(Default)]
+struct Decl {
     generic: bool,
+    /// The fields of a struct, `f0`, `f1` and so on.
     fields: Vec<Type>,
+    /// The variants of an enum, `V0`, `V1` and so on.
+    variants: usize,
+    /// The names of all these in JSON.
+    names: Vec<String>,
 }
 
 /// JSON as the program writes it.
@@ -58,8 +67,51 @@ const STRINGS: [&str; 9] = [
     "ü 😀",
 ];
 
+/// Other names for fields and variants in JSON.
+const NAMES: [&str; 9] = [
+    "createdAt",
+    "in-transit",
+    "",
+    "a.b",
+    "größe",
+    "2nd",
+    "\"\\ \n",
+    "f0",
+    "V1",
+];
+
+/// Names for so many things that are called `f0`, `f1` and so on in the program.
+fn names(random: &mut Random, letter: char, count: usize) -> Vec<String> {
+    let own = |i: usize| format!("{letter}{i}");
+    match random.below(4) {
+        // Each has the name of the next one.
+        0 => (0..count).map(|i| own((i + 1) % count)).collect(),
+        1 => {
+            let start = random.below(NAMES.len());
+            let mut names: Vec<String> = Vec::new();
+            for i in 0..count {
+                let other = NAMES[(start + i) % NAMES.len()];
+                let is_free =
+                    (i..count).all(|i| own(i) != other) && !names.iter().any(|n| n == other);
+                names.push(match is_free && random.percent(70) {
+                    true => other.to_string(),
+                    false => own(i),
+                });
+            }
+            names
+        }
+        _ => (0..count).map(own).collect(),
+    }
+}
+
+/// Whether a message shows a name like this without quotes.
+fn is_plain(name: &str) -> bool {
+    let is_letter = |c: char| c.is_ascii_alphanumeric() || c == '_' || !c.is_ascii();
+    !name.is_empty() && name.chars().all(is_letter)
+}
+
 impl Type {
-    fn random(random: &mut Random, structs: &[Struct], open: bool, depth: usize) -> Type {
+    fn random(random: &mut Random, decls: &[Decl], open: bool, depth: usize) -> Type {
         use Type::*;
         let simple = [Int, Float, Decimal, Bool, String, Date, Time, Json];
         if open && random.percent(30) {
@@ -68,14 +120,17 @@ impl Type {
         if depth == 0 || random.percent(35) {
             return random.pick(&simple);
         }
-        let inner = |random: &mut Random| Box::new(Type::random(random, structs, open, depth - 1));
-        match random.below(if structs.is_empty() { 3 } else { 6 }) {
+        let inner = |random: &mut Random| Box::new(Type::random(random, decls, open, depth - 1));
+        match random.below(if decls.is_empty() { 3 } else { 7 }) {
             0 => List(inner(random)),
             1 => Map(inner(random)),
             2 => Option(inner(random)),
             _ => {
-                let id = random.below(structs.len());
-                Struct(id, structs[id].generic.then(|| inner(random)))
+                let id = random.below(decls.len());
+                match decls[id].variants {
+                    0 => Struct(id, decls[id].generic.then(|| inner(random))),
+                    _ => Enum(id),
+                }
             }
         }
     }
@@ -108,6 +163,7 @@ impl Type {
             Type::Option(ty) => format!("Option<{}>", ty.name()),
             Type::Struct(id, None) => format!("S{id}"),
             Type::Struct(id, Some(ty)) => format!("S{id}<{}>", ty.name()),
+            Type::Enum(id) => format!("E{id}"),
             Type::Param => "T".to_string(),
         }
     }
@@ -134,10 +190,9 @@ fn number(random: &mut Random, whole: usize, fraction: usize) -> String {
 }
 
 /// A value, as the program writes it as JSON and as it is written in the program.
-fn value(ty: &Type, structs: &[Struct], random: &mut Random, depth: usize) -> (Json, String) {
+fn value(ty: &Type, decls: &[Decl], random: &mut Random, depth: usize) -> (Json, String) {
     let count = if depth == 0 { 0 } else { random.below(3) };
-    let inner =
-        |random: &mut Random, ty: &Type| value(ty, structs, random, depth.saturating_sub(1));
+    let inner = |random: &mut Random, ty: &Type| value(ty, decls, random, depth.saturating_sub(1));
     match ty {
         Type::Int => {
             let n = match random.below(4) {
@@ -235,13 +290,18 @@ fn value(ty: &Type, structs: &[Struct], random: &mut Random, depth: usize) -> (J
         },
         Type::Struct(id, given) => {
             let (mut fields, mut sources) = (Vec::new(), Vec::new());
-            for (i, ty) in structs[*id].fields.iter().enumerate() {
+            for (i, ty) in decls[*id].fields.iter().enumerate() {
                 let (value, source) = inner(random, &ty.with(given.as_deref()));
-                fields.push((format!("f{i}"), value));
+                fields.push((decls[*id].names[i].clone(), value));
                 sources.push(format!("f{i}: {source}"));
             }
             let source = format!("S{id} {{ {} }}", sources.join(", "));
             (Json::Object(fields), source)
+        }
+        Type::Enum(id) => {
+            let i = random.below(decls[*id].variants);
+            let name = decls[*id].names[i].clone();
+            (Json::String(name), format!("E{id}.V{i}"))
         }
         Type::Param => unreachable!("it stands for another type"),
     }
@@ -306,7 +366,7 @@ fn python_text(text: &str) -> String {
 
 /// Changes what does not matter: fields that are missing or that nobody knows, their order, and
 /// how numbers are written.
-fn disguise(json: &mut Json, ty: &Type, structs: &[Struct], random: &mut Random) {
+fn disguise(json: &mut Json, ty: &Type, decls: &[Decl], random: &mut Random) {
     match (ty, json) {
         (Type::Int, Json::Number(n)) => match random.below(4) {
             0 => *n += ".0",
@@ -315,24 +375,24 @@ fn disguise(json: &mut Json, ty: &Type, structs: &[Struct], random: &mut Random)
         },
         (Type::List(ty), Json::Array(items)) => {
             for item in items {
-                disguise(item, ty, structs, random);
+                disguise(item, ty, decls, random);
             }
         }
         (Type::Map(ty), Json::Object(fields)) => {
             for (_, value) in fields {
-                disguise(value, ty, structs, random);
+                disguise(value, ty, decls, random);
             }
         }
         (Type::Option(_), Json::Null) => {}
-        (Type::Option(ty), json) => disguise(json, ty, structs, random),
+        (Type::Option(ty), json) => disguise(json, ty, decls, random),
         (Type::Struct(id, given), Json::Object(fields)) => {
-            let types: Vec<Type> = structs[*id]
+            let types: Vec<Type> = decls[*id]
                 .fields
                 .iter()
                 .map(|ty| ty.with(given.as_deref()))
                 .collect();
             for ((_, value), ty) in fields.iter_mut().zip(&types) {
-                disguise(value, ty, structs, random);
+                disguise(value, ty, decls, random);
             }
             let mut i = 0;
             fields.retain(|(_, value)| {
@@ -365,7 +425,7 @@ struct Place {
 }
 
 /// Adds `at` and everything in it. `json` is the value there.
-fn places(json: &Json, mut at: Place, structs: &[Struct], all: &mut Vec<Place>) {
+fn places(json: &Json, mut at: Place, decls: &[Decl], all: &mut Vec<Place>) {
     while let Type::Option(ty) = at.ty {
         at.ty = *ty;
         at.is_optional = true;
@@ -380,7 +440,7 @@ fn places(json: &Json, mut at: Place, structs: &[Struct], all: &mut Vec<Place>) 
             is_optional: false,
             is_field,
         };
-        places(json, place, structs, all);
+        places(json, place, decls, all);
     };
     match (&at.ty, json) {
         (Type::List(ty), Json::Array(items)) => {
@@ -397,8 +457,12 @@ fn places(json: &Json, mut at: Place, structs: &[Struct], all: &mut Vec<Place>) 
         (Type::Struct(id, given), Json::Object(fields)) => {
             let dot = if at.name.is_empty() { "" } else { "." };
             for (i, (key, value)) in fields.iter().enumerate() {
-                let ty = structs[*id].fields[i].with(given.as_deref());
-                add(i, format!("{dot}{key}"), ty, true, value);
+                let ty = decls[*id].fields[i].with(given.as_deref());
+                let name = match is_plain(key) {
+                    true => format!("{dot}{key}"),
+                    false => format!("[{}]", json_text(key)),
+                };
+                add(i, name, ty, true, value);
             }
         }
         _ => {}
@@ -408,7 +472,7 @@ fn places(json: &Json, mut at: Place, structs: &[Struct], all: &mut Vec<Place>) 
 
 /// Puts something wrong in one place, and gives what the program has to say about it. That is
 /// nothing if this turns out to be right.
-fn break_at(json: &mut Json, place: &Place, random: &mut Random) -> Option<String> {
+fn break_at(json: &mut Json, place: &Place, decls: &[Decl], random: &mut Random) -> Option<String> {
     if let (Type::Json, false) = (&place.ty, place.is_field) {
         return None;
     }
@@ -433,12 +497,13 @@ fn break_at(json: &mut Json, place: &Place, random: &mut Random) -> Option<Strin
                 .pick(&["0.5", "9223372036854775808", "-1e20"])
                 .to_string(),
         ),
-        3 => Json::String("secret".to_string()),
+        3 => Json::String(random.pick(&["secret", "V0"]).to_string()),
         4 => Json::Array(vec![Json::Bool(true)]),
         _ => Json::Object(vec![("secret".to_string(), Json::Null)]),
     };
     let expected = match &place.ty {
         Type::Int => "a whole number",
+        Type::Enum(id) => &any_of(&decls[*id].names),
         Type::Float | Type::Decimal => "a number",
         Type::Bool => "a boolean",
         Type::String => "a text",
@@ -458,7 +523,8 @@ fn break_at(json: &mut Json, place: &Place, random: &mut Random) -> Option<Strin
         (Json::Number(_), Type::Float | Type::Decimal) => return None,
         (Json::Number(_), _) => "a number",
         (Json::String(_), Type::String) => return None,
-        (Json::String(_), Type::Date | Type::Time) => "another text",
+        (Json::String(text), Type::Enum(id)) if decls[*id].names.contains(text) => return None,
+        (Json::String(_), Type::Date | Type::Time | Type::Enum(_)) => "another text",
         (Json::String(_), _) => "a text",
         (Json::Array(_), Type::List(_)) => return None,
         (Json::Array(_), _) => "a list",
@@ -471,37 +537,74 @@ fn break_at(json: &mut Json, place: &Place, random: &mut Random) -> Option<Strin
     Some(format!("{name}{colon}expected {expected}, found {found}"))
 }
 
+/// `"a", "b" or "c"`
+fn any_of(names: &[String]) -> String {
+    let mut names: Vec<String> = names.iter().map(|name| json_text(name)).collect();
+    let last = names.pop().unwrap();
+    match names.is_empty() {
+        true => last,
+        false => format!("{} or {last}", names.join(", ")),
+    }
+}
+
 /// The types of a program, and which of them it is about.
-fn types(random: &mut Random) -> (Vec<Struct>, Type) {
-    let mut structs: Vec<Struct> = Vec::new();
-    for id in 0..1 + random.below(4) {
+fn types(random: &mut Random) -> (Vec<Decl>, Type) {
+    let mut decls: Vec<Decl> = Vec::new();
+    let count = 1 + random.below(5);
+    for id in 0..count {
+        if id + 1 < count && random.percent(35) {
+            let variants = 1 + random.below(4);
+            decls.push(Decl {
+                variants,
+                names: names(random, 'V', variants),
+                ..Decl::default()
+            });
+            continue;
+        }
         let generic = random.percent(40);
         let mut fields = Vec::new();
         for _ in 0..1 + random.below(4) {
-            fields.push(Type::random(random, &structs, generic, 2));
+            fields.push(Type::random(random, &decls, generic, 2));
         }
         if generic {
             fields.push(Type::Param);
         } else if random.percent(30) {
             fields.push(Type::List(Box::new(Type::Struct(id, None))));
         }
-        structs.push(Struct { generic, fields });
+        decls.push(Decl {
+            generic,
+            names: names(random, 'f', fields.len()),
+            fields,
+            variants: 0,
+        });
     }
-    let id = structs.len() - 1;
-    let given = structs[id].generic;
-    let given = given.then(|| Box::new(Type::random(random, &structs[..id], false, 2)));
+    let id = decls.len() - 1;
+    let given = decls[id].generic;
+    let given = given.then(|| Box::new(Type::random(random, &decls[..id], false, 2)));
     let ty = Type::Struct(id, given);
     let whole = match random.below(4) {
         0 => Type::List(Box::new(ty)),
         1 => Type::Map(Box::new(ty)),
         _ => ty,
     };
-    (structs, whole)
+    (decls, whole)
 }
 
-fn program(structs: &[Struct], ty: &Type, source: &str) -> String {
+fn program(decls: &[Decl], ty: &Type, source: &str) -> String {
     let mut text = String::new();
-    for (id, decl) in structs.iter().enumerate() {
+    for (id, decl) in decls.iter().enumerate() {
+        let other_name = |own: String, i: usize| match decl.names[i] == own {
+            true => String::new(),
+            false => format!(" as {}", source_text(&decl.names[i])),
+        };
+        if decl.variants > 0 {
+            text += &format!("enum E{id}: ToJson + FromJson {{\n");
+            for i in 0..decl.variants {
+                text += &format!("    V{i}{}\n", other_name(format!("V{i}"), i));
+            }
+            text += "}\n\n";
+            continue;
+        }
         let params = if decl.generic {
             "<T: ToJson + FromJson>"
         } else {
@@ -509,7 +612,8 @@ fn program(structs: &[Struct], ty: &Type, source: &str) -> String {
         };
         text += &format!("struct S{id}{params}: ToJson + FromJson {{\n");
         for (i, ty) in decl.fields.iter().enumerate() {
-            text += &format!("    f{i}: {}\n", ty.name());
+            let other_name = other_name(format!("f{i}"), i);
+            text += &format!("    f{i}: {}{other_name}\n", ty.name());
         }
         text += "}\n\n";
     }
@@ -545,6 +649,9 @@ struct Seen {
     values: usize,
     broken: usize,
     missing: usize,
+    /// How many of them were in an enum, and how many at a place with another name.
+    in_enum: usize,
+    renamed: usize,
     deepest: usize,
     /// JSON from the programs, with the same values as they are written in Python.
     python: Vec<(String, String)>,
@@ -552,18 +659,18 @@ struct Seen {
 
 fn try_types(seed: u64, seen: &mut Seen) {
     let mut random = Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15));
-    let (structs, ty) = types(&mut random);
-    let (json, source) = value(&ty, &structs, &mut random, 4);
+    let (decls, ty) = types(&mut random);
+    let (json, source) = value(&ty, &decls, &mut random, 4);
     let mut lines = Vec::new();
     let mut expected = vec![json.text()];
     seen.python.push((json.text(), json.python()));
     for _ in 0..6 {
-        let (json, _) = value(&ty, &structs, &mut random, 4);
+        let (json, _) = value(&ty, &decls, &mut random, 4);
         lines.push(json.text());
         expected.push(json.text());
         seen.python.push((json.text(), json.python()));
         let mut other = json.clone();
-        disguise(&mut other, &ty, &structs, &mut random);
+        disguise(&mut other, &ty, &decls, &mut random);
         lines.push(other.text());
         expected.push(json.text());
         seen.values += 2;
@@ -576,21 +683,25 @@ fn try_types(seed: u64, seen: &mut Seen) {
             is_optional: false,
             is_field: false,
         };
-        places(&json, start, &structs, &mut all);
+        places(&json, start, &decls, &mut all);
         for _ in 0..10 {
             let place = &all[random.below(all.len())];
             let mut broken = json.clone();
-            let Some(message) = break_at(&mut broken, place, &mut random) else {
+            let Some(message) = break_at(&mut broken, place, &decls, &mut random) else {
                 continue;
             };
             seen.broken += 1;
             seen.missing += usize::from(message.ends_with("missing"));
+            seen.in_enum += usize::from(matches!(place.ty, Type::Enum(_)));
+            let last = place.name.rsplit('.').next().unwrap();
+            let is_own = last.len() == 2 && last.starts_with('f');
+            seen.renamed += usize::from(place.is_field && !is_own);
             seen.deepest = seen.deepest.max(place.steps.len());
             lines.push(broken.text());
             expected.push(message);
         }
     }
-    let source = program(&structs, &ty, &source);
+    let source = program(&decls, &ty, &source);
     let files = [
         ("main.cns", source.as_str()),
         ("lines.txt", &lines.join("\n")),
@@ -665,6 +776,7 @@ fn random_types_go_into_json_and_back() {
         println!("{seen:?}");
         assert!(seen.programs > 80 && seen.values > 1000);
         assert!(seen.broken > 1500 && seen.missing > 150 && seen.deepest > 5);
+        assert!(seen.in_enum > 50 && seen.renamed > 100);
     }
     match python(&values) {
         Some(count) => assert_eq!(count.trim(), values.len().to_string()),

@@ -1,0 +1,21 @@
+// The functions of `http` that write JSON need something with a form there.
+
+import std/http
+
+struct User { password: String }
+
+struct Token: FromJson { text: String }
+
+fn send<T>(value: T) -> http.Response {
+    return http.json(200, value)                // expect-error: E0334
+}
+
+fn main() {
+    let user = User { password: "secret" }
+    let _ = http.json(200, user)                // expect-error: E0334
+    let _ = http.json(200, [Token { text: "a" }]) // expect-error: E0334
+    let _ = http.post("http://localhost/", user) // expect-error: E0334
+    let _ = http.Request.new("POST", "/").with_json(user) // expect-error: E0334
+    let _ = http.json(200, Duration.seconds(1)) // expect-error: E0334
+    let _ = http.json(200, None)                // expect-error: E0323
+}

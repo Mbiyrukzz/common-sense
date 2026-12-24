@@ -6,15 +6,26 @@ struct User: ToJson + FromJson {
 }
 
 struct Half: ToJson + FromJson {
-    private a: Int                              // expect-error: E0351
+    private a: Int as "A"                       // expect-error: E0351
     fn to_json(self) -> Json { return Json.Null }
 }
 
-enum Status: ToJson + FromJson { Open, Paid }   // expect-error: E0351 E0351
+enum Status: ToJson + FromJson {
+    Open
+    Paid(Time)                                  // expect-error: E0351 E0351
+    Refused(String)
+}
 
-enum Pair<A, B>: FromJson {                     // expect-error: E0351
-    First(A)
+enum Pair<A, B>: FromJson {
+    First(A)                                    // expect-error: E0351
     Second(B)
+}
+
+// With its own functions, there is nothing to write.
+enum Fine: ToJson + FromJson {
+    One(Int)
+    fn to_json(self) -> Json { return Json.Null }
+    fn from_json(json: Json) -> Result<Fine, String> { return Ok(Fine.One(1)) }
 }
 
 fn main() { }

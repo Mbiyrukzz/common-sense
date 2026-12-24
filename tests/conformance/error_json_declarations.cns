@@ -1,0 +1,8 @@
+// Each mistake in a declaration is reported once, and not again for what the compiler writes.
+
+struct Double: ToJson + FromJson { a: Int, a: Int }     // expect-error: E0317
+enum Doubles: ToJson + FromJson { A, A }                // expect-error: E0317
+enum Empty: ToJson + FromJson { }                       // expect-error: E0318
+enum Open<T>: ToJson + FromJson { A }                   // expect-error: E0335
+
+fn main() { }
