@@ -953,36 +953,51 @@ fn main() {
     assert_eq!(found, [ok("")]);
     assert_eq!(count.load(Ordering::Relaxed), 5);
 
-    // Goes away after a while, without a word or with too many of them.
-    let impolite = listen(|number, mut stream| {
+    // Goes away after a while, without a word or with too many of them. The program waits for
+    // this by asking a second server.
+    let (tell, told) = std::sync::mpsc::channel();
+    let told = Mutex::new(told);
+    let gone = listen(move |_, stream| {
+        serve(stream, |_| {
+            told.lock().unwrap().recv().unwrap();
+            String::new()
+        });
+    });
+    let impolite = listen(move |number, mut stream| {
         let mut reader = Reader::new(1_000);
         let message = read_request(&mut stream, &mut reader).unwrap();
         let answer = whole(&number.to_string());
         match message.request.url.as_str() {
-            "/quiet" => stream.write_all(&answer).unwrap(),
+            "/quiet" => {
+                stream.write_all(&answer).unwrap();
+                drop(stream);
+                tell.send(()).unwrap();
+                return;
+            }
             "/more" => {
                 stream.write_all(&answer).unwrap();
                 std::thread::sleep(Duration::from_millis(20));
                 let _ = stream.write_all(&whole("false"));
-                std::thread::sleep(Duration::from_secs(1));
             }
             "/at_once" => {
                 let _ = stream.write_all(&[answer, whole("false")].concat());
-                std::thread::sleep(Duration::from_secs(1));
             }
             other => panic!("{other}"),
         }
+        tell.send(()).unwrap();
+        std::thread::sleep(Duration::from_secs(1));
     });
     let main = r#"
 fn main() {
     for path in ["quiet", "more", "at_once"] {
         for i in 0..2 {
             print(post("http://127.0.0.1:PORT/" + path))
-            sleep(Duration.milliseconds(100))
+            let _ = get("http://127.0.0.1:GONE/")
         }
     }
 }
 "#;
+    let main = main.replace("GONE", &gone.to_string());
     let found = run("impolite", &main.replace("PORT", &impolite.to_string()));
     assert_eq!(found, ["0", "1", "2", "3", "4", "5"].map(ok));
 }
