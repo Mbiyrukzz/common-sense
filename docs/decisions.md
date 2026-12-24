@@ -213,7 +213,8 @@ verifier can go unnoticed for numbers, which is why the tests run with tags.
 ## Next, in order
 
 1. Tasks: `scope`, `spawn`, channels, deadlines. The scheduler takes a seed, the
-   clock and network can be simulated, and any failure can be replayed.
+   clock and network can be simulated, and any failure can be replayed. See the
+   [design](tasks.md).
 2. Effects (`net`, `fs`), inferred per function and enforced per package.
 3. HTTP and databases, and with them making JSON from structs and back.
 

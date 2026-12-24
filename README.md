@@ -63,6 +63,7 @@ crashes.
 - [Language reference](docs/language.md)
 - [Bytecode and VM](docs/bytecode.md)
 - [Design decisions and next steps](docs/decisions.md)
+- [Design for tasks](docs/tasks.md)
 # common-sense
 # common-sense
 # common-sense
