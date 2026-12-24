@@ -10,6 +10,7 @@ use cns_bytecode::{ArgsIdx, Decimal, Files, Function, Native, Reg};
 use crate::calendar::{self, Day};
 use crate::decimal::{self, Rounding};
 use crate::heap::{List, Meter, Object, Slot, Text, object};
+use crate::json::{self, Json};
 use crate::word::Word;
 use crate::{TrapKind, text};
 
@@ -87,6 +88,35 @@ impl Registers<'_> {
             true => Ok(self.slot(i).clone()),
             false => room.copy(part),
         }
+    }
+
+    /// A Json, which comes before all other arguments of its kind.
+    fn json(&self) -> Json {
+        Json {
+            words: std::array::from_fn(|i| self.words[self.args[i].w()]),
+            objects: std::array::from_fn(|i| self.slot(4 + i).clone()),
+        }
+    }
+
+    /// Writes an Option or Result, with this in the place for a Json.
+    fn give_json(&mut self, variant: i64, json: Json) -> Result<()> {
+        self.words[self.results[0].w()] = variant.into();
+        for (reg, word) in self.results[1..].iter().zip(json.words) {
+            self.words[reg.w()] = word;
+        }
+        for (reg, object) in self.results[5..].iter().zip(json.objects) {
+            self.objects[reg.o()] = object;
+        }
+        Ok(())
+    }
+
+    /// Writes an Option of what is in an argument, if there is a Json of this
+    /// `variant`. Otherwise the argument is empty, as an Option should be.
+    fn give_part(&mut self, variant: i64) -> Result<()> {
+        let part = self.slot(4 + (variant - json::STRING) as usize).clone();
+        self.words[self.results[0].w()] = i64::from(self.int(0) != variant).into();
+        self.objects[self.results[1].o()] = part;
+        Ok(())
     }
 
     fn give(&mut self, word: impl Into<Word>) -> Result<()> {
@@ -254,5 +284,39 @@ pub fn call(
         Native::DurationToString => {
             regs.give_object(room.copy(&calendar::duration_text(regs.int(0)))?)
         }
+
+        Native::ParseJson => match json::parse(regs.str(0), room)? {
+            Ok(json) => regs.give_json(0, json),
+            Err(message) => {
+                let mut json = Json::null(room)?;
+                json.objects[0] = room.copy(&message)?;
+                regs.give_json(1, json)
+            }
+        },
+        Native::JsonToString => regs.give_object(json::text(&regs.json(), room)?),
+        Native::JsonGet => match json::get(regs.slot(6), regs.slot(7)) {
+            Some(json) => regs.give_json(0, json),
+            None => regs.give_json(1, Json::null(room)?),
+        },
+        Native::JsonBool => {
+            let value = regs.words[regs.args[1].w()].bool();
+            let found = regs.int(0) == json::BOOL;
+            regs.give_option(found.then_some([value]), false)
+        }
+        Native::JsonInt | Native::JsonFloat | Native::JsonDecimal => {
+            let found = regs.int(0) == json::NUMBER;
+            let number = found.then(|| regs.decimal(2));
+            match func {
+                Native::JsonInt => {
+                    let whole = number.and_then(decimal::whole);
+                    regs.give_option(whole.map(|n| [n]), 0)
+                }
+                Native::JsonFloat => regs.give_option(number.map(|n| [decimal::to_float(n)]), 0.0),
+                _ => regs.give_option(number.map(Decimal::words), 0),
+            }
+        }
+        Native::JsonString => regs.give_part(json::STRING),
+        Native::JsonArray => regs.give_part(json::ARRAY),
+        Native::JsonObject => regs.give_part(json::OBJECT),
     }
 }

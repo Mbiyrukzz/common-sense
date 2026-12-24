@@ -14,11 +14,19 @@ pub enum Kind {
     Str,
     /// Any List with elements that are one String each.
     Strs,
+    /// A List whose elements have the parts of a Json: three Ints, with a Bool
+    /// after the first, a String, a List like itself, and a `JsonMap`.
+    JsonList,
+    /// A Map from String to the same parts.
+    JsonMap,
 }
 
 impl Kind {
     pub fn is_object(self) -> bool {
-        matches!(self, Kind::Str | Kind::Strs)
+        matches!(
+            self,
+            Kind::Str | Kind::Strs | Kind::JsonList | Kind::JsonMap
+        )
     }
 }
 
@@ -160,6 +168,25 @@ natives! {
     0x4a TimeToUnix(Int) -> (Int)
     0x4b TimeToString(Int) -> (Str)
     0x4c DurationToString(Int) -> (Str)
+
+    // A Json is an enum with the variants null, Bool, number (a Decimal), String,
+    // list and object. The registers of other variants hold zeros, empty Strings
+    // and empty collections.
+    /// Gives a Result: 0 and the Json, or 1 and what is wrong with the text.
+    0x50 ParseJson(Str) -> (Int, Int, Bool, Int, Int, Str, JsonList, JsonMap)
+    0x51 JsonToString(Int, Bool, Int, Int, Str, JsonList, JsonMap) -> (Str)
+    /// The field with a name, if it is an object that has one.
+    0x52 JsonGet(Int, Bool, Int, Int, Str, JsonList, JsonMap, Str)
+        -> (Int, Int, Bool, Int, Int, Str, JsonList, JsonMap)
+    // What is in it, if it is that variant.
+    0x53 JsonBool(Int, Bool, Int, Int, Str, JsonList, JsonMap) -> (Int, Bool)
+    /// Only if it is a whole number that fits.
+    0x54 JsonInt(Int, Bool, Int, Int, Str, JsonList, JsonMap) -> (Int, Int)
+    0x55 JsonFloat(Int, Bool, Int, Int, Str, JsonList, JsonMap) -> (Int, Float)
+    0x56 JsonDecimal(Int, Bool, Int, Int, Str, JsonList, JsonMap) -> (Int, Int, Int)
+    0x57 JsonString(Int, Bool, Int, Int, Str, JsonList, JsonMap) -> (Int, Str)
+    0x58 JsonArray(Int, Bool, Int, Int, Str, JsonList, JsonMap) -> (Int, JsonList)
+    0x59 JsonObject(Int, Bool, Int, Int, Str, JsonList, JsonMap) -> (Int, JsonMap)
 }
 
 impl fmt::Display for Native {

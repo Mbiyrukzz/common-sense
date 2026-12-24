@@ -1,0 +1,21 @@
+struct Json { x: Int }                  // expect-error: E0301
+
+fn show(json: Json) { print(json) }
+
+fn main() {
+    let json = Json.Number(1.5)         // expect-error: E0310
+    show("text")                        // expect-error: E0310
+    show(5)                             // expect-error: E0310
+    show(Json.Text("text"))             // expect-error: E0316
+    show(Json.Bool)                     // expect-error: E0324
+    show("{}".parse_json())             // expect-error: E0310
+    let null = Json.Null
+    print(null == Json.Null)            // expect-error: E0313
+    print(null.name)                    // expect-error: E0316
+    print(null.get)                     // expect-error: E0316
+    print(null.get(1))                  // expect-error: E0322 E0310
+    print(null.len())                   // expect-error: E0316
+    let text: String = null             // expect-error: E0310
+    let keys: Map<Json, Int> = [:]      // expect-error: E0333
+    match null { Null => print("null") } // expect-error: E0330
+}

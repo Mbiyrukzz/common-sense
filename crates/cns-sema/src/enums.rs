@@ -35,8 +35,17 @@ impl Checker<'_, '_> {
             return match self.enum_kind(want)? {
                 EnumKind::Option => Some("wrap it: `Some(...)`".to_string()),
                 EnumKind::Result => Some("wrap it: `Ok(...)`".to_string()),
-                EnumKind::Declared => None,
+                EnumKind::Declared | EnumKind::Json => None,
             };
+        }
+        if let (true, Type::Enum(id)) = (self.types.is_json(want), want) {
+            let mut variants = self.types.enums[id].variants.iter();
+            if let Some(variant) = variants.find(|variant| variant.payload == [expr.ty]) {
+                return Some(format!("wrap it: `Json.{}(...)`", variant.name));
+            }
+            if expr.ty == Type::Int {
+                return Some("wrap it: `Json.Number(to_decimal(...))`".to_string());
+            }
         }
         let builtin = self.enum_kind(expr.ty)? != EnumKind::Declared;
         (builtin && self.payload(expr.ty, 0) == Some(want))

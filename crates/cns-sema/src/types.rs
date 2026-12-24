@@ -27,6 +27,10 @@ const PRIMITIVES: [(&str, Type); 8] = [
     ("Duration", Type::Duration),
 ];
 
+/// The built-in enum. Unlike the types above it is made from others, so it is only
+/// there once a program uses it.
+pub const JSON: &str = "Json";
+
 /// What messages call the type that has a trait. It cannot be written.
 const SELF: &str = "Self";
 
@@ -99,6 +103,8 @@ pub struct Types<'a> {
     with_text: HashSet<Type>,
     /// What the type parameters around the current code stand for.
     pub scope: HashMap<String, Type>,
+    /// The type `Json`, if it was used before.
+    json: Option<Type>,
     /// Finds generic types that were used before.
     instances: HashMap<(Generic, Vec<Type>), Type>,
     generics: HashMap<Type, Instance>,
@@ -261,6 +267,7 @@ impl<'a> Types<'a> {
             selves: Vec::new(),
             with_text: HashSet::new(),
             scope: HashMap::new(),
+            json: None,
             instances: HashMap::new(),
             generics: HashMap::new(),
             broken: HashSet::new(),
@@ -425,7 +432,9 @@ impl<'a> Types<'a> {
             (Some(Generic::Struct(id)), _) => Some(Type::Struct(id)),
             (Some(Generic::Enum(id)), _) => Some(Type::Enum(id)),
             (Some(Generic::Trait(id)), _) => Some(Type::Trait(id)),
-            (None, Type::Struct(_) | Type::Enum(_) | Type::Trait(_)) => Some(ty),
+            (None, Type::Struct(_) | Type::Enum(_) | Type::Trait(_)) if !self.is_json(ty) => {
+                Some(ty)
+            }
             _ => None,
         }
     }
@@ -796,8 +805,10 @@ impl<'a> Types<'a> {
         }
         let builtin = GENERICS.iter().find(|(known, ..)| *known == name);
         let primitive = PRIMITIVES.iter().find(|(known, _)| *known == name);
+        let json = (name == JSON).then(|| self.json(ty.span, diags));
         let found = primitive
             .map(|&(_, ty)| ty)
+            .or(json)
             .or_else(|| self.scope.get(name).copied())
             .or_else(|| self.at_path(&ty.name));
         let (generic, wanted, example) = match (builtin, found) {
@@ -826,11 +837,12 @@ impl<'a> Types<'a> {
             (None, None) => {
                 let names = PRIMITIVES.iter().map(|&(known, _)| known);
                 let names = names.chain(GENERICS.iter().map(|&(known, ..)| known));
+                let names = names.chain([JSON]);
                 let help = match closest(name, names.chain(self.declared_names())) {
                     Some(similar) => format!("did you mean `{similar}`?"),
                     None => "define it with `struct` or `enum`; the built-in types are \
                              Int, Float, Decimal, Bool, String, Date, Time, Duration, \
-                             Option, Result, List and Map"
+                             Json, Option, Result, List and Map"
                         .to_string(),
                 };
                 diags.push(
@@ -883,6 +895,43 @@ impl<'a> Types<'a> {
 
     pub fn option(&mut self, value: Type, span: Span, diags: &mut Vec<Diagnostic>) -> Type {
         self.apply(Generic::Option, vec![value], span, diags)
+    }
+
+    /// The built-in enum for JSON.
+    pub fn json(&mut self, span: Span, diags: &mut Vec<Diagnostic>) -> Type {
+        if let Some(json) = self.json {
+            return json;
+        }
+        self.enums.push(Enum {
+            kind: EnumKind::Json,
+            variants: Vec::new(),
+            moves: false,
+        });
+        let id = self.enums.len() - 1;
+        let json = Type::Enum(id);
+        self.json = Some(json);
+        let list = self.list(json, span, diags);
+        let map = self.map(Type::String, json, span, diags);
+        // The VM knows these by their position.
+        let variants = [
+            ("Null", None),
+            ("Bool", Some(Type::Bool)),
+            ("Number", Some(Type::Decimal)),
+            ("String", Some(Type::String)),
+            ("Array", Some(list)),
+            ("Object", Some(map)),
+        ];
+        let variants = variants.into_iter().map(|(name, payload)| Variant {
+            name: name.to_string(),
+            payload: payload.into_iter().collect(),
+        });
+        self.enums[id].variants = variants.collect();
+        self.measure(json, span, 1, diags);
+        json
+    }
+
+    pub fn is_json(&self, ty: Type) -> bool {
+        self.json == Some(ty)
     }
 
     /// The generic type with these types in it.
@@ -1174,6 +1223,9 @@ impl<'a> Types<'a> {
             Type::Bool => !matches!(constraint, Sortable | Number),
             Type::String | Type::Date | Type::Time | Type::Duration => constraint != Number,
             Type::Struct(_) | Type::Enum(_) if constraint == Text => {
+                if self.is_json(ty) {
+                    return true;
+                }
                 let declared = self.declared_type(ty);
                 declared.is_some_and(|declared| self.with_text.contains(&declared))
             }
@@ -1295,6 +1347,9 @@ impl<'a> Types<'a> {
         }
         if let Some((name, _)) = PRIMITIVES.iter().find(|(_, known)| *known == ty) {
             return name.to_string();
+        }
+        if self.is_json(ty) {
+            return JSON.to_string();
         }
         match ty {
             Type::Param(id) => self.params[id].name.clone(),
@@ -1508,6 +1563,7 @@ pub fn is_primitive(ty: Type) -> bool {
 fn is_builtin(name: &str) -> bool {
     PRIMITIVES.iter().any(|(known, _)| *known == name)
         || GENERICS.iter().any(|(known, ..)| *known == name)
+        || name == JSON
         || name == SELF
 }
 

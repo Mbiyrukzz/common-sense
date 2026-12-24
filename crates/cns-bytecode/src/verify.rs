@@ -416,6 +416,33 @@ impl<'m> Checker<'m> {
             .try_for_each(|(&reg, ty)| self.expect(reg, ty))
     }
 
+    /// Checks that a register has a type as a Json contains it.
+    fn expect_json(&self, reg: Reg, kind: &Kind) -> Result<(), String> {
+        let collection = |ty| match ty {
+            Ty::Collection(idx) => Some(&self.module.collections[idx.idx()]),
+            _ => None,
+        };
+        let own = self.func.ty(reg);
+        let is_json = || {
+            let parts = collection(own?)?.parts();
+            let &[Ty::Str, list, map] = &parts.objects[..] else {
+                return None;
+            };
+            let is_list = matches!(collection(list)?, Collection::List(of) if of == parts);
+            let is_map = matches!(
+                collection(map)?,
+                Collection::Map { key: Ty::Str, value } if value == parts
+            );
+            let wanted = if *kind == Kind::JsonList { list } else { map };
+            let words = parts.words == [Ty::Int, Ty::Bool, Ty::Int, Ty::Int];
+            Some(words && is_list && is_map && own == Some(wanted))
+        };
+        match is_json() {
+            Some(true) => Ok(()),
+            _ => Err(format!("{reg} is no {kind:?}")),
+        }
+    }
+
     /// Checks registers against part of the signature of a native function.
     fn expect_kinds(&self, start: ArgsIdx, want: &[Kind]) -> Result<(), String> {
         let regs = self.arg_list(start, want.len())?;
@@ -429,6 +456,7 @@ impl<'m> Checker<'m> {
                     let parts = self.expect_list_type(reg)?;
                     return self.expect_same(reg, parts, &Files::sort([Ty::Str]));
                 }
+                Kind::JsonList | Kind::JsonMap => return self.expect_json(reg, kind),
             };
             self.expect(reg, ty)
         })
@@ -1131,6 +1159,68 @@ mod tests {
         let code = vec![load(O0), native(Native::Contains), RET];
         let unwritten = with_args(vec![Ty::Str, Ty::Str, Ty::Bool], vec![O0, O1, R0], code);
         rejects(unwritten, "o1 is read");
+    }
+
+    /// The parts of a Json, with a List of them as type 2 and a Map as type 3.
+    #[test]
+    fn json_functions_need_exactly_the_types_of_a_json() {
+        let ty = |n| Ty::Collection(CollectionIdx(n));
+        let words = [Ty::Int, Ty::Bool, Ty::Int, Ty::Int];
+        let parts = |list, map| Files {
+            words: words.to_vec(),
+            objects: vec![Ty::Str, list, map],
+        };
+        let of_text = |value| Collection::Map {
+            key: Ty::Str,
+            value,
+        };
+        let build = |list: Collection, map: Collection, result: Ty| {
+            let load = Instr::LoadStr {
+                dst: O0,
+                value: ConstIdx(0),
+            };
+            let parse = Instr::Native {
+                func: Native::ParseJson,
+                args: ArgsIdx(0),
+                results: ArgsIdx(1),
+            };
+            let own = [&[Ty::Int], &words[..], &[Ty::Str, Ty::Str, result, ty(3)]].concat();
+            let results = (0..5).map(Reg::word).chain((1..4).map(Reg::object));
+            let args = std::iter::once(O0).chain(results).collect();
+            let mut module = with_args(own, args, vec![load, parse, RET]);
+            module.collections.extend([list, map]);
+            module
+        };
+        let good = parts(ty(2), ty(3));
+        let list = || Collection::List(good.clone());
+        let map = || of_text(good.clone());
+        assert!(verify(build(list(), map(), ty(2))).is_ok());
+
+        let numbers = Collection::Map {
+            key: Ty::Int,
+            value: good.clone(),
+        };
+        let floats = Files {
+            words: vec![Ty::Int, Ty::Bool, Ty::Float, Ty::Int],
+            ..good.clone()
+        };
+        for (list, map, result) in [
+            // The list and the map swapped, or one of them twice.
+            (list(), map(), ty(3)),
+            (map(), list(), ty(2)),
+            (Collection::List(parts(ty(2), ty(2))), map(), ty(2)),
+            (Collection::List(parts(ty(3), ty(3))), map(), ty(2)),
+            // Lists of something else.
+            (Collection::List(parts(ty(0), ty(3))), map(), ty(2)),
+            (Collection::List(floats.clone()), of_text(floats), ty(2)),
+            (Collection::List(Files::sort([Ty::Str])), map(), ty(2)),
+            (list(), numbers, ty(2)),
+            (list(), of_text(Files::sort([Ty::Str])), ty(2)),
+            (list(), map(), TREE),
+            (list(), map(), Ty::Str),
+        ] {
+            rejects(build(list, map, result), " is no Json");
+        }
     }
 
     #[test]

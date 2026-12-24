@@ -16,6 +16,7 @@ be spread over several [modules](#modules).
 | `Float` | 64-bit IEEE 754 numbers |
 | `Decimal` | exact decimal numbers, see [Decimals](#decimals) |
 | `Date` `Time` `Duration` | see [Dates and times](#dates-and-times) |
+| `Json` | any JSON value, see [JSON](#json) |
 | `Bool` | `true`, `false` |
 | `String` | Immutable UTF-8 text, see [Strings](#strings) |
 
@@ -140,6 +141,7 @@ match parts[1].trim().parse_int() {
 | `replace(part, other)` | the text with `other` in place of every `part` |
 | `parse_int()` `parse_float()` `parse_decimal()` | `Some(number)`, or `None` if the text is anything else |
 | `parse_date()` `parse_time()` | the same for [dates and times](#dates-and-times) |
+| `parse_json()` | `Ok(json)`, or `Err(message)` if the text is no [JSON](#json) |
 
 A String never changes, so these all give a new value. To put many Strings together, collect
 them in a List and use [`join`](#lists).
@@ -292,6 +294,66 @@ in which they were added. `map[key]` stops the program if the key is missing;
 Items in literals are separated by commas. Lists and maps have no operators and
 no text form.
 
+## JSON
+
+```
+match body.parse_json() {
+    Ok(json) => print(json)
+    Err(message) => print(message)    // line 1, column 9: expected `,` or `}`
+}
+```
+
+A `Json` is an enum that is built in:
+
+```
+enum Json {
+    Null
+    Bool(Bool)
+    Number(Decimal)
+    String(String)
+    Array(List<Json>)
+    Object(Map<String, Json>)
+}
+```
+
+So `match` works on it, and values are made like those of other enums. The text form of a Json is
+JSON, on one line:
+
+```
+let answer = Json.Object([
+    "name": Json.String("Ann"),
+    "age": Json.Number(to_decimal(41)),
+])
+print(answer)    // {"name":"Ann","age":41}
+```
+
+Its methods look for something and give an Option, so with `?` a function can read what it needs
+and does not have to look at what is there instead:
+
+```
+fn read(json: Json) -> Option<User> {
+    return Some(User {
+        name: json.get("name")?.string()?,
+        age: json.get("age")?.int()?,
+    })
+}
+```
+
+| Method | Gives |
+|---|---|
+| `get(name)` | `Some(field)` if it is an object with this field, even if that is `null` |
+| `bool()` `string()` `decimal()` | what is in it, if it is that kind of value |
+| `int()` | the same for a number that is whole and fits, so for `3` and `3.0` |
+| `float()` | the nearest Float to a number |
+| `array()` `object()` | a List of Json, or a Map from String to Json |
+
+`parse_json` takes what [RFC 8259](https://www.rfc-editor.org/rfc/rfc8259) describes, with these limits:
+
+- A name can appear only once in an object.
+- Numbers are Decimals. Digits behind the point that do not fit are rounded, and a number with more
+  than 34 digits before it is an error.
+- Text can be nested 128 levels deep. This does not apply to values that a program makes.
+
 ## Methods
 
 Functions can be written inside a struct or enum:
@@ -416,7 +478,7 @@ has to be able to do:
 | `T: Key` | keys of a Map, `==` `!=` | Int, Bool, String, dates and times, enums without values |
 | `T: Sortable` | `<` `<=` `>` `>=`, `sort` on a List, `==` `!=` | numbers, String, dates and times |
 | `T: Number` | arithmetic, all of `Sortable`, text | Int, Float, Decimal |
-| `T: Text` | `print`, `to_string`, `"${...}"` | numbers, Bool, String, dates and times, types with a [text form](#text-forms) |
+| `T: Text` | `print`, `to_string`, `"${...}"` | numbers, Bool, String, dates and times, Json, types with a [text form](#text-forms) |
 
 ```
 fn largest<T: Number>(items: List<T>, start: T) -> T {

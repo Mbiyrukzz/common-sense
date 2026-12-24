@@ -5,12 +5,12 @@ struct Folder {
     folders: List<Folder>
 }
 
-enum Json {
+enum Data {
     Null
     Number(Float)
     Text(String)
-    Array(List<Json>)
-    Object(Map<String, Json>)
+    Array(List<Data>)
+    Object(Map<String, Data>)
 }
 
 fn total(folder: Folder) -> Int {
@@ -21,7 +21,7 @@ fn total(folder: Folder) -> Int {
     return size
 }
 
-fn text(json: Json) -> String {
+fn text(json: Data) -> String {
     match json {
         Null => return "null"
         Number(n) => return to_string(n)
@@ -58,10 +58,10 @@ fn main() {
     root = root.folders.remove(1)
     print("${root.name} ${total(root)}")    // expect: b 324
 
-    let json = Json.Object([
-        "id": Json.Number(1.5),
-        "tags": Json.Array([Json.Text("x"), Json.Null, Json.Array([])]),
-        "more": Json.Object([:]),
+    let json = Data.Object([
+        "id": Data.Number(1.5),
+        "tags": Data.Array([Data.Text("x"), Data.Null, Data.Array([])]),
+        "more": Data.Object([:]),
     ])
     print(text(json))  // expect: {id:1.5,tags:[x,null,[]],more:{}}
 

@@ -7,7 +7,7 @@ use crate::generics::{Request, Versions};
 use crate::hir::*;
 use crate::methods::{TO_STRING, check_traits, declare_traits};
 use crate::names::closest;
-use crate::natives::{has_method, time_arithmetic, time_help};
+use crate::natives::{method_call, time_arithmetic, time_help};
 use crate::types::{Found, Types, name_taken, private, twice};
 
 const BUILTINS: &[&str] = &[
@@ -1038,7 +1038,7 @@ impl<'a> Checker<'a, '_> {
             }
             ast::ExprKind::Call { name, args } => return self.call(name, args, want, span),
             ast::ExprKind::MethodCall { base, name, args } => {
-                if let Some(ty) = self.type_named(base) {
+                if let Some(ty) = self.type_used(base) {
                     return self.on_type(ty, name, Some(args), want, span);
                 }
                 if let Some((module, index)) = self.module_named(base) {
@@ -1068,7 +1068,7 @@ impl<'a> Checker<'a, '_> {
                 return self.match_expr(value, arms, want, false, span);
             }
             ast::ExprKind::Field { base, name } => {
-                if let Some(ty) = self.type_named(base) {
+                if let Some(ty) = self.type_used(base) {
                     return self.on_type(ty, name, None, want, span);
                 }
                 if let Some((module, index)) = self.module_named(base) {
@@ -1323,6 +1323,14 @@ impl<'a> Checker<'a, '_> {
 
     /// Reports an error if a value has no text form.
     fn printable(&mut self, expr: Expr) -> Expr {
+        if self.types.is_json(expr.ty) {
+            let span = expr.span;
+            return Expr {
+                kind: ExprKind::Native(Native::JsonToString, vec![expr]),
+                ty: Type::String,
+                span,
+            };
+        }
         if let Type::Struct(_) | Type::Enum(_) = expr.ty
             && self.types.allows(expr.ty, Constraint::Text)
         {
@@ -1415,8 +1423,11 @@ impl<'a> Checker<'a, '_> {
                         ),
                         false => "ask for a trait with a method that gives this".to_string(),
                     });
-                } else if has_method(base.ty, &name.name) {
-                    diag = diag.help(format!("this is a method: write `.{}()`", name.name));
+                } else if let Some(call) = method_call(base.ty, &name.name, self.types) {
+                    diag = diag.help(format!("this is a method: write `.{call}`"));
+                } else if self.types.is_json(base.ty) {
+                    let help = format!("`.get(\"{}\")` gives an Option with that field", name.name);
+                    diag = diag.help(help);
                 }
                 if matches!(base.ty, Type::List(_) | Type::Map(_) | Type::String) {
                     diag = diag.help(format!("to call a method, write `.{}()`", name.name));

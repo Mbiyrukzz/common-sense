@@ -341,6 +341,51 @@ pub fn parse(text: &str) -> Option<Decimal> {
     signed(number.len() < text.len(), size, fraction.len() as u32)
 }
 
+/// The digits before and behind the point, times a power of 10. Digits that do
+/// not fit are rounded, unless they are in front of the point.
+pub fn from_parts(negative: bool, whole: &str, fraction: &str, exponent: i64) -> Option<Decimal> {
+    // Two more than fit, and then a digit that says whether anything follows.
+    const TAKEN: usize = DIGITS as usize + 2;
+    let digits = whole.bytes().chain(fraction.bytes());
+    let mut digits = digits.skip_while(|&digit| digit == b'0');
+    let mut size = 0;
+    let mut taken = 0;
+    for digit in digits.by_ref().take(TAKEN) {
+        size = size * 10 + u128::from(digit - b'0');
+        taken += 1;
+    }
+    let mut scale = (fraction.len() as i64).saturating_sub(exponent);
+    if size == 0 {
+        return signed(false, 0, scale.clamp(0, DIGITS.into()) as u32);
+    }
+    if taken == TAKEN {
+        let (mut left, mut any) = (0, false);
+        for digit in digits {
+            left += 1;
+            any |= digit != b'0';
+        }
+        size = size * 10 + u128::from(any);
+        scale = scale.saturating_sub(left).saturating_add(1);
+    }
+    if scale < 0 {
+        // Zeros have to be added in front of the point.
+        let zeros = u32::try_from(-scale).ok().filter(|&n| n <= DIGITS)?;
+        let size = size.checked_mul(power(zeros)).filter(|&n| n < LIMIT)?;
+        return signed(negative, size, 0);
+    }
+    // Far behind the point, nothing is left of so few digits.
+    match u32::try_from(scale).ok().filter(|&n| n <= 2 * DIGITS + 3) {
+        Some(scale) => fit(negative, Wide { high: 0, low: size }, scale),
+        None => signed(false, 0, DIGITS),
+    }
+}
+
+/// The whole number that this is, if it is one and fits.
+pub fn whole(a: Decimal) -> Option<i64> {
+    let whole = to_int(a)?;
+    compare(whole.into(), a).is_eq().then_some(whole)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

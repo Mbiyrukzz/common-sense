@@ -109,6 +109,7 @@ pub enum EnumKind {
     Declared,
     Option,
     Result,
+    Json,
 }
 
 #[derive(Debug)]

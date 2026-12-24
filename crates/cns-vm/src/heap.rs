@@ -52,6 +52,11 @@ impl Meter {
         Ok(())
     }
 
+    #[cfg(test)]
+    pub fn is_unused(&self) -> bool {
+        self.used.get() == 0
+    }
+
     fn refund(&self, bytes: usize) {
         self.used.set(self.used.get() - bytes);
     }
@@ -534,8 +539,38 @@ impl From<Object> for Slot {
     }
 }
 
+/// An element of a list or map.
+pub struct Element<'a> {
+    /// Only if it is in a map.
+    pub key: Option<&'a Key>,
+    pub words: &'a [Word],
+    pub objects: &'a [Slot],
+    /// The position after it.
+    pub after: usize,
+}
+
 /// What the instructions for strings, lists and maps read.
 impl Object {
+    /// The first element at this position or after it.
+    pub fn next(&self, from: usize) -> Option<Element<'_>> {
+        let (at, key) = match self {
+            Object::List(list) => (from < list.len).then_some((from, None))?,
+            Object::Map(map) => {
+                let mut keys = map.keys.iter().enumerate().skip(from);
+                keys.find_map(|(at, key)| Some((at, Some(key.as_ref()?))))?
+            }
+            Object::Text(_) => wrong_object(),
+        };
+        let parts = self.parts();
+        let width = parts.width();
+        Some(Element {
+            key,
+            words: &parts.words[at * width.words..][..width.words],
+            objects: &parts.objects[at * width.objects..][..width.objects],
+            after: at + 1,
+        })
+    }
+
     pub fn text(&self) -> &Text {
         match self {
             Object::Text(text) => text,

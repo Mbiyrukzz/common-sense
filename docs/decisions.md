@@ -54,6 +54,16 @@ does. There are no literals such as `5s`, because `5d` is already a Decimal.
 **The clock belongs to whoever runs the program.** The VM asks for the time instead of looking
 itself. That is the first piece of being able to repeat a run exactly.
 
+**Json is an enum like any other.** It works with `match`, and nothing about it has to be learned.
+Only reading and writing it is part of the VM, as that has to be fast.
+
+**Numbers in JSON are Decimals.** Prices arrive as they were written, and large ids keep all their digits.
+With Floats, 0.1 and 9007199254740993 would both become something else.
+
+**Reading JSON is strict.** Readers disagree on which of two fields with the same name counts, and that
+has been used to get requests past checks. So this is an error. Text that is nested deeply is
+one too, because it could stop a function that calls itself.
+
 **All bytecode is verified, including our own.** A compiler bug then shows up as
 a rejected module instead of undefined behaviour.
 
@@ -202,10 +212,9 @@ verifier can go unnoticed for numbers, which is why the tests run with tags.
 
 ## Next, in order
 
-1. The last of the basics: JSON.
-2. Tasks: `scope`, `spawn`, channels, deadlines. The scheduler takes a seed, the
+1. Tasks: `scope`, `spawn`, channels, deadlines. The scheduler takes a seed, the
    clock and network can be simulated, and any failure can be replayed.
-3. Effects (`net`, `fs`), inferred per function and enforced per package.
-4. HTTP and databases.
+2. Effects (`net`, `fs`), inferred per function and enforced per package.
+3. HTTP and databases, and with them making JSON from structs and back.
 
 A JIT comes after these, using Cranelift.

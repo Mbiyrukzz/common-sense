@@ -1,0 +1,143 @@
+// Text with ' for ", which is easier to read here.
+fn read(text: String) -> Json {
+    return match text.replace("'", "\"").parse_json() {
+        Ok(json) => json
+        Err(message) => Json.String("error: " + message)
+    }
+}
+
+fn kind(json: Json) -> String {
+    return match json {
+        Null => "null"
+        Bool(b) => "Bool ${b}"
+        Number(n) => "Number ${n}"
+        String(s) => "String ${s}"
+        Array(items) => "Array of ${items.len()}"
+        Object(fields) => "Object with ${fields.keys().join(" ")}"
+    }
+}
+
+// Adds up every number inside.
+fn sum(json: Json) -> Decimal {
+    var total = 0d
+    match json {
+        Number(n) => { total += n }
+        Array(items) => { for item in items { total += sum(item) } }
+        Object(fields) => { for _, value in fields { total += sum(value) } }
+        _ => { }
+    }
+    return total
+}
+
+fn count(json: Json) -> Option<Int> {
+    return json.get("page")?.get("count")?.int()
+}
+
+fn shown(n: Option<Int>) -> String {
+    return match n {
+        Some(n) => to_string(n)
+        None => "none"
+    }
+}
+
+fn text<T: Text>(value: T) -> String { return "<${value}>" }
+
+struct Event {
+    name: String
+    data: Json
+}
+
+fn main() {
+    // Reading.
+    print(kind(read(" null ")))                  // expect: null
+    print(kind(read("true")))                    // expect: Bool true
+    print(kind(read("-12.50")))                  // expect: Number -12.50
+    print(kind(read("1.5e3")))                   // expect: Number 1500
+    print(kind(read("25E-3")))                   // expect: Number 0.025
+    print(kind(read("'a b'")))                   // expect: String a b
+    print(kind(read("[1, [2, 3], {}]")))         // expect: Array of 3
+    print(kind(read("{'b': 1, 'a': null}")))     // expect: Object with b a
+    print(kind(read("[]")))                      // expect: Array of 0
+    print(kind(read("'\\u00e9 \\ud83d\\ude00 \\/ \\\\'"))) // expect: String é 😀 / \
+    print(sum(read("{'a': [1, 2.5, {'b': 3}], 'c': true}"))) // expect: 6.5
+
+    // Mistakes in the text.
+    print(kind(read("")))                 // expect: String error: line 1, column 1: the text ends where a value should be
+    print(kind(read("[1, 2")))            // expect: String error: line 1, column 6: expected `,` or `]`
+    print(kind(read("{'a': 1,\n 'é': x}"))) // expect: String error: line 2, column 7: expected a value
+    print(kind(read("[1] 2")))            // expect: String error: line 1, column 5: nothing can follow the value
+    print(kind(read("{'a': 1, 'a': 2}"))) // expect: String error: line 1, column 10: this name appears twice
+    print(kind(read("{a: 1}")))           // expect: String error: line 1, column 2: expected a name in quotes
+    print(kind(read("[1,]")))             // expect: String error: line 1, column 4: expected a value
+    print(kind(read("007")))              // expect: String error: line 1, column 1: a number cannot start with 0
+    print(kind(read("1e40")))             // expect: String error: line 1, column 1: this number has too many digits
+    print(kind(read("'\\ud800'")))        // expect: String error: line 1, column 2: only half of a character
+    print(kind(read("'a")))               // expect: String error: line 1, column 3: the text ends within quotes
+
+    // Looking inside. What is not there gives None.
+    print(shown(count(read("{'page': {'count': 3}}"))))    // expect: 3
+    print(shown(count(read("{'page': {'count': 3.0}}"))))  // expect: 3
+    print(shown(count(read("{'page': {'count': 3.5}}"))))  // expect: none
+    print(shown(count(read("{'page': {'count': '3'}}"))))  // expect: none
+    print(shown(count(read("{'page': {'count': 1e30}}")))) // expect: none
+    print(shown(count(read("{'page': [3]}"))))             // expect: none
+    print(shown(count(read("{}"))))                        // expect: none
+
+    let json = read("{'on': true, 'x': 1.25, 'name': 'Ann', 'tags': ['a', 'b'], 'none': null}")
+    match json.get("on") {
+        Some(on) => {
+            match on.bool() { Some(b) => print(!b), None => print("no Bool") }     // expect: false
+            match on.string() { Some(s) => print(s), None => print("no String") }  // expect: no String
+        }
+        None => print("nothing")
+    }
+    match json.get("x") {
+        Some(x) => {
+            match x.float() { Some(f) => print(f * 2.0), None => print("none") }   // expect: 2.5
+            match x.decimal() { Some(d) => print(d * 2d), None => print("none") }  // expect: 2.50
+            match x.array() { Some(a) => print(a.len()), None => print("none") }   // expect: none
+        }
+        None => print("nothing")
+    }
+    match json.get("tags") {
+        Some(tags) => match tags.array() {
+            Some(tags) => print(tags[1])                                           // expect: "b"
+            None => print("none")
+        }
+        None => print("nothing")
+    }
+    match json.get("none") { Some(value) => print(value), None => print("nothing") } // expect: null
+
+    // Writing.
+    print(json)  // expect: {"on":true,"x":1.25,"name":"Ann","tags":["a","b"],"none":null}
+    print(Json.String("\"\\ \n\t é😀/"))         // expect: "\"\\ \n\t é😀/"
+    print(Json.Array([Json.Null, Json.Array([]), Json.Object([:]), Json.Number(1.50d)])) // expect: [null,[],{},1.50]
+    print(text(Json.Bool(false)) + "!")          // expect: <false>!
+    print("${read("'\\u0001\\u001f\\b'")}")      // expect: "\u0001\u001f\u0008"
+
+    // Changing a part of it leaves copies alone.
+    match json.object() {
+        Some(fields) => {
+            var fields = fields
+            fields["name"] = Json.String("Ben")
+            fields.remove("x")
+            fields.remove("on")
+            print(Json.Object(fields))  // expect: {"name":"Ben","tags":["a","b"],"none":null}
+        }
+        None => print("nothing")
+    }
+    match json.get("name") { Some(name) => print(name), None => print("nothing") } // expect: "Ann"
+
+    var event = Event { name: "start", data: Json.Null }
+    event.data = Json.Array([event.data, Json.Number(to_decimal(event.name.len()))])
+    print(event.data)                            // expect: [null,5]
+    let written = to_string(json)
+    print(to_string(read(written)) == written)   // expect: true
+
+    // Programs can nest deeper than text that is read may.
+    var deep = Json.Null
+    for i in 0..100_000 { deep = Json.Array([deep]) }
+    print(to_string(deep).len())                 // expect: 200004
+    print(kind(read("[".replace("[", "[[[[[[[[")
+        .replace("[", "[[[[[[[[").replace("[", "[[[")))) // expect: String error: line 1, column 129: nested too deeply
+}

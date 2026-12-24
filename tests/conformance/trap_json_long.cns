@@ -1,0 +1,7 @@
+// The same list many times over takes little memory, but not as text.
+fn main() {
+    var json = Json.Array([])
+    for i in 0..40 { json = Json.Array([copy(json), json]) }
+    print("made")  // expect: made
+    print(json)    // expect-trap: R0005
+}

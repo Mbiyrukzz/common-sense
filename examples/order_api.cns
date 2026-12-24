@@ -1,0 +1,67 @@
+// Reads orders as they would arrive in a request, and answers with JSON.
+
+struct Order {
+    customer: String
+    items: List<Item>
+    placed: Time
+}
+
+struct Item {
+    name: String
+    count: Int
+    price: Decimal
+}
+
+fn read_item(json: Json) -> Option<Item> {
+    return Some(Item {
+        name: json.get("name")?.string()?,
+        count: json.get("count")?.int()?,
+        price: json.get("price")?.decimal()?,
+    })
+}
+
+fn read_order(json: Json) -> Option<Order> {
+    var items: List<Item> = []
+    for item in json.get("items")?.array()? {
+        items.push(read_item(item)?)
+    }
+    return Some(Order {
+        customer: json.get("customer")?.string()?,
+        items: items,
+        placed: json.get("placed")?.string()?.parse_time()?,
+    })
+}
+
+fn failure(message: String) -> Json {
+    return Json.Object(["error": Json.String(message)])
+}
+
+fn answer(body: String) -> Json {
+    let json = match body.parse_json() {
+        Ok(json) => json
+        Err(message) => { return failure(message) }
+    }
+    let order = match read_order(json) {
+        Some(order) => order
+        None => { return failure("not an order") }
+    }
+    var total = 0d
+    for item in order.items { total += item.price * to_decimal(item.count) }
+    return Json.Object([
+        "customer": Json.String(order.customer),
+        "total": Json.Number(total),
+        "due": Json.String(to_string(order.placed.date().add_days(14))),
+    ])
+}
+
+fn main() {
+    let bodies = [
+        "{'customer': 'Ann', 'placed': '2026-12-24T09:30:00Z', 'items': [" +
+            "{'name': 'Coffee', 'count': 3, 'price': 4.35}, " +
+            "{'name': 'Grinder', 'count': 1, 'price': 89.90}]}",
+        "{'customer': 'Ben', 'items': []}",
+        "{'customer': 'Chris', items: []}",
+    ]
+    // Written with other quotes above, which are easier to read.
+    for body in bodies { print(answer(body.replace("'", "\""))) }
+}

@@ -35,7 +35,7 @@ The instruction set is defined in one table in
   done with, as one that is left behind would cause such a copy.
 - To change a list inside another one, it is taken out, changed, and put back.
 - Each call has its own registers, which are released when it returns.
-- Functions for strings, decimals, dates and times are part of the VM, and called with `Native`. The table in
+- Functions for strings, decimals, dates, times and JSON are part of the VM, and called with `Native`. The table in
   `crates/cns-bytecode/src/native.rs` lists them with their signatures. A new
   one needs an entry there, but no new instruction. Unlike `Call`, `Native` leaves its
   arguments where they are. A result that may be missing is an Option as described
@@ -46,6 +46,10 @@ The instruction set is defined in one table in
 - Dates, times and durations are Ints: days, or microseconds, since the start of 1970 in UTC, and
   microseconds. A number that is out of range for a Date or Time counts as 0. The VM
   gets the time from whoever runs it.
+- A Json is an enum with the variants null, Bool, Decimal, String, List and Map, so it takes up seven
+  registers: `Int`, `Bool`, `Int`, `Int`, `Str`, a List and a Map. The elements of both
+  collections have these same parts. The verifier checks that for functions that take or
+  give one.
 
 ## File format
 

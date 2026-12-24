@@ -7,6 +7,7 @@ use cns_syntax::{Diagnostic, Span};
 use crate::check::{Checker, error};
 use crate::hir::*;
 use crate::names::closest;
+use crate::types::{Generic, Types};
 
 /// How a function is used as a method, or on a type.
 #[derive(Clone, Copy)]
@@ -15,6 +16,13 @@ struct Usage {
     /// The types of the arguments, besides the value it is called on.
     params: &'static [Type],
     gives: Gives,
+}
+
+impl Usage {
+    fn call(&self, name: &str) -> String {
+        let args = if self.params.is_empty() { "" } else { "..." };
+        format!("{name}({args})")
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -33,6 +41,13 @@ enum Gives {
     Maybe(Type),
     /// A List of this.
     Many(Type),
+    /// A Result: Json, or a String that says what is wrong.
+    Read,
+    MaybeJson,
+    /// An Option with a List of Json.
+    MaybeList,
+    /// An Option with a Map from String to Json.
+    MaybeMap,
 }
 
 type Known = (&'static str, Usage);
@@ -73,7 +88,7 @@ const MINUTE: i64 = 60 * SECOND;
 const HOUR: i64 = 60 * MINUTE;
 const DAY: i64 = 24 * HOUR;
 
-use Gives::{Many, Maybe, Value};
+use Gives::{Many, Maybe, MaybeJson, MaybeList, MaybeMap, Read, Value};
 use Type::{Bool, Date, Decimal, Duration, Float, Int, String as Text, Time};
 
 const TEXT: &[Known] = &[
@@ -94,6 +109,7 @@ const TEXT: &[Known] = &[
     method("parse_decimal", Native::ParseDecimal, &[], Maybe(Decimal)),
     method("parse_date", Native::ParseDate, &[], Maybe(Date)),
     method("parse_time", Native::ParseTime, &[], Maybe(Time)),
+    method("parse_json", Native::ParseJson, &[], Read),
 ];
 
 const DECIMAL: &[Known] = &[
@@ -142,6 +158,17 @@ const DURATION: &[Known] = &[
     count("in_days", DAY),
 ];
 
+const JSON: &[Known] = &[
+    method("get", Native::JsonGet, &[Text], MaybeJson),
+    method("bool", Native::JsonBool, &[], Maybe(Bool)),
+    method("int", Native::JsonInt, &[], Maybe(Int)),
+    method("float", Native::JsonFloat, &[], Maybe(Float)),
+    method("decimal", Native::JsonDecimal, &[], Maybe(Decimal)),
+    method("string", Native::JsonString, &[], Maybe(Text)),
+    method("array", Native::JsonArray, &[], MaybeList),
+    method("object", Native::JsonObject, &[], MaybeMap),
+];
+
 /// The functions that are called on Date, as in `Date.new(2026, 12, 24)`.
 const ON_DATE: &[Known] = &[method(
     "new",
@@ -165,8 +192,9 @@ const ON_DURATION: &[Known] = &[
 ];
 
 /// The methods of a type, if it has any that are not about elements.
-fn methods(ty: Type) -> Option<&'static [Known]> {
+fn methods(ty: Type, types: &Types) -> Option<&'static [Known]> {
     match ty {
+        _ if types.is_json(ty) => Some(JSON),
         Type::String => Some(TEXT),
         Type::Decimal => Some(DECIMAL),
         Type::Date => Some(DATE),
@@ -176,9 +204,11 @@ fn methods(ty: Type) -> Option<&'static [Known]> {
     }
 }
 
-pub fn has_method(ty: Type, name: &str) -> bool {
-    let mut methods = methods(ty).unwrap_or(&[]).iter();
-    methods.any(|(known, _)| *known == name)
+/// How to call the method with this name, if there is one.
+pub fn method_call(ty: Type, name: &str, types: &Types) -> Option<String> {
+    let mut methods = methods(ty, types).unwrap_or(&[]).iter();
+    let (_, usage) = methods.find(|(known, _)| *known == name)?;
+    Some(usage.call(name))
 }
 
 fn functions(ty: Type) -> &'static [Known] {
@@ -234,7 +264,7 @@ impl Checker<'_, '_> {
         args: &[ast::Arg],
         span: Span,
     ) -> Result<Expr, Expr> {
-        let Some(methods) = methods(base.ty) else {
+        let Some(methods) = methods(base.ty, self.types) else {
             return Err(base);
         };
         let Some(usage) = self.known_method(base.ty, methods, name, args) else {
@@ -272,17 +302,17 @@ impl Checker<'_, '_> {
         let base = self.types.name(ty);
         let full = format!("{base}.{}", name.name);
         if let Some((_, usage)) = found {
-            let args = if usage.params.is_empty() { "" } else { "..." };
+            let call = usage.call(&name.name);
             let message = format!("`{full}` is a function, not a value");
             self.diags.push(
                 Diagnostic::new("E0311", name.span, message, "cannot be used here")
-                    .help(format!("to call it, write `{full}({args})`")),
+                    .help(format!("to call it, write `{base}.{call}`")),
             );
             return error(span);
         }
         let names = || functions.iter().map(|&(known, _)| known);
-        let help = if has_method(ty, &name.name) {
-            Some(format!("write `value.{}(...)`", name.name))
+        let help = if let Some(call) = method_call(ty, &name.name, self.types) {
+            Some(format!("write `value.{call}`"))
         } else if let Some(similar) = closest(&name.name, names()) {
             Some(format!("did you mean `{similar}`?"))
         } else {
@@ -296,11 +326,26 @@ impl Checker<'_, '_> {
         error(span)
     }
 
+    fn json_type(&mut self, gives: Gives, span: Span) -> Type {
+        let json = self.types.json(span, self.diags);
+        let inner = match gives {
+            Read => {
+                let args = vec![json, Type::String];
+                return self.types.apply(Generic::Result, args, span, self.diags);
+            }
+            MaybeList => self.types.list(json, span, self.diags),
+            MaybeMap => self.types.map(Type::String, json, span, self.diags),
+            _ => json,
+        };
+        self.types.option(inner, span, self.diags)
+    }
+
     fn use_function(&mut self, usage: Usage, mut args: Vec<Expr>, span: Span) -> Expr {
         let ty = match usage.gives {
             Value(ty) => ty,
             Maybe(ty) => self.types.option(ty, span, self.diags),
             Many(ty) => self.types.list(ty, span, self.diags),
+            Read | MaybeJson | MaybeList | MaybeMap => self.json_type(usage.gives, span),
         };
         let mut with = |op, count| {
             let count = Expr {
