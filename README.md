@@ -31,6 +31,9 @@ cargo build --release
 | `cns build [file] [-o out]` | Compiles to bytecode |
 | `cns disasm [file]` | Shows the bytecode |
 
+`cns help` lists the options of `run`, such as limits, and `--seed` to repeat a run with
+tasks exactly.
+
 Without a file, these work on the project in the current folder: the one with a
 `common.toml`, which starts at `src/main.cns`. `examples/shop` is one, and it uses
 the package in `examples/money`.
@@ -56,7 +59,7 @@ No crate contains `unsafe` code; the workspace forbids it.
 `cargo test` runs everything. The programs in `tests/conformance` define how the
 language behaves, with expected results written as comments. Add one with every
 feature. Other tests damage source and bytecode at random and check that nothing
-crashes.
+crashes, and run random programs with tasks in many orders to check that the results stay the same.
 
 ## Documents
 

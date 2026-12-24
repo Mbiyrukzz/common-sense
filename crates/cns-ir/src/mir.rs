@@ -35,6 +35,8 @@ pub struct Event {
     pub count: usize,
     /// The place as written in the source.
     pub name: String,
+    /// False if there can be a Task in the value.
+    pub can_copy: bool,
     pub span: Span,
 }
 
@@ -81,6 +83,21 @@ pub enum StmtKind {
         args: Vec<LocalId>,
         results: Vec<LocalId>,
     },
+    OpenScope,
+    /// Waits for the tasks in the innermost scope, and closes it.
+    JoinScope,
+    /// Stops the tasks in the innermost scope, and closes it.
+    CancelScope,
+    /// Like `Call`, but `task` receives something to wait for.
+    Spawn {
+        task: LocalId,
+        func: FuncId,
+        args: Vec<LocalId>,
+    },
+    Wait {
+        task: LocalId,
+        results: Vec<LocalId>,
+    },
     // These change a collection. Other collections are moved into it.
     SetPart {
         to: LocalId,
@@ -115,7 +132,8 @@ impl StmtKind {
         match self {
             StmtKind::Assign(_, Rvalue::Move(src)) => *src == local,
             StmtKind::Clear(src) | StmtKind::SetPart { src, .. } => *src == local,
-            StmtKind::Call { args, .. } => args.contains(&local),
+            StmtKind::Call { args, .. } | StmtKind::Spawn { args, .. } => args.contains(&local),
+            StmtKind::Wait { task, .. } => *task == local,
             StmtKind::Push { values, .. }
             | StmtKind::Insert { values, .. }
             | StmtKind::Put { values, .. } => values.contains(&local),
@@ -125,10 +143,10 @@ impl StmtKind {
 
     pub fn writes(&self, local: LocalId) -> bool {
         match self {
-            StmtKind::Assign(dst, _) => *dst == local,
-            StmtKind::Call { results, .. } | StmtKind::Native { results, .. } => {
-                results.contains(&local)
-            }
+            StmtKind::Assign(dst, _) | StmtKind::Spawn { task: dst, .. } => *dst == local,
+            StmtKind::Call { results, .. }
+            | StmtKind::Native { results, .. }
+            | StmtKind::Wait { results, .. } => results.contains(&local),
             _ => false,
         }
     }

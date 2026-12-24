@@ -1,0 +1,273 @@
+// Calls that run next to others, and the scopes they belong to.
+
+enum Problem {
+    Missing
+    Bad(String)
+}
+
+struct Job {
+    name: String
+    sizes: List<Int>
+
+    fn total(self) -> Int {
+        var sum = 0
+        for size in self.sizes { sum += size }
+        return sum
+    }
+
+    fn check(take self) -> Result<Job, Problem> {
+        if self.sizes.len() == 0 { return Err(Problem.Bad(self.name)) }
+        return Ok(self)
+    }
+}
+
+struct Running {
+    name: String
+    task: Task<Result<Job, Problem>>
+}
+
+fn say(text: String) { print(text) }
+
+fn forever() { while true { } }
+
+fn count_to(n: Int) -> Int {
+    var i = 0
+    while i < n { i += 1 }
+    return i
+}
+
+fn sum(numbers: List<Int>) -> Int {
+    var total = 0
+    for n in numbers { total += n }
+    return total
+}
+
+fn doubled(numbers: take List<Int>) -> List<Int> {
+    var numbers = numbers
+    for i in 0..numbers.len() { numbers[i] *= 2 }
+    return numbers
+}
+
+fn price(n: Int) -> Decimal { return to_decimal(n) * 1.25d }
+
+fn half(n: Int) -> Result<Int, String> {
+    if n % 2 == 1 { return Err("${n} is odd") }
+    return Ok(n / 2)
+}
+
+fn same<T>(value: take T) -> T { return value }
+
+fn say_later(text: String) -> Int {
+    print("start ${text}")
+    let _ = count_to(5_000)
+    print("end ${text}")
+    return text.len()
+}
+
+fn turns() {
+    // First come, first served: each task has its turn before the first goes on.
+    scope {
+        spawn say("one")
+        spawn say("two")
+        print("zero")
+    }
+    print("three")
+    // expect: zero
+    // expect: one
+    // expect: two
+    // expect: three
+
+    // A task that calculates for long does not hold up the others.
+    scope {
+        let a = spawn say_later("a")
+        let b = spawn say_later("bb")
+        print("${a.wait() + b.wait()}")
+    }
+    // expect: start a
+    // expect: start bb
+    // expect: end a
+    // expect: end bb
+    // expect: 3
+}
+
+fn arguments() {
+    scope {
+        var numbers = [1, 2, 3]
+        let before = spawn sum(numbers)
+        numbers.push(10)
+        let after = spawn sum(numbers)
+        let twice = spawn doubled(numbers)
+        print("${before.wait()} ${after.wait()} ${sum(twice.wait())}")
+        // expect: 6 16 32
+
+        // The arguments are evaluated by whoever starts the task.
+        var n = 1
+        let first = spawn count_to(n)
+        n = 50
+        let second = spawn count_to(n)
+        print("${first.wait()} ${second.wait()}")
+        // expect: 1 50
+
+        let job = Job { name: "x", sizes: [4, 5] }
+        let total = spawn job.total()
+        let checked = spawn job.check()
+        print("${total.wait()}")
+        // expect: 9
+        match checked.wait() {
+            Ok(job) => print("${job.name} is fine")
+            Err(_) => print("bad")
+        }
+        // expect: x is fine
+    }
+}
+
+fn results() {
+    scope {
+        let price = spawn price(3)
+        let text = spawn same("text")
+        let list = spawn same(["a", "b"])
+        let nested = spawn same(Some([1: "one"]))
+        let nothing = spawn say("said")
+        nothing.wait()
+        // expect: said
+        print("${price.wait()} ${text.wait()} ${list.wait().join("+")}")
+        // expect: 3.75 text a+b
+        match nested.wait() {
+            Some(map) => print(map[1])
+            None => print("none")
+        }
+        // expect: one
+        let even = spawn half(8)
+        let odd = spawn half(7)
+        for task in [half(8), even.wait(), odd.wait()] {
+            match task {
+                Ok(n) => print("${n}")
+                Err(text) => print(text)
+            }
+        }
+        // expect: 4
+        // expect: 4
+        // expect: 7 is odd
+    }
+}
+
+fn check_all(jobs: take List<Job>) -> Result<Int, Problem> {
+    var jobs = jobs
+    var total = 0
+    scope {
+        spawn forever()
+        var running: List<Running> = []
+        while jobs.len() > 0 {
+            let job = jobs.remove(0)
+            running.push(Running { name: copy(job.name), task: spawn job.check() })
+        }
+        while running.len() > 0 {
+            let next = running.remove(0)
+            // Leaves the scope, and stops the others.
+            let job = next.task.wait()?
+            total += job.total()
+            if next.name == "last" { return Ok(total) }
+        }
+    }
+    return Err(Problem.Missing)
+}
+
+fn show(result: Result<Int, Problem>) {
+    match result {
+        Ok(total) => print("total ${total}")
+        Err(problem) => match problem {
+            Missing => print("missing")
+            Bad(name) => print("bad ${name}")
+        }
+    }
+}
+
+fn leaving() {
+    show(check_all([
+        Job { name: "first", sizes: [1, 2] },
+        Job { name: "last", sizes: [5] },
+        Job { name: "extra", sizes: [] },
+    ]))
+    // expect: total 8
+    show(check_all([
+        Job { name: "first", sizes: [1, 2] },
+        Job { name: "empty", sizes: [] },
+    ]))
+    // expect: bad empty
+
+    var found = 0
+    for i in 0..20 {
+        scope {
+            spawn forever()
+            let number = spawn count_to(i)
+            if i % 3 == 0 { continue }
+            scope {
+                spawn forever()
+                if i == 7 { break }
+                found += number.wait()
+                // Without this, the end would wait for the tasks.
+                continue
+            }
+        }
+    }
+    print("${found}")
+    // expect: 12
+}
+
+fn collections() {
+    scope {
+        var tasks: Map<String, Task<Int>> = [:]
+        for name in ["x", "yy", "zzz"] { tasks[name] = spawn count_to(name.len()) }
+        tasks["x"] = spawn count_to(10)
+        var total = 0
+        for name in ["zzz", "x", "nobody"] {
+            match tasks.remove(name) {
+                Some(task) => { total += task.wait() }
+                None => print("no ${name}")
+            }
+        }
+        print("${total} ${tasks.len()}")
+        // expect: no nobody
+        // expect: 13 1
+
+        var many: List<Task<Int>> = []
+        for i in 0..1_000 { many.push(spawn same(i)) }
+        total = 0
+        while many.len() > 0 {
+            match many.pop() {
+                Some(task) => { total += task.wait() }
+                None => { }
+            }
+        }
+        print("${total}")
+        // expect: 499500
+    }
+}
+
+fn fibonacci(n: Int) -> Int {
+    if n < 2 { return n }
+    scope {
+        let a = spawn fibonacci(n - 1)
+        let b = fibonacci(n - 2)
+        return a.wait() + b
+    }
+}
+
+fn last() {
+    print("${fibonacci(12)}")
+    // expect: 144
+    // Says that nobody has to look at the Result.
+    scope { let _ = spawn half(3) }
+    scope { }
+    print("done")
+    // expect: done
+}
+
+fn main() {
+    turns()
+    arguments()
+    results()
+    leaving()
+    collections()
+    last()
+}

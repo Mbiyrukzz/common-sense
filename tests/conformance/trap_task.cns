@@ -1,0 +1,18 @@
+// The trace goes on where the task was started.
+fn average(total: Int, count: Int) -> Int {
+    return total / count // expect-trap: R0002
+}
+
+fn load(count: Int) -> Int {
+    scope {
+        let good = spawn average(10, 2)
+        let bad = spawn average(10, count)
+        return good.wait() + bad.wait()
+    }
+}
+
+fn main() {
+    print("${load(5)}")
+    // expect: 7
+    print("${load(0)}")
+}

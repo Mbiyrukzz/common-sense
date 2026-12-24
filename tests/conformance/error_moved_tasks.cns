@@ -1,0 +1,19 @@
+// A task gives its result once.
+fn one() -> Int { return 1 }
+
+fn finish(task: take Task<Int>) -> Int { return task.wait() }
+
+fn main() {
+    scope {
+        let task = spawn one()
+        print("${task.wait()}")
+        print("${task.wait()}") // expect-error: E0501
+        let other = spawn one()
+        print("${finish(other)}")
+        print("${other.wait()}") // expect-error: E0501
+        let last = spawn one()
+        while true {
+            print("${last.wait()}") // expect-error: E0501
+        }
+    }
+}

@@ -1,0 +1,470 @@
+//! Tasks take turns in many orders, and that must not change what they give.
+
+use std::collections::HashSet;
+use std::fmt::Write;
+
+use cns_bytecode::{
+    ArgsIdx, Collection, CollectionIdx, Files, FuncIdx, Function, Instr, Module, Reg, Ty,
+    VerifiedModule,
+};
+use cns_vm::{Host, Limits, Trap, TrapKind};
+
+/// A small deterministic random generator (xorshift), so failures reproduce.
+struct Random(u64);
+
+impl Random {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() % n as u64) as usize
+    }
+}
+
+fn compile(source: &str) -> VerifiedModule {
+    let (tree, diags) = cns_syntax::parse(source);
+    assert!(diags.is_empty(), "{diags:?}\n{source}");
+    let checked = cns_sema::check(&tree);
+    let program = checked.unwrap_or_else(|diags| panic!("{diags:?}\n{source}"));
+    let module = cns_ir::compile(&program, &tree.sources);
+    let module = module.unwrap_or_else(|diags| panic!("{diags:?}\n{source}"));
+    cns_bytecode::verify(module).unwrap()
+}
+
+fn run(module: &VerifiedModule, limits: &Limits, seed: Option<u64>) -> (String, Option<Trap>) {
+    let mut out = Vec::new();
+    let host = Host {
+        out: &mut out,
+        clock: &|| 0,
+        seed,
+    };
+    let trap = cns_vm::run(module, limits, host).err();
+    (String::from_utf8(out).unwrap(), trap)
+}
+
+/// What a function of a random program takes and gives.
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Number,
+    /// Gives a Result.
+    Risky,
+    /// Takes a List as its own, and gives one.
+    Change,
+    /// Only reads a List.
+    Sum,
+    Text,
+}
+
+impl Kind {
+    fn signature(self) -> &'static str {
+        match self {
+            Kind::Number => "(n: Int) -> Int",
+            Kind::Risky => "(n: Int) -> Result<Int, String>",
+            Kind::Change => "(list: take List<Int>) -> List<Int>",
+            Kind::Sum => "(list: List<Int>) -> Int",
+            Kind::Text => "(text: String) -> String",
+        }
+    }
+}
+
+/// Writes random programs in which no task does anything that others can notice.
+/// So they mean the same when all calls are normal ones.
+struct Writer {
+    random: Random,
+    out: String,
+    kinds: Vec<Kind>,
+    /// The function that is being written. It only calls later ones.
+    func: usize,
+    /// How many scopes and loops there are around the current statement.
+    scopes: usize,
+    loops: usize,
+    names: usize,
+}
+
+impl Writer {
+    fn program(random: Random) -> String {
+        let mut writer = Writer {
+            random,
+            out: String::new(),
+            kinds: vec![Kind::Number],
+            func: 0,
+            scopes: 0,
+            loops: 0,
+            names: 0,
+        };
+        let all = [
+            Kind::Number,
+            Kind::Risky,
+            Kind::Change,
+            Kind::Sum,
+            Kind::Text,
+        ];
+        for _ in 0..5 {
+            let kind = all[writer.random.below(all.len())];
+            writer.kinds.push(kind);
+        }
+        for func in 0..writer.kinds.len() {
+            writer.function(func);
+        }
+        writer.out += "fn main() { for n in 0..6 { print(\"${f0(n)}\") } }\n";
+        writer.out
+    }
+
+    fn function(&mut self, func: usize) {
+        self.func = func;
+        let kind = self.kinds[func];
+        let signature = kind.signature();
+        let start = match kind {
+            Kind::Number | Kind::Risky => "var total = n",
+            Kind::Change | Kind::Sum => "var total = 1\nfor x in list { total = mix(total, x) }",
+            Kind::Text => "var total = text.len()",
+        };
+        writeln!(self.out, "fn f{func}{signature} {{\n{start}").unwrap();
+        self.block(3);
+        self.give();
+        self.out += "}\n";
+        if func == 0 {
+            self.out += "fn mix(a: Int, b: Int) -> Int { return (a * 31 + b) % 1009 }\n";
+        }
+    }
+
+    fn give(&mut self) {
+        let give = match self.kinds[self.func] {
+            Kind::Number | Kind::Sum => "return total",
+            Kind::Risky if self.random.below(3) == 0 => "return Err(\"no ${total}\")",
+            Kind::Risky => "return Ok(total)",
+            Kind::Change => "return [total, 1, total]",
+            Kind::Text => "return \"text ${total}\"",
+        };
+        writeln!(self.out, "{give}").unwrap();
+    }
+
+    fn name(&mut self) -> String {
+        self.names += 1;
+        format!("v{}", self.names)
+    }
+
+    /// Statements in a block of their own. `depth` limits what is inside.
+    fn block(&mut self, depth: usize) {
+        // The variables with a task that nobody has waited for yet.
+        let mut tasks: Vec<(String, Kind)> = Vec::new();
+        for _ in 0..2 + self.random.below(5) {
+            match self.random.below(12) {
+                0 => {
+                    let n = self.random.below(100);
+                    writeln!(self.out, "total = mix(total, {n})").unwrap();
+                }
+                1 if depth > 0 => {
+                    let (name, count) = (self.name(), 1 + self.random.below(3));
+                    writeln!(self.out, "for {name} in 0..{count} {{").unwrap();
+                    self.loops += 1;
+                    writeln!(self.out, "total = mix(total, {name})").unwrap();
+                    self.block(depth - 1);
+                    self.loops -= 1;
+                    self.out += "}\n";
+                }
+                2..=4 if depth > 0 => {
+                    self.out += "SCOPE {\n";
+                    self.scopes += 1;
+                    self.block(depth - 1);
+                    self.scopes -= 1;
+                    self.out += "}\n";
+                }
+                5 => {
+                    let n = 3 + self.random.below(4);
+                    writeln!(self.out, "if total % {n} == 0 {{").unwrap();
+                    match self.random.below(3) {
+                        0 if self.loops > 0 => self.out += "break\n",
+                        1 if self.loops > 0 => self.out += "continue\n",
+                        _ => self.give(),
+                    }
+                    self.out += "}\n";
+                }
+                6 | 7 if !tasks.is_empty() => {
+                    let at = self.random.below(tasks.len());
+                    let (name, kind) = tasks.swap_remove(at);
+                    self.wait(&name, kind);
+                }
+                8 if self.scopes > 0 => self.many(),
+                _ if self.scopes > 0 => tasks.extend(self.start()),
+                _ => {}
+            }
+        }
+        for (name, kind) in tasks {
+            // The others are left to the scope.
+            if kind == Kind::Risky || self.random.below(2) == 0 {
+                self.wait(&name, kind);
+            }
+        }
+    }
+
+    /// A later function, with an argument for it.
+    fn call(&mut self) -> Option<(String, Kind)> {
+        let later = self.kinds.len() - self.func - 1;
+        if later == 0 {
+            return None;
+        }
+        let func = self.func + 1 + self.random.below(later);
+        let kind = self.kinds[func];
+        let arg = match kind {
+            Kind::Number | Kind::Risky => "total",
+            Kind::Change | Kind::Sum => "[total, 2, 3]",
+            Kind::Text => "\"${total}\"",
+        };
+        Some((format!("f{func}({arg})"), kind))
+    }
+
+    fn start(&mut self) -> Option<(String, Kind)> {
+        let (call, kind) = self.call()?;
+        let name = self.name();
+        writeln!(self.out, "let {name} = SPAWN {call}").unwrap();
+        Some((name, kind))
+    }
+
+    fn wait(&mut self, name: &str, kind: Kind) {
+        let text = match kind {
+            Kind::Number | Kind::Sum => format!("total = mix(total, {name}WAIT)"),
+            Kind::Risky if self.kinds[self.func] == Kind::Risky => {
+                format!("total = mix(total, {name}WAIT?)")
+            }
+            Kind::Risky => format!(
+                "match {name}WAIT {{ Ok(n) => {{ total = mix(total, n) }}
+                 Err(text) => {{ total = mix(total, text.len()) }} }}"
+            ),
+            Kind::Change => format!("for x in {name}WAIT {{ total = mix(total, x) }}"),
+            Kind::Text => format!("total = mix(total, {name}WAIT.len())"),
+        };
+        writeln!(self.out, "{text}").unwrap();
+    }
+
+    /// A List of tasks that all do the same.
+    fn many(&mut self) {
+        let func = (self.func + 1..self.kinds.len()).find(|&i| self.kinds[i] == Kind::Number);
+        let Some(func) = func else { return };
+        let (name, count) = (self.name(), 1 + self.random.below(4));
+        let last = ["0", "LAST.len() - 1"][self.random.below(2)].replace("LAST", &name);
+        writeln!(
+            self.out,
+            "var {name}: List<TASK<Int>> = []
+             for i in 0..{count} {{ {name}.push(SPAWN f{func}(total + i)) }}
+             while {name}.len() > 0 {{
+                 total = mix(total, {name}.remove({last})WAIT)
+             }}"
+        )
+        .unwrap();
+    }
+}
+
+fn with_tasks(source: &str) -> String {
+    let source = source.replace("SCOPE", "scope").replace("SPAWN", "spawn");
+    source.replace("WAIT", ".wait()").replace("TASK", "Task")
+}
+
+fn without_tasks(source: &str) -> String {
+    let source = source.replace("SCOPE", "if true").replace("SPAWN ", "");
+    let source = source.replace("WAIT", "");
+    source.replace("List<TASK<Int>>", "List<Int>")
+}
+
+#[test]
+fn every_order_gives_the_same_results() {
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
+    let test = |thread: usize| {
+        let (mut compared, mut spawned) = (0, 0);
+        for number in (thread..600).step_by(threads) {
+            // Spread out, as the first numbers for similar seeds are similar.
+            let seed = (number as u64 + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+            let source = Writer::program(Random(seed));
+            let limits = Limits {
+                budget: Some(20_000),
+                ..Limits::default()
+            };
+            let (wanted, trap) = run(&compile(&without_tasks(&source)), &limits, None);
+            if trap.is_some() {
+                // Calls of calls in loops can add up to very many.
+                continue;
+            }
+            let source = with_tasks(&source);
+            let module = compile(&source);
+            for seed in [None].into_iter().chain((0..15).map(Some)) {
+                let (found, trap) = run(&module, &Limits::default(), seed);
+                assert!(trap.is_none(), "{seed:?} {trap:?}\n{source}");
+                assert_eq!(found, wanted, "{seed:?}\n{source}");
+            }
+            compared += 1;
+            spawned += source.matches("spawn").count();
+        }
+        (compared, spawned)
+    };
+    let (mut compared, mut spawned) = (0, 0);
+    std::thread::scope(|scope| {
+        let all: Vec<_> = (0..threads).map(|i| scope.spawn(move || test(i))).collect();
+        for thread in all {
+            let counts = thread.join().unwrap();
+            compared += counts.0;
+            spawned += counts.1;
+        }
+    });
+    // Guards against the test quietly checking nothing.
+    assert!(compared > 300, "only {compared} programs were compared");
+    assert!(spawned > 3_000, "only {spawned} calls were in tasks");
+}
+
+#[test]
+fn a_seed_always_gives_the_same_run() {
+    let module = compile(
+        "fn count(name: String) {
+             for i in 0..20 {
+                 var n = 0
+                 while n < 30 { n += 1 }
+                 print(\"${name} ${i}\")
+             }
+         }
+         fn main() { scope { for name in [\"a\", \"b\", \"c\"] { spawn count(name) } } }",
+    );
+    let limits = Limits::default();
+    let mut orders = HashSet::new();
+    for seed in 0..50 {
+        let (first, trap) = run(&module, &limits, Some(seed));
+        assert!(trap.is_none());
+        assert_eq!(run(&module, &limits, Some(seed)).0, first);
+        // In any order, each task does its own things one after another.
+        for name in ["a", "b", "c"] {
+            let own = first.lines().filter(|line| line.starts_with(name));
+            let wanted = (0..20).map(|i| format!("{name} {i}"));
+            assert!(own.map(str::to_string).eq(wanted), "{first}");
+        }
+        orders.insert(first);
+    }
+    assert!(orders.len() > 30, "only {} orders", orders.len());
+}
+
+/// Each round would be over one of the limits if the one before left anything.
+#[test]
+fn cancelled_tasks_leave_nothing_behind() {
+    let module = compile(
+        "fn deep(n: Int, held: take List<String>) -> Int {
+             if n == 0 { while true { } }
+             return deep(n - 1, held) + 1
+         }
+         fn outer(n: Int) -> Result<Int, String> {
+             scope {
+                 let a = spawn deep(5, [\"a\", \"${n} b\"])
+                 let b = spawn deep(5, [\"${n}\", \"c\"])
+                 let c = spawn quick(n)
+                 let n = c.wait()?
+                 return Ok(a.wait() + b.wait() + n)
+             }
+         }
+         fn quick(n: Int) -> Result<Int, String> {
+             if n % 2 == 0 { return Err(\"${n} is even\") }
+             return Ok(n)
+         }
+         fn list(n: Int) -> List<String> { return [\"${n}\", \"list\"] }
+         fn main() {
+             var done = 0
+             for i in 0..3000 {
+                 scope {
+                     let a = spawn outer(i)
+                     let b = spawn list(i)
+                     let _ = spawn outer(i + 1)
+                     if i % 5 == 0 { continue }
+                     done += b.wait().len()
+                     if i % 2 == 0 {
+                         match a.wait() { Ok(_) => print(\"ok\"), Err(_) => { done += 1 } }
+                     }
+                     continue
+                 }
+             }
+             print(\"${done}\")
+         }",
+    );
+    let limits = Limits {
+        max_calls: 60,
+        max_registers: 1_000,
+        max_tasks: 12,
+        max_memory: 20_000,
+        ..Limits::default()
+    };
+    for seed in [None].into_iter().chain((0..20).map(Some)) {
+        let (out, trap) = run(&module, &limits, seed);
+        assert!(trap.is_none(), "{seed:?} {trap:?}");
+        assert_eq!(out, "6000\n", "{seed:?}");
+    }
+}
+
+/// The compiler only makes programs in which tasks wait for those they started.
+/// That can never get stuck, so this takes bytecode that is written by hand.
+#[test]
+fn a_stuck_program_shows_where_each_task_waits() {
+    let task = Ty::Collection(CollectionIdx(0));
+    let (o0, o1) = (Reg::object(0), Reg::object(1));
+    let function = |name: &str, regs: Vec<Ty>, args, code| Function {
+        name: name.to_string(),
+        source: 0,
+        params: Files::default(),
+        results: Files::default(),
+        regs: Files::sort(regs),
+        args,
+        code,
+        debug: Vec::new(),
+    };
+    let none = ArgsIdx(0);
+    let wait = |task| Instr::Wait {
+        task,
+        results: none,
+    };
+    let ret = Instr::Return { values: none };
+    // Waits for a task that never was.
+    let inner = vec![Instr::New { dst: o0 }, wait(o0), ret];
+    let main = vec![
+        Instr::OpenScope {},
+        Instr::Spawn {
+            dst: o0,
+            func: FuncIdx(1),
+            args: none,
+        },
+        Instr::Spawn {
+            dst: o1,
+            func: FuncIdx(1),
+            args: none,
+        },
+        wait(o1),
+        Instr::JoinScope {},
+        ret,
+    ];
+    let module = Module {
+        sources: vec!["test".to_string()],
+        collections: vec![Collection::Task(Files::default())],
+        consts: Vec::new(),
+        funcs: vec![
+            function("main", vec![task, task], Vec::new(), main),
+            function("inner", vec![task], Vec::new(), inner),
+        ],
+        entry: FuncIdx(0),
+    };
+    let module = cns_bytecode::verify(module).unwrap();
+    for seed in [None, Some(1), Some(2)] {
+        let (_, trap) = run(&module, &Limits::default(), seed);
+        let trap = trap.unwrap();
+        assert!(matches!(trap.kind, TrapKind::Stuck), "{trap:?}");
+        assert_eq!(trap.kind.code(), "R0017");
+        let names = |trace: &[cns_vm::Location]| -> Vec<(String, bool)> {
+            let calls = trace.iter();
+            calls.map(|at| (at.func.clone(), at.started_task)).collect()
+        };
+        let main = ("main".to_string(), false);
+        let inner = ("inner".to_string(), false);
+        let started = ("main".to_string(), true);
+        assert_eq!(names(&trap.trace), [main]);
+        let waiting: Vec<_> = trap.waiting.iter().map(|trace| names(trace)).collect();
+        assert_eq!(
+            waiting,
+            [[inner.clone(), started.clone()], [inner, started]]
+        );
+    }
+}

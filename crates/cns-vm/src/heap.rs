@@ -1,10 +1,10 @@
-//! Strings, lists and maps: values that live outside the registers.
+//! Strings, lists, maps and tasks: values that live outside the registers.
 //!
 //! Several registers may share one of these. A shared list or map is copied
 //! when it is changed, so a program cannot tell. Values can never contain
 //! themselves, so counting references is enough to free them.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -12,6 +12,7 @@ use cns_bytecode::{Decimal, Files, Reg, Ty};
 
 use crate::TrapKind;
 use crate::decimal::compare;
+use crate::tasks::TaskId;
 use crate::word::Word;
 
 type Result<T> = std::result::Result<T, TrapKind>;
@@ -68,6 +69,7 @@ pub enum Object {
     List(List),
     /// Much larger than the others, which would have to be as large otherwise.
     Map(Box<Map>),
+    Task(Box<Handle>),
 }
 
 /// The contents of an object register, or of an object in an element. Nothing
@@ -162,6 +164,55 @@ impl Text {
 impl Drop for Text {
     fn drop(&mut self) {
         self.meter.refund(OBJECT + self.text.len());
+    }
+}
+
+/// What a program has of a task: the way to its results.
+#[derive(Debug)]
+pub struct Handle {
+    /// Missing if there is no such task, and never was.
+    pub task: Option<TaskId>,
+    /// There once the task is done, until somebody takes them.
+    results: RefCell<Option<Results>>,
+    charged: usize,
+    meter: Rc<Meter>,
+}
+
+/// The values that a task gives.
+#[derive(Debug)]
+pub struct Results {
+    pub words: Vec<Word>,
+    pub objects: Vec<Slot>,
+}
+
+impl Handle {
+    /// `width` is how many values the task will give.
+    pub fn new(task: Option<TaskId>, width: Files<usize>, meter: &Rc<Meter>) -> Result<Self> {
+        let charged = OBJECT + width.total() * SLOT;
+        meter.charge(charged)?;
+        Ok(Handle {
+            task,
+            results: RefCell::new(None),
+            charged,
+            meter: Rc::clone(meter),
+        })
+    }
+
+    pub fn give(&self, results: Results) {
+        self.results.replace(Some(results));
+    }
+
+    pub fn take(&self) -> Option<Results> {
+        self.results.take()
+    }
+}
+
+impl Drop for Handle {
+    fn drop(&mut self) {
+        self.meter.refund(self.charged);
+        if let Some(results) = self.take() {
+            release(results.objects);
+        }
     }
 }
 
@@ -517,7 +568,7 @@ impl Drop for Map {
 /// Frees objects without recursion: lists can be nested deeper than the native
 /// stack can go.
 fn release(mut objects: Vec<Slot>) {
-    let nested = |slot: &Slot| matches!(slot.as_deref(), Some(Object::List(_) | Object::Map(_)));
+    let nested = |slot: &Slot| !matches!(slot.as_deref(), Some(Object::Text(_)) | None);
     if !objects.iter().any(nested) {
         return;
     }
@@ -528,6 +579,9 @@ fn release(mut objects: Vec<Slot>) {
         match slot.and_then(Rc::into_inner) {
             Some(Object::List(mut list)) => objects.append(&mut list.parts.objects),
             Some(Object::Map(mut map)) => objects.append(&mut map.parts.objects),
+            Some(Object::Task(task)) => {
+                objects.extend(task.take().into_iter().flat_map(|given| given.objects));
+            }
             Some(Object::Text(_)) | None => {}
         }
     }
@@ -559,7 +613,7 @@ impl Object {
                 let mut keys = map.keys.iter().enumerate().skip(from);
                 keys.find_map(|(at, key)| Some((at, Some(key.as_ref()?))))?
             }
-            Object::Text(_) => wrong_object(),
+            _ => wrong_object(),
         };
         let parts = self.parts();
         let width = parts.width();
@@ -587,6 +641,13 @@ impl Object {
         &self.parts().objects
     }
 
+    pub fn handle(&self) -> &Handle {
+        match self {
+            Object::Task(handle) => handle,
+            _ => wrong_object(),
+        }
+    }
+
     pub fn map(&self) -> &Map {
         match self {
             Object::Map(map) => map,
@@ -598,7 +659,7 @@ impl Object {
         match self {
             Object::List(list) => list.len,
             Object::Map(map) => map.index.len(),
-            Object::Text(_) => wrong_object(),
+            _ => wrong_object(),
         }
     }
 
@@ -618,7 +679,7 @@ impl Object {
                 at.and_then(|at| map.keys.get(at))
                     .is_some_and(Option::is_some)
             }
-            Object::Text(_) => wrong_object(),
+            _ => wrong_object(),
         }
     }
 
@@ -627,7 +688,7 @@ impl Object {
         match self {
             Object::List(list) => &list.parts,
             Object::Map(map) => &map.parts,
-            Object::Text(_) => wrong_object(),
+            _ => wrong_object(),
         }
     }
 
@@ -692,7 +753,7 @@ fn copy(object: &Object) -> Result<Object> {
                 meter: Rc::clone(&map.meter),
             }))
         }
-        Object::Text(_) => unreachable!("strings never change"),
+        Object::Text(_) | Object::Task(_) => unreachable!("these never change"),
     })
 }
 
@@ -718,7 +779,7 @@ fn parts_mut(slot: &mut Slot, at: i64) -> Result<(&mut Parts, usize)> {
     let parts = match own(slot)? {
         Object::List(list) => &mut list.parts,
         Object::Map(map) => &mut map.parts,
-        Object::Text(_) => wrong_object(),
+        _ => wrong_object(),
     };
     Ok((parts, at))
 }
@@ -745,7 +806,7 @@ pub fn remove(slot: &mut Slot, at: i64) -> Result<()> {
             list.len -= 1;
         }
         Object::Map(map) => map.remove(at),
-        Object::Text(_) => wrong_object(),
+        _ => wrong_object(),
     }
     Ok(())
 }

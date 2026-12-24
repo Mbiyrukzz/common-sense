@@ -9,6 +9,7 @@ mod decimal;
 mod heap;
 mod json;
 mod native;
+mod tasks;
 mod text;
 mod word;
 
@@ -23,17 +24,20 @@ use cns_bytecode::{
 };
 
 pub use calendar::parse_time;
-use heap::{Given, Key, List, Map, Meter, Object, Slot, Text, give, object};
+use heap::{Given, Handle, Key, List, Map, Meter, Object, Slot, Text, give, object};
 use native::Room;
+use tasks::{At, Pause, Stack, Tasks};
 use word::Word;
 
 /// Bounds on what a program may use.
 #[derive(Clone, Debug)]
 pub struct Limits {
-    /// How many calls may be active at once.
+    /// How many calls may be active at once, in all tasks together.
     pub max_calls: usize,
     /// How many registers all active calls may use together.
     pub max_registers: usize,
+    /// How many tasks there may be at once, besides the first one.
+    pub max_tasks: usize,
     /// The longest string a program may build, in bytes.
     pub max_string: usize,
     /// How many bytes all strings, lists and maps may use together. Counted
@@ -51,6 +55,7 @@ impl Default for Limits {
         Limits {
             max_calls: 200_000,
             max_registers: 4_000_000,
+            max_tasks: 100_000,
             max_string: 64 << 20,
             max_memory: 1 << 30,
             budget: None,
@@ -64,6 +69,9 @@ pub struct Host<'a> {
     pub out: &'a mut dyn Write,
     /// Gives the time, in microseconds since the start of 1970 in UTC.
     pub clock: &'a dyn Fn() -> i64,
+    /// Which order tasks take turns in. Without a seed it is first come, first
+    /// served. With one it is random, but always the same for this seed.
+    pub seed: Option<u64>,
 }
 
 /// Why a program was stopped.
@@ -85,6 +93,8 @@ pub enum TrapKind {
     NoSuchPlaces { places: i64 },
     NoSuchDate { year: i64, month: i64, day: i64 },
     OutOfCalendar,
+    Stuck,
+    TooManyTasks,
 }
 
 impl TrapKind {
@@ -106,6 +116,8 @@ impl TrapKind {
             TrapKind::NoSuchPlaces { .. } => "R0014",
             TrapKind::NoSuchDate { .. } => "R0015",
             TrapKind::OutOfCalendar => "R0016",
+            TrapKind::Stuck => "R0017",
+            TrapKind::TooManyTasks => "R0019",
         }
     }
 }
@@ -149,6 +161,8 @@ impl fmt::Display for TrapKind {
                 );
             }
             TrapKind::OutOfCalendar => "the result is not in the years 1 to 9999",
+            TrapKind::Stuck => "every task is waiting, and nothing can wake one",
+            TrapKind::TooManyTasks => "too many tasks at once",
         })
     }
 }
@@ -157,8 +171,11 @@ impl fmt::Display for TrapKind {
 #[derive(Debug)]
 pub struct Trap {
     pub kind: TrapKind,
-    /// The active calls, innermost first.
+    /// The active calls, innermost first. After those of a task come the ones that
+    /// led to it.
     pub trace: Vec<Location>,
+    /// If all tasks are waiting: the same for some of the others.
+    pub waiting: Vec<Vec<Location>>,
 }
 
 #[derive(Debug)]
@@ -168,6 +185,8 @@ pub struct Location {
     pub source: String,
     /// Missing if the bytecode has no debug info.
     pub pos: Option<Pos>,
+    /// True if this is where the task of the calls before it was started.
+    pub started_task: bool,
 }
 
 /// Runs a program from its entry function until it finishes or traps.
@@ -177,9 +196,11 @@ pub fn run(module: &VerifiedModule, limits: &Limits, host: Host) -> Result<(), T
     let start = |kind| Trap {
         kind,
         trace: Vec::new(),
+        waiting: Vec::new(),
     };
     let strings = module.consts.iter().map(|value| string(value, &meter));
     let empty = module.collections.iter().map(|ty| empty(ty, &meter));
+    let entry = &module.funcs[module.entry.idx()];
     let vm = Vm {
         funcs: &module.funcs,
         collections: &module.collections,
@@ -188,34 +209,47 @@ pub fn run(module: &VerifiedModule, limits: &Limits, host: Host) -> Result<(), T
         empty: empty.collect::<Result<_, _>>().map_err(start)?,
         meter: Rc::clone(&meter),
         limits,
-        words: Vec::new(),
-        objects: Vec::new(),
-        callers: Vec::new(),
+        max_calls: limits.max_calls,
+        max_registers: limits.max_registers,
+        stack: Stack::default(),
+        tasks: Tasks::new(entry, host.seed),
         budget: limits.budget.unwrap_or(u64::MAX),
+        later: 0,
         host,
     };
-    vm.run(&module.funcs[module.entry.idx()])
-        .map_err(|stop| stop.trap(module))
+    vm.run(entry).map_err(|stop| stop.trap(module))
 }
 
 /// Like a `Trap`, but with the active calls as the VM knows them.
 struct Stop<'m> {
     kind: TrapKind,
-    /// Each function, and the instruction after the one it is at.
-    calls: Vec<(&'m Function, usize)>,
+    calls: Vec<Call<'m>>,
+    waiting: Vec<Vec<Call<'m>>>,
+}
+
+/// A function, and the instruction it is at.
+struct Call<'m> {
+    func: &'m Function,
+    pc: usize,
+    started_task: bool,
 }
 
 impl Stop<'_> {
     fn trap(self, module: &Module) -> Trap {
-        let calls = self.calls.into_iter();
-        let trace = calls.map(|(func, pc)| Location {
-            func: func.name.clone(),
-            source: module.sources[func.source as usize].clone(),
-            pos: func.debug.get(pc - 1).copied(),
-        });
+        let locate = |calls: Vec<Call>| {
+            let calls = calls.into_iter();
+            let calls = calls.map(|call| Location {
+                func: call.func.name.clone(),
+                source: module.sources[call.func.source as usize].clone(),
+                pos: call.func.debug.get(call.pc).copied(),
+                started_task: call.started_task,
+            });
+            calls.collect()
+        };
         Trap {
             kind: self.kind,
-            trace: trace.collect(),
+            trace: locate(self.calls),
+            waiting: self.waiting.into_iter().map(locate).collect(),
         }
     }
 }
@@ -240,6 +274,7 @@ fn empty(ty: &Collection, meter: &Rc<Meter>) -> Result<Slot, TrapKind> {
     Ok(match ty {
         Collection::List(_) => Object::List(List::new(width, meter)?).into(),
         Collection::Map { .. } => Object::Map(Box::new(Map::new(width, meter)?)).into(),
+        Collection::Task(_) => Object::Task(Box::new(Handle::new(None, width, meter)?)).into(),
     })
 }
 
@@ -259,37 +294,44 @@ struct Vm<'m, 'o> {
     /// The constants that are strings. The others are `None` here.
     strings: Vec<Slot>,
     /// An empty collection of each type. All new ones start as a copy, which
-    /// allocates nothing until something is added.
+    /// allocates nothing until something is added. For a Task, one that never ends.
     empty: Vec<Slot>,
     meter: Rc<Meter>,
     limits: &'m Limits,
-    /// The word registers of every active call, one window after another.
-    /// Behind these is whatever earlier calls left.
-    words: Vec<Word>,
-    /// The same for objects. Behind the windows there is always `None`, as
-    /// each call frees its own when it returns.
-    objects: Vec<Slot>,
-    callers: Vec<Caller<'m>>,
+    /// What `limits` leaves for the current task, after what others use.
+    max_calls: usize,
+    max_registers: usize,
+    /// The registers and calls of the current task.
+    stack: Stack<'m>,
+    tasks: Tasks<'m>,
+    /// What is left of the budget for this turn, and what is left after it.
     budget: u64,
+    later: u64,
     host: Host<'o>,
 }
 
 impl<'m> Vm<'m, '_> {
-    fn run(mut self, entry: &'m Function) -> Result<(), Stop<'m>> {
+    /// Runs the current task until something stops it.
+    fn turn(&mut self, at: &mut At<'m>) -> Pause {
         // The state every instruction needs is kept in local variables, which
         // the compiler can hold in machine registers.
-        let mut func = entry;
-        // The next instruction.
-        let mut pc = 0;
-        // Where the current call's registers start.
-        let mut base = Files::<usize>::default();
-        self.reserve(func.regs.count());
-        let mut regs = &mut self.words[..];
-        let mut objs = &mut self.objects[..];
+        let At {
+            mut func,
+            mut pc,
+            mut base,
+        } = *at;
+        let mut regs = &mut self.stack.words[base.words..];
+        let mut objs = &mut self.stack.objects[base.objects..];
 
+        macro_rules! pause {
+            ($why:expr) => {{
+                *at = At { func, pc, base };
+                return $why;
+            }};
+        }
         macro_rules! trap {
             ($kind:expr) => {
-                return Err(self.stop($kind, func, pc))
+                pause!(Pause::Trap($kind))
             };
         }
         macro_rules! attempt {
@@ -304,7 +346,7 @@ impl<'m> Vm<'m, '_> {
             ($amount:expr) => {
                 match self.budget.checked_sub($amount) {
                     Some(left) => self.budget = left,
-                    None => trap!(TrapKind::BudgetSpent),
+                    None => pause!(Pause::Spent($amount)),
                 }
             };
         }
@@ -450,17 +492,18 @@ impl<'m> Vm<'m, '_> {
                         objects: next.objects + needed.objects,
                     };
                     // The entry function is not in `callers`, hence the + 1.
-                    if self.callers.len() + 1 >= self.limits.max_calls
-                        || end.total() > self.limits.max_registers
+                    if self.stack.callers.len() + 1 >= self.max_calls
+                        || end.total() > self.max_registers
                     {
                         trap!(TrapKind::StackOverflow);
                     }
-                    if end.words > self.words.len() || end.objects > self.objects.len() {
+                    if end.words > self.stack.words.len() || end.objects > self.stack.objects.len()
+                    {
                         self.reserve(end);
                     }
                     let args = &func.args[args.idx()..];
                     let words = usize::from(callee.params.words);
-                    let (from, to) = self.words[base.words..].split_at_mut(own.words);
+                    let (from, to) = self.stack.words[base.words..].split_at_mut(own.words);
                     if cfg!(debug_assertions) {
                         to[..needed.words].fill(Word::EMPTY);
                     }
@@ -469,21 +512,22 @@ impl<'m> Vm<'m, '_> {
                     }
                     if callee.params.objects > 0 {
                         let args = &args[words..][..callee.params.objects.into()];
-                        let (from, to) = self.objects[base.objects..].split_at_mut(own.objects);
+                        let (from, to) =
+                            self.stack.objects[base.objects..].split_at_mut(own.objects);
                         for (to, arg) in to.iter_mut().zip(args) {
                             *to = give(&mut from[arg.o()]);
                         }
                     }
-                    self.callers.push(Caller { func, pc, results });
+                    self.stack.callers.push(Caller { func, pc, results });
                     func = callee;
                     pc = 0;
                     base = next;
-                    regs = &mut self.words[base.words..];
-                    objs = &mut self.objects[base.objects..];
+                    regs = &mut self.stack.words[base.words..];
+                    objs = &mut self.stack.objects[base.objects..];
                 }
                 Instr::Return { values } => {
-                    let Some(caller) = self.callers.pop() else {
-                        return Ok(());
+                    let Some(caller) = self.stack.callers.pop() else {
+                        pause!(Pause::Done(values));
                     };
                     let count = func.results.count();
                     let own = caller.func.regs.count();
@@ -493,13 +537,14 @@ impl<'m> Vm<'m, '_> {
                         words: base.words - own.words,
                         objects: base.objects - own.objects,
                     };
-                    let (to, from) = self.words[base.words..].split_at_mut(own.words);
+                    let (to, from) = self.stack.words[base.words..].split_at_mut(own.words);
                     for (value, target) in values.iter().zip(targets).take(count.words) {
                         to[target.w()] = from[value.w()];
                     }
                     let held = func.regs.objects.len();
                     if held > 0 {
-                        let (to, from) = self.objects[base.objects..].split_at_mut(own.objects);
+                        let (to, from) =
+                            self.stack.objects[base.objects..].split_at_mut(own.objects);
                         for (value, target) in values.iter().zip(targets).skip(count.words) {
                             to[target.o()] = from[value.o()].clone();
                         }
@@ -508,8 +553,8 @@ impl<'m> Vm<'m, '_> {
                     }
                     func = caller.func;
                     pc = caller.pc;
-                    regs = &mut self.words[base.words..];
-                    objs = &mut self.objects[base.objects..];
+                    regs = &mut self.stack.words[base.words..];
+                    objs = &mut self.stack.objects[base.objects..];
                 }
 
                 Instr::Print { src } => {
@@ -542,6 +587,12 @@ impl<'m> Vm<'m, '_> {
                     attempt!(sort(list, func, objs, self.collections));
                 }
 
+                Instr::OpenScope {}
+                | Instr::Spawn { .. }
+                | Instr::Wait { .. }
+                | Instr::JoinScope {}
+                | Instr::CancelScope {} => pause!(Pause::Task),
+
                 _ => attempt!(collection(instr, func, regs, objs, &self.empty)),
             }
         }
@@ -556,17 +607,10 @@ impl<'m> Vm<'m, '_> {
             true => needed.max(2 * now),
             false => now,
         };
-        let words = size(needed.words, self.words.len());
-        self.words.resize(words, Word::EMPTY);
-        let objects = size(needed.objects, self.objects.len());
-        self.objects.resize(objects, None);
-    }
-
-    #[cold]
-    fn stop(&self, kind: TrapKind, func: &'m Function, pc: usize) -> Stop<'m> {
-        let callers = self.callers.iter().rev().map(|c| (c.func, c.pc));
-        let calls = std::iter::once((func, pc)).chain(callers).collect();
-        Stop { kind, calls }
+        let words = size(needed.words, self.stack.words.len());
+        self.stack.words.resize(words, Word::EMPTY);
+        let objects = size(needed.objects, self.stack.objects.len());
+        self.stack.objects.resize(objects, None);
     }
 }
 

@@ -27,6 +27,7 @@ pub fn lower(program: &hir::Program, layouts: &Layouts, func: &hir::Func) -> Bod
         free_temps: Vec::new(),
         used_temps: Vec::new(),
         loops: Vec::new(),
+        scopes: 0,
         aliases: Vec::new(),
         old: None,
         declared: (0..func.locals.len()).map(|i| i < func.params).collect(),
@@ -85,13 +86,15 @@ impl Slots {
 struct Loop {
     /// How many variables were in `open` before the loop.
     outer: usize,
+    /// How many scopes were open before the loop.
+    scopes: usize,
     on_continue: BlockId,
     on_break: BlockId,
 }
 
 pub struct Lower<'a> {
     program: &'a hir::Program,
-    pub layouts: &'a Layouts,
+    pub layouts: &'a Layouts<'a>,
     func: &'a hir::Func,
     /// Where each variable of the function starts.
     first_slots: Vec<LocalId>,
@@ -105,6 +108,8 @@ pub struct Lower<'a> {
     free_temps: Vec<(Type, LocalId)>,
     pub used_temps: Vec<(Type, LocalId)>,
     loops: Vec<Loop>,
+    /// How many scopes are open.
+    scopes: usize,
     /// The aliases of every `match` arm around the current statement.
     aliases: Vec<AliasId>,
     /// The element that is being assigned to, for reading its old value.
@@ -204,11 +209,13 @@ impl Lower<'_> {
             // The alias itself has to be valid as well.
             self.alias_event(EventKind::Use, alias, name.clone(), span);
         }
+        let (_, ty) = self.layouts.place(locals[place.local].ty, place);
         self.blocks[self.current].events.push(Event {
             kind,
             first,
             count,
             name,
+            can_copy: self.layouts.can_copy(ty),
             span,
         });
     }
@@ -219,6 +226,7 @@ impl Lower<'_> {
             first: ALIASES + alias,
             count: 1,
             name,
+            can_copy: true,
             span,
         });
     }
@@ -304,6 +312,7 @@ impl Lower<'_> {
             }
             hir::StmtKind::Return(value) => {
                 let value = value.as_ref().map(|v| self.operand(v));
+                self.cancel_scopes(0, span);
                 let mut values = self.returned.clone();
                 values.extend(value.into_iter().flat_map(Slots::iter));
                 self.end(Terminator::Return(values), span);
@@ -355,13 +364,21 @@ impl Lower<'_> {
                 item,
                 body,
             } => self.for_each(items, *key, *item, body, span),
+            hir::StmtKind::Scope(body) => {
+                self.emit(StmtKind::OpenScope, span);
+                self.scopes += 1;
+                self.stmts(body);
+                self.scopes -= 1;
+                self.emit(StmtKind::JoinScope, span);
+            }
             hir::StmtKind::Break | hir::StmtKind::Continue => {
                 let target = self.loops.last().expect("checked to be inside a loop");
-                let outer = target.outer;
+                let (outer, scopes) = (target.outer, target.scopes);
                 let to = match stmt.kind {
                     hir::StmtKind::Break => target.on_break,
                     _ => target.on_continue,
                 };
+                self.cancel_scopes(scopes, span);
                 self.clear_variables(outer, span);
                 self.end(Terminator::Goto(to), span);
                 self.current = self.new_block();
@@ -369,9 +386,18 @@ impl Lower<'_> {
         }
     }
 
+    /// Leaves scopes before their end, until `outer` of them are open. What
+    /// comes next in the source still counts as inside them.
+    fn cancel_scopes(&mut self, outer: usize, span: Span) {
+        for _ in outer..self.scopes {
+            self.emit(StmtKind::CancelScope, span);
+        }
+    }
+
     fn loop_body(&mut self, body: &[hir::Stmt], on_continue: BlockId, on_break: BlockId) {
         self.loops.push(Loop {
             outer: self.open.len(),
+            scopes: self.scopes,
             on_continue,
             on_break,
         });
@@ -405,6 +431,7 @@ impl Lower<'_> {
         self.current = inside;
         self.loops.push(Loop {
             outer: self.open.len(),
+            scopes: self.scopes,
             on_continue: step,
             on_break: done,
         });
@@ -588,6 +615,15 @@ impl Lower<'_> {
         self.emit(kind, span);
     }
 
+    fn spawn(&mut self, func: hir::FuncId, args: &[Expr], task: LocalId, span: Span) {
+        let slots = self.operands(&args.iter().collect::<Vec<_>>());
+        let slots = slots.into_iter().zip(args);
+        let args = slots
+            .flat_map(|(slots, arg)| self.given(slots, arg.span))
+            .collect();
+        self.emit(StmtKind::Spawn { task, func, args }, span);
+    }
+
     fn call(&mut self, func: hir::FuncId, args: &[Arg], dst: Slots, span: Span) {
         let mut exprs: Vec<&Expr> = Vec::new();
         for arg in args {
@@ -703,6 +739,7 @@ impl Lower<'_> {
             self.copy_slots(error, failed.first + to, span);
         }
         self.finish_variant(ret, 1, failed.first, span);
+        self.cancel_scopes(0, span);
         let values = self.returned.iter().copied().chain(failed.iter());
         self.end(Terminator::Return(values.collect()), span);
         self.forget_temps(outer_temps);
@@ -891,6 +928,17 @@ impl Lower<'_> {
                     owned: true,
                 };
                 self.call(*func, args, dst, span);
+                return self.reuse_temps(outer_temps, span);
+            }
+            ExprKind::Spawn(func, args) => {
+                self.spawn(*func, args, dst, span);
+                return self.reuse_temps(outer_temps, span);
+            }
+            ExprKind::Wait(task) => {
+                let task = self.operand(task).first;
+                let count = self.layouts.slots(expr.ty).len();
+                let results = (dst..dst + count).collect();
+                self.emit(StmtKind::Wait { task, results }, span);
                 return self.reuse_temps(outer_temps, span);
             }
             ExprKind::Print(value) => {

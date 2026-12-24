@@ -16,6 +16,7 @@ fn write_module(out: &mut String, module: &Module) -> std::fmt::Result {
         match collection {
             Collection::List(_) => writeln!(out, "c{i} = List {parts}")?,
             Collection::Map { key, .. } => writeln!(out, "c{i} = Map {key} {parts}")?,
+            Collection::Task(_) => writeln!(out, "c{i} = Task {parts}")?,
         }
     }
     for (i, value) in module.consts.iter().enumerate() {

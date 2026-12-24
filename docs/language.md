@@ -868,6 +868,7 @@ every path. Without one it returns nothing, and a call to it is not a value.
 - `for item in list { }`, or `for i, item in list { }` for the position as well.
 - `for key, value in map { }`. Use `_` for one that is not needed.
 - `break`, `continue`, `return`
+- `scope { }` for [tasks](#tasks)
 
 A loop goes over a List or Map as it was when the loop started. Changing the
 variable inside the loop does not affect the loop.
@@ -902,6 +903,56 @@ the sign of the left side.
 `print(value)`, `to_string(value)`, `to_int(Float or Decimal)`,
 `to_float(Int or Decimal)`, `to_decimal(Int)`, `copy(value)`
 
+## Tasks
+
+A task is a call that runs next to others:
+
+```
+fn load_page(id: Int) -> Result<Page, Problem> {
+    scope {
+        let user = spawn load_user(id)
+        let orders = spawn load_orders(id)
+        return Ok(Page { user: user.wait()?, orders: orders.wait()? })
+    }
+}
+```
+
+`spawn` stands before a call of a function or method, inside a `scope` in the same function. The task
+belongs to the innermost scope. Any function can be called this way, except those that are part of the
+language, such as `print`.
+
+The arguments are evaluated first. A parameter that is only read gives the task the value as it was
+at that moment, whatever happens to the variable later. A `take` parameter moves the value into the task.
+A `mut` parameter is an error, as two tasks could change the same variable. So tasks never
+share anything that changes.
+
+`spawn load_user(id)` gives a `Task<Result<User, Problem>>`, and one of a function without a result a `Task`.
+Its only method is `wait()`, which pauses until the task is done and gives the result.
+
+- A Task has one owner, like a List, but cannot be copied. `wait` takes it, so waiting twice is an
+  error. To wait for one in a List or Map, take it out with `remove` or `pop`.
+- A Task stays in its scope. It cannot be returned from there or given to another task. A variable from
+  outside of the scope that can hold a Task cannot be changed inside.
+- A Task that gives a Result cannot be ignored. Use it, or write `let _ = spawn save()`.
+
+At its closing `}`, a scope waits for all its tasks. `return`, `?`, `break` and `continue` leave
+the scope early, and stop the tasks that are left, with everything those have started. In the example, a
+missing user means that the orders are no longer loaded. Either way, no task is left when the scope is.
+
+An error that [stops the program](#stopping) does so in any task. The calls that are shown go on where
+the task was started.
+
+### Order
+
+Tasks take turns, and do not run at the same moment. A turn is over when the task has to wait, or after 1,000
+calls and loop iterations, so one that calculates for long does not hold up the others.
+It is first come, first served.
+
+What a task gives does not depend on the order. What can depend on it is which task prints first. `cns run --seed 42`
+lets them take turns in a random order, with turns of random length. The same number always gives the
+same order, so a run can be repeated. The clock then stands still at 2000-01-01T00:00:00Z,
+or at the time from `--now`.
+
 ## Stopping
 
 These stop the program and show the active calls:
@@ -924,9 +975,13 @@ These stop the program and show the active calls:
 | R0014 | Rounding to a number of digits that a Decimal cannot have |
 | R0015 | `Date.new` of a day that does not exist |
 | R0016 | Date or Time outside of the years 1 to 9999 |
+| R0017 | Every task is waiting, and nothing can wake one. Tasks as described here cannot get there |
+| R0019 | More tasks at once than allowed: 100,000, or what `--tasks` says |
+
+The limits on nested calls, on memory and on the budget count for all tasks together.
 
 ## Reserved words
 
 `self` is only for [methods](#methods).
-`const scope spawn actor unsafe` are set aside for later.
+`const actor unsafe` are set aside for later.
 `impl`, `async` and `await` are rejected on purpose; see [decisions](decisions.md).

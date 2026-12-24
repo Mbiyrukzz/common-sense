@@ -210,11 +210,25 @@ freed when it is overwritten. That made programs 1.1 to 1.8 times as fast, and l
 numbers half as large, without any `unsafe`. The price is that a mistake in the
 verifier can go unnoticed for numbers, which is why the tests run with tags.
 
+**Tasks take turns in one thread.** Reference counts that are safe between threads cost about 10% in programs with
+strings or JSON, and a run could not be repeated. The [design for tasks](tasks.md#choices) has the reasons for this and
+for the other rules.
+
+**A Task is a value, but it cannot leave its scope.** So it can be in a List or a struct, and still nothing
+runs after the function that started it has returned. The compiler goes by the type: whatever can hold a Task has to stay.
+That also forbids a few things that would be fine, such as taking a Task out of an outer List in an inner scope.
+
+**A task that is stopped cannot notice it.** Code that runs while stopping could wait, fail or start tasks.
+As a task shares nothing that changes, there is nothing to clean up.
+
+**Speed is compared with jumps in the same places.** On many Intel processors since 2015, a jump that
+crosses a 32-byte line is slow. Any change to the interpreter moves all jumps, which made the same instructions up to
+25% faster or slower. Builds with `RUSTFLAGS="-C llvm-args=-x86-branches-within-32B-boundaries"` can be compared.
+
 ## Next, in order
 
-1. Tasks: `scope`, `spawn`, channels, deadlines. The scheduler takes a seed, the
-   clock and network can be simulated, and any failure can be replayed. See the
-   [design](tasks.md).
+1. The rest of tasks: deadlines, a simulated clock, channels. See the
+   [steps](tasks.md#steps).
 2. Effects (`net`, `fs`), inferred per function and enforced per package.
 3. HTTP and databases, and with them making JSON from structs and back.
 

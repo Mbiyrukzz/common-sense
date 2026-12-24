@@ -1,0 +1,19 @@
+// options: --memory 4
+// One limit for all of them.
+fn grow() -> Int {
+    var all = [1]
+    while all.len() < 50_000 { all.push(all.len()) } // expect-trap: R0010
+    return all.len()
+}
+
+fn main() {
+    // One after another they fit.
+    for _ in 0..20 {
+        scope { spawn grow() }
+    }
+    print("so far")
+    // expect: so far
+    scope {
+        for _ in 0..20 { spawn grow() }
+    }
+}

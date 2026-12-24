@@ -7,11 +7,12 @@ use cns_bytecode::{
 use cns_sema::hir::{BinOp, FuncId, LocalId, UnOp};
 use cns_syntax::{Diagnostic, Source, Sources, Span};
 
+use crate::layout::{Contents, Kind};
 use crate::mir::*;
 
 pub fn generate(
     bodies: &[Body],
-    collections: Vec<(Option<Ty>, &[Ty])>,
+    collections: Vec<Contents>,
     main: FuncId,
     sources: &Sources,
 ) -> Result<Module, Diagnostic> {
@@ -19,7 +20,10 @@ pub fn generate(
         return Err(too_large(body, "too many functions"));
     }
     if collections.len() > usize::from(u16::MAX) {
-        return Err(too_large(&bodies[main], "too many types of List and Map"));
+        return Err(too_large(
+            &bodies[main],
+            "too many types of List, Map and Task",
+        ));
     }
     let mut consts = Consts::default();
     let lines: Vec<Lines> = sources.files().iter().map(Lines::new).collect();
@@ -39,11 +43,12 @@ pub fn generate(
     })
 }
 
-fn collection((key, parts): (Option<Ty>, &[Ty])) -> Collection {
-    let value = Files::sort(parts.iter().copied());
-    match key {
-        Some(key) => Collection::Map { key, value },
-        None => Collection::List(value),
+fn collection(contents: Contents) -> Collection {
+    let value = Files::sort(contents.parts.iter().copied());
+    match contents.kind {
+        Kind::List => Collection::List(value),
+        Kind::Map(key) => Collection::Map { key, value },
+        Kind::Task => Collection::Task(value),
     }
 }
 
@@ -118,7 +123,7 @@ impl<'s> Lines<'s> {
 fn function(
     body: &Body,
     source: usize,
-    collections: &[(Option<Ty>, &[Ty])],
+    collections: &[Contents],
     consts: &mut Consts,
     lines: &Lines,
 ) -> Result<Function, Diagnostic> {
@@ -241,7 +246,7 @@ struct Emitter<'a> {
     body: &'a Body,
     /// The register of each local.
     regs: Vec<Reg>,
-    collections: &'a [(Option<Ty>, &'a [Ty])],
+    collections: &'a [Contents<'a>],
     consts: &'a mut Consts,
     lines: &'a Lines<'a>,
     args: Vec<Reg>,
@@ -260,7 +265,7 @@ impl Emitter<'_> {
         let Ty::Collection(idx) = self.body.locals[from] else {
             unreachable!("only collections have elements");
         };
-        let (_, parts) = self.collections[idx.idx()];
+        let parts = self.collections[idx.idx()].parts;
         let same = |ty: &&Ty| ty.is_object() == parts[part].is_object();
         parts[..part].iter().filter(same).count() as u8
     }
@@ -305,6 +310,18 @@ impl Emitter<'_> {
                 StmtKind::Remove { from, at } => Instr::Remove {
                     from: self.reg(*from),
                     at: self.reg(*at),
+                },
+                StmtKind::OpenScope => Instr::OpenScope {},
+                StmtKind::JoinScope => Instr::JoinScope {},
+                StmtKind::CancelScope => Instr::CancelScope {},
+                StmtKind::Spawn { task, func, args } => Instr::Spawn {
+                    dst: self.reg(*task),
+                    func: FuncIdx(*func as u16),
+                    args: self.arg_list(args),
+                },
+                StmtKind::Wait { task, results } => Instr::Wait {
+                    task: self.reg(*task),
+                    results: self.arg_list(results),
                 },
                 StmtKind::Sort(list) => Instr::Sort {
                     list: self.reg(*list),

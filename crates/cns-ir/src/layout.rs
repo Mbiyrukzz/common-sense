@@ -1,5 +1,5 @@
 use cns_bytecode::{CollectionIdx, Ty};
-use cns_sema::hir::{Place, Program, Step, Type};
+use cns_sema::hir::{Compound, Place, Program, Step, Type};
 
 /// Where structs and enums keep their values. Everything inside a value is
 /// spread out over a run of slots; in a function, a slot is a local.
@@ -10,10 +10,12 @@ use cns_sema::hir::{Place, Program, Step, Type};
 /// - A Decimal is two Ints.
 /// - A List or Map is one slot. Its elements are laid out in the same way, but
 ///   in the collection itself.
-pub struct Layouts {
+/// - A Task is one slot as well. Its result is somewhere else until it is done.
+pub struct Layouts<'p> {
+    compound: Compound<'p>,
     structs: Vec<Option<StructLayout>>,
     enums: Vec<Option<EnumLayout>>,
-    /// The slot types of all lists, then of all maps.
+    /// The slot types of all lists, then of all maps, then of all tasks.
     slots: Vec<Ty>,
     /// The collections by their numbers in bytecode. Those that contain a type
     /// parameter are at the end, and do not get into the bytecode.
@@ -25,6 +27,22 @@ pub struct Layouts {
     lists: Vec<Type>,
     /// The key and value of each map.
     maps: Vec<(Type, Type)>,
+    /// What each task gives.
+    tasks: Vec<Type>,
+}
+
+/// What bytecode has to know about a type of collection.
+pub struct Contents<'a> {
+    pub kind: Kind,
+    /// The slots of an element, or of the result of a task.
+    pub parts: &'a [Ty],
+}
+
+pub enum Kind {
+    List,
+    /// With the slot of a key.
+    Map(Ty),
+    Task,
 }
 
 struct StructLayout {
@@ -40,13 +58,15 @@ struct EnumLayout {
     moves: bool,
 }
 
-impl Layouts {
-    pub fn new(program: &Program) -> Self {
+impl<'p> Layouts<'p> {
+    pub fn new(program: &'p Program) -> Self {
         let lists = program.lists.iter().enumerate();
         let lists = lists.map(|(id, list)| (Type::List(id), list.is_open));
         let maps = program.maps.iter().enumerate();
         let maps = maps.map(|(id, map)| (Type::Map(id), map.is_open));
-        let all: Vec<(Type, bool)> = lists.chain(maps).collect();
+        let tasks = program.tasks.iter().enumerate();
+        let tasks = tasks.map(|(id, task)| (Type::Task(id), task.is_open));
+        let all: Vec<(Type, bool)> = lists.chain(maps).chain(tasks).collect();
         let (mut order, mut slots) = (Vec::new(), vec![Ty::Int; all.len()]);
         let mut closed = 0;
         for wanted in [false, true] {
@@ -58,6 +78,7 @@ impl Layouts {
             }
         }
         let mut layouts = Layouts {
+            compound: program.compound(),
             structs: program.structs.iter().map(|_| None).collect(),
             enums: program.enums.iter().map(|_| None).collect(),
             slots,
@@ -66,6 +87,7 @@ impl Layouts {
             params: program.params.iter().map(|param| param.moves()).collect(),
             lists: program.lists.iter().map(|list| list.item).collect(),
             maps: program.maps.iter().map(|m| (m.key, m.value)).collect(),
+            tasks: program.tasks.iter().map(|task| task.result).collect(),
         };
         for id in 0..program.structs.len() {
             layouts.add(Type::Struct(id), program);
@@ -134,6 +156,7 @@ impl Layouts {
             Type::Enum(id) => &self.enums[id].as_ref().expect("laid out").slots,
             Type::List(id) => &self.slots[id..=id],
             Type::Map(id) => &self.slots[self.lists.len() + id..][..1],
+            Type::Task(id) => &self.slots[self.lists.len() + self.maps.len() + id..][..1],
             // Only in generic functions, which are not run. All that counts is
             // that there is something to keep track of.
             Type::Param(_) => &[Ty::Int],
@@ -143,17 +166,21 @@ impl Layouts {
         }
     }
 
-    /// What the types of collection hold, in the order of their numbers in
-    /// bytecode: the key if it is a map, and the slots of an element.
-    pub fn collections(&self) -> Vec<(Option<Ty>, &[Ty])> {
+    /// The types of collection, in the order of their numbers in bytecode.
+    pub fn collections(&self) -> Vec<Contents<'_>> {
         let used = self.order[..self.closed].iter();
-        used.map(|&ty| match ty {
-            Type::List(id) => (None, self.slots(self.lists[id])),
-            Type::Map(id) => {
-                let (key, value) = self.maps[id];
-                (Some(self.slots(key)[0]), self.slots(value))
-            }
-            _ => unreachable!("only collections have a number"),
+        used.map(|&ty| {
+            let (kind, item) = match ty {
+                Type::List(id) => (Kind::List, self.lists[id]),
+                Type::Map(id) => {
+                    let (key, value) = self.maps[id];
+                    (Kind::Map(self.slots(key)[0]), value)
+                }
+                Type::Task(id) => (Kind::Task, self.tasks[id]),
+                _ => unreachable!("only collections have a number"),
+            };
+            let parts = self.slots(item);
+            Contents { kind, parts }
         })
         .collect()
     }
@@ -223,11 +250,15 @@ impl Layouts {
     /// True if values of this type are moved rather than copied.
     pub fn moves(&self, ty: Type) -> bool {
         match ty {
-            Type::Struct(_) | Type::List(_) | Type::Map(_) => true,
+            Type::Struct(_) | Type::List(_) | Type::Map(_) | Type::Task(_) => true,
             Type::Enum(id) => self.enums[id].as_ref().expect("laid out").moves,
             Type::Param(id) => self.params[id],
             _ => false,
         }
+    }
+
+    pub fn can_copy(&self, ty: Type) -> bool {
+        !self.compound.holds_task(ty)
     }
 }
 

@@ -1,0 +1,12 @@
+fn one() -> Int { return 1 }
+
+fn main() {
+    scope {
+        spawn { print("a") } // expect-error: E0201
+        let scope = 1 // expect-error: E0201
+        let task = spawn
+    } // expect-error: E0201
+    let x = scope { } // expect-error: E0201
+}
+
+async fn load() { } // expect-error: E0201

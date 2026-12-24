@@ -1,0 +1,19 @@
+// A generic function can be fine for most types, but not for a Task.
+fn one() -> Int { return 1 }
+
+fn same<T>(value: take T) -> T { return value }
+
+fn next_to<T>(value: take T) -> T {
+    scope {
+        let task = spawn same(value) // expect-error: E0349
+        return task.wait() // expect-error: E0349
+    }
+}
+
+fn main() {
+    print(next_to("a"))
+    scope {
+        print("${same(spawn one()).wait()}")
+        let given = next_to(spawn one())
+    }
+}

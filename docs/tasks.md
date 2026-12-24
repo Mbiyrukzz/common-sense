@@ -230,7 +230,7 @@ of those can be simulated and repeated too.
 
 **One thread for each run, at first.** The original plan was to spread tasks over all cores. That needs
 reference counts that are safe between threads. I tried it: programs with strings and JSON take
-11 to 15% longer, those with numbers the same. It would also make a run impossible to repeat. A backend mostly
+8 to 12% longer, those with calls and lists 3 to 6%. It would also make a run impossible to repeat. A backend mostly
 waits, which one thread can do for many tasks. With HTTP, several VMs can share
 the requests, one for each core. A single request that calculates a lot will not get faster by that. No rule in
 this document promises one thread, so programs would not have to change.
@@ -282,7 +282,7 @@ and the `receive` blocks of the original plan. It gets a design of its own once 
 
 Each is finished with its tests and a part in the language reference before the next one starts.
 
-1. `scope`, `spawn` and `wait`, turns, `--seed`, and the report for programs that are stuck.
+1. *Done.* `scope`, `spawn` and `wait`, turns, `--seed`, and the report for programs that are stuck.
    *Test:* programs that only spawn and wait give the same results for every seed. No
    existing program gets slower.
 2. `sleep`, `cancel`, `wait_at_most`, and the simulated clock. *Test:* cancelling at every possible turn

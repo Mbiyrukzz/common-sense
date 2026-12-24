@@ -1,0 +1,104 @@
+// A monthly report. Its parts are worked out at the same time, and the first
+// mistake that matters stops the rest.
+
+struct Sale {
+    shop: String
+    item: String
+    count: Int
+    price: Decimal
+}
+
+enum Problem {
+    BadLine(Int)
+    NoSales(String)
+}
+
+struct Shop {
+    name: String
+    total: Decimal
+    best: String
+}
+
+fn parse(line: String, number: Int) -> Result<Sale, Problem> {
+    let parts = line.split(",")
+    if parts.len() != 4 { return Err(Problem.BadLine(number)) }
+    match parts[2].trim().parse_int() {
+        Some(count) => match parts[3].trim().parse_decimal() {
+            Some(price) => return Ok(Sale {
+                shop: parts[0].trim()
+                item: parts[1].trim()
+                count: count
+                price: price
+            })
+            None => return Err(Problem.BadLine(number))
+        }
+        None => return Err(Problem.BadLine(number))
+    }
+}
+
+fn read(text: String) -> Result<List<Sale>, Problem> {
+    var sales: List<Sale> = []
+    for i, line in text.split("\n") { sales.push(parse(line, i + 1)?) }
+    return Ok(sales)
+}
+
+// A normal function. Nothing in it says that it is used in a task.
+fn summary(name: String, sales: List<Sale>) -> Result<Shop, Problem> {
+    var total = 0d
+    var items: Map<String, Decimal> = [:]
+    for sale in sales {
+        if sale.shop != name { continue }
+        let amount = sale.price * to_decimal(sale.count)
+        total += amount
+        let before = match items.get(sale.item) {
+            Some(sum) => sum
+            None => 0d
+        }
+        items[sale.item] = before + amount
+    }
+    var best = ""
+    var most = 0d
+    for item, sum in items {
+        if sum > most {
+            best = item
+            most = sum
+        }
+    }
+    if best == "" { return Err(Problem.NoSales(name)) }
+    return Ok(Shop { name: name, total: total, best: best })
+}
+
+fn report(text: String, names: List<String>) -> Result<List<Shop>, Problem> {
+    let sales = read(text)?
+    scope {
+        var tasks: List<Task<Result<Shop, Problem>>> = []
+        // All tasks read the same list. It is only copied if somebody changes it.
+        for name in names { tasks.push(spawn summary(name, sales)) }
+        var shops: List<Shop> = []
+        while tasks.len() > 0 {
+            let task = tasks.remove(0)
+            // If this fails, `?` leaves the scope and stops the other tasks.
+            shops.push(task.wait()?)
+        }
+        return Ok(shops)
+    }
+}
+
+fn show(result: Result<List<Shop>, Problem>) {
+    match result {
+        Ok(shops) => {
+            for shop in shops { print("${shop.name}: ${shop.total}, most of it from ${shop.best}") }
+        }
+        Err(problem) => match problem {
+            BadLine(number) => print("line ${number} makes no sense")
+            NoSales(name) => print("${name} sold nothing")
+        }
+    }
+}
+
+fn main() {
+    let text = "Nairobi, tea, 12, 3.50\nMombasa, coffee, 5, 8.00\nNairobi, coffee, 4, 8.25\nMombasa, tea, 30, 3.40"
+    show(report(text, ["Nairobi", "Mombasa"]))
+    show(report(text, ["Nairobi", "Kisumu", "Mombasa"]))
+    show(report(text + "\nNairobi, tea, many, 3.50", ["Nairobi"]))
+}

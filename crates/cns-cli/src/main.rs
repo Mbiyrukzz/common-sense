@@ -10,7 +10,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use ariadne::{Color, Config, IndexType, Label, Report, ReportKind};
 use cns_bytecode::{MAGIC, Module, VerifiedModule};
 use cns_syntax::{Diagnostic, Sources, Text};
-use cns_vm::{Host, Limits, Trap, TrapKind};
+use cns_vm::{Host, Limits, Location, Trap, TrapKind};
 
 use crate::project::{Problem, Root, Target};
 
@@ -31,6 +31,10 @@ Options for run:
                           many megabytes (default 1024)
   --now <time>            Let the clock stand still at a time such as
                           2026-12-24T09:30:00Z, to repeat a run exactly
+  --seed <n>              Let tasks take turns in a random order. The same n
+                          always gives the same run, as the clock stands still
+  --tasks <n>             Stop when there are more than n tasks at once
+                          (default 100000)
 
 Without a file, this is about the project in the current folder: the one with a
 common.toml, which starts at src/main.cns. A project without that file is a
@@ -80,7 +84,8 @@ fn command(args: &[String]) -> Result<(), Failure> {
     };
     match name.as_str() {
         "run" => {
-            let options = Options::parse(rest, &["--budget", "--memory", "--now"])?;
+            let flags = ["--budget", "--memory", "--now", "--seed", "--tasks"];
+            let options = Options::parse(rest, &flags)?;
             let mut limits = Limits::default();
             if let Some(n) = options.value("--budget") {
                 let budget = n.parse().map_err(|_| format!("invalid budget `{n}`"))?;
@@ -90,15 +95,25 @@ fn command(args: &[String]) -> Result<(), Failure> {
                 let bytes = n.parse().ok().and_then(|n: usize| n.checked_mul(1 << 20));
                 limits.max_memory = bytes.ok_or(format!("invalid memory size `{n}`"))?;
             }
+            if let Some(n) = options.value("--tasks") {
+                let tasks = n.parse().map_err(|_| format!("invalid number `{n}`"))?;
+                limits.max_tasks = tasks;
+            }
+            let seed = options.value("--seed").map(|n| {
+                let seed = n.parse::<u64>();
+                seed.map_err(|_| format!("invalid seed `{n}`; it is a number from 0 on"))
+            });
+            let seed = seed.transpose()?;
             let now = options.value("--now").map(|text| {
                 let time = cns_vm::parse_time(text);
                 time.ok_or(format!(
                     "invalid time `{text}`; write it as in 2026-12-24T09:30:00Z"
                 ))
             });
-            let now = now.transpose()?;
+            let now = now.transpose()?.or(seed.and(Some(SEED_TIME)));
             let clock = || now.unwrap_or_else(system_time);
-            run(&load(&options.program()?.file, false)?, &limits, &clock)
+            let module = load(&options.program()?.file, false)?;
+            run(&module, &limits, &clock, seed)
         }
         "check" => {
             let options = Options::parse(rest, &[])?;
@@ -299,6 +314,9 @@ fn show(diag: &Diagnostic, sources: &Sources) {
     let _ = report.finish().eprint(ariadne::sources(texts));
 }
 
+/// What the clock shows with `--seed`, if there is no `--now`: the start of 2000.
+const SEED_TIME: i64 = 946_684_800_000_000;
+
 /// The time in microseconds since the start of 1970.
 fn system_time() -> i64 {
     let micros = |time: Duration| i64::try_from(time.as_micros()).unwrap_or(i64::MAX);
@@ -308,10 +326,15 @@ fn system_time() -> i64 {
     }
 }
 
-fn run(module: &VerifiedModule, limits: &Limits, clock: &dyn Fn() -> i64) -> Result<(), Failure> {
+fn run(
+    module: &VerifiedModule,
+    limits: &Limits,
+    clock: &dyn Fn() -> i64,
+    seed: Option<u64>,
+) -> Result<(), Failure> {
     // Stdout is line-buffered, so output appears as the program produces it.
     let out = &mut io::stdout().lock();
-    match cns_vm::run(module, limits, Host { out, clock }) {
+    match cns_vm::run(module, limits, Host { out, clock, seed }) {
         Ok(()) => Ok(()),
         // The reader went away, as in `cns run x.cns | head`. Not an error.
         Err(Trap {
@@ -330,20 +353,29 @@ const TRACE_ENDS: usize = 5;
 
 fn show_trap(trap: &Trap) {
     eprintln!("[{}] Stopped: {}", trap.kind.code(), trap.kind);
-    let hidden = trap.trace.len().saturating_sub(2 * TRACE_ENDS);
-    for (i, at) in trap.trace.iter().enumerate() {
+    show_trace(&trap.trace);
+    for trace in &trap.waiting {
+        eprintln!("Also waiting:");
+        show_trace(trace);
+    }
+}
+
+fn show_trace(trace: &[Location]) {
+    let hidden = trace.len().saturating_sub(2 * TRACE_ENDS);
+    for (i, at) in trace.iter().enumerate() {
         if hidden > 0 && i == TRACE_ENDS {
             eprintln!("  ... {hidden} more calls ...");
         }
         if hidden > 0 && (TRACE_ENDS..TRACE_ENDS + hidden).contains(&i) {
             continue;
         }
+        let from = if at.started_task { "a task from " } else { "" };
         match at.pos {
             Some(pos) => {
                 let (line, col) = (pos.line, pos.col);
-                eprintln!("  in {} ({}:{line}:{col})", at.func, at.source);
+                eprintln!("  in {from}{} ({}:{line}:{col})", at.func, at.source);
             }
-            None => eprintln!("  in {}", at.func),
+            None => eprintln!("  in {from}{}", at.func),
         }
     }
 }

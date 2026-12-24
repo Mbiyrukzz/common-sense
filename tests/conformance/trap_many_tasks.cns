@@ -1,0 +1,18 @@
+// options: --tasks 10
+fn one() -> Int { return 1 }
+
+fn main() {
+    // Those that are done do not count.
+    for _ in 0..100 {
+        scope { for _ in 0..10 { spawn one() } }
+    }
+    print("so far")
+    // expect: so far
+    scope {
+        for i in 0..11 {
+            if i == 10 { print("${i}") }
+            // expect: 10
+            spawn one() // expect-trap: R0019
+        }
+    }
+}

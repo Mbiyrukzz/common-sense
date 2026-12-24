@@ -1,4 +1,4 @@
-# CSBC and CSVM, version 7
+# CSBC and CSVM, version 8
 
 The instruction set is defined in one table in
 `crates/cns-bytecode/src/instr.rs`. This document covers what the table does not.
@@ -35,6 +35,17 @@ The instruction set is defined in one table in
   done with, as one that is left behind would cause such a copy.
 - To change a list inside another one, it is taken out, changed, and put back.
 - Each call has its own registers, which are released when it returns.
+- `Spawn` is a `Call` in a new task, with registers and a list of calls of its own. It gives a Task: an
+  object, whose type is in the list of collection types and says what the task will give. `Wait` moves that object, and
+  writes the results.
+- A task belongs to the innermost scope that is open in the task that started it. `OpenScope` opens one. `JoinScope`
+  waits for all tasks in it and closes it, and `CancelScope` ends them and closes it. A task that ends has none open,
+  so tasks form a tree.
+- The VM works on the registers of one task, and swaps them when its turn is over. An instruction
+  that has to wait does nothing, and runs again when the wait is over. A turn has 1,000 units of the budget, and
+  ends at the check for the budget. So programs without tasks do not pay for them.
+- Only the seed decides who is next. Nothing in the VM depends on time or on addresses in memory,
+  so a run with the same seed, clock and program is the same.
 - Functions for strings, decimals, dates, times and JSON are part of the VM, and called with `Native`. The table in
   `crates/cns-bytecode/src/native.rs` lists them with their signatures. A new
   one needs an entry there, but no new instruction. Unlike `Call`, `Native` leaves its
@@ -60,7 +71,7 @@ Little-endian. Lists and strings start with a u32 length.
 | magic | `CSBC` |
 | version | u16 |
 | source files | list of names |
-| collection types | list of: tag byte (0 List, 1 Map), key type for a Map, part types |
+| collection types | list of: tag byte (0 List, 1 Map, 2 Task), key type for a Map, part types |
 | constants | list of: tag byte (0 Int, 1 Float, 2 String), then the value |
 | functions | list, see below |
 | entry | u16 function index |
@@ -90,7 +101,8 @@ trusts nothing in the file, and checks that:
   it, on any path;
 - no collection is stored in itself, so counting references is enough to free it;
 - execution cannot run past the end of a function;
-- every call matches the signature of the function it calls, also for `Native`;
+- every call matches the signature of the function it calls, also for `Native` and `Spawn`;
+- on every path, a function starts tasks only in a scope that it opened, and closes its scopes before it returns;
 - the entry function takes and returns nothing.
 
 `cns` verifies code it has just compiled as well.
@@ -106,8 +118,8 @@ handled while running, by traps and limits.
 
 ## Limits
 
-An embedder can set the number of nested calls, total registers, string length,
-memory and a budget. Memory counts everything in strings, lists and maps, and is
+An embedder can set the number of nested calls, total registers, tasks, string length,
+memory and a budget. They count for all tasks together. Memory counts everything in strings, lists and maps, and is
 checked before it is allocated. The budget counts calls and backward jumps. Code
 cannot repeat without one of those, and what one instruction does is limited by the
 memory, so together they bound running time. Sorting is the exception, as many elements

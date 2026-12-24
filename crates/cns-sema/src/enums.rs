@@ -250,12 +250,16 @@ impl Checker<'_, '_> {
         let name = self.types.name(inner.ty);
         let kind = self.enum_kind(inner.ty);
         let Some(kind @ (EnumKind::Option | EnumKind::Result)) = kind else {
-            self.diags.push(Diagnostic::new(
+            let mut diag = Diagnostic::new(
                 "E0325",
                 inner.span,
                 "`?` only works on Option and Result",
                 format!("this is {name}"),
-            ));
+            );
+            if self.task_result(inner.ty).is_some() {
+                diag = diag.help("get the result first, with `.wait()`");
+            }
+            self.diags.push(diag);
             return error(span);
         };
         let fits = self.ret == Type::Error
@@ -280,6 +284,9 @@ impl Checker<'_, '_> {
                     "handle it with `match`, or make the function return `{needed}`"
                 )),
             );
+        }
+        if let Some(error) = self.payload(inner.ty, 1) {
+            self.check_returned(error, span);
         }
         let ty = self.payload(inner.ty, 0).unwrap_or(Type::Error);
         // Getting to an element that way does not take it out of its list, unless
@@ -310,6 +317,10 @@ impl Checker<'_, '_> {
             Type::Error => None,
             _ => {
                 let name = self.types.name(value.ty);
+                let help = match self.task_result(value.ty) {
+                    Some(_) => "get the result first, with `.wait()`",
+                    None => "use `if` to compare values",
+                };
                 self.diags.push(
                     Diagnostic::new(
                         "E0327",
@@ -317,7 +328,7 @@ impl Checker<'_, '_> {
                         "`match` only works on enums",
                         format!("this is {name}"),
                     )
-                    .help("use `if` to compare values"),
+                    .help(help),
                 );
                 None
             }
@@ -333,8 +344,10 @@ impl Checker<'_, '_> {
                     true => Binding::Item,
                     false => Binding::Let,
                 };
+                let local = self.new_local(&name, value.ty, binding);
+                self.used.insert(local);
                 let place = Place {
-                    local: self.new_local(&name, value.ty, binding),
+                    local,
                     path: Vec::new(),
                     alias: None,
                 };

@@ -147,6 +147,7 @@ impl Checker<'_, '_> {
                 func.is_some_and(|(_, func)| self.call_leaves_open(func, args))
             }
             ast::ExprKind::List(items) => items.iter().all(|item| self.leaves_open(item)),
+            ast::ExprKind::Spawn(call) => self.leaves_open(call),
             ast::ExprKind::Map(entries) => entries
                 .iter()
                 .all(|(key, value)| self.leaves_open(key) || self.leaves_open(value)),

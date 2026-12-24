@@ -100,7 +100,10 @@ fn report(used: &Event, by: &Event) -> Diagnostic {
         .note(by.span, "changed here")
         .help(format!("use `{name}` before the change"));
     }
-    let help = format!("to keep it, move a copy instead: `copy({moved})`");
+    let help = match by.can_copy {
+        true => format!("to keep it, move a copy instead: `copy({moved})`"),
+        false => "a Task has one owner, and gives its result once".to_string(),
+    };
     if used.span == by.span {
         return Diagnostic::new(
             "E0501",

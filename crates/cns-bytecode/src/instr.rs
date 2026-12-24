@@ -242,6 +242,18 @@ instructions! {
     0x53 Call { func: FuncIdx, args: ArgsIdx, results: ArgsIdx }
     0x54 Return { values: ArgsIdx }
 
+    // Tasks. A task belongs to the innermost open scope of the task that starts
+    // it. Scopes are closed in the function that opened them.
+    0x58 OpenScope {}
+    /// Like `Call`, but in a new task. `dst` is the only reference to its results.
+    0x59 Spawn { dst: Reg, func: FuncIdx, args: ArgsIdx }
+    /// Waits until a task is done. It is moved, as with `Move`.
+    0x5a Wait { task: Reg, results: ArgsIdx }
+    /// Waits for all tasks in the innermost scope, and closes it.
+    0x5b JoinScope {}
+    /// Stops all tasks in the innermost scope, and closes it.
+    0x5c CancelScope {}
+
     0x60 Print { src: Reg }
     /// Calls a function of the VM. Its signature gives the length of both lists.
     /// Unlike with `Call`, collections among the arguments stay where they are.
@@ -252,7 +264,8 @@ instructions! {
     // element. Collections that are stored in another one are moved there, as
     // with `Move`.
 
-    /// An empty List or Map, depending on the type of `dst`.
+    /// An empty List or Map, depending on the type of `dst`. Can also be a Task
+    /// that never ends, for a value that is not used.
     0x70 New { dst: Reg }
     0x71 Len { dst: Reg, src: Reg }
     /// The position of a key, or -1 if it is missing. The key of a List is the

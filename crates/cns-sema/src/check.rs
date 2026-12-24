@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use cns_syntax::ast::{self, BinOp, Ident, Path, UnOp};
 use cns_syntax::{Diagnostic, Program as Source, Span};
@@ -18,6 +18,8 @@ const BUILTINS: &[&str] = &[
     "to_decimal",
     "copy",
 ];
+/// How to get a Task from where it cannot be moved from. It cannot be copied.
+const TAKE_OUT: &str = "take it out of the List or Map first, with `remove`";
 /// Variants of the built-in enums, which are written without the enum's name.
 pub const BUILTIN_VARIANTS: &[&str] = &["Some", "None", "Ok", "Err"];
 
@@ -241,6 +243,8 @@ pub fn check(program: &Source) -> Result<Program, Vec<Diagnostic>> {
             scopes: vec![HashMap::new()],
             aliases: Vec::new(),
             loops: Vec::new(),
+            task_scopes: Vec::new(),
+            used: HashSet::new(),
             diags: &mut diags,
         };
         let name = match signature.of {
@@ -302,6 +306,8 @@ pub fn check(program: &Source) -> Result<Program, Vec<Diagnostic>> {
             scopes: vec![HashMap::new()],
             aliases: Vec::new(),
             loops: Vec::new(),
+            task_scopes: Vec::new(),
+            used: HashSet::new(),
             diags: &mut diags,
         };
         funcs.push(checker.func(func, &params, name));
@@ -318,6 +324,7 @@ pub fn check(program: &Source) -> Result<Program, Vec<Diagnostic>> {
             enums: types.enums,
             lists: types.lists,
             maps: types.maps,
+            tasks: types.tasks,
             params: types.params,
             funcs,
             generic,
@@ -386,6 +393,7 @@ pub fn always_leaves(stmts: &[Stmt]) -> bool {
         StmtKind::While { cond, breaks, .. } => {
             matches!(cond.kind, ExprKind::Bool(true)) && !breaks
         }
+        StmtKind::Scope(body) => always_leaves(body),
         StmtKind::Expr(expr) => match &expr.kind {
             ExprKind::Match(found) => found.arms.iter().all(|arm| match &arm.body {
                 ArmBody::Block(body) => always_leaves(body),
@@ -413,11 +421,16 @@ pub struct Checker<'a, 'p> {
     /// If this is a version of a generic function: the call that led to it.
     pub origin: Option<Span>,
     pub ret: Type,
-    locals: Vec<Local>,
+    pub locals: Vec<Local>,
     pub aliases: Vec<Alias>,
     pub scopes: Vec<HashMap<String, Named>>,
     /// For each loop around the current statement, whether it has a `break`.
     loops: Vec<bool>,
+    /// For each `scope` around the current statement: how many locals there were
+    /// before it, and where it starts.
+    pub task_scopes: Vec<(LocalId, Span)>,
+    /// The variables that are mentioned after their declaration.
+    pub used: HashSet<LocalId>,
     pub diags: &'a mut Vec<Diagnostic>,
 }
 
@@ -430,6 +443,7 @@ impl<'a> Checker<'a, '_> {
             self.declare(name, ty, Binding::Param(mode));
         }
         let body = self.block(&func.body);
+        self.check_forgotten();
         if !matches!(self.ret, Type::Unit | Type::Error) && !always_leaves(&body) {
             let end = func.body.span.end;
             self.diags.push(
@@ -726,6 +740,7 @@ impl<'a> Checker<'a, '_> {
                     Some(v) => {
                         let ret = self.ret;
                         self.expect_type(v, ret, |d| d);
+                        self.check_returned(v.ty, v.span);
                     }
                     None if !matches!(self.ret, Type::Unit | Type::Error) => {
                         self.diags.push(Diagnostic::new(
@@ -785,6 +800,16 @@ impl<'a> Checker<'a, '_> {
                     body,
                 }
             }
+            ast::StmtKind::Scope(body) => {
+                let word = Span {
+                    end: stmt.span.start + "scope".len() as u32,
+                    ..stmt.span
+                };
+                self.task_scopes.push((self.locals.len(), word));
+                let body = self.block(body);
+                self.task_scopes.pop();
+                StmtKind::Scope(body)
+            }
             ast::StmtKind::Break | ast::StmtKind::Continue => {
                 let breaks = matches!(stmt.kind, ast::StmtKind::Break);
                 if let Some(has_break) = self.loops.last_mut() {
@@ -818,10 +843,10 @@ impl<'a> Checker<'a, '_> {
         let checked = self.expr(expr, None);
         let does_something = matches!(
             expr.kind,
-            ast::ExprKind::Call { .. } | ast::ExprKind::Try(_)
+            ast::ExprKind::Call { .. } | ast::ExprKind::Try(_) | ast::ExprKind::Spawn(_)
         ) || match checked.kind {
             // Written like a method if the function is in another module.
-            ExprKind::Call(..) => true,
+            ExprKind::Call(..) | ExprKind::Wait(_) => true,
             ExprKind::Method { on, .. } => on.changes(),
             _ => false,
         };
@@ -845,6 +870,19 @@ impl<'a> Checker<'a, '_> {
                     "it may be an error",
                 )
                 .help("pass the error on with `?`, handle it with `match`, or write `let _ = ...`"),
+            );
+        } else if let Some(result) = self.task_result(checked.ty)
+            && self.enum_kind(result) == Some(EnumKind::Result)
+            && self.origin.is_none()
+        {
+            self.diags.push(
+                Diagnostic::new(
+                    "E0326",
+                    expr.span,
+                    "the Result of this task is ignored",
+                    "it may be an error",
+                )
+                .help("store the task with `let` and wait for it, or write `let _ = spawn ...`"),
             );
         }
         checked
@@ -874,6 +912,10 @@ impl<'a> Checker<'a, '_> {
             format!("this is {name}"),
         );
         let help = conversion_help(expr, want).or_else(|| self.wrapping_help(expr, want));
+        let help = help.or_else(|| {
+            let waits = self.task_result(expr.ty) == Some(want);
+            waits.then(|| "get the result with `.wait()`".to_string())
+        });
         let help = help.or_else(|| {
             let shown = want == Type::String && self.types.allows(expr.ty, Constraint::Text);
             shown.then(|| "convert it with `to_string(...)`".to_string())
@@ -911,6 +953,9 @@ impl<'a> Checker<'a, '_> {
                 (place, self.locals[local].ty)
             }
         });
+        if let Some((place, _)) = &found {
+            self.used.insert(place.local);
+        }
         if found.is_none() {
             let mut diag = Diagnostic::new(
                 "E0311",
@@ -975,7 +1020,7 @@ impl<'a> Checker<'a, '_> {
         checked
     }
 
-    fn expr(&mut self, expr: &ast::Expr, want: Option<Type>) -> Expr {
+    pub fn expr(&mut self, expr: &ast::Expr, want: Option<Type>) -> Expr {
         let span = expr.span;
         let (kind, ty) = match &expr.kind {
             ast::ExprKind::Int(n) => (ExprKind::Int(*n), Type::Int),
@@ -1064,6 +1109,7 @@ impl<'a> Checker<'a, '_> {
             ast::ExprKind::List(items) => return self.list(items, want, span),
             ast::ExprKind::Map(entries) => return self.map(entries, want, span),
             ast::ExprKind::Try(inner) => return self.try_expr(inner, span),
+            ast::ExprKind::Spawn(call) => return self.spawn(call, want, span),
             ast::ExprKind::Match { value, arms } => {
                 return self.match_expr(value, arms, want, false, span);
             }
@@ -1154,7 +1200,10 @@ impl<'a> Checker<'a, '_> {
                 format!("this is {right_name}"),
             )
             .note(left.span, format!("this is {left_name}"));
-            let help = if let (Type::Param(_), true) = (ty, ty == right.ty) {
+            let waits = |ty| self.task_result(ty).is_some();
+            let help = if waits(ty) || waits(right.ty) {
+                Some("get the result first, with `.wait()`".to_string())
+            } else if let (Type::Param(_), true) = (ty, ty == right.ty) {
                 match op {
                     And | Or => None,
                     Eq | Ne => self.types.constraint_help(ty, Constraint::Equal),
@@ -1206,6 +1255,7 @@ impl<'a> Checker<'a, '_> {
             );
             return;
         }
+        self.check_stays(place.local, text, span);
         let local = &self.locals[place.local];
         let name = &local.name;
         let ty = self.types.name(local.ty);
@@ -1265,7 +1315,9 @@ impl<'a> Checker<'a, '_> {
                         format!("use `copy({text})`"),
                     ),
                 };
-                if matches!(&expr.kind, ExprKind::Element(e) if e.path.is_empty()) {
+                if self.types.holds_task(expr.ty) {
+                    help = TAKE_OUT.to_string();
+                } else if matches!(&expr.kind, ExprKind::Element(e) if e.path.is_empty()) {
                     help += ", or take it out with `remove`";
                 }
                 self.diags.push(
@@ -1292,17 +1344,29 @@ impl<'a> Checker<'a, '_> {
             if local.span != expr.span {
                 diag = diag.note(local.span, "still belongs to the collection");
             }
-            self.diags.push(diag.help(format!("use `copy({text})`")));
+            let help = match self.types.holds_task(expr.ty) {
+                true => TAKE_OUT.to_string(),
+                false => format!("use `copy({text})`"),
+            };
+            self.diags.push(diag.help(help));
         }
         if let Binding::Param(mode @ (Mode::Read | Mode::Mut)) = local.binding {
             let text = self.place_name(place);
-            let mut help = format!("use `copy({text})`");
+            let mut help = Vec::new();
+            if !self.types.holds_task(expr.ty) {
+                help.push(format!("use `copy({text})`"));
+            }
             // A `mut` parameter goes back to the caller, so `take` is no option.
             if mode == Mode::Read && local.name == "self" {
-                help += ", or declare the method with `take self`";
+                help.push("declare the method with `take self`".to_string());
             } else if mode == Mode::Read {
                 let ty = self.types.name(local.ty);
-                help += &format!(", or declare the parameter as `{}: take {ty}`", local.name);
+                help.push(format!(
+                    "declare the parameter as `{}: take {ty}`",
+                    local.name
+                ));
+            } else if help.is_empty() {
+                help.push(TAKE_OUT.to_string());
             }
             self.diags.push(
                 Diagnostic::new(
@@ -1312,7 +1376,7 @@ impl<'a> Checker<'a, '_> {
                     "it would be moved here",
                 )
                 .note(local.span, "still belongs to the caller")
-                .help(help),
+                .help(help.join(", or ")),
             );
         }
         Expr {
@@ -1383,6 +1447,14 @@ impl<'a> Checker<'a, '_> {
             );
             return error(expr.span);
         }
+        if let Type::Task(_) = expr.ty {
+            let message = format!("{} has no text form", self.types.name(expr.ty));
+            self.diags.push(
+                Diagnostic::new("E0322", expr.span, message, "cannot be shown")
+                    .help("show its result, which `.wait()` gives"),
+            );
+            return error(expr.span);
+        }
         if let Type::Enum(_) = expr.ty {
             self.diags.push(
                 Diagnostic::new(
@@ -1428,6 +1500,9 @@ impl<'a> Checker<'a, '_> {
                 } else if self.types.is_json(base.ty) {
                     let help = format!("`.get(\"{}\")` gives an Option with that field", name.name);
                     diag = diag.help(help);
+                }
+                if self.task_result(base.ty).is_some() {
+                    diag = diag.help("get the result first, with `.wait()`");
                 }
                 if matches!(base.ty, Type::List(_) | Type::Map(_) | Type::String) {
                     diag = diag.help(format!("to call a method, write `.{}()`", name.name));
@@ -1706,6 +1781,9 @@ impl<'a> Checker<'a, '_> {
             }
             "copy" => {
                 let ty = arg.ty;
+                if !self.check_copied(ty, arg.span) {
+                    return error(span);
+                }
                 (ExprKind::Copy(Box::new(arg)), ty)
             }
             _ => unreachable!("{name} is not in BUILTINS"),

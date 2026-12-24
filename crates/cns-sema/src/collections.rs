@@ -210,6 +210,10 @@ impl Checker<'_, '_> {
         let methods = match base.ty {
             Type::List(_) => LIST_METHODS,
             Type::Map(_) => MAP_METHODS,
+            Type::Task(id) => {
+                let result = self.types.tasks[id].result;
+                return self.task_method(base, result, name, args, span);
+            }
             _ => {
                 for arg in args {
                     self.value(&arg.expr, None);
@@ -247,6 +251,9 @@ impl Checker<'_, '_> {
             self.check_target(&base, name, "changed by this method");
         }
         self.check_items(on, item, name);
+        if on == Method::Values && !self.check_copied(item, name.span) {
+            return error(span);
+        }
         if !self.check_arg_count(name, args.len(), params.len(), None) {
             return error(span);
         }

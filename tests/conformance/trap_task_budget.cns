@@ -1,0 +1,13 @@
+// options: --budget 100000
+// One budget for all of them, however often they take turns.
+fn forever() {
+    while true { } // expect-trap: R0006
+}
+
+fn main() {
+    scope {
+        spawn forever()
+        spawn forever()
+        spawn forever()
+    }
+}

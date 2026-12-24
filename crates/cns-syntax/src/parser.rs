@@ -14,7 +14,7 @@ const MAX_DEPTH: u32 = 100;
 const MAX_HEIGHT: u32 = 250;
 
 /// Words set aside for features that do not exist yet.
-const RESERVED: &[&str] = &["const", "scope", "spawn", "actor", "unsafe"];
+const RESERVED: &[&str] = &["const", "actor", "unsafe"];
 
 /// Marks that an error was already added to the diagnostics.
 struct Reported;
@@ -666,6 +666,10 @@ impl<'t> Parser<'t, '_> {
                 kind
             }
             Tok::If => self.if_stmt()?,
+            Tok::Scope => {
+                self.advance();
+                StmtKind::Scope(self.block()?)
+            }
             Tok::While => {
                 self.advance();
                 let cond = self.header_expr()?;
@@ -863,6 +867,23 @@ impl<'t> Parser<'t, '_> {
         let op = match self.peek() {
             Tok::Minus => UnOp::Neg,
             Tok::Bang => UnOp::Not,
+            Tok::Spawn => {
+                self.advance();
+                if self.peek() == &Tok::LBrace {
+                    let diag = Diagnostic::new(
+                        "E0201",
+                        self.span(),
+                        "expected a call, found `{`",
+                        "a task is a call of a function",
+                    );
+                    return self.fail(
+                        diag.help("put this in a function, and write `spawn name(...)` here"),
+                    );
+                }
+                let call = self.postfix()?;
+                let (span, height) = (start.to(call.span), 1 + call.height);
+                return self.node(ExprKind::Spawn(Box::new(call)), span, height);
+            }
             _ => return self.postfix(),
         };
         self.advance();
@@ -1238,7 +1259,8 @@ fn binary_op(tok: &Tok) -> Option<(BinOp, u8)> {
 fn word_help(word: &str) -> Option<String> {
     if word == "async" || word == "await" {
         return Some(format!(
-            "Common Sense has no `{word}`: any function may wait, and only its own task is paused"
+            "Common Sense has no `{word}`: any function may wait, and only its own task is paused; \
+             to run a call next to others, write `spawn` before it"
         ));
     }
     if word == "impl" {
@@ -1279,6 +1301,8 @@ fn describe(tok: &Tok) -> String {
         Tok::Pub => "`pub`",
         Tok::Trait => "`trait`",
         Tok::Private => "`private`",
+        Tok::Scope => "`scope`",
+        Tok::Spawn => "`spawn`",
         Tok::This => "`self`",
         Tok::True => "`true`",
         Tok::False => "`false`",

@@ -1,6 +1,8 @@
 //! The checked program: names are resolved to ids and every expression has a
 //! type. Producing one means the program is well typed.
 
+use std::collections::HashSet;
+
 pub use cns_bytecode::Native;
 use cns_syntax::Span;
 pub use cns_syntax::ast::{BinOp, Decimal, Mode, UnOp};
@@ -13,6 +15,8 @@ pub type EnumId = usize;
 pub type ListId = usize;
 /// Index into `Program::maps`.
 pub type MapId = usize;
+/// Index into `Program::tasks`.
+pub type TaskId = usize;
 /// Index into `Program::params`.
 pub type ParamId = usize;
 /// The number of a trait, or of one with certain types in it.
@@ -32,6 +36,7 @@ pub enum Type {
     Enum(EnumId),
     List(ListId),
     Map(MapId),
+    Task(TaskId),
     /// A type that a generic function or type leaves open.
     Param(ParamId),
     /// Only for what a type parameter asks for. No value has this type.
@@ -55,6 +60,7 @@ pub struct Program {
     pub enums: Vec<Enum>,
     pub lists: Vec<List>,
     pub maps: Vec<Map>,
+    pub tasks: Vec<Task>,
     pub params: Vec<Param>,
     /// A generic function is here once for each combination of types it is used
     /// with, so there is no `Param` in any of these.
@@ -63,6 +69,18 @@ pub struct Program {
     /// may do with any type: calls in it do not lead to the right function.
     pub generic: Vec<Func>,
     pub main: FuncId,
+}
+
+impl Program {
+    pub fn compound(&self) -> Compound<'_> {
+        Compound {
+            structs: &self.structs,
+            enums: &self.enums,
+            lists: &self.lists,
+            maps: &self.maps,
+            tasks: &self.tasks,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -102,6 +120,55 @@ pub struct Map {
     pub value: Type,
     /// As in `List`.
     pub is_open: bool,
+}
+
+/// A call that runs next to others.
+#[derive(Debug)]
+pub struct Task {
+    /// What the function returns. `Unit` if that is nothing.
+    pub result: Type,
+    /// As in `List`.
+    pub is_open: bool,
+}
+
+/// All types that are made from others.
+#[derive(Clone, Copy)]
+pub struct Compound<'a> {
+    pub structs: &'a [Struct],
+    pub enums: &'a [Enum],
+    pub lists: &'a [List],
+    pub maps: &'a [Map],
+    pub tasks: &'a [Task],
+}
+
+impl Compound<'_> {
+    /// True if there can be a Task somewhere in a value of this type. Such a value
+    /// has to stay in the scope of the task, and cannot be copied.
+    pub fn holds_task(self, ty: Type) -> bool {
+        if self.tasks.is_empty() {
+            return false;
+        }
+        // A type can contain itself by way of a List or Map.
+        let mut seen = HashSet::new();
+        let mut left = vec![ty];
+        while let Some(ty) = left.pop() {
+            if !seen.insert(ty) {
+                continue;
+            }
+            match ty {
+                Type::Task(_) => return true,
+                Type::Struct(id) => left.extend(self.structs[id].fields.iter().map(|f| f.ty)),
+                Type::Enum(id) => {
+                    let variants = self.enums[id].variants.iter();
+                    left.extend(variants.flat_map(|variant| &variant.payload));
+                }
+                Type::List(id) => left.push(self.lists[id].item),
+                Type::Map(id) => left.push(self.maps[id].value),
+                _ => {}
+            }
+        }
+        false
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -319,6 +386,9 @@ pub enum StmtKind {
         item: Option<LocalId>,
         body: Vec<Stmt>,
     },
+    /// Waits for the tasks that were started in it, or cancels them if it is left
+    /// before its end.
+    Scope(Vec<Stmt>),
     Break,
     Continue,
 }
@@ -372,6 +442,10 @@ pub enum ExprKind {
     /// divided by an Int.
     Binary(BinOp, Box<Expr>, Box<Expr>),
     Call(FuncId, Vec<Arg>),
+    /// Calls the function in a new task.
+    Spawn(FuncId, Vec<Expr>),
+    /// Waits for a Task, and gives its result.
+    Wait(Box<Expr>),
     Print(Box<Expr>),
     /// From a Float or Decimal.
     ToInt(Box<Expr>),
@@ -550,6 +624,7 @@ impl Expr {
             | ExprKind::Field(inner, _)
             | ExprKind::Unary(_, inner)
             | ExprKind::Print(inner)
+            | ExprKind::Wait(inner)
             | ExprKind::ToInt(inner)
             | ExprKind::ToFloat(inner) => inner.effects(visit),
             ExprKind::Binary(_, a, b) => {
@@ -560,9 +635,9 @@ impl Expr {
                 inner.effects(visit);
                 visit(Effect::Leaves);
             }
-            ExprKind::Variant(_, values) | ExprKind::Native(_, values) => {
-                values.iter().for_each(|value| value.effects(visit))
-            }
+            ExprKind::Variant(_, values)
+            | ExprKind::Native(_, values)
+            | ExprKind::Spawn(_, values) => values.iter().for_each(|value| value.effects(visit)),
             ExprKind::Match(found) => {
                 visit(Effect::Uses(&found.place));
                 if let Some(init) = &found.init {

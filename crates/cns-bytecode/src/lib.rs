@@ -68,7 +68,8 @@ pub enum Ty {
     Float,
     Bool,
     Str,
-    /// A List or Map. Two of them are the same type if the index is the same.
+    /// A List, Map or Task. Two of them are the same type if the index is the
+    /// same.
     Collection(CollectionIdx),
 }
 
@@ -87,20 +88,35 @@ impl fmt::Display for Ty {
     }
 }
 
-/// What a List or Map holds. An element that is a struct or enum consists of
-/// several values.
+/// What a List or Map holds, or what a Task gives. An element that is a struct or
+/// enum consists of several values.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Collection {
     List(Files<Vec<Ty>>),
-    Map { key: Ty, value: Files<Vec<Ty>> },
+    Map {
+        key: Ty,
+        value: Files<Vec<Ty>>,
+    },
+    /// The results of the function that the task runs. There may be none.
+    Task(Files<Vec<Ty>>),
 }
 
 impl Collection {
-    /// The types of the values that make up one element. For a Map this leaves
-    /// out the key.
+    /// The types of the values that make up one element, or the result of a task.
+    /// For a Map this leaves out the key.
     pub fn parts(&self) -> &Files<Vec<Ty>> {
         match self {
-            Collection::List(parts) | Collection::Map { value: parts, .. } => parts,
+            Collection::List(parts)
+            | Collection::Map { value: parts, .. }
+            | Collection::Task(parts) => parts,
+        }
+    }
+
+    pub(crate) fn kind(&self) -> &'static str {
+        match self {
+            Collection::List(_) => "List",
+            Collection::Map { .. } => "Map",
+            Collection::Task(_) => "Task",
         }
     }
 }

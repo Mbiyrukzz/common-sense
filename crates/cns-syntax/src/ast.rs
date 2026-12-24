@@ -213,6 +213,8 @@ pub enum StmtKind {
         items: Expr,
         body: Block,
     },
+    /// `scope { ... }`
+    Scope(Block),
     Break,
     Continue,
 }
@@ -262,6 +264,8 @@ pub enum ExprKind {
     },
     /// `value?`
     Try(Box<Expr>),
+    /// `spawn call`
+    Spawn(Box<Expr>),
     Match {
         value: Box<Expr>,
         arms: Vec<Arm>,

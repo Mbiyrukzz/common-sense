@@ -7,8 +7,8 @@ use cns_syntax::ast::{self, Ident, Path, TypeExpr};
 use cns_syntax::{Diagnostic, Program, Span};
 
 use crate::hir::{
-    Constraint, Enum, EnumId, EnumKind, Field, List, Map, Param, ParamId, Struct, StructId,
-    TraitId, Type, Variant,
+    Compound, Constraint, Enum, EnumId, EnumKind, Field, List, Map, Param, ParamId, Struct,
+    StructId, Task, TraitId, Type, Variant,
 };
 use crate::methods::TO_STRING;
 use crate::names::closest;
@@ -35,11 +35,12 @@ pub const JSON: &str = "Json";
 const SELF: &str = "Self";
 
 /// Built-in types that contain other types, with an example for each.
-const GENERICS: [(&str, Generic, &str); 4] = [
+const GENERICS: [(&str, Generic, &str); 5] = [
     ("Option", Generic::Option, "Option<Int>"),
     ("Result", Generic::Result, "Result<Int, String>"),
     ("List", Generic::List, "List<Int>"),
     ("Map", Generic::Map, "Map<String, Int>"),
+    ("Task", Generic::Task, "Task<Int>"),
 ];
 
 /// What a generic type is made from.
@@ -49,6 +50,8 @@ pub enum Generic {
     Result,
     List,
     Map,
+    /// Contains `Unit` if there is no result. No other type can do that.
+    Task,
     /// A declared struct or enum. The id stands for the type with its own
     /// parameters in it, such as `Pair<A, B>`.
     Struct(StructId),
@@ -83,9 +86,10 @@ pub struct Types<'a> {
     /// The declared enums, then every `Option`, `Result` and version of a
     /// generic one in use.
     pub enums: Vec<Enum>,
-    /// Every type of List and Map in use.
+    /// Every type of List, Map and Task in use.
     pub lists: Vec<List>,
     pub maps: Vec<Map>,
+    pub tasks: Vec<Task>,
     /// The parameters of all generic functions and types.
     pub params: Vec<Param>,
     /// The parameters of each declared struct or enum that has any.
@@ -259,6 +263,7 @@ impl<'a> Types<'a> {
             enums: Vec::new(),
             lists: Vec::new(),
             maps: Vec::new(),
+            tasks: Vec::new(),
             params: Vec::new(),
             own_params: HashMap::new(),
             traits: traits.len(),
@@ -814,7 +819,7 @@ impl<'a> Types<'a> {
         let (generic, wanted, example) = match (builtin, found) {
             (Some(&(_, generic, example)), _) => {
                 let wanted = match generic {
-                    Generic::Option | Generic::List => 1,
+                    Generic::Option | Generic::List | Generic::Task => 1,
                     _ => 2,
                 };
                 (Some(generic), wanted, example.to_string())
@@ -842,7 +847,7 @@ impl<'a> Types<'a> {
                     Some(similar) => format!("did you mean `{similar}`?"),
                     None => "define it with `struct` or `enum`; the built-in types are \
                              Int, Float, Decimal, Bool, String, Date, Time, Duration, \
-                             Json, Option, Result, List and Map"
+                             Json, Option, Result, List, Map and Task"
                         .to_string(),
                 };
                 diags.push(
@@ -859,6 +864,7 @@ impl<'a> Types<'a> {
         };
         match generic {
             Some(generic) if args.len() == wanted => self.apply(generic, args, ty.span, diags),
+            Some(Generic::Task) if args.is_empty() => self.task(Type::Unit, ty.span, diags),
             Some(_) => {
                 let plural = if wanted == 1 { "" } else { "s" };
                 diags.push(
@@ -895,6 +901,23 @@ impl<'a> Types<'a> {
 
     pub fn option(&mut self, value: Type, span: Span, diags: &mut Vec<Diagnostic>) -> Type {
         self.apply(Generic::Option, vec![value], span, diags)
+    }
+
+    /// The type of a task that runs a function with this result.
+    pub fn task(&mut self, result: Type, span: Span, diags: &mut Vec<Diagnostic>) -> Type {
+        self.apply(Generic::Task, vec![result], span, diags)
+    }
+
+    /// True if there can be a Task somewhere in a value of this type.
+    pub fn holds_task(&self, ty: Type) -> bool {
+        let all = Compound {
+            structs: &self.structs,
+            enums: &self.enums,
+            lists: &self.lists,
+            maps: &self.maps,
+            tasks: &self.tasks,
+        };
+        all.holds_task(ty)
     }
 
     /// The built-in enum for JSON.
@@ -981,6 +1004,13 @@ impl<'a> Types<'a> {
                 });
                 Type::Map(self.maps.len() - 1)
             }
+            Generic::Task => {
+                self.tasks.push(Task {
+                    result: args[0],
+                    is_open: instance.open,
+                });
+                Type::Task(self.tasks.len() - 1)
+            }
             // The successful case comes first; `?` relies on it.
             Generic::Option => {
                 let variants = vec![("Some", vec![args[0]]), ("None", vec![])];
@@ -1006,7 +1036,7 @@ impl<'a> Types<'a> {
             }
         };
         match generic {
-            Generic::List => {}
+            Generic::List | Generic::Task => {}
             Generic::Map => self.unchecked.push(Requirement::Key(args[0], span)),
             Generic::Option | Generic::Result => self.unmeasured.push((ty, span)),
             Generic::Struct(_) | Generic::Enum(_) => {
@@ -1186,6 +1216,10 @@ impl<'a> Types<'a> {
     /// for `pattern`. If the two do not fit, that is noticed later.
     pub fn learn(&self, pattern: Type, actual: Type, found: &mut Found) {
         if let Type::Param(id) = pattern {
+            // As with the result of a Task that has none.
+            if actual == Type::Unit {
+                return;
+            }
             if let Some(index) = found.params.iter().position(|&p| p == id)
                 && matches!(found.types[index], None | Some(Type::Error))
             {
@@ -1341,6 +1375,9 @@ impl<'a> Types<'a> {
     /// A type as the current module would write it.
     pub fn name(&self, ty: Type) -> String {
         if let Some(instance) = self.generics.get(&ty) {
+            if instance.args == [Type::Unit] {
+                return self.base(instance.generic);
+            }
             let args = instance.args.iter().map(|&arg| self.name(arg));
             let args: Vec<String> = args.collect();
             return format!("{}<{}>", self.base(instance.generic), args.join(", "));
@@ -1405,7 +1442,7 @@ impl<'a> Types<'a> {
     /// values are copied.
     pub fn moves(&self, ty: Type) -> bool {
         match ty {
-            Type::Struct(_) | Type::List(_) | Type::Map(_) => true,
+            Type::Struct(_) | Type::List(_) | Type::Map(_) | Type::Task(_) => true,
             Type::Enum(id) => self.enums[id].moves,
             Type::Param(id) => self.params[id].moves(),
             _ => false,

@@ -62,7 +62,9 @@ fn programs() -> Vec<Files> {
 /// Runs a program with a clock that is of no use, as nothing may depend on it.
 fn run(module: &VerifiedModule, limits: &Limits, out: &mut dyn Write) -> Result<(), Trap> {
     let clock = &|| i64::MIN;
-    cns_vm::run(module, limits, Host { out, clock })
+    // Finds more ways for tasks to get in each other's way than taking turns.
+    let seed = Some(1);
+    cns_vm::run(module, limits, Host { out, clock, seed })
 }
 
 fn compile(source: &str) -> Option<cns_bytecode::Module> {
@@ -89,6 +91,7 @@ fn tight_limits() -> Limits {
     Limits {
         max_calls: 100,
         max_registers: 10_000,
+        max_tasks: 20,
         max_string: 1_000,
         max_memory: 100_000,
         budget: Some(1_000),
@@ -204,6 +207,8 @@ fn deep_nesting_is_an_error_not_a_crash() {
         wrap(format!("print({}1)", "- ".repeat(n))),
         wrap(format!("print(1{})", " + 1".repeat(n))),
         wrap(format!("{}{}", "if true {".repeat(n), "}".repeat(n))),
+        wrap(format!("{}{}", "scope {".repeat(n), "}".repeat(n))),
+        wrap(format!("let a = {}f()", "spawn ".repeat(n))),
         wrap(format!("print({}1{})", "\"${".repeat(n), "}\"".repeat(n))),
         wrap(format!("let a = {}{}", "[".repeat(n), "]".repeat(n))),
         wrap(format!("let a = {}1{}", "[1: ".repeat(n), "]".repeat(n))),
@@ -359,6 +364,13 @@ fn endless_versions_are_an_error() {
              struct A<T: Go>: Go { v: T }
              struct Z: Go { x: Int }
              fn main() { Z { x: 1 }.go() }"
+                .to_string(),
+            "E0318",
+        ),
+        (
+            "fn one() -> Int { return 1 }
+             fn f<T>(x: take T) { f([x]) }
+             fn main() { scope { f(spawn one()) } }"
                 .to_string(),
             "E0318",
         ),

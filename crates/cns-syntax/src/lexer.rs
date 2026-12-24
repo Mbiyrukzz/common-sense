@@ -28,6 +28,8 @@ pub enum Tok {
     Pub,
     Trait,
     Private,
+    Scope,
+    Spawn,
     /// `self`
     This,
     True,
@@ -445,6 +447,8 @@ fn keyword(word: &str) -> Option<Tok> {
         "pub" => Tok::Pub,
         "trait" => Tok::Trait,
         "private" => Tok::Private,
+        "scope" => Tok::Scope,
+        "spawn" => Tok::Spawn,
         "self" => Tok::This,
         "true" => Tok::True,
         "false" => Tok::False,

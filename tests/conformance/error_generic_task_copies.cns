@@ -1,0 +1,11 @@
+// A generic function can be fine for most types, but not for a Task.
+fn one() -> Int { return 1 }
+
+fn twice<T>(value: T) -> List<T> {
+    return [copy(value), copy(value)] // expect-error: E0350 E0350
+}
+
+fn main() {
+    print("${twice(1).len()}")
+    scope { let both = twice(spawn one()) }
+}

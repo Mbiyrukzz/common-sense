@@ -8,12 +8,15 @@
 //! - no register is read before it has been written, or after its value was
 //!   moved out;
 //! - execution cannot run past the end of a function;
-//! - every call matches the signature of the function it calls.
+//! - every call matches the signature of the function it calls;
+//! - a task is only started in a scope, and a function closes the scopes that it
+//!   opened before it returns.
 
 use std::fmt;
 
 use crate::{
-    ArgsIdx, Collection, Const, Files, Function, Instr, Kind, MAX_PARTS, MAX_REGS, Module, Reg, Ty,
+    ArgsIdx, Collection, Const, Files, FuncIdx, Function, Instr, Kind, MAX_PARTS, MAX_REGS, Module,
+    Reg, Ty,
 };
 
 /// A module that passed verification. Only [`verify`] can create one.
@@ -91,7 +94,8 @@ fn sorted(module: &Module, types: &Files<Vec<Ty>>) -> bool {
 fn check_collections(module: &Module) -> Result<(), &'static str> {
     for collection in &module.collections {
         let parts = collection.parts();
-        if !(1..=MAX_PARTS).contains(&parts.count().total()) {
+        let least = usize::from(!matches!(collection, Collection::Task(_)));
+        if !(least..=MAX_PARTS).contains(&parts.count().total()) {
             return Err("collection has a wrong number of parts");
         }
         if !sorted(module, parts) {
@@ -147,7 +151,7 @@ impl<'m> Checker<'m> {
             self.check_types(instr)
                 .map_err(|message| (Some(pc), message))?;
         }
-        self.check_initialized()
+        self.check_paths()
     }
 
     fn reg(&self, reg: Reg) -> Result<Ty, String> {
@@ -171,7 +175,8 @@ impl<'m> Checker<'m> {
             .ok_or_else(|| "argument list is out of range".to_string())
     }
 
-    fn collection(&self, reg: Reg) -> Result<&'m Collection, String> {
+    /// The type of a List, Map or Task.
+    fn compound(&self, reg: Reg) -> Result<&'m Collection, String> {
         match self.reg(reg)? {
             // The index was checked together with the registers.
             Ty::Collection(idx) => Ok(&self.module.collections[idx.idx()]),
@@ -179,17 +184,32 @@ impl<'m> Checker<'m> {
         }
     }
 
+    /// The type of a List or Map.
+    fn collection(&self, reg: Reg) -> Result<&'m Collection, String> {
+        match self.compound(reg)? {
+            Collection::Task(_) => Err(format!("{reg} is a Task, expected a List or Map")),
+            other => Ok(other),
+        }
+    }
+
+    fn expect_task(&self, reg: Reg) -> Result<&'m Files<Vec<Ty>>, String> {
+        match self.compound(reg)? {
+            Collection::Task(results) => Ok(results),
+            other => Err(format!("{reg} is a {}, expected a Task", other.kind())),
+        }
+    }
+
     fn expect_map(&self, reg: Reg) -> Result<(Ty, &'m Files<Vec<Ty>>), String> {
         match self.collection(reg)? {
             Collection::Map { key, value } => Ok((*key, value)),
-            Collection::List(_) => Err(format!("{reg} is a List, expected a Map")),
+            other => Err(format!("{reg} is a {}, expected a Map", other.kind())),
         }
     }
 
     fn expect_list_type(&self, reg: Reg) -> Result<&'m Files<Vec<Ty>>, String> {
         match self.collection(reg)? {
             Collection::List(parts) => Ok(parts),
-            Collection::Map { .. } => Err(format!("{reg} is a Map, expected a List")),
+            other => Err(format!("{reg} is a {}, expected a List", other.kind())),
         }
     }
 
@@ -285,21 +305,18 @@ impl<'m> Checker<'m> {
                 args,
                 results,
             } => {
-                let callee = self
-                    .module
-                    .funcs
-                    .get(func.idx())
-                    .ok_or_else(|| format!("{func} does not exist"))?;
-                self.expect_list(results, &callee.results)?;
-                let words = usize::from(callee.params.words);
-                let args = self.arg_list(args, words + usize::from(callee.params.objects))?;
-                let (words, objects) = args.split_at(words);
-                // Zipping is safe even if the callee is malformed: that is
-                // reported when the callee itself is checked.
-                let words = words.iter().zip(&callee.regs.words);
-                let mut args = words.chain(objects.iter().zip(&callee.regs.objects));
-                args.try_for_each(|(&arg, &want)| self.expect(arg, want))
+                let callee = self.expect_callee(func, args)?;
+                self.expect_list(results, &callee.results)
             }
+            Spawn { dst, func, args } => {
+                let callee = self.expect_callee(func, args)?;
+                match self.expect_task(dst)? == &callee.results {
+                    true => Ok(()),
+                    false => Err(format!("{dst} is a Task with other results")),
+                }
+            }
+            Wait { task, results } => self.expect_list(results, self.expect_task(task)?),
+            OpenScope {} | JoinScope {} | CancelScope {} => Ok(()),
             Return { values } => self.expect_list(values, &self.func.results),
             Print { src } => self.expect_text(src),
             Native {
@@ -310,7 +327,7 @@ impl<'m> Checker<'m> {
                 self.expect_kinds(args, func.params())?;
                 self.expect_kinds(results, func.results())
             }
-            New { dst } => self.collection(dst).map(|_| ()),
+            New { dst } => self.compound(dst).map(|_| ()),
             Len { dst, src } => {
                 self.collection(src)?;
                 self.expect(dst, Ty::Int)
@@ -318,8 +335,8 @@ impl<'m> Checker<'m> {
             Find { dst, from, key } => {
                 self.expect(dst, Ty::Int)?;
                 match self.collection(from)? {
-                    Collection::List(_) => self.expect(key, Ty::Int),
                     Collection::Map { key: ty, .. } => self.expect(key, *ty),
+                    _ => self.expect(key, Ty::Int),
                 }
             }
             Locate { dst, map, key } => {
@@ -347,7 +364,7 @@ impl<'m> Checker<'m> {
                 at,
                 part,
             } => {
-                self.collection(dst)?;
+                self.compound(dst)?;
                 self.expect_part(dst, from, at, part)
             }
             Set { to, at, part, src } | SetObject { to, at, part, src } => {
@@ -386,6 +403,21 @@ impl<'m> Checker<'m> {
                 }
             }
         }
+    }
+
+    /// Checks that a function exists and gets the arguments it needs.
+    fn expect_callee(&self, func: FuncIdx, args: ArgsIdx) -> Result<&'m Function, String> {
+        let callee = self.module.funcs.get(func.idx());
+        let callee = callee.ok_or_else(|| format!("{func} does not exist"))?;
+        let words = usize::from(callee.params.words);
+        let args = self.arg_list(args, words + usize::from(callee.params.objects))?;
+        let (words, objects) = args.split_at(words);
+        // Zipping is safe even if the callee is malformed: that is reported when
+        // the callee itself is checked.
+        let words = words.iter().zip(&callee.regs.words);
+        let mut args = words.chain(objects.iter().zip(&callee.regs.objects));
+        args.try_for_each(|(&arg, &want)| self.expect(arg, want))?;
+        Ok(callee)
     }
 
     /// Collections have no text form.
@@ -474,6 +506,14 @@ impl<'m> Checker<'m> {
             Ok(collection) => list(start, collection.parts().count().total()),
             Err(_) => unreachable!("established by `check_types`"),
         };
+        // The arguments for a function.
+        let given = |func: FuncIdx, args: ArgsIdx| {
+            let params = self.module.funcs[func.idx()].params;
+            list(
+                args,
+                usize::from(params.words) + usize::from(params.objects),
+            )
+        };
         let access = |reads, writes| Access {
             reads,
             moves: Regs::None,
@@ -552,13 +592,24 @@ impl<'m> Checker<'m> {
                 let callee = &self.module.funcs[func.idx()];
                 Access {
                     reads: Regs::None,
-                    moves: list(
-                        args,
-                        usize::from(callee.params.words) + usize::from(callee.params.objects),
-                    ),
+                    moves: given(func, args),
                     writes: list(results, callee.results.count().total()),
                 }
             }
+            Spawn { dst, func, args } => Access {
+                reads: Regs::None,
+                moves: given(func, args),
+                writes: Regs::One([dst]),
+            },
+            Wait { task, results } => Access {
+                reads: Regs::None,
+                moves: Regs::One([task]),
+                writes: match self.expect_task(task) {
+                    Ok(parts) => list(results, parts.count().total()),
+                    Err(_) => unreachable!("established by `check_types`"),
+                },
+            },
+            OpenScope {} | JoinScope {} | CancelScope {} => access(Regs::None, Regs::None),
             JumpIf { cond, .. } | JumpIfNot { cond, .. } => access(Regs::One([cond]), Regs::None),
             Return { values } => {
                 access(list(values, self.func.results.count().total()), Regs::None)
@@ -617,8 +668,8 @@ impl<'m> Checker<'m> {
 
     /// Follows every path through the code, tracking which registers have
     /// definitely been written. Where paths meet, only registers written on
-    /// all of them count.
-    fn check_initialized(&self) -> Check {
+    /// all of them count. The number of open scopes has to be the same on all.
+    fn check_paths(&self) -> Check {
         let code = &self.func.code;
         let mut is_target = vec![false; code.len()];
         for to in code.iter().filter_map(|instr| instr.target()) {
@@ -634,24 +685,41 @@ impl<'m> Checker<'m> {
         }
         // What is known at each jump target. These sets only ever shrink, so
         // this reaches a fixed point.
-        let mut known: Vec<Option<RegSet>> = vec![None; code.len()];
-        let mut work = vec![(0, entry)];
+        let mut known: Vec<Option<(RegSet, usize)>> = vec![None; code.len()];
+        let mut work = vec![(0, entry, 0)];
 
-        while let Some((start, mut set)) = work.pop() {
+        while let Some((start, mut set, mut scopes)) = work.pop() {
             let mut pc = start;
             loop {
+                let wrong = |message: &str| Err((Some(pc), message.to_string()));
                 if is_target[pc] {
                     match &mut known[pc] {
-                        Some(seen) => {
+                        Some((_, open)) if *open != scopes => {
+                            return wrong("different scopes are open on the way here");
+                        }
+                        Some((seen, _)) => {
                             if !seen.intersect(&set) {
                                 break;
                             }
                             set = seen.clone();
                         }
-                        unseen => *unseen = Some(set.clone()),
+                        unseen => *unseen = Some((set.clone(), scopes)),
                     }
                 }
                 let instr = code[pc];
+                match instr {
+                    Instr::OpenScope {} => scopes += 1,
+                    Instr::Spawn { .. } | Instr::JoinScope {} | Instr::CancelScope {}
+                        if scopes == 0 =>
+                    {
+                        return wrong("no scope is open");
+                    }
+                    Instr::JoinScope {} | Instr::CancelScope {} => scopes -= 1,
+                    Instr::Return { .. } if scopes > 0 => {
+                        return wrong("returns with an open scope");
+                    }
+                    _ => {}
+                }
                 let access = self.access(instr);
                 let unwritten = |reg| (Some(pc), format!("{reg} is read before it is written"));
                 // Moves come first. That way an instruction cannot use the same
@@ -675,7 +743,7 @@ impl<'m> Checker<'m> {
                     set.insert(self.bit(reg));
                 }
                 if let Some(to) = instr.target() {
-                    work.push((to.idx(), set.clone()));
+                    work.push((to.idx(), set.clone(), scopes));
                 }
                 if instr.ends_flow() {
                     break;
@@ -746,7 +814,7 @@ impl RegSet {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{CollectionIdx, ConstIdx, FuncIdx, Native, Target, decode, encode};
+    use crate::{CollectionIdx, ConstIdx, Native, Target, decode, encode};
 
     const R0: Reg = Reg::word(0);
     const R1: Reg = Reg::word(1);
@@ -1246,5 +1314,135 @@ mod tests {
         let map = Ty::Collection(CollectionIdx(1));
         let code = vec![Instr::New { dst: O0 }, Instr::Sort { list: O0 }, RET];
         rejects_code(vec![map], code, "expected a List");
+    }
+
+    /// A function that starts tasks. `Task` is a Task that gives an Int, and
+    /// `Other` one that gives nothing. The function `f1` gives an Int.
+    fn with_tasks(code: Vec<Instr>) -> Module {
+        let regs = vec![TASK, OTHER, Ty::Collection(CollectionIdx(0)), Ty::Int];
+        let mut main = func([regs, vec![Ty::Str]].concat(), code);
+        main.args = vec![R0, Reg::object(3)];
+        let one = vec![Instr::LoadInt { dst: R0, value: 1 }, RET];
+        let mut one = func(vec![Ty::Int], one);
+        one.results = Files::sort([Ty::Int]);
+        one.args = vec![R0];
+        let mut module = module(vec![main, one]);
+        let results = [Files::sort([Ty::Int]), Files::default()];
+        module.collections.extend(results.map(Collection::Task));
+        module
+    }
+
+    const TASK: Ty = Ty::Collection(CollectionIdx(2));
+    const OTHER: Ty = Ty::Collection(CollectionIdx(3));
+    const OPEN: Instr = Instr::OpenScope {};
+    const JOIN: Instr = Instr::JoinScope {};
+    const CANCEL: Instr = Instr::CancelScope {};
+
+    fn spawn(dst: Reg) -> Instr {
+        Instr::Spawn {
+            dst,
+            func: FuncIdx(1),
+            args: ArgsIdx(0),
+        }
+    }
+
+    fn wait(task: Reg, results: u16) -> Instr {
+        Instr::Wait {
+            task,
+            results: ArgsIdx(results),
+        }
+    }
+
+    #[test]
+    fn accepts_tasks_and_round_trips() {
+        for code in [
+            vec![
+                OPEN,
+                spawn(O0),
+                wait(O0, 0),
+                Instr::Print { src: R0 },
+                JOIN,
+                RET,
+            ],
+            vec![OPEN, OPEN, spawn(O0), CANCEL, JOIN, RET],
+            // Something for a variable without a task.
+            vec![Instr::New { dst: O1 }, Instr::Clear { reg: O1 }, RET],
+        ] {
+            let module = with_tasks(code);
+            assert_eq!(decode(&encode(&module)), Ok(module.clone()));
+            verify(module).unwrap();
+        }
+    }
+
+    #[test]
+    fn rejects_scopes_that_do_not_match() {
+        let jump = |to| Instr::Jump { to: Target(to) };
+        let load = Instr::LoadBool {
+            dst: R0,
+            value: true,
+        };
+        let skip = |to| Instr::JumpIf {
+            cond: R0,
+            to: Target(to),
+        };
+        for (code, message) in [
+            (vec![spawn(O0), RET], "no scope is open"),
+            (vec![JOIN, RET], "no scope is open"),
+            (vec![CANCEL, RET], "no scope is open"),
+            (vec![OPEN, JOIN, JOIN, RET], "no scope is open"),
+            (vec![OPEN, RET], "returns with an open scope"),
+            (vec![OPEN, OPEN, CANCEL, RET], "returns with an open scope"),
+            // One more in each turn of a loop.
+            (vec![OPEN, jump(0)], "different scopes are open"),
+        ] {
+            rejects(with_tasks(code), message);
+        }
+        // Open only if the jump is not taken.
+        let code = vec![load, skip(3), OPEN, JOIN, RET];
+        rejects_code(vec![Ty::Bool], code, "different scopes are open");
+        let code = vec![load, OPEN, skip(5), JOIN, RET, CANCEL, RET];
+        let module = module(vec![func(vec![Ty::Bool], code)]);
+        verify(module).unwrap();
+    }
+
+    #[test]
+    fn rejects_tasks_of_the_wrong_type() {
+        let list = Reg::object(2);
+        let part = Instr::GetObject {
+            dst: O0,
+            from: O0,
+            at: R0,
+            part: 0,
+        };
+        for (instr, message) in [
+            (spawn(O1), "o1 is a Task with other results"),
+            (spawn(list), "o2 is a List, expected a Task"),
+            (spawn(R0), "expected"),
+            (wait(list, 0), "o2 is a List, expected a Task"),
+            (wait(Reg::object(3), 0), "expected"),
+            // The result is an Int, and not a String.
+            (wait(O0, 1), "expected"),
+            (wait(O0, 2), "out of range"),
+            (part, "o0 is a Task, expected a List or Map"),
+            (Instr::Len { dst: R0, src: O0 }, "o0 is a Task"),
+            (Instr::Sort { list: O0 }, "o0 is a Task"),
+            (Instr::Print { src: O0 }, "expected"),
+        ] {
+            rejects(with_tasks(vec![OPEN, instr, JOIN, RET]), message);
+        }
+        let mut module = with_tasks(vec![RET]);
+        module.collections[2] = Collection::Task(Files::sort([Ty::Int; MAX_PARTS + 1]));
+        rejects(module, "wrong number of parts");
+    }
+
+    #[test]
+    fn a_task_gives_its_results_once() {
+        let code = vec![OPEN, spawn(O0), wait(O0, 0), wait(O0, 0), JOIN, RET];
+        rejects(with_tasks(code), "o0 is read before it is written");
+        let code = vec![OPEN, wait(O0, 0), JOIN, RET];
+        rejects(with_tasks(code), "o0 is read before it is written");
+        let mut module = with_tasks(vec![OPEN, spawn(O0), JOIN, RET]);
+        module.funcs[1].params.words = 1;
+        rejects(module, "r0 is read before it is written");
     }
 }

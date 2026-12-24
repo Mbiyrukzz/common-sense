@@ -8,6 +8,7 @@ pub mod hir;
 mod methods;
 pub mod names;
 mod natives;
+mod tasks;
 mod types;
 
 pub use check::check;
