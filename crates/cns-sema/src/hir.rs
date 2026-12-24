@@ -25,6 +25,9 @@ pub enum Type {
     Decimal,
     Bool,
     String,
+    Date,
+    Time,
+    Duration,
     Struct(StructId),
     Enum(EnumId),
     List(ListId),
@@ -94,7 +97,7 @@ pub struct List {
 
 #[derive(Debug)]
 pub struct Map {
-    /// Int, Bool, String, or an enum without values.
+    /// Takes up one slot.
     pub key: Type,
     pub value: Type,
     /// As in `List`.
@@ -362,8 +365,10 @@ pub enum ExprKind {
     /// makes the function return that variant in its own return type.
     Try(Box<Expr>),
     Match(Box<Match>),
+    /// `-` also works on a Duration.
     Unary(UnOp, Box<Expr>),
-    /// Both operands have the same type.
+    /// Both operands have the same type, unless a Duration is multiplied with or
+    /// divided by an Int.
     Binary(BinOp, Box<Expr>, Box<Expr>),
     Call(FuncId, Vec<Arg>),
     Print(Box<Expr>),
@@ -371,8 +376,9 @@ pub enum ExprKind {
     ToInt(Box<Expr>),
     /// From an Int or Decimal.
     ToFloat(Box<Expr>),
-    /// From an Int.
-    ToDecimal(Box<Expr>),
+    /// Calls a function of the VM. It only reads its arguments, and gives
+    /// something new.
+    Native(Native, Vec<Expr>),
     /// Joins the text form of each part. Covers `"${...}"`, `to_string` and
     /// `+` on strings.
     Format(Vec<Expr>),
@@ -405,9 +411,8 @@ pub enum Method {
     Values,
     /// On a List of something `Sortable`.
     Sort,
-    /// A function of the VM. It reads its base and arguments, and gives
-    /// something new.
-    Native(Native),
+    /// On a List of String.
+    Join,
 }
 
 impl Method {
@@ -416,7 +421,7 @@ impl Method {
         use Method::*;
         match self {
             Push | Insert | Pop | RemoveAt | RemoveKey | Sort => true,
-            Len | Get | Has | Keys | Values | Native(_) => false,
+            Len | Get | Has | Keys | Values | Join => false,
         }
     }
 }
@@ -545,8 +550,7 @@ impl Expr {
             | ExprKind::Unary(_, inner)
             | ExprKind::Print(inner)
             | ExprKind::ToInt(inner)
-            | ExprKind::ToFloat(inner)
-            | ExprKind::ToDecimal(inner) => inner.effects(visit),
+            | ExprKind::ToFloat(inner) => inner.effects(visit),
             ExprKind::Binary(_, a, b) => {
                 a.effects(visit);
                 b.effects(visit);
@@ -555,7 +559,9 @@ impl Expr {
                 inner.effects(visit);
                 visit(Effect::Leaves);
             }
-            ExprKind::Variant(_, values) => values.iter().for_each(|value| value.effects(visit)),
+            ExprKind::Variant(_, values) | ExprKind::Native(_, values) => {
+                values.iter().for_each(|value| value.effects(visit))
+            }
             ExprKind::Match(found) => {
                 visit(Effect::Uses(&found.place));
                 if let Some(init) = &found.init {

@@ -15,6 +15,7 @@ be spread over several [modules](#modules).
 | `Int` | 64-bit signed integers |
 | `Float` | 64-bit IEEE 754 numbers |
 | `Decimal` | exact decimal numbers, see [Decimals](#decimals) |
+| `Date` `Time` `Duration` | see [Dates and times](#dates-and-times) |
 | `Bool` | `true`, `false` |
 | `String` | Immutable UTF-8 text, see [Strings](#strings) |
 
@@ -53,6 +54,66 @@ The result always has exactly that many digits, so `5d.round(2)` is `5.00`.
 There is no conversion from Float, as its digits are not exact to begin with. If need be,
 `to_string(x).parse_decimal()` takes the digits that `print` shows.
 
+## Dates and times
+
+```
+let due = Date.new(2026, 12, 24).add_months(1)
+print(due)                                    // 2027-01-24
+print(Time.now().date().days_until(due))
+
+let expires = Time.now() + Duration.minutes(15)
+if Time.now() > expires { print("too late") }
+
+match "2026-12-24T09:30:00+03:00".parse_time() {
+    Some(time) => print(time)                 // 2026-12-24T06:30:00Z
+    None => print("not a time")
+}
+```
+
+| Type | Is | Made with |
+|---|---|---|
+| `Date` | a day in the calendar | `Date.new(year, month, day)` |
+| `Time` | a moment, to the microsecond | `Time.now()` `Time.from_unix(seconds)` |
+| `Duration` | how long something takes | `Duration.days(n)` `hours` `minutes` `seconds` `milliseconds` `microseconds` |
+
+- Everything is in UTC. There are no time zones yet, only offsets in text that is read.
+- The years go from 1 to 9999. A result outside of them stops the program.
+- `Date.new` stops the program if there is no such day. Read what comes from outside with
+  `parse_date`, which gives an Option.
+
+| Method of a Date | Gives |
+|---|---|
+| `year()` `month()` `day()` | an Int |
+| `weekday()` | 1 for Monday up to 7 for Sunday |
+| `add_days(n)` `add_months(n)` `add_years(n)` | another Date; `n` can be negative. If the month has no such day, its last one: January 31 and a month is February 28 or 29 |
+| `days_until(other)` | an Int, negative if the other Date is earlier |
+| `start()` | the Time at which the day starts |
+
+| Method of a Time | Gives |
+|---|---|
+| `date()` | the Date |
+| `hour()` `minute()` `second()` `microsecond()` | an Int, only for that part |
+| `to_unix()` | whole seconds since the start of 1970 |
+
+A Duration has `in_days()`, `in_hours()`, `in_minutes()`, `in_seconds()`, `in_milliseconds()` and
+`in_microseconds()`. They give all of it as an Int and drop the fraction, so 90 minutes are 1 in
+hours. A day is always 24 hours.
+
+| Arithmetic | Gives |
+|---|---|
+| `time + duration` `time - duration` | Time |
+| `time - time` | Duration |
+| `duration + duration` `duration - duration` `-duration` | Duration |
+| `duration * int` `duration / int` | Duration |
+
+The text of a Date is like `2026-12-24`, that of a Time like `2026-12-24T09:30:00Z` or
+`2026-12-24T09:30:00.250Z`, and that of a Duration like `1h 30m` or `-2.5s`. `parse_time` takes what
+[RFC 3339](https://www.rfc-editor.org/rfc/rfc3339) describes, except for leap seconds. An offset or
+`Z` has to be there, or it would not be clear which moment is meant.
+
+`cns run --now 2026-12-24T09:30:00Z` makes the clock stand still at that time, to
+repeat a run.
+
 ## Strings
 
 ```
@@ -78,6 +139,7 @@ match parts[1].trim().parse_int() {
 | `to_upper()` `to_lower()` | the text in capitals, or without them |
 | `replace(part, other)` | the text with `other` in place of every `part` |
 | `parse_int()` `parse_float()` `parse_decimal()` | `Some(number)`, or `None` if the text is anything else |
+| `parse_date()` `parse_time()` | the same for [dates and times](#dates-and-times) |
 
 A String never changes, so these all give a new value. To put many Strings together, collect
 them in a List and use [`join`](#lists).
@@ -203,7 +265,7 @@ Positions count from 0. `list[i]` stops the program if there is no such element;
 | `sort()` | puts the elements in order, lowest first |
 | `join(separator)` | one String with all elements, and the separator between them |
 
-`sort` works on numbers and String. NaN goes last. `join` works on String.
+`sort` works on everything that is [`Sortable`](#generic-functions-and-types). NaN goes last. `join` works on String.
 
 ## Maps
 
@@ -350,11 +412,11 @@ has to be able to do:
 
 | Constraint | Allows | Types |
 |---|---|---|
-| `T: Equal` | `==` `!=` | numbers, Bool, String, enums without values |
-| `T: Key` | keys of a Map, `==` `!=` | Int, Bool, String, enums without values |
-| `T: Sortable` | `<` `<=` `>` `>=`, `sort` on a List, `==` `!=` | numbers, String |
+| `T: Equal` | `==` `!=` | numbers, Bool, String, dates and times, enums without values |
+| `T: Key` | keys of a Map, `==` `!=` | Int, Bool, String, dates and times, enums without values |
+| `T: Sortable` | `<` `<=` `>` `>=`, `sort` on a List, `==` `!=` | numbers, String, dates and times |
 | `T: Number` | arithmetic, all of `Sortable`, text | Int, Float, Decimal |
-| `T: Text` | `print`, `to_string`, `"${...}"` | numbers, Bool, String, types with a [text form](#text-forms) |
+| `T: Text` | `print`, `to_string`, `"${...}"` | numbers, Bool, String, dates and times, types with a [text form](#text-forms) |
 
 ```
 fn largest<T: Number>(items: List<T>, start: T) -> T {
@@ -761,10 +823,10 @@ From tightest to loosest:
 | Operators | On |
 |---|---|
 | `value.field` `value[key]` `value?` | structs; List and Map; Option and Result |
-| `-x` `!x` | numbers; `Bool` |
-| `*` `/` `%` | two numbers of the same type |
+| `-x` `!x` | numbers and Duration; Bool |
+| `*` `/` `%` | two numbers of the same type; for Duration see [Dates and times](#dates-and-times) |
 | `+` `-` | the same; `+` also joins Strings |
-| `<` `<=` `>` `>=` | two numbers of the same type, or two Strings |
+| `<` `<=` `>` `>=` | two numbers, Strings, Dates, Times or Durations of the same type |
 | `==` `!=` | two values of one type, except structs, enums with values, lists and maps |
 | `&&` | Bool; the right side runs only if needed |
 | <code>&#124;&#124;</code> | Bool; the right side runs only if needed |
@@ -783,7 +845,7 @@ These stop the program and show the active calls:
 
 | Code | Cause |
 |---|---|
-| R0001 | Int result out of range |
+| R0001 | Int or Duration out of range |
 | R0002 | Int or Decimal division by zero |
 | R0003 | Too many nested calls |
 | R0004 | `to_int` of a number that does not fit |
@@ -797,6 +859,8 @@ These stop the program and show the active calls:
 | R0012 | `split` or `replace` looking for an empty String |
 | R0013 | Decimal result with too many digits |
 | R0014 | Rounding to a number of digits that a Decimal cannot have |
+| R0015 | `Date.new` of a day that does not exist |
+| R0016 | Date or Time outside of the years 1 to 9999 |
 
 ## Reserved words
 

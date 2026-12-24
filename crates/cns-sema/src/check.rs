@@ -7,6 +7,7 @@ use crate::generics::{Request, Versions};
 use crate::hir::*;
 use crate::methods::{TO_STRING, check_traits, declare_traits};
 use crate::names::closest;
+use crate::natives::{has_method, time_arithmetic, time_help};
 use crate::types::{Found, Types, name_taken, private, twice};
 
 const BUILTINS: &[&str] = &[
@@ -998,7 +999,10 @@ impl<'a> Checker<'a, '_> {
             ast::ExprKind::Unary(op, operand) => {
                 let operand = self.value(operand, None);
                 let valid = match op {
-                    UnOp::Neg => self.types.allows(operand.ty, Constraint::Number),
+                    UnOp::Neg => {
+                        operand.ty == Type::Duration
+                            || self.types.allows(operand.ty, Constraint::Number)
+                    }
                     UnOp::Not => operand.ty == Type::Bool,
                 };
                 if !valid {
@@ -1111,6 +1115,17 @@ impl<'a> Checker<'a, '_> {
             return error(span);
         }
         let ty = left.ty;
+        match time_arithmetic(op, ty, right.ty) {
+            Some((Some(func), ty)) => {
+                let kind = ExprKind::Native(func, vec![left, right]);
+                return Expr { kind, ty, span };
+            }
+            Some((None, ty)) => {
+                let kind = ExprKind::Binary(op, Box::new(left), Box::new(right));
+                return Expr { kind, ty, span };
+            }
+            None => {}
+        }
         let is_number = self.types.allows(ty, Constraint::Number);
         let result = match op {
             _ if ty != right.ty => None,
@@ -1146,6 +1161,8 @@ impl<'a> Checker<'a, '_> {
                     Lt | Le | Gt | Ge => self.types.constraint_help(ty, Constraint::Sortable),
                     _ => self.types.constraint_help(ty, Constraint::Number),
                 }
+            } else if let Some(help) = time_help(op, ty, right.ty) {
+                Some(help.to_string())
             } else if op == Add && (ty == Type::String || right.ty == Type::String) {
                 Some("to build text from other values, write \"${value}\"".to_string())
             } else if matches!((ty, right.ty), (Type::Struct(a), Type::Struct(b)) if a == b) {
@@ -1398,6 +1415,8 @@ impl<'a> Checker<'a, '_> {
                         ),
                         false => "ask for a trait with a method that gives this".to_string(),
                     });
+                } else if has_method(base.ty, &name.name) {
+                    diag = diag.help(format!("this is a method: write `.{}()`", name.name));
                 }
                 if matches!(base.ty, Type::List(_) | Type::Map(_) | Type::String) {
                     diag = diag.help(format!("to call a method, write `.{}()`", name.name));
@@ -1669,7 +1688,10 @@ impl<'a> Checker<'a, '_> {
                 } else {
                     self.expect_type(&arg, Type::Int, |d| d);
                 }
-                (ExprKind::ToDecimal(Box::new(arg)), Type::Decimal)
+                (
+                    ExprKind::Native(Native::IntToDecimal, vec![arg]),
+                    Type::Decimal,
+                )
             }
             "copy" => {
                 let ty = arg.ty;
@@ -1841,9 +1863,17 @@ fn conversion_help(expr: &Expr, want: Type) -> Option<String> {
         (Type::Float | Type::Decimal, Type::Int, _) => {
             "`to_int(...)` converts it, dropping the fraction".to_string()
         }
-        (Type::Int | Type::Float | Type::Decimal | Type::Bool, Type::String, _) => {
-            "convert it with `to_string(...)`".to_string()
-        }
+        (
+            Type::Int
+            | Type::Float
+            | Type::Decimal
+            | Type::Bool
+            | Type::Date
+            | Type::Time
+            | Type::Duration,
+            Type::String,
+            _,
+        ) => "convert it with `to_string(...)`".to_string(),
         (Type::String, Type::Int, _) => {
             "`.parse_int()` reads a number, and gives an Option".to_string()
         }
@@ -1852,6 +1882,19 @@ fn conversion_help(expr: &Expr, want: Type) -> Option<String> {
         }
         (Type::String, Type::Decimal, _) => {
             "`.parse_decimal()` reads a number, and gives an Option".to_string()
+        }
+        (Type::String, Type::Date, _) => {
+            "`.parse_date()` reads a date, and gives an Option".to_string()
+        }
+        (Type::String, Type::Time, _) => {
+            "`.parse_time()` reads a time, and gives an Option".to_string()
+        }
+        (Type::Time, Type::Date, _) => "`.date()` gives its date, in UTC".to_string(),
+        (Type::Date, Type::Time, _) => {
+            "`.start()` gives the time at which it starts, in UTC".to_string()
+        }
+        (Type::Int, Type::Duration, _) => {
+            "say what the number counts, as in `Duration.seconds(5)`".to_string()
         }
         _ => return None,
     })

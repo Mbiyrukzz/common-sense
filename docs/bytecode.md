@@ -35,7 +35,7 @@ The instruction set is defined in one table in
   done with, as one that is left behind would cause such a copy.
 - To change a list inside another one, it is taken out, changed, and put back.
 - Each call has its own registers, which are released when it returns.
-- Functions for strings and decimals are part of the VM, and called with `Native`. The table in
+- Functions for strings, decimals, dates and times are part of the VM, and called with `Native`. The table in
   `crates/cns-bytecode/src/native.rs` lists them with their signatures. A new
   one needs an entry there, but no new instruction. Unlike `Call`, `Native` leaves its
   arguments where they are. A result that may be missing is an Option as described
@@ -43,6 +43,9 @@ The instruction set is defined in one table in
 - A Decimal is two Ints: the upper and lower half of `digits * 64 + places`, where `digits` is the
   number without its point. Any two Ints can be used as one. Those that stand for no
   Decimal count as 0. Arithmetic with Decimals is done by native functions.
+- Dates, times and durations are Ints: days, or microseconds, since the start of 1970 in UTC, and
+  microseconds. A number that is out of range for a Date or Time counts as 0. The VM
+  gets the time from whoever runs it.
 
 ## File format
 

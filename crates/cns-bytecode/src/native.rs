@@ -96,6 +96,10 @@ natives! {
     0x0e ParseInt(Str) -> (Int, Int)
     0x0f ParseFloat(Str) -> (Int, Float)
     0x10 ParseDecimal(Str) -> (Int, Int, Int)
+    /// As in `2026-12-24`.
+    0x11 ParseDate(Str) -> (Int, Int)
+    /// As in `2026-12-24T09:30:00Z`, or with an offset such as `+03:00`.
+    0x12 ParseTime(Str) -> (Int, Int)
 
     // These stop the program if the result has too many digits before the point,
     // and when dividing by 0.
@@ -118,6 +122,44 @@ natives! {
     0x2d DecimalRound(Int, Int, Int) -> (Int, Int)
     0x2e DecimalRoundEven(Int, Int, Int) -> (Int, Int)
     0x2f DecimalRoundDown(Int, Int, Int) -> (Int, Int)
+
+    // A Date is the number of days since 1970-01-01, a Time the microseconds
+    // since then in UTC, and a Duration a number of microseconds. The program
+    // stops if a result is not in the years 1 to 9999.
+    /// Of a year, a month and a day. Stops the program if there is no such day.
+    0x30 NewDate(Int, Int, Int) -> (Int)
+    0x31 DateYear(Int) -> (Int)
+    0x32 DateMonth(Int) -> (Int)
+    0x33 DateDay(Int) -> (Int)
+    /// From 1 for Monday up to 7 for Sunday.
+    0x34 DateWeekday(Int) -> (Int)
+    0x35 DateAddDays(Int, Int) -> (Int)
+    /// The last day of the month if the same one does not exist.
+    0x36 DateAddMonths(Int, Int) -> (Int)
+    0x37 DateAddYears(Int, Int) -> (Int)
+    /// How many days from the first Date to the second one.
+    0x38 DaysUntil(Int, Int) -> (Int)
+    /// The Time at which a Date starts.
+    0x39 DateStart(Int) -> (Int)
+    0x3a DateToString(Int) -> (Str)
+
+    /// What the clock shows.
+    0x40 Now() -> (Int)
+    0x41 TimeDate(Int) -> (Int)
+    0x42 TimeHour(Int) -> (Int)
+    0x43 TimeMinute(Int) -> (Int)
+    0x44 TimeSecond(Int) -> (Int)
+    0x45 TimeMicrosecond(Int) -> (Int)
+    /// A Time and a Duration.
+    0x46 TimeAdd(Int, Int) -> (Int)
+    0x47 TimeSub(Int, Int) -> (Int)
+    /// The Duration from the second Time until the first one.
+    0x48 TimeDifference(Int, Int) -> (Int)
+    /// From seconds since the start of 1970, and back.
+    0x49 UnixToTime(Int) -> (Int)
+    0x4a TimeToUnix(Int) -> (Int)
+    0x4b TimeToString(Int) -> (Str)
+    0x4c DurationToString(Int) -> (Str)
 }
 
 impl fmt::Display for Native {

@@ -564,11 +564,15 @@ impl Lower<'_> {
     /// The slot with a value that has a text form, as `Format` and `Print` can
     /// use it.
     fn shown(&mut self, value: Slots, ty: Type, span: Span) -> LocalId {
-        if ty != Type::Decimal {
-            return value.first;
-        }
+        let func = match ty {
+            Type::Decimal => Native::DecimalToString,
+            Type::Date => Native::DateToString,
+            Type::Time => Native::TimeToString,
+            Type::Duration => Native::DurationToString,
+            _ => return value.first,
+        };
         let text = self.temp(Type::String).first;
-        self.native(Native::DecimalToString, &[value], Type::String, text, span);
+        self.native(func, &[value], Type::String, text, span);
         text
     }
 
@@ -904,9 +908,9 @@ impl Lower<'_> {
                 self.native(func, &[value], expr.ty, dst, span);
                 return self.reuse_temps(outer_temps, span);
             }
-            ExprKind::ToDecimal(value) => {
-                let value = self.operand(value);
-                self.native(Native::IntToDecimal, &[value], expr.ty, dst, span);
+            ExprKind::Native(func, args) => {
+                let args = self.operands(&args.iter().collect::<Vec<_>>());
+                self.native(*func, &args, expr.ty, dst, span);
                 return self.reuse_temps(outer_temps, span);
             }
             ExprKind::ToInt(value) => Rvalue::FloatToInt(self.operand(value).first),

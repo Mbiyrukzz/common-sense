@@ -1,0 +1,5 @@
+fn main() {
+    let start = Date.new(1, 1, 1).start()
+    print(start)                             // expect: 0001-01-01T00:00:00Z
+    print(start - Duration.microseconds(1))  // expect-trap: R0016
+}

@@ -18,7 +18,7 @@ const LIST_METHODS: &[(&str, Method)] = &[
     ("pop", Method::Pop),
     ("remove", Method::RemoveAt),
     ("sort", Method::Sort),
-    ("join", Method::Native(Native::Join)),
+    ("join", Method::Join),
 ];
 const MAP_METHODS: &[(&str, Method)] = &[
     ("len", Method::Len),
@@ -240,7 +240,7 @@ impl Checker<'_, '_> {
             Method::Get | Method::Has | Method::RemoveAt | Method::RemoveKey => &[key],
             Method::Push => &[item],
             Method::Insert => &[key, item],
-            Method::Native(_) => &[Type::String],
+            Method::Join => &[Type::String],
         };
         let values = self.method_args(name, args, params);
         if on.changes() {
@@ -254,7 +254,7 @@ impl Checker<'_, '_> {
             Method::Len => Type::Int,
             Method::Has => Type::Bool,
             Method::Push | Method::Insert | Method::Sort => Type::Unit,
-            Method::Native(_) => Type::String,
+            Method::Join => Type::String,
             Method::RemoveAt => item,
             Method::Get | Method::Pop | Method::RemoveKey => {
                 self.types.option(item, span, self.diags)
@@ -279,9 +279,9 @@ impl Checker<'_, '_> {
             Method::Sort => (
                 self.types.allows(item, Constraint::Sortable),
                 format!("a List of {} has no order", self.types.name(item)),
-                "`sort` works on numbers and String",
+                "`sort` works on numbers, String, Date, Time and Duration",
             ),
-            Method::Native(Native::Join) => (
+            Method::Join => (
                 matches!(item, Type::String | Type::Error),
                 format!("a List of {} cannot be joined", self.types.name(item)),
                 "`join` works on a List of String; add the text form of each element to one",

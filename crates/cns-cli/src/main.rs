@@ -5,11 +5,12 @@ mod project;
 use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ariadne::{Color, Config, IndexType, Label, Report, ReportKind};
 use cns_bytecode::{MAGIC, Module, VerifiedModule};
 use cns_syntax::{Diagnostic, Sources, Text};
-use cns_vm::{Limits, Trap, TrapKind};
+use cns_vm::{Host, Limits, Trap, TrapKind};
 
 use crate::project::{Problem, Root, Target};
 
@@ -28,6 +29,8 @@ Options for run:
   --budget <n>            Stop after n calls and loop iterations
   --memory <mb>           Stop when strings, lists and maps need more than this
                           many megabytes (default 1024)
+  --now <time>            Let the clock stand still at a time such as
+                          2026-12-24T09:30:00Z, to repeat a run exactly
 
 Without a file, this is about the project in the current folder: the one with a
 common.toml, which starts at src/main.cns. A project without that file is a
@@ -77,7 +80,7 @@ fn command(args: &[String]) -> Result<(), Failure> {
     };
     match name.as_str() {
         "run" => {
-            let options = Options::parse(rest, &["--budget", "--memory"])?;
+            let options = Options::parse(rest, &["--budget", "--memory", "--now"])?;
             let mut limits = Limits::default();
             if let Some(n) = options.value("--budget") {
                 let budget = n.parse().map_err(|_| format!("invalid budget `{n}`"))?;
@@ -87,7 +90,15 @@ fn command(args: &[String]) -> Result<(), Failure> {
                 let bytes = n.parse().ok().and_then(|n: usize| n.checked_mul(1 << 20));
                 limits.max_memory = bytes.ok_or(format!("invalid memory size `{n}`"))?;
             }
-            run(&load(&options.program()?.file, false)?, &limits)
+            let now = options.value("--now").map(|text| {
+                let time = cns_vm::parse_time(text);
+                time.ok_or(format!(
+                    "invalid time `{text}`; write it as in 2026-12-24T09:30:00Z"
+                ))
+            });
+            let now = now.transpose()?;
+            let clock = || now.unwrap_or_else(system_time);
+            run(&load(&options.program()?.file, false)?, &limits, &clock)
         }
         "check" => {
             let options = Options::parse(rest, &[])?;
@@ -288,9 +299,19 @@ fn show(diag: &Diagnostic, sources: &Sources) {
     let _ = report.finish().eprint(ariadne::sources(texts));
 }
 
-fn run(module: &VerifiedModule, limits: &Limits) -> Result<(), Failure> {
+/// The time in microseconds since the start of 1970.
+fn system_time() -> i64 {
+    let micros = |time: Duration| i64::try_from(time.as_micros()).unwrap_or(i64::MAX);
+    match SystemTime::now().duration_since(UNIX_EPOCH) {
+        Ok(since) => micros(since),
+        Err(before) => -micros(before.duration()),
+    }
+}
+
+fn run(module: &VerifiedModule, limits: &Limits, clock: &dyn Fn() -> i64) -> Result<(), Failure> {
     // Stdout is line-buffered, so output appears as the program produces it.
-    match cns_vm::run(module, limits, &mut io::stdout().lock()) {
+    let out = &mut io::stdout().lock();
+    match cns_vm::run(module, limits, Host { out, clock }) {
         Ok(()) => Ok(()),
         // The reader went away, as in `cns run x.cns | head`. Not an error.
         Err(Trap {

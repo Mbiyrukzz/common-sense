@@ -4,6 +4,7 @@
 //! objects to be of the right kind, but verification guarantees that this never
 //! fails. What a word is does not even get checked, see [`Word`].
 
+mod calendar;
 mod decimal;
 mod heap;
 mod native;
@@ -20,6 +21,7 @@ use cns_bytecode::{
     VerifiedModule,
 };
 
+pub use calendar::parse_time;
 use heap::{Given, Key, List, Map, Meter, Object, Slot, Text, give, object};
 use native::Room;
 use word::Word;
@@ -55,6 +57,14 @@ impl Default for Limits {
     }
 }
 
+/// What a program can reach outside of the VM. Whoever runs it decides what that
+/// is, so that a run can be repeated exactly.
+pub struct Host<'a> {
+    pub out: &'a mut dyn Write,
+    /// Gives the time, in microseconds since the start of 1970 in UTC.
+    pub clock: &'a dyn Fn() -> i64,
+}
+
 /// Why a program was stopped.
 #[derive(Debug)]
 pub enum TrapKind {
@@ -72,6 +82,8 @@ pub enum TrapKind {
     EmptyPattern,
     DecimalOverflow,
     NoSuchPlaces { places: i64 },
+    NoSuchDate { year: i64, month: i64, day: i64 },
+    OutOfCalendar,
 }
 
 impl TrapKind {
@@ -91,6 +103,8 @@ impl TrapKind {
             TrapKind::EmptyPattern => "R0012",
             TrapKind::DecimalOverflow => "R0013",
             TrapKind::NoSuchPlaces { .. } => "R0014",
+            TrapKind::NoSuchDate { .. } => "R0015",
+            TrapKind::OutOfCalendar => "R0016",
         }
     }
 }
@@ -127,6 +141,13 @@ impl fmt::Display for TrapKind {
                     "cannot round to {places} decimals, only to 0 up to {most}"
                 );
             }
+            TrapKind::NoSuchDate { year, month, day } => {
+                return write!(
+                    f,
+                    "there is no day {day} of month {month} in the year {year}"
+                );
+            }
+            TrapKind::OutOfCalendar => "the result is not in the years 1 to 9999",
         })
     }
 }
@@ -149,7 +170,7 @@ pub struct Location {
 }
 
 /// Runs a program from its entry function until it finishes or traps.
-pub fn run(module: &VerifiedModule, limits: &Limits, out: &mut dyn Write) -> Result<(), Trap> {
+pub fn run(module: &VerifiedModule, limits: &Limits, host: Host) -> Result<(), Trap> {
     let module = module.module();
     let meter = Meter::new(limits.max_memory);
     let start = |kind| Trap {
@@ -170,7 +191,7 @@ pub fn run(module: &VerifiedModule, limits: &Limits, out: &mut dyn Write) -> Res
         objects: Vec::new(),
         callers: Vec::new(),
         budget: limits.budget.unwrap_or(u64::MAX),
-        out,
+        host,
     };
     vm.run(&module.funcs[module.entry.idx()])
         .map_err(|stop| stop.trap(module))
@@ -249,7 +270,7 @@ struct Vm<'m, 'o> {
     objects: Vec<Slot>,
     callers: Vec<Caller<'m>>,
     budget: u64,
-    out: &'o mut dyn Write,
+    host: Host<'o>,
 }
 
 impl<'m> Vm<'m, '_> {
@@ -494,7 +515,7 @@ impl<'m> Vm<'m, '_> {
                     let max = usize::MAX;
                     let mut text = attempt!(format(&[src], func, regs, objs, max));
                     text.push('\n');
-                    if let Err(error) = self.out.write_all(text.as_bytes()) {
+                    if let Err(error) = self.host.out.write_all(text.as_bytes()) {
                         trap!(TrapKind::Output(error));
                     }
                 }
@@ -507,6 +528,7 @@ impl<'m> Vm<'m, '_> {
                     let room = Room {
                         meter: &self.meter,
                         max: self.limits.max_string,
+                        clock: self.host.clock,
                     };
                     attempt!(native::call(
                         function, args, results, func, regs, objs, room

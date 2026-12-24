@@ -10,7 +10,7 @@ use crate::check::{Checker, Item, Signature, error};
 use crate::hir::*;
 use crate::names::closest;
 use crate::types::traits::Has;
-use crate::types::{Types, private, twice};
+use crate::types::{Types, is_primitive, primitive, private, twice};
 
 /// The method that gives the text form of a type.
 pub const TO_STRING: &str = "to_string";
@@ -344,11 +344,13 @@ impl<'a> Checker<'a, '_> {
         func.public || func.module == self.types.module
     }
 
-    /// If `expr` is the name of a struct or enum, as in `Color.Red` or
-    /// `paint.Color.Red`, returns the type.
+    /// If `expr` is the name of a struct, enum or built-in type, as in `Color.Red`,
+    /// `paint.Color.Red` or `Time.now()`, returns the type.
     pub fn type_named(&self, expr: &ast::Expr) -> Option<Type> {
         match &expr.kind {
-            ast::ExprKind::Name(name) if self.lookup(name).is_none() => self.types.declared(name),
+            ast::ExprKind::Name(name) if self.lookup(name).is_none() => {
+                primitive(name).or_else(|| self.types.declared(name))
+            }
             ast::ExprKind::Field { base, name } => {
                 let (_, module) = self.module_named(base)?;
                 self.types.public_type(module, &name.name)
@@ -367,6 +369,9 @@ impl<'a> Checker<'a, '_> {
         want: Option<Type>,
         span: Span,
     ) -> Expr {
+        if is_primitive(ty) {
+            return self.on_builtin(ty, name, args, span);
+        }
         let found = self.member(ty, &name.name);
         if let (Some(func), Some(args)) = (found, args)
             && !func.1.has_self

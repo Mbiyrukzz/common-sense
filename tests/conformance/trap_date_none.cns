@@ -1,0 +1,6 @@
+// Dates that come from outside should be read with `parse_date`.
+fn main() {
+    let month = 2
+    print(Date.new(2024, month, 29))  // expect: 2024-02-29
+    print(Date.new(2026, month, 29))  // expect-trap: R0015
+}

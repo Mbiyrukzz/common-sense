@@ -16,12 +16,15 @@ use crate::names::closest;
 pub mod traits;
 use traits::{Has, Requires, builtin_constraint};
 
-const PRIMITIVES: [(&str, Type); 5] = [
+const PRIMITIVES: [(&str, Type); 8] = [
     ("Int", Type::Int),
     ("Float", Type::Float),
     ("Decimal", Type::Decimal),
     ("Bool", Type::Bool),
     ("String", Type::String),
+    ("Date", Type::Date),
+    ("Time", Type::Time),
+    ("Duration", Type::Duration),
 ];
 
 /// What messages call the type that has a trait. It cannot be written.
@@ -826,7 +829,8 @@ impl<'a> Types<'a> {
                 let help = match closest(name, names.chain(self.declared_names())) {
                     Some(similar) => format!("did you mean `{similar}`?"),
                     None => "define it with `struct` or `enum`; the built-in types are \
-                             Int, Float, Decimal, Bool, String, Option, Result, List and Map"
+                             Int, Float, Decimal, Bool, String, Date, Time, Duration, \
+                             Option, Result, List and Map"
                         .to_string(),
                 };
                 diags.push(
@@ -1168,7 +1172,7 @@ impl<'a> Types<'a> {
             Type::Int => true,
             Type::Float | Type::Decimal => constraint != Key,
             Type::Bool => !matches!(constraint, Sortable | Number),
-            Type::String => constraint != Number,
+            Type::String | Type::Date | Type::Time | Type::Duration => constraint != Number,
             Type::Struct(_) | Type::Enum(_) if constraint == Text => {
                 let declared = self.declared_type(ty);
                 declared.is_some_and(|declared| self.with_text.contains(&declared))
@@ -1229,7 +1233,8 @@ impl<'a> Types<'a> {
         let help = self
             .constraint_help(ty, Constraint::Key)
             .unwrap_or_else(|| {
-                "keys can be Int, Bool, String, or an enum without values".to_string()
+                "keys can be Int, Bool, String, Date, Time, Duration, or an enum without values"
+                    .to_string()
             });
         diags.push(
             Diagnostic::new(
@@ -1256,13 +1261,17 @@ impl<'a> Types<'a> {
             ),
             Constraint::Key => (
                 "Key",
-                "that takes Int, Bool, String, or an enum without values",
+                "that takes Int, Bool, String, Date, Time, Duration, or an enum without values",
             ),
-            Constraint::Sortable => ("Sortable", "that takes a number or a String"),
+            Constraint::Sortable => (
+                "Sortable",
+                "that takes a number, String, Date, Time or Duration",
+            ),
             Constraint::Number => ("Number", "that takes Int, Float or Decimal"),
             Constraint::Text => (
                 "Text",
-                "that takes a number, Bool, String, or a type with a `to_string` method",
+                "that takes a number, Bool, String, Date, Time, Duration, or a type with a \
+                 `to_string` method",
             ),
         };
         let (name, param) = (self.name(ty), &self.params[param].name);
@@ -1284,17 +1293,15 @@ impl<'a> Types<'a> {
             let args: Vec<String> = args.collect();
             return format!("{}<{}>", self.base(instance.generic), args.join(", "));
         }
+        if let Some((name, _)) = PRIMITIVES.iter().find(|(_, known)| *known == ty) {
+            return name.to_string();
+        }
         match ty {
-            Type::Int => "Int".to_string(),
-            Type::Float => "Float".to_string(),
-            Type::Decimal => "Decimal".to_string(),
-            Type::Bool => "Bool".to_string(),
-            Type::String => "String".to_string(),
             Type::Param(id) => self.params[id].name.clone(),
             Type::Unit => "nothing".to_string(),
             Type::Error => "unknown".to_string(),
             Type::Struct(_) | Type::Enum(_) | Type::Trait(_) => self.home_name(ty),
-            Type::List(_) | Type::Map(_) => unreachable!("these are generic"),
+            _ => unreachable!("all others are in `PRIMITIVES` or generic"),
         }
     }
 
@@ -1485,6 +1492,16 @@ pub fn name_taken(name: &Ident, first: Span) -> Diagnostic {
     )
     .note(first, "first definition")
     .help("give the module another name, as in `import shop/orders as o`")
+}
+
+/// The type with this name, if it is built in and contains no other types.
+pub fn primitive(name: &str) -> Option<Type> {
+    let found = PRIMITIVES.iter().find(|(known, _)| *known == name);
+    found.map(|&(_, ty)| ty)
+}
+
+pub fn is_primitive(ty: Type) -> bool {
+    PRIMITIVES.iter().any(|&(_, known)| known == ty)
 }
 
 fn is_builtin(name: &str) -> bool {

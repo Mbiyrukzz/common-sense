@@ -1,0 +1,5 @@
+// A Duration is counted in microseconds, which have to fit in an Int.
+fn main() {
+    print(Duration.days(106_751_991))  // expect: 106751991d
+    print(Duration.days(106_751_992))  // expect-trap: R0001
+}

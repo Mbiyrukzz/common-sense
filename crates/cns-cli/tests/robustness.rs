@@ -1,8 +1,10 @@
 //! Hostile input must be rejected or run within its limits, never crash.
 
+use std::io::Write;
 use std::path::Path;
 
-use cns_vm::Limits;
+use cns_bytecode::VerifiedModule;
+use cns_vm::{Host, Limits, Trap};
 
 /// A small deterministic random generator (xorshift), so failures reproduce.
 struct Random(u64);
@@ -55,6 +57,12 @@ fn programs() -> Vec<Files> {
         files
     };
     paths.into_iter().map(read).collect()
+}
+
+/// Runs a program with a clock that is of no use, as nothing may depend on it.
+fn run(module: &VerifiedModule, limits: &Limits, out: &mut dyn Write) -> Result<(), Trap> {
+    let clock = &|| i64::MIN;
+    cns_vm::run(module, limits, Host { out, clock })
 }
 
 fn compile(source: &str) -> Option<cns_bytecode::Module> {
@@ -135,7 +143,7 @@ fn damaged_bytecode_never_crashes() {
                 && let Ok(module) = cns_bytecode::verify(module)
             {
                 ran += 1;
-                let _ = cns_vm::run(&module, &tight_limits(), &mut std::io::sink());
+                let _ = run(&module, &tight_limits(), &mut std::io::sink());
             }
         }
         ran
@@ -176,7 +184,7 @@ fn damaged_source_never_crashes() {
                 compiled += 1;
                 let module = cns_bytecode::verify(module)
                     .unwrap_or_else(|e| panic!("compiler produced bad code: {e}\n{files:?}"));
-                let _ = cns_vm::run(&module, &tight_limits(), &mut std::io::sink());
+                let _ = run(&module, &tight_limits(), &mut std::io::sink());
             }
         }
         compiled
@@ -386,7 +394,7 @@ fn traits_can_only_require_so_many_others() {
     let module = compile(&chain(100)).unwrap();
     let module = cns_bytecode::verify(module).unwrap();
     let mut out = Vec::new();
-    cns_vm::run(&module, &Limits::default(), &mut out).unwrap();
+    run(&module, &Limits::default(), &mut out).unwrap();
     assert_eq!(out, b"5\n");
 
     let (tree, diags) = cns_syntax::parse(&chain(5_000));
@@ -428,7 +436,7 @@ fn very_many_modules_are_no_problem() {
         max_calls: count + 10,
         ..Limits::default()
     };
-    cns_vm::run(&module, &limits, &mut out).unwrap();
+    run(&module, &limits, &mut out).unwrap();
     assert_eq!(out, b"1\n");
 }
 
@@ -459,7 +467,7 @@ fn sorting_uses_up_the_budget() {
             budget: Some(budget),
             ..Limits::default()
         };
-        let result = cns_vm::run(&module, &limits, &mut std::io::sink());
+        let result = run(&module, &limits, &mut std::io::sink());
         result.map_err(|trap| trap.kind.code())
     };
     // The loop takes 10,000 of it.
@@ -499,7 +507,7 @@ fn run_without_room_for_a_copy(body: &str) -> Result<(), String> {
         max_memory: 190_000,
         ..Limits::default()
     };
-    let result = cns_vm::run(&module, &limits, &mut std::io::sink());
+    let result = run(&module, &limits, &mut std::io::sink());
     result.map_err(|trap| trap.kind.code().to_string())
 }
 

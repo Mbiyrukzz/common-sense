@@ -7,19 +7,20 @@ use std::rc::Rc;
 
 use cns_bytecode::{ArgsIdx, Decimal, Files, Function, Native, Reg};
 
-use crate::TrapKind;
+use crate::calendar::{self, Day};
 use crate::decimal::{self, Rounding};
 use crate::heap::{List, Meter, Object, Slot, Text, object};
-use crate::text;
 use crate::word::Word;
+use crate::{TrapKind, text};
 
 type Result<T> = std::result::Result<T, TrapKind>;
 
-/// What new strings have to stay within.
+/// What native functions can use: the memory for new strings, and the clock.
 pub struct Room<'a> {
     pub meter: &'a Rc<Meter>,
     /// The longest string, in bytes.
     pub max: usize,
+    pub clock: &'a dyn Fn() -> i64,
 }
 
 impl Room<'_> {
@@ -219,6 +220,39 @@ pub fn call(
                 _ => Rounding::Down,
             };
             regs.give_decimal(decimal::round(regs.decimal(0), known, how))
+        }
+
+        Native::ParseDate => regs.give_option(calendar::parse_date(regs.str(0)).map(|n| [n]), 0),
+        Native::ParseTime => regs.give_option(calendar::parse_time(regs.str(0)).map(|n| [n]), 0),
+        Native::NewDate => {
+            let (year, month, day) = (regs.int(0), regs.int(1), regs.int(2));
+            regs.give(calendar::new_date(year, month, day)?)
+        }
+        Native::DateYear => regs.give(Day::of(regs.int(0)).year),
+        Native::DateMonth => regs.give(Day::of(regs.int(0)).month),
+        Native::DateDay => regs.give(Day::of(regs.int(0)).day),
+        Native::DateWeekday => regs.give(calendar::weekday(regs.int(0))),
+        Native::DateAddDays => regs.give(calendar::add_days(regs.int(0), regs.int(1))?),
+        Native::DateAddMonths => regs.give(calendar::add_months(regs.int(0), regs.int(1))?),
+        Native::DateAddYears => regs.give(calendar::add_years(regs.int(0), regs.int(1))?),
+        Native::DaysUntil => regs.give(calendar::days_until(regs.int(0), regs.int(1))),
+        Native::DateStart => regs.give(calendar::start(regs.int(0))),
+        Native::DateToString => regs.give_object(room.copy(&calendar::date_text(regs.int(0)))?),
+
+        Native::Now => regs.give(calendar::from_clock((room.clock)())),
+        Native::TimeDate => regs.give(calendar::date_of(regs.int(0))),
+        Native::TimeHour => regs.give(calendar::clock(regs.int(0))[0]),
+        Native::TimeMinute => regs.give(calendar::clock(regs.int(0))[1]),
+        Native::TimeSecond => regs.give(calendar::clock(regs.int(0))[2]),
+        Native::TimeMicrosecond => regs.give(calendar::clock(regs.int(0))[3]),
+        Native::TimeAdd => regs.give(calendar::add(regs.int(0), regs.int(1))?),
+        Native::TimeSub => regs.give(calendar::subtract(regs.int(0), regs.int(1))?),
+        Native::TimeDifference => regs.give(calendar::between(regs.int(0), regs.int(1))),
+        Native::UnixToTime => regs.give(calendar::from_unix(regs.int(0))?),
+        Native::TimeToUnix => regs.give(calendar::to_unix(regs.int(0))),
+        Native::TimeToString => regs.give_object(room.copy(&calendar::time_text(regs.int(0)))?),
+        Native::DurationToString => {
+            regs.give_object(room.copy(&calendar::duration_text(regs.int(0)))?)
         }
     }
 }

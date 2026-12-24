@@ -123,6 +123,8 @@ impl Layouts {
     pub fn slots(&self, ty: Type) -> &[Ty] {
         match ty {
             Type::Int => &[Ty::Int],
+            // See `cns_bytecode::Native` for what they count.
+            Type::Date | Type::Time | Type::Duration => &[Ty::Int],
             Type::Float => &[Ty::Float],
             // See `cns_bytecode::Decimal`.
             Type::Decimal => &[Ty::Int, Ty::Int],

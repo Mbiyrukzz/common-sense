@@ -1,0 +1,4 @@
+fn main() {
+    print(Time.from_unix(253402300799))  // expect: 9999-12-31T23:59:59Z
+    print(Time.from_unix(253402300800))  // expect-trap: R0016
+}

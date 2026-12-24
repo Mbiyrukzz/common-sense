@@ -1,0 +1,45 @@
+struct Date { day: Int }                       // expect-error: E0301
+
+fn wait(time: Duration) { }
+
+fn total<T: Number>(a: T, b: T) -> T { return a + b }
+
+fn main() {
+    let date = Date.new(2026, 12, 24)
+    let time = Time.now()
+    let hour = Duration.hours(1)
+
+    print(date + 1)                            // expect-error: E0313
+    print(date + hour)                         // expect-error: E0313
+    print(date - date)                         // expect-error: E0313
+    print(date < time)                         // expect-error: E0313
+    print(time + time)                         // expect-error: E0313
+    print(hour + time)                         // expect-error: E0313
+    print(hour - time)                         // expect-error: E0313
+    print(time + 60)                           // expect-error: E0313
+    print(hour * 1.5)                          // expect-error: E0313
+    print(hour * hour)                         // expect-error: E0313
+    print(hour / hour)                         // expect-error: E0313
+    print(1 / hour)                            // expect-error: E0313
+    print(hour % 2)                            // expect-error: E0313
+    print(-date)                               // expect-error: E0313
+    print(total(hour, hour))                   // expect-error: E0334
+
+    var changing = time
+    changing -= time                           // expect-error: E0310
+
+    print(Date.new(2026, 12))                  // expect-error: E0315
+    print(Date.new(2026, 12, "24"))            // expect-error: E0310
+    print(Date.today())                        // expect-error: E0316
+    print(Date.year())                         // expect-error: E0316
+    print(Int.new(1))                          // expect-error: E0316
+    print(Time.now)                            // expect-error: E0311
+    print(Time)                                // expect-error: E0311
+    print(date.year)                           // expect-error: E0316
+    print(date.hour())                         // expect-error: E0316
+    print(date.days_until(time))               // expect-error: E0310
+    wait(5)                                    // expect-error: E0310
+    let day: Date = "2026-12-24"               // expect-error: E0310
+    let text: String = date                    // expect-error: E0310
+    print(day.to_string() + text)              // expect-error: E0316
+}

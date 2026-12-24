@@ -7,7 +7,7 @@
 
 use std::collections::HashSet;
 
-use cns_bytecode::Ty;
+use cns_bytecode::{Native, Ty};
 use cns_sema::hir::{self, BinOp, Element, Expr, ExprKind, LocalId, Method, Place, Type};
 use cns_syntax::Span;
 
@@ -328,7 +328,7 @@ impl Lower<'_> {
             let operands = self.operands(&exprs);
             let from = operands[0].first;
             match on {
-                Method::Native(func) => self.native(func, &operands, result, dst, span),
+                Method::Join => self.native(Native::Join, &operands, result, dst, span),
                 Method::Len => self.assign(dst, Rvalue::Len(from), span),
                 Method::Keys => self.assign(dst, Rvalue::Keys(from), span),
                 Method::Values => self.assign(dst, Rvalue::Values(from), span),

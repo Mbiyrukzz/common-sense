@@ -1,18 +1,29 @@
-//! The methods of types that are plain values, which are functions of the VM.
+//! What the built-in types that are plain values can do: their methods, the
+//! functions that are called on the type, and arithmetic with times.
 
-use cns_syntax::Span;
 use cns_syntax::ast::{self, Ident};
+use cns_syntax::{Diagnostic, Span};
 
 use crate::check::{Checker, error};
 use crate::hir::*;
+use crate::names::closest;
 
-/// How a function of the VM is used as a method.
+/// How a function is used as a method, or on a type.
 #[derive(Clone, Copy)]
 struct Usage {
-    on: Native,
+    does: Does,
     /// The types of the arguments, besides the value it is called on.
     params: &'static [Type],
     gives: Gives,
+}
+
+#[derive(Clone, Copy)]
+enum Does {
+    Call(Native),
+    /// Multiplies its only argument.
+    Times(i64),
+    /// Divides the value it is called on, dropping the fraction.
+    Per(i64),
 }
 
 #[derive(Clone, Copy)]
@@ -24,19 +35,48 @@ enum Gives {
     Many(Type),
 }
 
-const fn method(
-    name: &'static str,
-    on: Native,
-    params: &'static [Type],
-    gives: Gives,
-) -> (&'static str, Usage) {
-    (name, Usage { on, params, gives })
+type Known = (&'static str, Usage);
+
+const fn method(name: &'static str, calls: Native, params: &'static [Type], gives: Gives) -> Known {
+    let does = Does::Call(calls);
+    let usage = Usage {
+        does,
+        params,
+        gives,
+    };
+    (name, usage)
 }
 
-use Gives::{Many, Maybe, Value};
-use Type::{Bool, Decimal, Float, Int, String as Text};
+/// Makes a Duration of a number of these.
+const fn unit(name: &'static str, microseconds: i64) -> Known {
+    let usage = Usage {
+        does: Does::Times(microseconds),
+        params: &[Int],
+        gives: Value(Duration),
+    };
+    (name, usage)
+}
 
-const TEXT: &[(&str, Usage)] = &[
+/// Says how many of these a Duration has.
+const fn count(name: &'static str, microseconds: i64) -> Known {
+    let usage = Usage {
+        does: Does::Per(microseconds),
+        params: &[],
+        gives: Value(Int),
+    };
+    (name, usage)
+}
+
+const MILLISECOND: i64 = 1_000;
+const SECOND: i64 = 1_000 * MILLISECOND;
+const MINUTE: i64 = 60 * SECOND;
+const HOUR: i64 = 60 * MINUTE;
+const DAY: i64 = 24 * HOUR;
+
+use Gives::{Many, Maybe, Value};
+use Type::{Bool, Date, Decimal, Duration, Float, Int, String as Text, Time};
+
+const TEXT: &[Known] = &[
     method("len", Native::Length, &[], Value(Int)),
     method("contains", Native::Contains, &[Text], Value(Bool)),
     method("starts_with", Native::StartsWith, &[Text], Value(Bool)),
@@ -52,9 +92,11 @@ const TEXT: &[(&str, Usage)] = &[
     method("parse_int", Native::ParseInt, &[], Maybe(Int)),
     method("parse_float", Native::ParseFloat, &[], Maybe(Float)),
     method("parse_decimal", Native::ParseDecimal, &[], Maybe(Decimal)),
+    method("parse_date", Native::ParseDate, &[], Maybe(Date)),
+    method("parse_time", Native::ParseTime, &[], Maybe(Time)),
 ];
 
-const DECIMAL: &[(&str, Usage)] = &[
+const DECIMAL: &[Known] = &[
     method("round", Native::DecimalRound, &[Int], Value(Decimal)),
     method(
         "round_even",
@@ -70,18 +112,121 @@ const DECIMAL: &[(&str, Usage)] = &[
     ),
 ];
 
-/// The methods of a type, if it has any that are functions of the VM.
-fn methods(ty: Type) -> Option<&'static [(&'static str, Usage)]> {
+const DATE: &[Known] = &[
+    method("year", Native::DateYear, &[], Value(Int)),
+    method("month", Native::DateMonth, &[], Value(Int)),
+    method("day", Native::DateDay, &[], Value(Int)),
+    method("weekday", Native::DateWeekday, &[], Value(Int)),
+    method("add_days", Native::DateAddDays, &[Int], Value(Date)),
+    method("add_months", Native::DateAddMonths, &[Int], Value(Date)),
+    method("add_years", Native::DateAddYears, &[Int], Value(Date)),
+    method("days_until", Native::DaysUntil, &[Date], Value(Int)),
+    method("start", Native::DateStart, &[], Value(Time)),
+];
+
+const TIME: &[Known] = &[
+    method("date", Native::TimeDate, &[], Value(Date)),
+    method("hour", Native::TimeHour, &[], Value(Int)),
+    method("minute", Native::TimeMinute, &[], Value(Int)),
+    method("second", Native::TimeSecond, &[], Value(Int)),
+    method("microsecond", Native::TimeMicrosecond, &[], Value(Int)),
+    method("to_unix", Native::TimeToUnix, &[], Value(Int)),
+];
+
+const DURATION: &[Known] = &[
+    count("in_microseconds", 1),
+    count("in_milliseconds", MILLISECOND),
+    count("in_seconds", SECOND),
+    count("in_minutes", MINUTE),
+    count("in_hours", HOUR),
+    count("in_days", DAY),
+];
+
+/// The functions that are called on Date, as in `Date.new(2026, 12, 24)`.
+const ON_DATE: &[Known] = &[method(
+    "new",
+    Native::NewDate,
+    &[Int, Int, Int],
+    Value(Date),
+)];
+
+const ON_TIME: &[Known] = &[
+    method("now", Native::Now, &[], Value(Time)),
+    method("from_unix", Native::UnixToTime, &[Int], Value(Time)),
+];
+
+const ON_DURATION: &[Known] = &[
+    unit("microseconds", 1),
+    unit("milliseconds", MILLISECOND),
+    unit("seconds", SECOND),
+    unit("minutes", MINUTE),
+    unit("hours", HOUR),
+    unit("days", DAY),
+];
+
+/// The methods of a type, if it has any that are not about elements.
+fn methods(ty: Type) -> Option<&'static [Known]> {
     match ty {
         Type::String => Some(TEXT),
         Type::Decimal => Some(DECIMAL),
+        Type::Date => Some(DATE),
+        Type::Time => Some(TIME),
+        Type::Duration => Some(DURATION),
         _ => None,
     }
 }
 
+pub fn has_method(ty: Type, name: &str) -> bool {
+    let mut methods = methods(ty).unwrap_or(&[]).iter();
+    methods.any(|(known, _)| *known == name)
+}
+
+fn functions(ty: Type) -> &'static [Known] {
+    match ty {
+        Type::Date => ON_DATE,
+        Type::Time => ON_TIME,
+        Type::Duration => ON_DURATION,
+        _ => &[],
+    }
+}
+
+/// Arithmetic with times and durations: how to do it, unless the numbers they
+/// consist of can be used, and what it gives.
+pub fn time_arithmetic(op: BinOp, left: Type, right: Type) -> Option<(Option<Native>, Type)> {
+    use BinOp::{Add, Div, Mul, Sub};
+    Some(match (op, left, right) {
+        (Add, Time, Duration) => (Some(Native::TimeAdd), Time),
+        (Sub, Time, Duration) => (Some(Native::TimeSub), Time),
+        (Sub, Time, Time) => (Some(Native::TimeDifference), Duration),
+        (Add | Sub, Duration, Duration) => (None, Duration),
+        (Mul | Div, Duration, Int) | (Mul, Int, Duration) => (None, Duration),
+        _ => return None,
+    })
+}
+
+/// What to do instead of arithmetic that does not work.
+pub fn time_help(op: BinOp, left: Type, right: Type) -> Option<&'static str> {
+    use BinOp::{Add, Div, Mul, Sub};
+    Some(match (op, left, right) {
+        (Sub, Date, Date) => "`start.days_until(end)` counts the days between two dates",
+        (Add | Sub, Date, Int | Duration) => {
+            "use `add_days`, `add_months` or `add_years`; the number can be negative"
+        }
+        (Add, Duration, Time) => "write the Time first",
+        (Add | Sub, Time | Duration, Int) | (Add | Sub, Int, Duration) => {
+            "say what the number counts, as in `Duration.seconds(5)`"
+        }
+        (Mul | Div, Duration, Float | Decimal) => {
+            "a Duration can only be multiplied with and divided by an Int"
+        }
+        (Div, Duration, Duration) => "divide numbers, such as those that `in_seconds()` gives",
+        _ => return None,
+    })
+}
+
 impl Checker<'_, '_> {
-    /// `base.name(args)`, if the type of `base` has methods that are functions
-    /// of the VM. Gives `base` back otherwise.
+    /// `base.name(args)`, if the type of `base` has methods that are listed here.
+    /// Gives `base` back otherwise.
     pub fn native_method(
         &mut self,
         base: Expr,
@@ -99,16 +244,77 @@ impl Checker<'_, '_> {
         if !self.check_arg_count(name, args.len(), usage.params.len(), None) {
             return Ok(error(span));
         }
+        let values = std::iter::once(base).chain(args).collect();
+        Ok(self.use_function(usage, values, span))
+    }
+
+    /// `Type.name(args)` on a built-in type, or `Type.name` if there are no
+    /// `args`.
+    pub fn on_builtin(
+        &mut self,
+        ty: Type,
+        name: &Ident,
+        args: Option<&[ast::Arg]>,
+        span: Span,
+    ) -> Expr {
+        let functions = functions(ty);
+        let found = functions.iter().find(|(known, _)| *known == name.name);
+        if let (Some((_, usage)), Some(args)) = (found, args) {
+            let values = self.method_args(name, args, usage.params);
+            if !self.check_arg_count(name, values.len(), usage.params.len(), None) {
+                return error(span);
+            }
+            return self.use_function(*usage, values, span);
+        }
+        for arg in args.unwrap_or(&[]) {
+            self.value(&arg.expr, None);
+        }
+        let base = self.types.name(ty);
+        let full = format!("{base}.{}", name.name);
+        if let Some((_, usage)) = found {
+            let args = if usage.params.is_empty() { "" } else { "..." };
+            let message = format!("`{full}` is a function, not a value");
+            self.diags.push(
+                Diagnostic::new("E0311", name.span, message, "cannot be used here")
+                    .help(format!("to call it, write `{full}({args})`")),
+            );
+            return error(span);
+        }
+        let names = || functions.iter().map(|&(known, _)| known);
+        let help = if has_method(ty, &name.name) {
+            Some(format!("write `value.{}(...)`", name.name))
+        } else if let Some(similar) = closest(&name.name, names()) {
+            Some(format!("did you mean `{similar}`?"))
+        } else {
+            let names = names().collect::<Vec<_>>().join(", ");
+            (!names.is_empty()).then(|| format!("its functions: {names}"))
+        };
+        let message = format!("`{base}` has no function `{}`", name.name);
+        let mut diag = Diagnostic::new("E0316", name.span, message, "unknown function");
+        diag.help = help;
+        self.diags.push(diag);
+        error(span)
+    }
+
+    fn use_function(&mut self, usage: Usage, mut args: Vec<Expr>, span: Span) -> Expr {
         let ty = match usage.gives {
             Value(ty) => ty,
             Maybe(ty) => self.types.option(ty, span, self.diags),
             Many(ty) => self.types.list(ty, span, self.diags),
         };
-        let kind = ExprKind::Method {
-            on: Method::Native(usage.on),
-            base: Box::new(base),
-            args,
+        let mut with = |op, count| {
+            let count = Expr {
+                kind: ExprKind::Int(count),
+                ty: Int,
+                span,
+            };
+            ExprKind::Binary(op, Box::new(args.remove(0)), Box::new(count))
         };
-        Ok(Expr { kind, ty, span })
+        let kind = match usage.does {
+            Does::Times(count) => with(BinOp::Mul, count),
+            Does::Per(count) => with(BinOp::Div, count),
+            Does::Call(func) => ExprKind::Native(func, args),
+        };
+        Expr { kind, ty, span }
     }
 }

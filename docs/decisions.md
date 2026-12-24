@@ -41,6 +41,19 @@ are rounded and not an error, or `1d / 3d` and compound interest would be imposs
 **`round` goes up in the middle.** That is what people learn at school and what most invoices need.
 Bankers' rounding has a name of its own, `round_even`, since those who need it know.
 
+**A Date is not a Time.** A birthday or a due date is a day, wherever one is. In languages with one
+type for both, such dates shift by a day when someone converts between time zones.
+
+**A Time is a moment, always in UTC.** So two of them can be compared, and the text of one is
+understood everywhere. Time zones are for showing times to people. They need a database
+that changes several times a year, so they belong in a package.
+
+**A Duration is no number.** `wait(5)` does not say five of what, and `wait(Duration.seconds(5))`
+does. There are no literals such as `5s`, because `5d` is already a Decimal.
+
+**The clock belongs to whoever runs the program.** The VM asks for the time instead of looking
+itself. That is the first piece of being able to repeat a run exactly.
+
 **All bytecode is verified, including our own.** A compiler bug then shows up as
 a rejected module instead of undefined behaviour.
 
@@ -189,7 +202,7 @@ verifier can go unnoticed for numbers, which is why the tests run with tags.
 
 ## Next, in order
 
-1. The rest of the basics: dates and JSON.
+1. The last of the basics: JSON.
 2. Tasks: `scope`, `spawn`, channels, deadlines. The scheduler takes a seed, the
    clock and network can be simulated, and any failure can be replayed.
 3. Effects (`net`, `fs`), inferred per function and enforced per package.
