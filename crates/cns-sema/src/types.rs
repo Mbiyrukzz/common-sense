@@ -27,9 +27,13 @@ const PRIMITIVES: [(&str, Type); 8] = [
     ("Duration", Type::Duration),
 ];
 
-/// The built-in enum. Unlike the types above it is made from others, so it is only
-/// there once a program uses it.
-pub const JSON: &str = "Json";
+/// The built-in enums. Unlike the types above they are made from others, so they are
+/// only there once a program uses them.
+const JSON: &str = "Json";
+const FILE_ERROR: &str = "FileError";
+
+/// Has functions like a type, but there are no values of it.
+pub const FILE: &str = "File";
 
 pub const CHANNEL: &str = "Channel";
 
@@ -114,6 +118,7 @@ pub struct Types<'a> {
     pub scope: HashMap<String, Type>,
     /// The type `Json`, if it was used before.
     json: Option<Type>,
+    file_error: Option<Type>,
     /// Finds generic types that were used before.
     instances: HashMap<(Generic, Vec<Type>), Type>,
     generics: HashMap<Type, Instance>,
@@ -281,6 +286,7 @@ impl<'a> Types<'a> {
             with_text: HashSet::new(),
             scope: HashMap::new(),
             json: None,
+            file_error: None,
             instances: HashMap::new(),
             generics: HashMap::new(),
             broken: HashSet::new(),
@@ -445,7 +451,9 @@ impl<'a> Types<'a> {
             (Some(Generic::Struct(id)), _) => Some(Type::Struct(id)),
             (Some(Generic::Enum(id)), _) => Some(Type::Enum(id)),
             (Some(Generic::Trait(id)), _) => Some(Type::Trait(id)),
-            (None, Type::Struct(_) | Type::Enum(_) | Type::Trait(_)) if !self.is_json(ty) => {
+            (None, Type::Struct(_) | Type::Enum(_) | Type::Trait(_))
+                if self.known_enum(ty).is_none() =>
+            {
                 Some(ty)
             }
             _ => None,
@@ -818,10 +826,10 @@ impl<'a> Types<'a> {
         }
         let builtin = GENERICS.iter().find(|(known, ..)| *known == name);
         let primitive = PRIMITIVES.iter().find(|(known, _)| *known == name);
-        let json = (name == JSON).then(|| self.json(ty.span, diags));
+        let known = self.enum_called(name, ty.span, diags);
         let found = primitive
             .map(|&(_, ty)| ty)
-            .or(json)
+            .or(known)
             .or_else(|| self.scope.get(name).copied())
             .or_else(|| self.at_path(&ty.name));
         let (generic, wanted, example) = match (builtin, found) {
@@ -847,15 +855,25 @@ impl<'a> Types<'a> {
                 ));
                 return Type::Error;
             }
+            (None, None) if name == FILE => {
+                let message = "there are no values of type `File`";
+                diags.push(
+                    Diagnostic::new("E0304", ty.name.span(), message, "not a type").help(
+                        "it only has functions, such as `File.read(path)`; what is in a file \
+                         is a String",
+                    ),
+                );
+                return Type::Error;
+            }
             (None, None) => {
                 let names = PRIMITIVES.iter().map(|&(known, _)| known);
                 let names = names.chain(GENERICS.iter().map(|&(known, ..)| known));
-                let names = names.chain([JSON]);
+                let names = names.chain([JSON, FILE_ERROR]);
                 let help = match closest(name, names.chain(self.declared_names())) {
                     Some(similar) => format!("did you mean `{similar}`?"),
                     None => "define it with `struct` or `enum`; the built-in types are \
                              Int, Float, Decimal, Bool, String, Date, Time, Duration, \
-                             Json, Option, Result, List, Map, Task and Channel"
+                             Json, FileError, Option, Result, List, Map, Task and Channel"
                         .to_string(),
                 };
                 diags.push(
@@ -977,6 +995,56 @@ impl<'a> Types<'a> {
 
     pub fn is_json(&self, ty: Type) -> bool {
         self.json == Some(ty)
+    }
+
+    /// The built-in enum for what can go wrong with files.
+    pub fn file_error(&mut self, span: Span, diags: &mut Vec<Diagnostic>) -> Type {
+        if let Some(error) = self.file_error {
+            return error;
+        }
+        // The VM knows these by their position.
+        let variants = [
+            ("NotFound", None),
+            ("NotAllowed", None),
+            ("NotText", None),
+            ("Failed", Some(Type::String)),
+        ];
+        let variants = variants.into_iter().map(|(name, payload)| Variant {
+            name: name.to_string(),
+            payload: payload.into_iter().collect(),
+        });
+        self.enums.push(Enum {
+            kind: EnumKind::FileError,
+            variants: variants.collect(),
+            moves: false,
+        });
+        let error = Type::Enum(self.enums.len() - 1);
+        self.file_error = Some(error);
+        self.measure(error, span, 1, diags);
+        error
+    }
+
+    /// The built-in enum with this name, if there is one.
+    pub fn enum_called(
+        &mut self,
+        name: &str,
+        span: Span,
+        diags: &mut Vec<Diagnostic>,
+    ) -> Option<Type> {
+        match name {
+            JSON => Some(self.json(span, diags)),
+            FILE_ERROR => Some(self.file_error(span, diags)),
+            _ => None,
+        }
+    }
+
+    /// The name of a built-in enum that contains no other types.
+    fn known_enum(&self, ty: Type) -> Option<&'static str> {
+        match Some(ty) {
+            ty if ty == self.json => Some(JSON),
+            ty if ty == self.file_error => Some(FILE_ERROR),
+            _ => None,
+        }
     }
 
     /// The generic type with these types in it.
@@ -1287,7 +1355,7 @@ impl<'a> Types<'a> {
             Type::Bool => !matches!(constraint, Sortable | Number),
             Type::String | Type::Date | Type::Time | Type::Duration => constraint != Number,
             Type::Struct(_) | Type::Enum(_) if constraint == Text => {
-                if self.is_json(ty) {
+                if self.known_enum(ty).is_some() {
                     return true;
                 }
                 let declared = self.declared_type(ty);
@@ -1450,8 +1518,8 @@ impl<'a> Types<'a> {
         if let Some((name, _)) = PRIMITIVES.iter().find(|(_, known)| *known == ty) {
             return name.to_string();
         }
-        if self.is_json(ty) {
-            return JSON.to_string();
+        if let Some(name) = self.known_enum(ty) {
+            return name.to_string();
         }
         match ty {
             Type::Param(id) => self.params[id].name.clone(),
@@ -1665,8 +1733,7 @@ pub fn is_primitive(ty: Type) -> bool {
 fn is_builtin(name: &str) -> bool {
     PRIMITIVES.iter().any(|(known, _)| *known == name)
         || GENERICS.iter().any(|(known, ..)| *known == name)
-        || name == JSON
-        || name == SELF
+        || [JSON, FILE_ERROR, FILE, SELF].contains(&name)
 }
 
 fn builtin_name(name: &Ident) -> Diagnostic {

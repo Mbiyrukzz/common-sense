@@ -7,7 +7,7 @@ use cns_syntax::{Diagnostic, Span};
 use crate::check::{Checker, error};
 use crate::hir::*;
 use crate::names::closest;
-use crate::types::Types;
+use crate::types::{FILE, Types};
 
 /// How a function is used as a method, or on a type.
 #[derive(Clone, Copy)]
@@ -48,6 +48,10 @@ enum Gives {
     MaybeList,
     /// An Option with a Map from String to Json.
     MaybeMap,
+    /// A Result: this, or a FileError.
+    Tried(Type),
+    /// The same with a List of this.
+    TriedMany(Type),
 }
 
 type Known = (&'static str, Usage);
@@ -88,7 +92,7 @@ const MINUTE: i64 = 60 * SECOND;
 const HOUR: i64 = 60 * MINUTE;
 const DAY: i64 = 24 * HOUR;
 
-use Gives::{Many, Maybe, MaybeJson, MaybeList, MaybeMap, Read, Value};
+use Gives::{Many, Maybe, MaybeJson, MaybeList, MaybeMap, Read, Tried, TriedMany, Value};
 use Type::{Bool, Date, Decimal, Duration, Float, Int, String as Text, Time};
 
 const TEXT: &[Known] = &[
@@ -191,6 +195,14 @@ const ON_DURATION: &[Known] = &[
     unit("days", DAY),
 ];
 
+const ON_FILE: &[Known] = &[
+    method("read", Native::ReadFile, &[Text], Tried(Text)),
+    method("write", Native::WriteFile, &[Text, Text], Tried(Int)),
+    method("append", Native::AppendFile, &[Text, Text], Tried(Int)),
+    method("list", Native::ListFolder, &[Text], TriedMany(Text)),
+    method("remove", Native::RemoveFile, &[Text], Tried(Bool)),
+];
+
 /// The methods of a type, if it has any that are not about elements.
 fn methods(ty: Type, types: &Types) -> Option<&'static [Known]> {
     match ty {
@@ -278,6 +290,17 @@ impl Checker<'_, '_> {
         Ok(self.use_function(usage, values, span))
     }
 
+    /// True if this stands for `File` as in `File.read(path)`.
+    pub fn names_file(&self, expr: &ast::Expr) -> bool {
+        matches!(&expr.kind, ast::ExprKind::Name(name) if name == FILE)
+            && self.lookup(FILE).is_none()
+    }
+
+    /// `File.name(args)`, or `File.name` if there are no `args`.
+    pub fn on_file(&mut self, name: &Ident, args: Option<&[ast::Arg]>, span: Span) -> Expr {
+        self.known_function(FILE, ON_FILE, None, name, args, span)
+    }
+
     /// `Type.name(args)` on a built-in type, or `Type.name` if there are no
     /// `args`.
     pub fn on_builtin(
@@ -287,7 +310,22 @@ impl Checker<'_, '_> {
         args: Option<&[ast::Arg]>,
         span: Span,
     ) -> Expr {
-        let functions = functions(ty);
+        let base = self.types.name(ty);
+        let method = method_call(ty, &name.name, self.types);
+        self.known_function(&base, functions(ty), method, name, args, span)
+    }
+
+    /// `base.name(args)`, where `base` has these functions. `method` is how to call a
+    /// method with this name on a value, if there is one.
+    fn known_function(
+        &mut self,
+        base: &str,
+        functions: &[Known],
+        method: Option<String>,
+        name: &Ident,
+        args: Option<&[ast::Arg]>,
+        span: Span,
+    ) -> Expr {
         let found = functions.iter().find(|(known, _)| *known == name.name);
         if let (Some((_, usage)), Some(args)) = (found, args) {
             let values = self.method_args(name, args, usage.params);
@@ -299,7 +337,6 @@ impl Checker<'_, '_> {
         for arg in args.unwrap_or(&[]) {
             self.value(&arg.expr, None);
         }
-        let base = self.types.name(ty);
         let full = format!("{base}.{}", name.name);
         if let Some((_, usage)) = found {
             let call = usage.call(&name.name);
@@ -311,7 +348,7 @@ impl Checker<'_, '_> {
             return error(span);
         }
         let names = || functions.iter().map(|&(known, _)| known);
-        let help = if let Some(call) = method_call(ty, &name.name, self.types) {
+        let help = if let Some(call) = method {
             Some(format!("write `value.{call}`"))
         } else if let Some(similar) = closest(&name.name, names()) {
             Some(format!("did you mean `{similar}`?"))
@@ -339,11 +376,21 @@ impl Checker<'_, '_> {
         self.types.option(inner, span, self.diags)
     }
 
+    fn tried(&mut self, value: Type, span: Span) -> Type {
+        let error = self.types.file_error(span, self.diags);
+        self.types.result(value, error, span, self.diags)
+    }
+
     fn use_function(&mut self, usage: Usage, mut args: Vec<Expr>, span: Span) -> Expr {
         let ty = match usage.gives {
             Value(ty) => ty,
             Maybe(ty) => self.types.option(ty, span, self.diags),
             Many(ty) => self.types.list(ty, span, self.diags),
+            Tried(ty) => self.tried(ty, span),
+            TriedMany(ty) => {
+                let list = self.types.list(ty, span, self.diags);
+                self.tried(list, span)
+            }
             Read | MaybeJson | MaybeList | MaybeMap => self.json_type(usage.gives, span),
         };
         let mut with = |op, count| {

@@ -18,6 +18,7 @@ be spread over several [modules](#modules).
 | `Date` `Time` `Duration` | see [Dates and times](#dates-and-times) |
 | `Json` | any JSON value, see [JSON](#json) |
 | `Bool` | `true`, `false` |
+| `FileError` | why a file cannot be used, see [Files](#files) |
 | `String` | Immutable UTF-8 text, see [Strings](#strings) |
 
 Types are never converted implicitly. Use `to_float`, `to_int` (drops the
@@ -354,6 +355,57 @@ fn read(json: Json) -> Option<User> {
 - Numbers are Decimals. Digits behind the point that do not fit are rounded, and a number with more
   than 34 digits before it is an error.
 - Text can be nested 128 levels deep. This does not apply to values that a program makes.
+
+## Files
+
+```
+fn count_visit() -> Result<Int, FileError> {
+    let before = match File.read("visits.txt") {
+        Ok(text) => text
+        Err(error) => match error { NotFound => "", _ => return Err(error) }
+    }
+    File.write("visits.txt", "${before}x")?
+    return Ok(before.len() + 1)
+}
+```
+
+| Call | Gives |
+|---|---|
+| `File.read(path)` | the whole text |
+| `File.write(path, text)` | the size in bytes. Makes the file, or replaces what was in it |
+| `File.append(path, text)` | the size in bytes. Makes the file, or adds to its end |
+| `File.list(folder)` | a List with the names of all files and folders in it, in the order of `sort` |
+| `File.remove(path)` | a Bool: whether there was such a file |
+
+All of them give a `Result<..., FileError>`:
+
+```
+enum FileError {
+    NotFound          // no such file, or no such folder to put it in
+    NotAllowed        // by the system
+    NotText           // not valid UTF-8, also for a name that `list` finds
+    Failed(String)    // anything else, in the words of the system
+}
+```
+
+`FileError` is built in, and has a text form.
+
+- A path starts at the folder in which the program was started, unless it starts with `/`. `"."` is that folder.
+- Only normal files can be used, or links to them. Folders cannot be made or removed yet.
+- A file with more than 64 MiB does not fit into a String, so reading it gives an error. If it needs more memory than
+  there is, the program stops with R0010.
+- `Ok` means that the system has the text. If the power fails right afterwards, it can still be lost. After an `Err`,
+  part of the text may have been written.
+- While a file is used, all tasks wait. So a task that is stopped has either not started to write or is done.
+- If two tasks read the same file and then write it, one can undo what the other did.
+  [`--seeds`](#finding-mistakes-in-the-order) finds such mistakes.
+
+With `cns run --now <time>`, `--seed <n>` or `--seeds <n>`, programs read the real files, but nothing they do changes
+the disk. What they write or remove stays in memory until the end, and they see it themselves. So every run
+starts with the same files. At the end, `cns` lists the files that would have changed. Such a run does not
+know whether the system would allow making or removing a file in some folder.
+
+`examples/expenses.cns` keeps a list in a file.
 
 ## Methods
 
@@ -1063,11 +1115,11 @@ This is also how tasks work on the same data: one of them owns it, and the other
 ### Order
 
 Tasks take turns, and do not run at the same moment. A turn is over when the task has to wait, or after 1,000
-calls, loop iterations and uses of channels, so one that calculates for long does not hold up the others.
+calls, loop iterations and uses of channels and files, so one that calculates for long does not hold up the others.
 It is first come, first served.
 
 What a task gives does not depend on the order, as long as it uses no channel that several tasks send to or receive
-from. What can depend on it is which task prints first, who gets a value, and which of two senders comes
+from, and no file that another one changes. What can depend on it is which task prints first, who gets a value, and which of two senders comes
 first. `cns run --seed 42` lets them take turns in a random order, with turns of random length. The same
 number always gives the same order, so a run can be repeated. The clock then starts at
 2000-01-01T00:00:00Z, or at the time from `--now`.

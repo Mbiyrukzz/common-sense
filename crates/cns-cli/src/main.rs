@@ -1,5 +1,6 @@
 //! The `cns` command.
 
+mod disk;
 mod project;
 
 use std::io::{self, IsTerminal, Write};
@@ -10,8 +11,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use ariadne::{Color, Config, IndexType, Label, Report, ReportKind};
 use cns_bytecode::{MAGIC, Module, VerifiedModule};
 use cns_syntax::{Diagnostic, Sources, Text};
-use cns_vm::{Clock, Host, Limits, Location, SimulatedClock, Trap, TrapKind};
+use cns_vm::{Clock, Disk, Host, Limits, Location, SimulatedClock, Trap, TrapKind};
 
+use crate::disk::{RealDisk, SimulatedDisk};
 use crate::project::{Problem, Root, Target};
 
 const USAGE: &str = "\
@@ -32,9 +34,11 @@ Options for run:
   --now <time>            Start with a clock that shows a time such as
                           2026-12-24T09:30:00Z. It stands still, except that it
                           jumps ahead when all tasks wait. So nothing takes any
-                          time, and every run is the same
+                          time, and every run is the same. Files that the
+                          program changes stay as they are on the disk
   --seed <n>              Let tasks take turns in a random order. The same n
-                          always gives the same run. The clock is as with --now
+                          always gives the same run. The clock and the files are
+                          as with --now
   --seeds <n>             Try the seeds 1 to n without showing what the program
                           prints. If one stops the program, run that one again
                           and show everything
@@ -130,8 +134,14 @@ fn command(args: &[String]) -> Result<(), Failure> {
             let module = load(&options.program()?.file, false)?;
             match (seeds, now) {
                 (Some(seeds), now) => try_seeds(&module, &limits, now.unwrap_or(SEED_TIME), seeds),
-                (None, Some(now)) => run(&module, &limits, &SimulatedClock::new(now), seed),
-                (None, None) => run(&module, &limits, &RealClock(Instant::now()), seed),
+                (None, Some(now)) => simulate(&module, &limits, now, seed),
+                (None, None) => run(
+                    &module,
+                    &limits,
+                    &RealClock(Instant::now()),
+                    &RealDisk,
+                    None,
+                ),
             }
         }
         "check" => {
@@ -366,11 +376,17 @@ fn run(
     module: &VerifiedModule,
     limits: &Limits,
     clock: &dyn Clock,
+    disk: &dyn Disk,
     seed: Option<u64>,
 ) -> Result<(), Failure> {
     // Stdout is line-buffered, so output appears as the program produces it.
-    let out = &mut io::stdout().lock();
-    match cns_vm::run(module, limits, Host { out, clock, seed }) {
+    let host = Host {
+        out: &mut io::stdout().lock(),
+        clock,
+        disk,
+        seed,
+    };
+    match cns_vm::run(module, limits, host) {
         Ok(()) => Ok(()),
         // The reader went away, as in `cns run x.cns | head`. Not an error.
         Err(Trap {
@@ -384,6 +400,33 @@ fn run(
     }
 }
 
+/// How many files to show that a simulated run would have changed.
+const MAX_CHANGES: usize = 10;
+
+/// Runs a program in a way that can be repeated exactly.
+fn simulate(
+    module: &VerifiedModule,
+    limits: &Limits,
+    now: i64,
+    seed: Option<u64>,
+) -> Result<(), Failure> {
+    let disk = SimulatedDisk::default();
+    let result = run(module, limits, &SimulatedClock::new(now), &disk, seed);
+    let changes = disk.changes();
+    if !changes.is_empty() {
+        eprintln!(
+            "This run was simulated, and nothing on the disk has changed. These files would have:"
+        );
+        for path in changes.iter().take(MAX_CHANGES) {
+            eprintln!("  {path}");
+        }
+        if changes.len() > MAX_CHANGES {
+            eprintln!("  ... {} more ...", changes.len() - MAX_CHANGES);
+        }
+    }
+    result
+}
+
 /// Looks for a seed that stops the program, starting at 1.
 fn try_seeds(
     module: &VerifiedModule,
@@ -395,6 +438,7 @@ fn try_seeds(
         let host = Host {
             out: &mut io::sink(),
             clock: &SimulatedClock::new(now),
+            disk: &SimulatedDisk::default(),
             seed: Some(seed),
         };
         cns_vm::run(module, limits, host).is_err()
@@ -404,7 +448,7 @@ fn try_seeds(
         return Ok(());
     };
     // A seed always gives the same run, so there was no need to keep the output.
-    let result = run(module, limits, &SimulatedClock::new(now), Some(seed));
+    let result = simulate(module, limits, now, Some(seed));
     eprintln!("This was seed {seed}. To repeat it, use --seed {seed}");
     result
 }

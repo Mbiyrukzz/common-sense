@@ -8,6 +8,7 @@ mod calendar;
 mod channel;
 mod clock;
 mod decimal;
+mod disk;
 mod heap;
 mod json;
 mod native;
@@ -28,6 +29,7 @@ use cns_bytecode::{
 pub use calendar::parse_time;
 use channel::Channel;
 pub use clock::{Clock, SimulatedClock};
+pub use disk::{Disk, FileError, NoDisk};
 use heap::{Given, Handle, Key, List, Map, Meter, Object, Slot, Text, give, object};
 use native::Room;
 use tasks::{At, Pause, Stack, Tasks};
@@ -72,6 +74,7 @@ impl Default for Limits {
 pub struct Host<'a> {
     pub out: &'a mut dyn Write,
     pub clock: &'a dyn Clock,
+    pub disk: &'a dyn Disk,
     /// Which order tasks take turns in. Without a seed it is first come, first
     /// served. With one it is random, but always the same for this seed.
     pub seed: Option<u64>,
@@ -613,10 +616,15 @@ impl<'m> Vm<'m, '_> {
                     args,
                     results,
                 } => {
+                    // Tasks share the files, so it matters when they use them.
+                    if function.uses_files() {
+                        spend!(1);
+                    }
                     let room = Room {
                         meter: &self.meter,
                         max: self.limits.max_string,
                         clock: self.host.clock,
+                        disk: self.host.disk,
                     };
                     attempt!(native::call(
                         function, args, results, func, regs, objs, room

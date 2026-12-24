@@ -257,13 +257,26 @@ that send twice each changed places every time in 1 of 900 seeds. Now it is 1 of
 two channels in a different order get stuck in 1 of 4 seeds instead of 1 of 22. Mistakes that need one task to be far
 behind became half as common, but still show in 1 of 10.
 
+**A simulated run does not change the disk.** Otherwise each seed would start with what the one before it left behind, and
+no run could be repeated. It reads the real files, because the program was written for those. At the end it says what would
+have changed, so that nobody looks for a file that is not there.
+
+**Files hold up all tasks.** The [design for effects](effects.md#choices) has the reasons. A task can therefore not be
+stopped in the middle of writing.
+
+**A file that is too large is an error, not the end of the program.** With a String that a program makes itself, the size is its
+own doing. A file comes from outside, and there is a Result to say so.
+
+**Pipes and devices are no files.** Reading one can take forever, and no other task could go on meanwhile.
+
 **Speed is compared with jumps in the same places.** On many Intel processors since 2015, a jump that
 crosses a 32-byte line is slow. Any change to the interpreter moves all jumps, which made the same instructions up to
 25% faster or slower. Builds with `RUSTFLAGS="-C llvm-args=-x86-branches-within-32B-boundaries"` can be compared.
 
 ## Next, in order
 
-1. Effects (`net`, `fs`), inferred per function and enforced per package. See the [design](effects.md).
+1. Effects (`net`, `fs`), inferred per function and enforced per package. See the [design](effects.md). The
+   functions for files are there.
 2. HTTP and databases, and with them making JSON from structs and back.
 
 A JIT comes after these, using Cranelift.

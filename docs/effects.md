@@ -1,6 +1,7 @@
 # Effects
 
-*Status: approved. The [steps](#steps) say what is implemented.*
+*Status: approved. The [steps](#steps) say what is implemented. How to use that is in the
+[language reference](language.md#files).*
 
 An effect is something a function does to the world outside of the program, such as using files. The compiler
 works out which functions have which effects, and a package gets only those that it is allowed. This document
@@ -264,7 +265,7 @@ rules.
 
 Each is finished with its tests and a part in the language reference before the next one starts.
 
-1. `File` and `FileError`, on the disk and simulated. *Test:* random operations give the same results on
+1. *Done.* `File` and `FileError`, on the disk and simulated. *Test:* random operations give the same results on
    both, and a simulated run leaves the disk alone. `--seeds` finds two tasks that count in the same file.
 2. The effects of each function, and `cns effects`. *Test:* for all test programs and random ones they are what the
    finished code calls. 20,000 functions that call each other in a row take no noticeable time.

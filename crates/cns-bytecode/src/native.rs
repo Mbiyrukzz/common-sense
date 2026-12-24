@@ -187,6 +187,31 @@ natives! {
     0x57 JsonString(Int, Bool, Int, Int, Str, JsonList, JsonMap) -> (Int, Str)
     0x58 JsonArray(Int, Bool, Int, Int, Str, JsonList, JsonMap) -> (Int, JsonList)
     0x59 JsonObject(Int, Bool, Int, Int, Str, JsonList, JsonMap) -> (Int, JsonMap)
+
+    // Files, by their path. These give a Result: 0 and the value, or 1 and what went
+    // wrong. That is an enum with the variants not found, not allowed, not text, and
+    // failed, which has a String.
+    0x60 ReadFile(Str) -> (Int, Int, Str, Str)
+    /// Makes a file, or replaces what is in it. Gives its size in bytes, as does the
+    /// next one.
+    0x61 WriteFile(Str, Str) -> (Int, Int, Str)
+    0x62 AppendFile(Str, Str) -> (Int, Int, Str)
+    /// The names of everything in a folder.
+    0x63 ListFolder(Str) -> (Int, Int, Strs, Str)
+    /// Whether there was such a file.
+    0x64 RemoveFile(Str) -> (Int, Bool, Int, Str)
+    0x65 FileErrorToString(Int, Str) -> (Str)
+}
+
+impl Native {
+    /// True if other tasks could notice when it is called.
+    pub fn uses_files(self) -> bool {
+        use Native::*;
+        matches!(
+            self,
+            ReadFile | WriteFile | AppendFile | ListFolder | RemoveFile
+        )
+    }
 }
 
 impl fmt::Display for Native {

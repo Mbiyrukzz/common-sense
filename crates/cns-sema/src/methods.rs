@@ -10,7 +10,7 @@ use crate::check::{Checker, Item, Signature, error};
 use crate::hir::*;
 use crate::names::closest;
 use crate::types::traits::Has;
-use crate::types::{JSON, Types, is_primitive, primitive, private, twice};
+use crate::types::{Types, is_primitive, primitive, private, twice};
 
 /// The method that gives the text form of a type.
 pub const TO_STRING: &str = "to_string";
@@ -359,14 +359,16 @@ impl<'a> Checker<'a, '_> {
         }
     }
 
-    /// Like `type_named`, but also knows `Json` if it was not used before.
+    /// Like `type_named`, but also knows the built-in enums, such as `Json`, if they
+    /// were not used before.
     pub fn type_used(&mut self, expr: &ast::Expr) -> Option<Type> {
-        match &expr.kind {
-            ast::ExprKind::Name(name) if name == JSON && self.lookup(name).is_none() => {
-                Some(self.types.json(expr.span, self.diags))
-            }
-            _ => self.type_named(expr),
+        if let ast::ExprKind::Name(name) = &expr.kind
+            && self.lookup(name).is_none()
+            && let Some(known) = self.types.enum_called(name, expr.span, self.diags)
+        {
+            return Some(known);
         }
+        self.type_named(expr)
     }
 
     /// `Type.name(args)`, or `Type.name` if there are no `args`: a variant of an

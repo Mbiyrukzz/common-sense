@@ -198,6 +198,7 @@ pub enum EnumKind {
     Option,
     Result,
     Json,
+    FileError,
 }
 
 #[derive(Debug)]

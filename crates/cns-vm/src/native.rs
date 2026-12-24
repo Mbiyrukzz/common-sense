@@ -1,7 +1,8 @@
 //! Calls to the functions that are part of the VM.
 //!
 //! What a function gives is measured before it is made, so that a program
-//! cannot use more memory than it may, not even for a moment.
+//! cannot use more memory than it may, not even for a moment. The names of the files
+//! in a folder are the exception.
 
 use std::rc::Rc;
 
@@ -12,16 +13,18 @@ use crate::decimal::{self, Rounding};
 use crate::heap::{List, Meter, Object, Slot, Text, object};
 use crate::json::{self, Json};
 use crate::word::Word;
-use crate::{Clock, TrapKind, text};
+use crate::{Clock, Disk, FileError, TrapKind, text};
 
 type Result<T> = std::result::Result<T, TrapKind>;
 
-/// What native functions can use: the memory for new strings, and the clock.
+/// What native functions can use: the memory for new strings, and what is outside of
+/// the VM.
 pub struct Room<'a> {
     pub meter: &'a Rc<Meter>,
     /// The longest string, in bytes.
     pub max: usize,
     pub clock: &'a dyn Clock,
+    pub disk: &'a dyn Disk,
 }
 
 impl Room<'_> {
@@ -153,6 +156,70 @@ impl Registers<'_> {
             self.words[reg.w()] = word;
         }
         Ok(())
+    }
+
+    /// Writes a Result with an object, or with what went wrong. `empty` fills the
+    /// place of an object that is missing.
+    fn give_from_disk(
+        &mut self,
+        found: std::result::Result<Slot, FileError>,
+        empty: impl FnOnce() -> Result<Slot>,
+        room: &Room,
+    ) -> Result<()> {
+        let (value, error) = match found {
+            Ok(value) => (value, None),
+            Err(error) => (empty()?, Some(error)),
+        };
+        self.objects[self.results[2].o()] = value;
+        self.give_error(error, 1, 3, room)
+    }
+
+    /// Writes a Result with the size of a file.
+    fn give_size(&mut self, size: std::result::Result<u64, FileError>, room: &Room) -> Result<()> {
+        // Which variant of the error it is has the same place as the size.
+        let size = size.map(|size| i64::try_from(size).unwrap_or(i64::MAX));
+        self.give_error(size.as_ref().err().cloned(), 1, 2, room)?;
+        if let Ok(size) = size {
+            self.words[self.results[1].w()] = size.into();
+        }
+        Ok(())
+    }
+
+    /// Writes whether a Result is an `Err`, and the parts of that at these places.
+    fn give_error(
+        &mut self,
+        error: Option<FileError>,
+        variant: usize,
+        why: usize,
+        room: &Room,
+    ) -> Result<()> {
+        let (kind, text) = error.as_ref().map_or((0, ""), FileError::parts);
+        self.words[self.results[0].w()] = i64::from(error.is_some()).into();
+        self.words[self.results[variant].w()] = kind.into();
+        self.objects[self.results[why].o()] = room.copy(text)?;
+        Ok(())
+    }
+}
+
+/// The text in a file, unless it does not fit into a String.
+fn read(path: &str, room: &Room) -> Result<std::result::Result<Slot, FileError>> {
+    let left = room.meter.left();
+    let bytes = match room.disk.read(path, room.max.min(left)) {
+        Ok(bytes) => bytes,
+        Err(error) => return Ok(Err(error)),
+    };
+    // Unlike the text that a program makes, this one is not its own doing.
+    if bytes.len() > room.max {
+        let most = room.max >> 20;
+        let why = format!("the file is larger than a String can be, which is {most} MiB");
+        return Ok(Err(FileError::Failed(why)));
+    }
+    if bytes.len() > left {
+        return Err(TrapKind::OutOfMemory);
+    }
+    match String::from_utf8(bytes) {
+        Ok(text) => room.text(text.len(), || text).map(Ok),
+        Err(_) => Ok(Err(FileError::NotText)),
     }
 }
 
@@ -318,5 +385,36 @@ pub fn call(
         Native::JsonString => regs.give_part(json::STRING),
         Native::JsonArray => regs.give_part(json::ARRAY),
         Native::JsonObject => regs.give_part(json::OBJECT),
+
+        Native::ReadFile => {
+            let found = read(regs.str(0), room)?;
+            regs.give_from_disk(found, || room.copy(""), room)
+        }
+        Native::WriteFile => {
+            let size = room.disk.write(regs.str(0), regs.str(1));
+            regs.give_size(size, room)
+        }
+        Native::AppendFile => {
+            let size = room.disk.append(regs.str(0), regs.str(1));
+            regs.give_size(size, room)
+        }
+        Native::ListFolder => {
+            let list = |names: Vec<String>| room.list(names.iter().map(String::as_str));
+            let found = match room.disk.list(regs.str(0)) {
+                Ok(names) => Ok(list(names)?),
+                Err(error) => Err(error),
+            };
+            regs.give_from_disk(found, || list(Vec::new()), room)
+        }
+        Native::RemoveFile => {
+            let removed = room.disk.remove(regs.str(0));
+            let there = *removed.as_ref().unwrap_or(&false);
+            regs.words[regs.results[1].w()] = there.into();
+            regs.give_error(removed.err(), 2, 3, room)
+        }
+        Native::FileErrorToString => {
+            let error = FileError::from_parts(regs.int(0), regs.str(1));
+            regs.give_object(room.copy(&error.to_string())?)
+        }
     }
 }

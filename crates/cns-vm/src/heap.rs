@@ -59,6 +59,11 @@ impl Meter {
         self.used.get()
     }
 
+    /// How many bytes can still be used.
+    pub fn left(&self) -> usize {
+        self.limit.saturating_sub(self.used.get())
+    }
+
     pub fn refund(&self, bytes: usize) {
         self.used.set(self.used.get() - bytes);
     }

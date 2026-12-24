@@ -1,0 +1,88 @@
+// Keeps expenses in a file, one on each line. Try it without leaving anything
+// behind: cns run --now 2026-12-24T09:00:00Z examples/expenses.cns
+
+enum Problem {
+    Disk(FileError)
+    Line(Int, String)
+
+    fn to_string(self) -> String {
+        return match self {
+            Disk(error) => "cannot use the file: ${error}"
+            Line(number, text) => "line ${number} is wrong: ${text}"
+        }
+    }
+}
+
+struct Expense {
+    day: Date
+    amount: Decimal
+    what: String
+
+    fn read(line: String) -> Option<Expense> {
+        let parts = line.split(";")
+        return Some(Expense {
+            day: parts.get(0)?.parse_date()?,
+            amount: parts.get(1)?.parse_decimal()?,
+            what: copy(parts.get(2)?),
+        })
+    }
+
+    fn line(self) -> String { return "${self.day};${self.amount};${self.what}\n" }
+}
+
+fn load(path: String) -> Result<List<Expense>, Problem> {
+    let text = match File.read(path) {
+        Ok(text) => text
+        Err(error) => match error {
+            // Nothing was written yet.
+            NotFound => ""
+            _ => return Err(Problem.Disk(error))
+        }
+    }
+    var all: List<Expense> = []
+    let lines = text.split("\n")
+    for i in 0..lines.len() {
+        if lines[i] != "" {
+            match Expense.read(lines[i]) {
+                Some(expense) => all.push(expense)
+                None => return Err(Problem.Line(i + 1, lines[i]))
+            }
+        }
+    }
+    return Ok(all)
+}
+
+fn report(path: String) {
+    match load(path) {
+        Ok(all) => {
+            var total = 0d
+            for expense in all { total += expense.amount }
+            print("${all.len()} expenses, ${total} in total")
+        }
+        Err(problem) => print(problem)
+    }
+}
+
+fn add(path: String, expense: Expense) {
+    match File.append(path, expense.line()) {
+        Ok(_) => print("added ${expense.what}")
+        Err(error) => print("cannot add ${expense.what}: ${error}")
+    }
+}
+
+fn main() {
+    let path = "expenses-example.csv"
+    report(path)
+    add(path, Expense { day: Date.new(2026, 12, 22), amount: 18.40d, what: "train" })
+    add(path, Expense { day: Date.new(2026, 12, 23), amount: 6.95d, what: "lunch" })
+    report(path)
+
+    let _ = File.append(path, "yesterday;5;tea\n")
+    report(path)
+
+    // So that the example can start again.
+    match File.remove(path) {
+        Ok(_) => print("removed ${path}")
+        Err(error) => print(error)
+    }
+}

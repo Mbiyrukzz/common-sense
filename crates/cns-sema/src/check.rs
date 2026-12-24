@@ -861,6 +861,7 @@ impl<'a> Checker<'a, '_> {
             | ExprKind::WaitAtMost(..)
             | ExprKind::Cancel(_) => true,
             ExprKind::Method { on, .. } => on.acts(),
+            ExprKind::Native(func, _) => func.uses_files(),
             _ => false,
         };
         if !does_something && checked.ty != Type::Error {
@@ -1137,6 +1138,9 @@ impl<'a> Checker<'a, '_> {
                 if self.names_channel(base) {
                     return self.on_channel(name, Some(args), want, span);
                 }
+                if self.names_file(base) {
+                    return self.on_file(name, Some(args), span);
+                }
                 if let Some(ty) = self.type_used(base) {
                     return self.on_type(ty, name, Some(args), want, span);
                 }
@@ -1170,6 +1174,9 @@ impl<'a> Checker<'a, '_> {
             ast::ExprKind::Field { base, name } => {
                 if self.names_channel(base) {
                     return self.on_channel(name, None, want, span);
+                }
+                if self.names_file(base) {
+                    return self.on_file(name, None, span);
                 }
                 if let Some(ty) = self.type_used(base) {
                     return self.on_type(ty, name, None, want, span);
@@ -1448,10 +1455,15 @@ impl<'a> Checker<'a, '_> {
 
     /// Reports an error if a value has no text form.
     fn printable(&mut self, expr: Expr) -> Expr {
-        if self.types.is_json(expr.ty) {
+        let by_vm = match self.enum_kind(expr.ty) {
+            Some(EnumKind::Json) => Some(Native::JsonToString),
+            Some(EnumKind::FileError) => Some(Native::FileErrorToString),
+            _ => None,
+        };
+        if let Some(func) = by_vm {
             let span = expr.span;
             return Expr {
-                kind: ExprKind::Native(Native::JsonToString, vec![expr]),
+                kind: ExprKind::Native(func, vec![expr]),
                 ty: Type::String,
                 span,
             };

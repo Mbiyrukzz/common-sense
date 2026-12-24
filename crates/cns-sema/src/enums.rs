@@ -35,7 +35,7 @@ impl Checker<'_, '_> {
             return match self.enum_kind(want)? {
                 EnumKind::Option => Some("wrap it: `Some(...)`".to_string()),
                 EnumKind::Result => Some("wrap it: `Ok(...)`".to_string()),
-                EnumKind::Declared | EnumKind::Json => None,
+                EnumKind::Declared | EnumKind::Json | EnumKind::FileError => None,
             };
         }
         if let (true, Type::Enum(id)) = (self.types.is_json(want), want) {

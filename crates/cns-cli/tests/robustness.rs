@@ -1,10 +1,12 @@
 //! Hostile input must be rejected or run within its limits, never crash.
 
+use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::Path;
 
 use cns_bytecode::VerifiedModule;
-use cns_vm::{Host, Limits, Trap};
+use cns_vm::{Disk, FileError, Host, Limits, Trap};
 
 /// A small deterministic random generator (xorshift), so failures reproduce.
 struct Random(u64);
@@ -59,12 +61,53 @@ fn programs() -> Vec<Files> {
     paths.into_iter().map(read).collect()
 }
 
+/// Files that are only in memory. Damaged programs must never get to real ones.
+#[derive(Default)]
+struct Memory(RefCell<BTreeMap<String, Vec<u8>>>);
+
+impl Disk for Memory {
+    fn read(&self, path: &str, max: usize) -> Result<Vec<u8>, FileError> {
+        let files = self.0.borrow();
+        let bytes = files.get(path).ok_or(FileError::NotFound)?;
+        Ok(bytes.iter().copied().take(max + 1).collect())
+    }
+
+    fn write(&self, path: &str, text: &str) -> Result<u64, FileError> {
+        self.0.borrow_mut().insert(path.to_string(), text.into());
+        Ok(text.len() as u64)
+    }
+
+    fn append(&self, path: &str, text: &str) -> Result<u64, FileError> {
+        let mut files = self.0.borrow_mut();
+        let bytes = files.entry(path.to_string()).or_default();
+        bytes.extend_from_slice(text.as_bytes());
+        Ok(bytes.len() as u64)
+    }
+
+    fn list(&self, folder: &str) -> Result<Vec<String>, FileError> {
+        match folder {
+            "." => Ok(self.0.borrow().keys().cloned().collect()),
+            _ => Err(FileError::Failed(folder.to_string())),
+        }
+    }
+
+    fn remove(&self, path: &str) -> Result<bool, FileError> {
+        Ok(self.0.borrow_mut().remove(path).is_some())
+    }
+}
+
 /// Runs a program with a clock that is of no use, as nothing may depend on it.
 fn run(module: &VerifiedModule, limits: &Limits, out: &mut dyn Write) -> Result<(), Trap> {
     let clock = &cns_vm::SimulatedClock::new(i64::MIN);
     // Finds more ways for tasks to get in each other's way than taking turns.
     let seed = Some(1);
-    cns_vm::run(module, limits, Host { out, clock, seed })
+    let host = Host {
+        out,
+        clock,
+        disk: &Memory::default(),
+        seed,
+    };
+    cns_vm::run(module, limits, host)
 }
 
 fn compile(source: &str) -> Option<cns_bytecode::Module> {

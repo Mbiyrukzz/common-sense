@@ -1,0 +1,133 @@
+// options: --now 2026-01-01T00:00:00Z
+// With a simulated clock, everything that is written stays in memory. So this
+// can use any names, as long as there are no such files where the tests run.
+
+enum Problem {
+    Disk(FileError)
+    Empty
+}
+
+fn kind(error: FileError) -> String {
+    return match error {
+        NotFound => "missing"
+        NotAllowed => "forbidden"
+        NotText => "not text"
+        Failed(why) => why
+    }
+}
+
+fn read(path: String) -> String {
+    return match File.read(path) {
+        Ok(text) => "<${text}>"
+        Err(error) => kind(error)
+    }
+}
+
+fn first_line(path: String) -> Result<String, Problem> {
+    let text = match File.read(path) {
+        Ok(text) => text
+        Err(error) => return Err(Problem.Disk(error))
+    }
+    if text == "" { return Err(Problem.Empty) }
+    return Ok(text.split("\n")[0])
+}
+
+fn show(line: Result<String, Problem>) {
+    match line {
+        Ok(text) => print(text)
+        Err(problem) => match problem {
+            Disk(error) => print("disk: ${error}")
+            Empty => print("empty")
+        }
+    }
+}
+
+// `?` passes a FileError on. The size is an Int like any other.
+fn copy_file(from: String, to: String) -> Result<Int, FileError> {
+    return File.write(to, File.read(from)?)
+}
+
+fn sizes(path: String) -> Result<List<Int>, FileError> {
+    return Ok([File.write(path, "größe")?, File.append(path, "!")?, File.append(path, "")?])
+}
+
+fn mine(names: List<String>) -> List<String> {
+    var found: List<String> = []
+    for name in names {
+        if name.starts_with("cns-test") { found.push(name) }
+    }
+    return found
+}
+
+// The error can be in a generic type, like any other.
+fn or<T>(value: Result<T, FileError>, other: take T) -> T {
+    return match value {
+        Ok(value) => copy(value)
+        Err(_) => other
+    }
+}
+
+fn log(line: String) {
+    let _ = File.append("cns-test.log", "${line}\n")
+}
+
+fn main() {
+    print(read("cns-test.txt"))                 // expect: missing
+    match sizes("cns-test.txt") {
+        Ok(all) => print("${all[0]} ${all[1]} ${all[2]}")
+        Err(error) => print(error)
+    }
+    // expect: 7 8 8
+    print(read("cns-test.txt"))                 // expect: <größe!>
+    print(read("./cns-test.txt"))               // expect: <größe!>
+    print(or(File.write("cns-test.txt", ""), 1))        // expect: 0
+    print(read("cns-test.txt"))                 // expect: <>
+
+    show(first_line("cns-test.txt"))            // expect: empty
+    print(or(File.write("cns-test.txt", "a\nb"), 0))    // expect: 3
+    show(first_line("cns-test.txt"))            // expect: a
+    show(first_line("cns-test-none"))           // expect: disk: there is no such file or folder
+
+    print(or(copy_file("cns-test.txt", "cns-test-2"), -1))      // expect: 3
+    print(or(copy_file("cns-test-none", "cns-test-3"), -1))     // expect: -1
+    match File.list(".") {
+        Ok(names) => print(mine(names).join(" "))
+        Err(error) => print(error)
+    }
+    // expect: cns-test-2 cns-test.txt
+    print(mine(or(File.list("cns-test-none"), ["cns-test: no folder"])).join(" "))
+    // expect: cns-test: no folder
+
+    print(or(File.remove("cns-test-2"), false))     // expect: true
+    print(or(File.remove("cns-test-2"), true))      // expect: false
+    print(read("cns-test-2"))                       // expect: missing
+    print(or(File.append("cns-test-2", "x"), 0))    // expect: 1
+
+    // What a folder cannot do, and what is in no folder.
+    print(read("."))                                // expect: this is a folder
+    match File.remove("..") { Ok(_) => print("gone"), Err(error) => print(error) }
+    // expect: this is a folder
+    match File.list("cns-test.txt") { Ok(_) => print("listed"), Err(error) => print(error) }
+    // expect: this is not a folder
+    match File.write("cns-test-none/x", "") { Ok(_) => print("made"), Err(error) => print(kind(error)) }
+    // expect: missing
+    match File.write("cns-test/", "") { Ok(_) => print("made"), Err(error) => print(kind(error)) }
+    // expect: missing
+
+    // Programs can make these errors too.
+    let own = FileError.Failed("no more paper")
+    let all: List<FileError> = [FileError.NotAllowed, FileError.NotText, own]
+    for error in all { print("${kind(copy(error))}: ${error}") }
+    // expect: forbidden: the system does not allow this
+    // expect: not text: this is not text in UTF-8
+    // expect: no more paper: no more paper
+
+    scope {
+        for n in 0..3 { spawn log("task ${n}") }
+    }
+    print(read("cns-test.log").split("\n").len())   // expect: 4
+
+    // A variable with this name hides the functions, as with other types.
+    let File = "x"
+    print(File.len())                               // expect: 1
+}
