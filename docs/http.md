@@ -1,6 +1,6 @@
 # HTTP
 
-*Status: proposed. Nothing of this is implemented yet.*
+*Status: approved. The [steps](#steps) say what is implemented.*
 
 A backend answers requests, and sends some to others. This document says how both look, what happens when something goes
 wrong, and in which order to build it. [Choices](#choices) gives the reasons.
