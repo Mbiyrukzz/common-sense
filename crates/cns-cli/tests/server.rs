@@ -1063,6 +1063,35 @@ fn what_arrived_before_the_signal_is_answered() {
     assert_eq!(server.end().out, "answered 3\nthen 0\n");
 }
 
+/// Also if this is just when the program begins to listen. That is a matter of microseconds, so
+/// this tries it often, with several programs at once.
+#[test]
+fn a_signal_right_after_the_start_is_noticed() {
+    // The shell sends it faster than another program would.
+    let command = r#"exec 3>&1
+        { "$0" run main.cns 2>&1 >&3 & echo $!; wait $!; echo "ended $?"; } |
+        { read id; read line; kill -TERM $id; cat; }"#;
+    let try_often = |thread: usize| {
+        let port = free_port().to_string();
+        let source = shop(30_000).replace("PORT", &port);
+        let dir = folder(&format!("at_once_{thread}"), &source);
+        for _ in 0..25 {
+            let mut shell = Command::new("sh");
+            let shell = shell.args(["-c", command, env!("CARGO_BIN_EXE_cns")]);
+            let output = shell.current_dir(&dir).output().unwrap();
+            let out = String::from_utf8(output.stdout).unwrap();
+            let mut lines: Vec<&str> = out.lines().collect();
+            lines.sort_unstable();
+            assert_eq!(lines, ["answered 0", "ended 0", "then 0"]);
+        }
+    };
+    std::thread::scope(|scope| {
+        for thread in 0..8 {
+            scope.spawn(move || try_often(thread));
+        }
+    });
+}
+
 /// Nobody can send a request any more, so this would take forever.
 #[test]
 fn a_program_can_be_stuck_after_stopping() {

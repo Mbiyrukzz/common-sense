@@ -345,6 +345,8 @@ impl Thread {
     }
 
     fn signal(&mut self, signal: signals::Number) {
+        // The program may have begun to listen just now.
+        self.follow_orders();
         let mut servers = self.shared.servers.values();
         if !servers.any(|server| matches!(server.state, Takes::All { .. })) {
             // Nobody waits for it, or somebody is tired of waiting.
