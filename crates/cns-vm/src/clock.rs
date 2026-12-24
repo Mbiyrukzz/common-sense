@@ -12,7 +12,7 @@ pub trait Clock {
     fn elapsed(&self) -> i64;
 
     /// Returns once `elapsed` has reached this. The VM calls it when all tasks are
-    /// waiting, and at least one of them for a certain time.
+    /// waiting, at least one of them for a certain time, and none for the network.
     fn wait_until(&self, elapsed: i64);
 }
 

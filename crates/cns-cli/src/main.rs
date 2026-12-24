@@ -2,7 +2,11 @@
 
 mod disk;
 mod effects;
+mod http1;
+mod network;
 mod project;
+mod server;
+mod signals;
 
 use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
@@ -12,12 +16,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use ariadne::{Color, Config, IndexType, Label, Report, ReportKind};
 use cns_bytecode::{MAGIC, Module, VerifiedModule};
 use cns_syntax::{Diagnostic, Sources, Text};
-use cns_vm::{
-    Clock, Disk, Host, Limits, Location, Network, NoNetwork, SimulatedClock, SimulatedNetwork,
-    Trap, TrapKind,
-};
+use cns_vm::{Clock, Host, Limits, Location, SimulatedClock, SimulatedNetwork, Trap, TrapKind};
 
 use crate::disk::{RealDisk, SimulatedDisk};
+use crate::network::RealNetwork;
 use crate::project::{Problem, Root, Target};
 
 const USAGE: &str = "\
@@ -143,8 +145,17 @@ fn command(args: &[String]) -> Result<(), Failure> {
                 (None, Some(now)) => simulate(&module, &limits, now, seed),
                 (None, None) => {
                     let clock = &RealClock(Instant::now());
-                    let network = &NoNetwork(NOT_YET);
-                    run(&module, &limits, clock, &RealDisk, network, None)
+                    let network = &RealNetwork::default();
+                    let host = Host {
+                        out: &mut io::stdout().lock(),
+                        clock,
+                        disk: &RealDisk,
+                        network,
+                        // Whoever started the program is not there for each request.
+                        failed: Some(&mut |trap| show_trap(trap, true)),
+                        seed: None,
+                    };
+                    run(&module, &limits, host)
                 }
             }
         }
@@ -426,12 +437,17 @@ fn micros(time: Duration) -> i64 {
     i64::try_from(time.as_micros()).unwrap_or(i64::MAX)
 }
 
+/// The time now, in microseconds since the start of 1970 in UTC.
+fn unix_time() -> i64 {
+    match SystemTime::now().duration_since(UNIX_EPOCH) {
+        Ok(since) => micros(since),
+        Err(before) => -micros(before.duration()),
+    }
+}
+
 impl Clock for RealClock {
     fn now(&self) -> i64 {
-        match SystemTime::now().duration_since(UNIX_EPOCH) {
-            Ok(since) => micros(since),
-            Err(before) => -micros(before.duration()),
-        }
+        unix_time()
     }
 
     fn elapsed(&self) -> i64 {
@@ -444,25 +460,7 @@ impl Clock for RealClock {
     }
 }
 
-const NOT_YET: &str = "only simulated runs have a network yet, see --now in `cns help`";
-
-fn run(
-    module: &VerifiedModule,
-    limits: &Limits,
-    clock: &dyn Clock,
-    disk: &dyn Disk,
-    network: &dyn Network,
-    seed: Option<u64>,
-) -> Result<(), Failure> {
-    // Stdout is line-buffered, so output appears as the program produces it.
-    let host = Host {
-        out: &mut io::stdout().lock(),
-        clock,
-        disk,
-        network,
-        failed: None,
-        seed,
-    };
+fn run(module: &VerifiedModule, limits: &Limits, host: Host) -> Result<(), Failure> {
     match cns_vm::run(module, limits, host) {
         Ok(()) => Ok(()),
         // The reader went away, as in `cns run x.cns | head`. Not an error.
@@ -471,7 +469,7 @@ fn run(
             ..
         }) if e.kind() == io::ErrorKind::BrokenPipe => Ok(()),
         Err(trap) => {
-            show_trap(&trap);
+            show_trap(&trap, false);
             Err(Failure::Trapped)
         }
     }
@@ -488,9 +486,15 @@ fn simulate(
     seed: Option<u64>,
 ) -> Result<(), Failure> {
     let disk = SimulatedDisk::default();
-    let clock = SimulatedClock::new(now);
-    let network = SimulatedNetwork::default();
-    let result = run(module, limits, &clock, &disk, &network, seed);
+    let host = Host {
+        out: &mut io::stdout().lock(),
+        clock: &SimulatedClock::new(now),
+        disk: &disk,
+        network: &SimulatedNetwork::default(),
+        failed: None,
+        seed,
+    };
+    let result = run(module, limits, host);
     let changes = disk.changes();
     if !changes.is_empty() {
         eprintln!(
@@ -537,22 +541,31 @@ fn try_seeds(
 /// How many calls to show at each end of a long trace.
 const TRACE_ENDS: usize = 5;
 
-fn show_trap(trap: &Trap) {
-    eprintln!("[{}] Stopped: {}", trap.kind.code(), trap.kind);
-    show_trace(&trap.trace);
-    for trace in &trap.waiting {
-        eprintln!("Also waiting:");
-        show_trace(trace);
-    }
-    if let Some(request) = &trap.request {
-        eprintln!("While answering {request}");
-    }
-    if trap.listening {
-        eprintln!("In a simulated run, only the program itself can send it requests");
-    }
+/// Writes a line to stderr. If nobody reads that, this is no reason to stop.
+fn say(text: &str) {
+    let _ = io::stderr().write_all(format!("{text}\n").as_bytes());
 }
 
-fn show_trace(trace: &[Location]) {
+/// `goes_on` is true if only a request was stopped.
+fn show_trap(trap: &Trap, goes_on: bool) {
+    let mut lines = vec![format!("[{}] Stopped: {}", trap.kind.code(), trap.kind)];
+    lines.extend(trace_lines(&trap.trace));
+    for trace in &trap.waiting {
+        lines.push("Also waiting:".to_string());
+        lines.extend(trace_lines(trace));
+    }
+    if let Some(request) = &trap.request {
+        let goes_on = if goes_on { ". The server goes on" } else { "" };
+        lines.push(format!("While answering {request}{goes_on}"));
+    }
+    if trap.listening {
+        let why = "In a simulated run, only the program itself can send it requests";
+        lines.push(why.to_string());
+    }
+    say(&lines.join("\n"));
+}
+
+fn trace_lines(trace: &[Location]) -> Vec<String> {
     // For a program, the standard library is a part of the language.
     let mut started_task = false;
     let shown = trace.iter().filter_map(|at| {
@@ -560,24 +573,21 @@ fn show_trace(trace: &[Location]) {
         let is_own = !cns_syntax::is_std(&at.source);
         is_own.then(|| (at, std::mem::take(&mut started_task)))
     });
-    let trace: Vec<(&Location, bool)> = shown.collect();
-    let hidden = trace.len().saturating_sub(2 * TRACE_ENDS);
-    for (i, &(at, started_task)) in trace.iter().enumerate() {
-        if hidden > 0 && i == TRACE_ENDS {
-            eprintln!("  ... {hidden} more calls ...");
-        }
-        if hidden > 0 && (TRACE_ENDS..TRACE_ENDS + hidden).contains(&i) {
-            continue;
-        }
+    let lines = shown.map(|(at, started_task)| {
         let from = if started_task { "a task from " } else { "" };
-        match at.pos {
-            Some(pos) => {
-                let (line, col) = (pos.line, pos.col);
-                eprintln!("  in {from}{} ({}:{line}:{col})", at.func, at.source);
-            }
-            None => eprintln!("  in {from}{}", at.func),
-        }
+        let place = at
+            .pos
+            .map(|pos| format!(" ({}:{}:{})", at.source, pos.line, pos.col));
+        format!("  in {from}{}{}", at.func, place.unwrap_or_default())
+    });
+    let mut lines: Vec<String> = lines.collect();
+    if let Some(hidden) = lines.len().checked_sub(2 * TRACE_ENDS)
+        && hidden > 0
+    {
+        let instead = format!("  ... {hidden} more calls ...");
+        lines.splice(TRACE_ENDS..TRACE_ENDS + hidden, [instead]);
     }
+    lines
 }
 
 fn print_all(text: &str) -> Result<(), Failure> {

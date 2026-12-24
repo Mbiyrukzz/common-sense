@@ -1,20 +1,16 @@
-// A service that sells tea, and a test for it.
-//
-// Until services can run for real, only the test does something:
-//
-//     cns run --seeds 100 examples/stock_service.cns
+// A service that sells tea.
 
 import std/http
 
 // The task that keeps the stock gets these from all requests.
-enum Ask {
+pub enum Ask {
     // The answer is how many are left, or nothing if we do not sell this.
     Count(String, Channel<Option<Int>>)
     // The answer is whether there were enough.
     Take(String, Int, Channel<Bool>)
 }
 
-fn keep_stock(asks: Channel<Ask>) {
+pub fn keep_stock(asks: Channel<Ask>) {
     var stock = ["tea": 10, "green tea": 3]
     // Ends when the channel is closed.
     for ask in asks {
@@ -29,7 +25,7 @@ fn keep_stock(asks: Channel<Ask>) {
     }
 }
 
-struct Shop: http.Service {
+pub struct Shop: http.Service {
     asks: Channel<Ask>
 
     fn answer(self, request: http.Request) -> http.Response {
@@ -80,51 +76,4 @@ fn read_order(json: Json) -> Option<Order> {
     let order = Order { item: json.get("item")?.string()?, count: json.get("count")?.int()? }
     if order.count < 1 { return None }
     return Some(order)
-}
-
-// Gives the status.
-fn order(item: String, count: Int) -> Int {
-    let json = Json.Object(["item": Json.String(item), "count": Json.Number(to_decimal(count))])
-    return match http.post("http://localhost:8080/orders", json) {
-        Ok(response) => response.status
-        Err(_) => 0
-    }
-}
-
-fn get(path: String) -> String {
-    return match http.get("http://localhost:8080${path}") {
-        Ok(response) => "${response.status} ${response.body}"
-        Err(error) => "${error}"
-    }
-}
-
-fn main() {
-    let asks: Channel<Ask> = Channel.new(100)
-    scope {
-        spawn keep_stock(asks)
-        let shop = Shop { asks: asks }
-
-        // `answer` is a method like any other, so most tests need no network.
-        let wrong = http.Request.new("POST", "/orders").with_json(Json.Object(["item": Json.String("tea")]))
-        assert(shop.answer(wrong).status == 400)
-        assert(shop.answer(http.Request.new("DELETE", "/stock/tea")).status == 404)
-
-        scope {
-            let server = spawn http.serve(8080, shop)
-            print(get("/stock/${http.encode("green tea")}"))
-            print(get("/stock/coffee"))
-
-            // Three want four of ten at the same time. Whoever is last gets none.
-            var results: List<Int> = []
-            scope {
-                results = [spawn order("tea", 4), spawn order("tea", 4), spawn order("tea", 4)].wait_all()
-            }
-            results.sort()
-            print(results.len())
-            for status in results { print(status) }
-            print(get("/stock/tea"))
-            server.cancel()
-        }
-        asks.close()
-    }
 }

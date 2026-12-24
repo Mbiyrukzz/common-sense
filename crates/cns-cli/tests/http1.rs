@@ -1,0 +1,455 @@
+//! Reads requests as they come from the network, whole and broken, in any pieces.
+
+use cns_vm::{Headers, MAX_HEAD, Request, Response};
+
+#[path = "common/requests.rs"]
+mod requests;
+
+#[path = "../src/http1.rs"]
+mod http1;
+
+use http1::{Message, Reader, Step};
+use requests::{MAX_BODY, Random, broken, pieces, request, written};
+
+/// Everything that a connection gets out of these pieces: the requests, and how it ends.
+#[derive(Debug, PartialEq, Eq)]
+struct Read {
+    messages: Vec<Message>,
+    refused: Option<u16>,
+    /// True if there is nothing left. False where it was refused.
+    is_empty: bool,
+}
+
+fn read(pieces: &[&[u8]], max_body: usize) -> Read {
+    let mut reader = Reader::new(max_body);
+    let mut messages = Vec::new();
+    for piece in pieces {
+        reader.feed(piece);
+        loop {
+            match reader.next() {
+                Step::More => break,
+                Step::Request(message) => messages.push(*message),
+                Step::Refuse(status) => {
+                    return Read {
+                        messages,
+                        refused: Some(status),
+                        is_empty: false,
+                    };
+                }
+            }
+            assert!(!reader.has_head());
+        }
+        assert!(reader.body_size() <= max_body);
+    }
+    Read {
+        messages,
+        refused: None,
+        is_empty: reader.is_empty(),
+    }
+}
+
+/// How a request with this text before its body is read.
+fn read_text(text: &str) -> Read {
+    read(&[text.as_bytes()], 10)
+}
+
+fn one(text: &str) -> Message {
+    let mut read = read_text(text);
+    assert_eq!(read.messages.len(), 1, "{text:?} {read:?}");
+    assert!(read.is_empty, "{text:?} {read:?}");
+    read.messages.remove(0)
+}
+
+fn refused(text: &str) -> u16 {
+    let read = read_text(text);
+    assert!(read.messages.is_empty(), "{text:?} {read:?}");
+    read.refused.unwrap_or_else(|| panic!("{text:?} {read:?}"))
+}
+
+#[test]
+fn whole_requests() {
+    let message =
+        one("POST /a?b=c HTTP/1.1\r\nHost: a\r\nX-A:  b c \r\nContent-Length: 3\r\n\r\nabc");
+    let headers = [("host", "a"), ("x-a", "b c")];
+    let headers = headers.map(|(name, value)| (name.to_string(), value.to_string()));
+    let wanted = Request {
+        method: "POST".to_string(),
+        url: "/a?b=c".to_string(),
+        headers: headers.to_vec(),
+        body: "abc".to_string(),
+    };
+    assert_eq!(message.request, wanted);
+    assert!(!message.close && !message.only_head);
+
+    let url = |target: &str| {
+        one(&format!("GET {target} HTTP/1.1\r\nhost: a\r\n\r\n"))
+            .request
+            .url
+    };
+    assert_eq!(url("/"), "/");
+    assert_eq!(url("http://a.example:80/b?c"), "/b?c");
+    assert_eq!(url("HTTPS://a.example"), "/");
+    assert_eq!(url("http://a.example?c=/"), "/?c=/");
+    assert_eq!(url("/ü?€"), "/ü?€");
+    assert_eq!(url("//a"), "//a");
+
+    let head = one("HEAD / HTTP/1.1\r\nhost: a\r\n\r\n");
+    assert!(head.only_head);
+    assert_eq!(head.request.method, "GET");
+
+    let closes = |more: &str| one(&format!("GET / HTTP/1.1\r\nhost: a\r\n{more}\r\n")).close;
+    assert!(closes("connection: close\r\n"));
+    assert!(closes("Connection: x, CLOSE\r\n"));
+    assert!(closes("connection: x\r\nconnection: close\r\n"));
+    assert!(!closes("connection: keep-alive, closed\r\n"));
+    // The old version has no `host`, and ends after each response.
+    assert!(one("GET / HTTP/1.0\r\n\r\n").close);
+}
+
+/// Each of these could hide a request from somebody who reads it in another way, or is
+/// no HTTP at all.
+#[test]
+fn what_is_refused() {
+    let with = |more: &str| refused(&format!("POST / HTTP/1.1\r\nhost: a\r\n{more}\r\n"));
+    let bad = [
+        "content-length: 3\r\ncontent-length: 3\r\n",
+        "content-length: 3, 3\r\n",
+        "content-length: +3\r\n",
+        "content-length: \r\n",
+        "content-length: 0x3\r\n",
+        "content-length: 3\r\ntransfer-encoding: chunked\r\n",
+        "transfer-encoding: chunked\r\ntransfer-encoding: chunked\r\n",
+        "transfer-encoding: gzip, chunked\r\n",
+        "transfer-encoding: identity\r\n",
+        "transfer-encoding : chunked\r\n",
+        "transfer-encoding: \u{b}chunked\r\n",
+        "host: b\r\n",
+        "x-a: b\r\n c: d\r\n",
+        "x-a\r\n",
+        ": a\r\n",
+        "x a: b\r\n",
+        "ü: b\r\n",
+        "x-a: b\nc: d\r\n",
+        "x-a: b\rc: d\r\n",
+        "x-a: b\0\r\n",
+        "x-a: b\r\r\n",
+    ];
+    for more in bad {
+        assert_eq!(with(more), 400, "{more:?}");
+    }
+    let large = "99999999999999999999999";
+    assert_eq!(with("content-length: 11\r\n"), 413);
+    assert_eq!(with(&format!("content-length: {large}\r\n")), 413);
+
+    let lines = [
+        "GET / HTTP/1.1",
+        "GET / HTTP/2.0\r\nhost: a",
+        "GET / HTTP/1.1 \r\nhost: a",
+        "GET  / HTTP/1.1\r\nhost: a",
+        "GET /a b HTTP/1.1\r\nhost: a",
+        "GET /a#b HTTP/1.1\r\nhost: a",
+        "GET /\t HTTP/1.1\r\nhost: a",
+        "GET a HTTP/1.1\r\nhost: a",
+        "GET ftp://a/ HTTP/1.1\r\nhost: a",
+        "GET /\r\nhost: a",
+        "get / HTTP/1.1\r\nhost: a",
+        "\u{16}\u{3}\u{1}",
+        " GET / HTTP/1.1\r\nhost: a",
+        "POST / HTTP/1.0\r\ntransfer-encoding: chunked",
+    ];
+    for line in lines {
+        assert_eq!(refused(&format!("{line}\r\n\r\n")), 400, "{line:?}");
+    }
+
+    let chunks = |chunks: &str| {
+        let head = "POST / HTTP/1.1\r\nhost: a\r\ntransfer-encoding: chunked\r\n\r\n";
+        read_text(&format!("{head}{chunks}"))
+    };
+    let bodies = [
+        ("0\r\n\r\n", ""),
+        ("3\r\nabc\r\n0\r\n\r\n", "abc"),
+        ("00A;x=y\r\n0123456789\r\n0\r\na: b\r\n\r\n", "0123456789"),
+    ];
+    for (text, body) in bodies {
+        assert_eq!(chunks(text).messages[0].request.body, body);
+    }
+    let long = "0".repeat(300);
+    let bad = [
+        ("\r\n", 400),
+        ("g\r\n", 400),
+        ("0x1\r\n", 400),
+        ("+1\r\n", 400),
+        (" 1\r\n", 400),
+        ("1 \r\n", 400),
+        ("1 a\r\n", 400),
+        ("1;\u{b}\r\n", 400),
+        ("1\n", 400),
+        ("1\r\nabc", 400),
+        ("1\r\na\n", 400),
+        ("0\r\na\r\n", 400),
+        ("0\r\n\n", 400),
+        ("b\r\n", 413),
+        ("6\r\nabcdef\r\n5\r\n", 413),
+        ("ffffffffffffffff\r\n", 413),
+        ("6\r\nabcdef\r\nffffffffffffffff\r\n", 413),
+        ("fffffffffffffffffff\r\n", 413),
+        (&long, 400),
+        (&format!("{long}\r\n"), 400),
+    ];
+    for (text, status) in bad {
+        assert_eq!(chunks(text).refused, Some(status), "{text:?}");
+    }
+    // Lines after the body count like those before it.
+    let line = format!("a: {}\r\n", "b".repeat(1_000));
+    assert_eq!(
+        chunks(&format!("0\r\n{}", line.repeat(20))).refused,
+        Some(431)
+    );
+    assert_eq!(
+        chunks(&format!("0\r\n{}\r\n", line.repeat(10))).refused,
+        None
+    );
+
+    let body = |body: &[u8]| {
+        let head = b"POST / HTTP/1.1\r\nhost: a\r\ncontent-length: 2\r\n\r\n";
+        read(&[head, body], 10).refused
+    };
+    assert_eq!(body("ü".as_bytes()), None);
+    assert_eq!(body(b"\xc3\xc3"), Some(400));
+}
+
+#[test]
+fn what_comes_before_the_body_has_a_limit() {
+    let start = "GET / HTTP/1.1\r\nhost: a\r\nx: ";
+    let most = MAX_HEAD - start.len() - "\r\n\r\n".len();
+    for cut in [1, 1_000, 100_000] {
+        let read = |size: usize| {
+            let text = format!("{start}{}\r\n\r\n", "x".repeat(size));
+            read(&text.as_bytes().chunks(cut).collect::<Vec<_>>(), 10)
+        };
+        assert_eq!(read(most).messages.len(), 1);
+        assert_eq!(read(most + 1).refused, Some(431));
+    }
+    assert_eq!(refused(&"A".repeat(MAX_HEAD)), 431);
+}
+
+#[test]
+fn a_client_can_ask_before_it_sends_the_body() {
+    let mut reader = Reader::new(10);
+    let head = "POST / HTTP/1.1\r\nhost: a\r\ncontent-length: 2\r\nExpect: 100-Continue\r\n\r\n";
+    reader.feed(head.as_bytes());
+    assert!(!reader.has_to_go_on());
+    assert_eq!(reader.next(), Step::More);
+    assert_eq!(reader.body_size(), 2);
+    assert!(reader.has_to_go_on());
+    assert!(!reader.has_to_go_on());
+    reader.feed(b"ab");
+    assert!(matches!(reader.next(), Step::Request(_)));
+    // Who has sent it already does not need an answer, and neither does who sends too much.
+    reader.feed(format!("{head}ab").as_bytes());
+    assert!(matches!(reader.next(), Step::Request(_)));
+    reader.feed(head.replace("length: 2", "length: 11").as_bytes());
+    assert_eq!(reader.next(), Step::Refuse(413));
+    assert_eq!(http1::GO_ON, b"HTTP/1.1 100 Continue\r\n\r\n");
+}
+
+#[test]
+fn however_a_request_is_written() {
+    let (mut large, mut long) = (0, 0);
+    for number in 0..20_000 {
+        let mut random = Random::new(number);
+        let mut bytes = Vec::new();
+        let mut wanted = Vec::new();
+        let mut refused = None;
+        for _ in 0..1 + random.below(4) {
+            let mut request = request(&mut random);
+            bytes.extend(written(&request, &mut random));
+            let is_long = request
+                .headers
+                .iter()
+                .any(|(_, value)| value.len() > 16_400);
+            if is_long || request.body.len() > MAX_BODY {
+                refused = Some(if is_long { 431 } else { 413 });
+                (large, long) = (large + usize::from(!is_long), long + usize::from(is_long));
+                break;
+            }
+            let only_head = request.method == "HEAD";
+            if only_head {
+                request.method = "GET".to_string();
+            }
+            wanted.push(Message {
+                request,
+                close: false,
+                only_head,
+            });
+        }
+        let found = read(&pieces(&bytes, &mut random), MAX_BODY);
+        let wanted = Read {
+            messages: wanted,
+            refused,
+            is_empty: refused.is_none(),
+        };
+        assert_eq!(found, wanted, "{number} {}", bytes.escape_ascii());
+    }
+    assert!(large > 100 && long > 100, "{large} {long}");
+}
+
+/// What comes before the body.
+struct Head {
+    /// The method, the target and the version.
+    line: String,
+    headers: Headers,
+    /// How many bytes that were.
+    size: usize,
+}
+
+/// What `httparse` finds.
+fn other_reader(bytes: &[u8]) -> Option<Head> {
+    let mut headers = [httparse::EMPTY_HEADER; 100];
+    let mut request = httparse::Request::new(&mut headers);
+    let httparse::Status::Complete(size) = request.parse(bytes).ok()? else {
+        return None;
+    };
+    let line = format!("{} {} {}", request.method?, request.path?, request.version?);
+    let headers = request.headers.iter().map(|header| {
+        let value = String::from_utf8_lossy(header.value);
+        (
+            header.name.to_ascii_lowercase(),
+            value.trim_matches([' ', '\t']).to_string(),
+        )
+    });
+    Some(Head {
+        line,
+        headers: headers.collect(),
+        size,
+    })
+}
+
+#[test]
+fn broken_requests_are_the_same_in_any_pieces() {
+    let (mut refused, mut accepted) = (0, 0);
+    for number in 0..40_000 {
+        let mut random = Random::new(number);
+        let mut bytes = Vec::new();
+        for _ in 0..1 + random.below(2) {
+            bytes.extend(written(&request(&mut random), &mut random));
+        }
+        let bytes = broken(bytes, &mut random);
+        let whole = read(&[&bytes], MAX_BODY);
+        let cut = read(&pieces(&bytes, &mut random), MAX_BODY);
+        assert_eq!(whole, cut, "{number} {}", bytes.escape_ascii());
+        refused += usize::from(whole.refused.is_some());
+
+        // This one is less strict, but should never see anything else in the same bytes.
+        let start = bytes.chunks(2).take_while(|two| two == b"\r\n").count() * 2;
+        let Some(message) = whole.messages.first() else {
+            continue;
+        };
+        accepted += 1;
+        let Some(Head {
+            line,
+            headers,
+            size,
+        }) = other_reader(&bytes[start..])
+        else {
+            panic!("{number} only we accept {}", bytes.escape_ascii());
+        };
+        let request = &message.request;
+        let method = if message.only_head {
+            "HEAD"
+        } else {
+            &request.method
+        };
+        assert!(line.starts_with(&format!("{method} ")), "{number} {line}");
+        let version = if line.ends_with('1') { 1 } else { 0 };
+        assert!(
+            line.contains(request.url.trim_start_matches('/')),
+            "{number} {line}"
+        );
+        assert!(version == 1 || message.close);
+        let kept = headers
+            .iter()
+            .filter(|(name, _)| !cns_vm::is_about_the_message(name));
+        assert!(
+            kept.eq(&request.headers),
+            "{number} {headers:?}\n{request:?}"
+        );
+        // Without chunks, the body is what comes next.
+        if !headers.iter().any(|(name, _)| name == "transfer-encoding") {
+            let body = &bytes[start + size..][..request.body.len()];
+            assert_eq!(body, request.body.as_bytes());
+        }
+    }
+    assert!(
+        refused > 10_000 && accepted > 10_000,
+        "{refused} {accepted}"
+    );
+}
+
+/// Bytes that nobody would send, made of what matters to the reader.
+#[test]
+fn any_bytes_are_the_same_in_any_pieces() {
+    let words: &[&[u8]] = &[
+        b"GET ",
+        b"POST ",
+        b"/",
+        b" HTTP/1.1\r\n",
+        b"host: a\r\n",
+        b"\r\n",
+        b"\r\n\r\n",
+        b"\n",
+        b"\r",
+        b"content-length: 4\r\n",
+        b"transfer-encoding: chunked\r\n",
+        b"0\r\n\r\n",
+        b"4\r\nabcd\r\n",
+        b"5",
+        b"\xff",
+        b"a",
+        b" ",
+        b":",
+        b";",
+        b"GET / HTTP/1.1\r\nhost: a\r\n\r\n",
+        b"POST / HTTP/1.1\r\nhost: a\r\ntransfer-encoding: chunked\r\n\r\n",
+    ];
+    let mut messages = 0;
+    for number in 0..100_000 {
+        let mut random = Random::new(number);
+        let count = random.below(12);
+        let bytes = (0..count)
+            .map(|_| random.pick(words))
+            .collect::<Vec<_>>()
+            .concat();
+        let whole = read(&[&bytes], 8);
+        let cut = read(&pieces(&bytes, &mut random), 8);
+        assert_eq!(whole, cut, "{number} {}", bytes.escape_ascii());
+        messages += whole.messages.len();
+    }
+    assert!(messages > 5_000, "{messages}");
+}
+
+#[test]
+fn responses() {
+    let text = |response: &Response, close, only_head| {
+        String::from_utf8(http1::response(response, close, only_head, 0)).unwrap()
+    };
+    let headers = vec![("x-a".to_string(), "b".to_string())];
+    let response = Response::new(200, headers, "ü".to_string()).unwrap();
+    let start = "HTTP/1.1 200 OK\r\ndate: Thu, 01 Jan 1970 00:00:00 GMT\r\nx-a: b\r\n";
+    assert_eq!(
+        text(&response, false, false),
+        format!("{start}content-length: 2\r\n\r\nü")
+    );
+    assert_eq!(
+        text(&response, true, true),
+        format!("{start}content-length: 2\r\nconnection: close\r\n\r\n")
+    );
+    // With a body or a length, the client would wait for something.
+    let nothing = text(&Response::empty(204), false, false);
+    assert!(!nothing.contains("length") && nothing.ends_with("GMT\r\n\r\n"));
+    assert!(text(&Response::empty(404), false, false).contains("content-length: 0\r\n"));
+    // A program can say what it knows better.
+    let headers = vec![("date".to_string(), "x".to_string())];
+    let dated = Response::new(299, headers, String::new()).unwrap();
+    assert!(text(&dated, false, false).starts_with("HTTP/1.1 299 \r\ndate: x\r\ncontent-length"));
+}

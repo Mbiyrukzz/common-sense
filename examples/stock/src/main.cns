@@ -1,0 +1,21 @@
+// Answers requests until Ctrl-C:
+//
+//     cns run
+//     curl localhost:8080/stock/tea
+//     curl localhost:8080/orders -d '{"item": "tea", "count": 4}'
+
+import std/http
+import shop
+
+fn main() {
+    let asks: Channel<shop.Ask> = Channel.new(100)
+    scope {
+        spawn shop.keep_stock(asks)
+        match http.serve(8080, shop.Shop { asks: asks }) {
+            Ok(count) => print("answered ${count} requests")
+            Err(message) => print("cannot start: ${message}")
+        }
+        // Ends the task that keeps the stock.
+        asks.close()
+    }
+}

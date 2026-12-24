@@ -66,7 +66,10 @@ The instruction set is defined in one table in
   so a run with the same seed, clock, files and program is the same.
 - Everything outside of the VM is behind `Host`: where the program prints, the clock, the seed, a `Disk` with the
   files, and a `Network`. `cns` has two of the disks: one for the files of the computer, and one that keeps changes in
-  memory. The only network so far is `SimulatedNetwork`, which consists of the servers of the program.
+  memory. There are also two networks. `SimulatedNetwork` consists of the servers of the program. The real one has a thread for
+  all connections in `crates/cns-cli/src/server.rs`, which gives whole requests to the VM and gets whole responses.
+- When all tasks wait and one of them needs the network, the VM waits there. Otherwise it waits with the clock. After
+  each turn it looks whether something has arrived.
 - Functions for strings, decimals, dates, times, JSON, files and HTTP are part of the VM, and called with `Native`. The table in
   `crates/cns-bytecode/src/native.rs` lists them with their signatures. A new
   one needs an entry there, but no new instruction. Unlike `Call`, `Native` leaves its

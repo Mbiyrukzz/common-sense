@@ -29,12 +29,15 @@ use cns_bytecode::{
     VerifiedModule,
 };
 
-pub use calendar::parse_time;
+pub use calendar::{http_time, parse_time};
 use channel::Channel;
 pub use clock::{Clock, SimulatedClock};
 pub use disk::{Disk, FileError, NoDisk};
 use heap::{Given, Handle, Key, List, Map, Meter, Object, Slot, Text, give, object};
-pub use http::{Address, Headers, Request, Response, SendError};
+pub use http::{
+    Address, Headers, MAX_HEAD, Request, Response, SendError, is_about_the_message, is_header_name,
+    is_method, wrong_in_header,
+};
 use native::Room;
 pub use network::{Event, Listen, Network, NoNetwork, SimulatedNetwork};
 use requests::Requests;

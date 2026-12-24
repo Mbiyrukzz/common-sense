@@ -3,7 +3,8 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
 
-use crate::http::{Address, Request, Response, SendError};
+use crate::clock::Clock;
+use crate::http::{Address, MAX_HEAD, Request, Response, SendError};
 
 /// Where a server listens, and what it accepts.
 #[derive(Clone, Debug)]
@@ -12,6 +13,9 @@ pub struct Listen {
     pub port: u16,
     /// How many bytes the body of a request can have.
     pub max_body: usize,
+    /// How many microseconds a request can take until all of it is there. After that, the
+    /// program has as many to answer it.
+    pub at_most: i64,
 }
 
 /// Something that happened outside of the program.
@@ -28,11 +32,13 @@ pub enum Event {
         id: u64,
         result: Result<Response, SendError>,
     },
+    /// Somebody wants the program to stop. This server has got its last request.
+    Stopped(u64),
 }
 
 /// The network that a program can use. Whoever runs it decides what that is.
 ///
-/// Nothing here waits. What takes time comes as an `Event` later. Times are by
+/// Only `wait` waits. What takes time comes as an `Event` later. Times are by
 /// `Clock::elapsed`.
 pub trait Network {
     /// Takes requests for a server from now on. If that is not possible, this
@@ -54,8 +60,16 @@ pub trait Network {
     /// The next event, if one has happened by now.
     fn poll(&self, now: i64) -> Option<Event>;
 
-    /// When the next one happens, if there will be one.
-    fn next(&self) -> Option<i64>;
+    /// Returns once there may be another event, or once the time is `until`. Gives
+    /// false if neither can happen. The VM calls this when all tasks are waiting, and
+    /// at least one of them for a request or an answer.
+    fn wait(&self, until: Option<i64>, clock: &dyn Clock) -> bool;
+}
+
+/// Waits until the first of these times, if there is one.
+fn wait_for_first(times: [Option<i64>; 2], clock: &dyn Clock) -> bool {
+    let first = times.into_iter().flatten().min();
+    first.map(|time| clock.wait_until(time)).is_some()
 }
 
 /// For programs that may not use the network. Has the reason.
@@ -80,8 +94,8 @@ impl Network for NoNetwork {
         None
     }
 
-    fn next(&self) -> Option<i64> {
-        None
+    fn wait(&self, until: Option<i64>, clock: &dyn Clock) -> bool {
+        wait_for_first([until, None], clock)
     }
 }
 
@@ -89,9 +103,6 @@ impl Network for NoNetwork {
 /// moves only when all tasks wait, so a server that starts at the same time is
 /// ready by then.
 const TRAVEL: i64 = 1_000;
-
-/// How many bytes there can be before the body of a request.
-pub const MAX_HEAD: usize = 16 << 10;
 
 /// A network that consists of the servers in the program itself.
 #[derive(Default)]
@@ -246,11 +257,13 @@ impl Network for SimulatedNetwork {
         Some(state.arrive(id, travelling))
     }
 
-    fn next(&self) -> Option<i64> {
+    fn wait(&self, until: Option<i64>, clock: &dyn Clock) -> bool {
         let state = self.0.borrow();
-        if !state.answers.is_empty() {
-            return Some(i64::MIN);
-        }
-        Some(state.travelling.first_key_value()?.1.time)
+        let first = state.travelling.first_key_value();
+        let next = match state.answers.is_empty() {
+            true => first.map(|(_, travelling)| travelling.time),
+            false => Some(i64::MIN),
+        };
+        wait_for_first([until, next], clock)
     }
 }

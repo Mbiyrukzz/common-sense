@@ -34,11 +34,12 @@ cargo build --release
 
 `cns help` lists the options of `run`, such as limits. `--seeds 1000` runs a program with tasks in many
 orders to find mistakes, and `--seed` repeats one of these runs exactly. In such runs, services and
-those who send them requests are in the same program, as in `examples/stock_service.cns`.
+those who send them requests are in the same program, as in `examples/stock/src/test.cns`.
 
 Without a file, these work on the project in the current folder: the one with a
-`common.toml`, which starts at `src/main.cns`. `examples/shop` is one. It uses
-the packages in `examples/money` and `examples/receipts`, and allows the second one to use files.
+`common.toml`, which starts at `src/main.cns`. `examples/stock` is one, with a service that answers
+requests. `examples/shop` uses the packages in `examples/money` and `examples/receipts`, and allows
+the second one to use files.
 
 Exit codes: 0 success, 1 the code has errors, 2 `cns` was misused or could not
 read a file, 3 the program was stopped while running.
@@ -66,6 +67,8 @@ that channels lose nothing. Files in simulated runs are compared with real ones,
 and the effects that the compiler finds with what the finished code calls. In random projects,
 packages use files and the network only where `common.toml` allows it. Random services
 answer the same in every order, and leave nothing behind when they fail, are too slow or are stopped.
+A real server gives the same answers as a simulated one to requests that arrive in any pieces, and
+survives broken ones.
 
 ## Documents
 

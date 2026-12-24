@@ -198,6 +198,20 @@ pub fn time_text(time: i64) -> String {
     format!("{date}T{hour:02}:{minute:02}:{second:02}{fraction}Z")
 }
 
+/// As in the headers of HTTP: `Thu, 24 Dec 2026 09:30:00 GMT`.
+pub fn http_time(time: i64) -> String {
+    const DAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let date = date_of(time);
+    let Day { year, month, day } = Day::of(date);
+    let [hour, minute, second, _] = clock(time);
+    let weekday = DAYS[weekday(date) as usize - 1];
+    let month = MONTHS[month as usize - 1];
+    format!("{weekday}, {day:02} {month} {year:04} {hour:02}:{minute:02}:{second:02} GMT")
+}
+
 /// Such as `2d 1h 30m 0.25s`, without the parts that are 0.
 pub fn duration_text(duration: i64) -> String {
     let mut left = duration.unsigned_abs();
@@ -324,6 +338,23 @@ mod tests {
     }
 
     #[test]
+    fn times_for_http() {
+        let text = |time| http_time(parse_time(time).unwrap());
+        assert_eq!(
+            text("1970-01-01T00:00:00Z"),
+            "Thu, 01 Jan 1970 00:00:00 GMT"
+        );
+        assert_eq!(
+            text("1994-11-06T08:49:37.9Z"),
+            "Sun, 06 Nov 1994 08:49:37 GMT"
+        );
+        assert_eq!(
+            text("2026-12-28T23:59:59Z"),
+            "Mon, 28 Dec 2026 23:59:59 GMT"
+        );
+    }
+
+    #[test]
     fn any_number_can_be_used() {
         let odd = [i64::MIN, i64::MIN + 1, FIRST - 1, LAST + 1, i64::MAX];
         for a in odd {
@@ -334,6 +365,7 @@ mod tests {
             }
             assert_eq!(date_text(a), "1970-01-01");
             let _ = (weekday(a), start(a), date_of(a), clock(a), from_unix(a));
+            let _ = http_time(a);
             let _ = (to_unix(a), time_text(a), duration_text(a));
             assert_eq!(in_time_range(from_clock(a)), Some(from_clock(a)));
         }

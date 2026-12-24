@@ -70,9 +70,9 @@ fn main() {
         let server = spawn http.serve_with(settings, Sleeper { time: Duration.seconds(1) })
         print(post(10))                                   // expect: 200 awake.
         print(post(11))                                   // expect: 413 .
-        // The first line has 16 bytes, and there are two line breaks at the end.
-        print(with_header(16_384 - 16 - 5 - 2))           // expect: 200 awake.
-        print(with_header(16_384 - 16 - 5 - 1))           // expect: 431 .
+        // The first line has 16 bytes, the one with the host 22, and the last one 2.
+        print(with_header(16_384 - 16 - 22 - 5 - 2))      // expect: 200 awake.
+        print(with_header(16_384 - 16 - 22 - 5 - 1))      // expect: 431 .
         // Three at a time.
         print(time(3))                                    // expect: 1.001s
         print(time(4))                                    // expect: 2.001s

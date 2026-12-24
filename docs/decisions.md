@@ -293,6 +293,15 @@ nobody reads would hide one. The [design for HTTP](http.md#choices) has the othe
 tests that expect a certain time would only work with some seeds. The order in which requests are answered is random
 with a seed anyway, because the tasks are.
 
+**`serve` counts all requests that the program got.** It makes no difference whether they were answered with 200, 500 or, because
+they had to wait too long, 503. Those that the server refuses itself are not counted, as the program does not know of them.
+
+**When the program is told to stop, only `serve` ends.** The rest of the program may have something to finish, such as writing a
+file. A second Ctrl-C is there for programs that do not come to an end.
+
+**A server that has too many connections closes one that is idle.** Otherwise 10,000 clients that do nothing could keep all others
+out. An idle connection is safe for a second, as a request may already be on its way.
+
 **What nobody has asked for yet costs memory too.** A program can send the same large String a thousand times, and there is only one
 of it. But each request on its way is a copy, and that has to stay within `--memory`.
 
@@ -302,7 +311,7 @@ crosses a 32-byte line is slow. Any change to the interpreter moves all jumps, w
 
 ## Next, in order
 
-1. Services that run for real, and then sending requests for real. See the [design](http.md#steps).
+1. Sending requests for real. See the [design](http.md#steps).
 2. Databases, and making JSON from structs and back.
 
 A JIT comes after these, using Cranelift.

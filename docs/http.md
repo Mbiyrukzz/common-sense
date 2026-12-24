@@ -46,7 +46,7 @@ A service is a type with the trait `http.Service`, which has one method: `answer
 
 `http.serve(port, service)` waits for requests and answers them. Each gets a task of its own, so while one waits for
 something, the others go on. It returns when the program is told to stop, with Ctrl-C or the signal `SIGTERM`. It then
-takes no new requests, finishes those it has, and gives `Ok` with their total number. A second Ctrl-C ends the program
+takes no new requests, finishes those it has, and gives `Ok` with how many there were in total. A second Ctrl-C ends the program
 at once. If it cannot start, for example because another program uses the port, it gives an `Err` that says why.
 
 Only programs on the same computer can reach the service, unless the [settings](#settings) say otherwise.
@@ -137,7 +137,7 @@ struct Response {
 | Status | If the request |
 |---|---|
 | 400 | is not valid HTTP/1.1, leaves open where it ends, or has a body that is not UTF-8 |
-| 408 | takes longer than 10 seconds until its headers are there |
+| 408 | takes longer than 10 seconds until its headers are there, or longer than `at_most` until all of it is |
 | 413 | has a body that is larger than the settings allow |
 | 431 | has more than 16 KiB before the body |
 
@@ -180,6 +180,7 @@ let result = http.serve_with(settings, shop)
 | `at_most` | 30 seconds | how long a request can take, with the time it has to wait |
 
 There can be 10,000 connections, or as many as the system allows. One that has not been used for a minute is closed.
+If there are too many, the one that was not used for the longest time has to go.
 
 ## Sending requests
 
@@ -338,10 +339,13 @@ what is in `keep_stock`.
   | the library `hyper` | 44,000 | 4 threads, 35 MB | 18 |
 
   The programs that sent the requests ran on the same four cores.
+- The finished server answers 38,000 requests per second, and 37,000 with 9,900 idle connections. Then it has 2 threads
+  and takes 10 MB. For each of these requests, the VM reads JSON and makes some.
 - The event loop uses the crate `mio`, as Rust's own library has nothing for this. The signals come from
-  `signal-hook`. TLS for sending uses `rustls`, which brings 12 more crates and 1.5 MB. All of them are only in
-  `cns-cli`. The VM still depends on nothing, and knows the network as a part of its `Host`, like the clock and the
-  disk.
+  `signal-hook`. `socket2` asks for a longer queue of new connections. While the system makes room for more open
+  files, which takes up to 18 ms, the usual queue of 128 overflows, and those clients try again only after a second.
+  TLS for sending uses `rustls`, which brings 12 more crates and 1.5 MB. All of them are only in `cns-cli`. The VM
+  still depends on nothing, and knows the network as a part of its `Host`, like the clock and the disk.
 - Reading HTTP/1.1 is our own code, kept apart from the sockets. So it can be tested with any bytes, cut anywhere, and
   compared with `httparse`, which many Rust programs use. That crate does not decide where a body ends, which is the
   difficult part.
@@ -362,6 +366,7 @@ Each is finished with its tests and a part in the language reference before the 
    results with every seed. Services that fail leave no memory and no task behind. *Done.*
 2. `serve` for real, with the settings, limits, and stopping. *Test:* random requests, whole and broken, cut into
    random pieces, get the same answers as in a simulated run. 10,000 connections stay open while others are answered.
+   *Done.*
 3. `send` for real, with `https`. *Test:* against our own server and against that of Python. Wrong certificates are
    refused, and for every moment at which a connection can break, `NotSent` is only given if the other side has seen
    nothing.

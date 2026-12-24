@@ -14,7 +14,15 @@ cns-ir.workspace = true
 cns-bytecode.workspace = true
 cns-vm.workspace = true
 ariadne = "0.6.0"
+mio = { version = "1.2.6", features = ["net", "os-poll"] }
+socket2 = "0.6.7"
 toml = { version = "1.2.3", default-features = false, features = ["std", "parse"] }
+
+[target.'cfg(unix)'.dependencies]
+signal-hook = { version = "0.3.18", default-features = false }
+
+[dev-dependencies]
+httparse = "1.10.1"
 
 [[bin]]
 name = "cns"

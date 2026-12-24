@@ -1246,8 +1246,6 @@ stop for any other reason, but not those that only give a wrong result.
 
 ## HTTP
 
-Services can only be tried out for now, in [simulated runs](#simulated-runs). A real run gives an `Err` that says so.
-
 ```
 import std/http
 
@@ -1279,8 +1277,18 @@ A service is a type with the trait `http.Service`. Its method `answer` gets a re
 `http.serve(port, service)` waits for requests and answers them. Each gets a task of its own, so while one waits for
 something, the others go on.
 
+```
+$ curl http://localhost:8080/stock/tea
+10
+```
+
+Ctrl-C, or the signal `SIGTERM`, stops the service. It then takes no new requests, finishes those that it has, and
+`http.serve` gives `Ok` with how many there were. The program goes on after that, and ends when `main` is done. A second
+Ctrl-C ends it at once. If the service cannot start, for example because another program uses the port, `http.serve` gives
+an `Err` that says why.
+
 `self` cannot change in `answer`, as all requests use it at the same time. Data that changes belongs to a task, and requests
-ask that one through a [channel](#channels). `examples/stock_service.cns` does this, and has a test.
+ask that one through a [channel](#channels). `examples/stock` does this, and has a test.
 
 ### Requests and responses
 
@@ -1325,19 +1333,20 @@ struct Response {
 
 ### Errors and limits
 
-An error in `answer`, or in a task that it started, ends only this request, and the client gets a 500. In a simulated run
-it stops the program like any other error. The report says which request it was:
+An error in `answer`, or in a task that it started, ends only this request, and the client gets a 500. Why it happened goes to
+stderr, with the request:
 
 ```
 [R0002] Stopped: division by zero
   in Shop.average (shop.cns:14:20)
   in Shop.answer (shop.cns:5:33)
   in a task from main (shop.cns:24:11)
-While answering GET /average
+While answering GET /average. The server goes on
 ```
 
-What comes after the `?` in the URL is left out, as it can contain passwords. Memory and nested calls are limited for all
-tasks together. So a request that needs too much can make others fail, until it is stopped itself.
+What comes after the `?` in the URL is left out, as it can contain passwords. In a simulated run, the error stops the program
+like any other. The same goes for real runs if the budget is spent or the output cannot be written. Memory and nested calls
+are limited for all tasks together. So a request that needs too much can make others fail, until it is stopped itself.
 
 `http.serve_with(settings, service)` is for everything that `http.serve` decides itself:
 
@@ -1352,12 +1361,28 @@ let result = http.serve_with(settings, shop)
 | `port` | | where to listen |
 | `host` | `"127.0.0.1"` | who can reach the service. The default is only this computer, `"0.0.0.0"` is everybody |
 | `max_requests` | 1,000 | how many are answered at the same time. More have to wait |
-| `max_body` | 1 MiB | how many bytes a body can have. If there are more, the client gets a 413 |
+| `max_body` | 1 MiB | how many bytes a body can have, up to 64 MiB |
 | `at_most` | 30 seconds | how long a request can take, with the time it has to wait. After that its task is stopped, and the client gets a 503 |
 
-A request with more than 16 KiB before its body gets a 431.
+The server answers some requests itself, and the service never sees them:
+
+| Status | If the request |
+|---|---|
+| 400 | is not valid HTTP/1.1, does not say clearly where it ends, or has a body that is not UTF-8 |
+| 408 | takes longer than 10 seconds until its headers are there, or longer than `at_most` until all of it is |
+| 413 | has a body that is larger than `max_body` |
+| 431 | has more than 16 KiB before the body |
+| 503 | has to wait too long, or there is not enough memory for it |
+
+- There can be 10,000 connections, or as many as the system allows, see `ulimit -n`. One that has not been used for a minute is
+  closed. If there are too many, the one that was not used for the longest time has to go.
+- Requests and responses that are on their way can have 256 MiB together. Above that, others wait.
+- When the service stops, clients have 5 seconds to send what they have begun, and to take the last responses.
+- The server speaks HTTP/1.1 without TLS. For the internet, it belongs behind a proxy such as Caddy or nginx.
 
 ### Sending requests
+
+For now, this works only in [simulated runs](#simulated-runs). A real run gives a `NotSent` that says so.
 
 ```
 fn price(item: String) -> Result<Decimal, String> {

@@ -1,14 +1,17 @@
 //! Runs services and those who send them requests in one program, with many orders
 //! of the tasks in it.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 
 use cns_bytecode::{
     ArgsIdx, Collection, CollectionIdx, Files, FuncIdx, Function, Instr, Module, Native, Reg, Ty,
     VerifiedModule,
 };
-use cns_vm::{Clock, Host, Limits, NoDisk, SimulatedClock, SimulatedNetwork, Trap, TrapKind};
+use cns_vm::{
+    Address, Clock, Event, Host, Limits, Listen, Network, NoDisk, Request, Response, SendError,
+    SimulatedClock, SimulatedNetwork, Trap, TrapKind,
+};
 
 /// A small deterministic random generator (xorshift), so failures reproduce.
 struct Random(u64);
@@ -54,6 +57,16 @@ struct Ended {
 /// Debug builds of the VM check at the end of a program that all memory was freed,
 /// and that no task and no request is left. So each run here is a test of that too.
 fn run(module: &VerifiedModule, limits: &Limits, seed: Option<u64>, clock: &dyn Clock) -> Ended {
+    run_with(module, limits, seed, clock, &SimulatedNetwork::default())
+}
+
+fn run_with(
+    module: &VerifiedModule,
+    limits: &Limits,
+    seed: Option<u64>,
+    clock: &dyn Clock,
+    network: &dyn Network,
+) -> Ended {
     let mut out = Vec::new();
     let mut failed = Vec::new();
     let mut keep = |trap: &Trap| {
@@ -69,7 +82,7 @@ fn run(module: &VerifiedModule, limits: &Limits, seed: Option<u64>, clock: &dyn 
         out: &mut out,
         clock,
         disk: &NoDisk,
-        network: &SimulatedNetwork::default(),
+        network,
         failed: Some(&mut keep),
         seed,
     };
@@ -737,6 +750,136 @@ fn a_request_can_be_late_at_every_turn() {
     assert!(late > 10_000, "only {late} requests were late");
 }
 
+/// A network in which somebody wants the program to stop at a certain time.
+struct StoppingNetwork {
+    inner: SimulatedNetwork,
+    time: i64,
+    servers: RefCell<Vec<u64>>,
+    has_stopped: Cell<bool>,
+}
+
+impl StoppingNetwork {
+    /// The status for requests that come too late.
+    const LATE: u16 = 599;
+}
+
+impl Network for StoppingNetwork {
+    fn listen(&self, server: u64, at: Listen) -> Result<(), String> {
+        self.servers.borrow_mut().push(server);
+        self.inner.listen(server, at)
+    }
+
+    fn close(&self, server: u64) {
+        self.inner.close(server);
+    }
+
+    fn respond(&self, id: u64, response: Response) {
+        self.inner.respond(id, response);
+    }
+
+    fn send(&self, id: u64, to: Address, request: Request, now: i64) -> Result<(), SendError> {
+        self.inner.send(id, to, request, now)
+    }
+
+    fn hang_up(&self, id: u64) {
+        self.inner.hang_up(id);
+    }
+
+    fn poll(&self, now: i64) -> Option<Event> {
+        if now >= self.time {
+            self.has_stopped.set(true);
+            if let Some(server) = self.servers.borrow_mut().pop() {
+                return Some(Event::Stopped(server));
+            }
+        }
+        loop {
+            match self.inner.poll(now)? {
+                Event::Arrived { id, .. } if self.has_stopped.get() => {
+                    self.inner.respond(id, Response::empty(Self::LATE));
+                }
+                event => return Some(event),
+            }
+        }
+    }
+
+    fn wait(&self, until: Option<i64>, clock: &dyn Clock) -> bool {
+        let time = (!self.has_stopped.get()).then_some(self.time);
+        self.inner.wait(until.into_iter().chain(time).min(), clock)
+    }
+}
+
+/// A server that has to stop finishes what it has got, and counts right.
+#[test]
+fn a_server_can_stop_at_every_turn() {
+    let source = WORLD.to_string()
+        + r#"
+        fn serve() -> String {
+            var settings = http.Settings.new(8080)
+            settings.max_requests = 2
+            var counts = ""
+            for _ in 0..2 {
+                match http.serve_with(settings, Back { name: "back" }) {
+                    Ok(count) => { counts += "${count} " }
+                    Err(why) => return why
+                }
+            }
+            return counts
+        }
+        fn several(count: Int) -> List<String> {
+            var got: List<String> = []
+            for i in 0..count { got.push(ask("8080/", "a")) }
+            return got
+        }
+        fn main() {
+            scope {
+                let server = spawn serve()
+                scope {
+                    let clients = [spawn several(3), spawn several(1), spawn several(2), spawn several(1)]
+                    for got in clients.wait_all() { for line in got { print(line) } }
+                }
+                print(server.wait())
+            }
+        }"#;
+    let module = compile(&source);
+    let limits = Limits {
+        max_tasks: 40,
+        max_memory: 200_000,
+        ..Limits::default()
+    };
+    let stopped = for_many(150, |mut random| {
+        let seed = random.next();
+        let (mut time, mut stopped) = (0, 0);
+        loop {
+            let network = StoppingNetwork {
+                inner: SimulatedNetwork::default(),
+                time,
+                servers: RefCell::default(),
+                has_stopped: Cell::new(false),
+            };
+            let clock = CountingClock {
+                looks: Cell::new(0),
+                limit: 0,
+            };
+            let ended = run_with(&module, &limits, Some(seed), &clock, &network);
+            assert!(ended.trap.is_none(), "{seed} {time} {:?}", ended.trap);
+            let mut lines: Vec<&str> = ended.out.lines().collect();
+            let counts = lines.pop().unwrap();
+            assert_eq!(lines.len(), 7, "{seed} {time} {lines:?}");
+            let done = lines.iter().filter(|line| **line == "200 23a").count();
+            let late = ["599 ", "nothing answers at localhost, port 8080"];
+            let late = lines.iter().filter(|line| late.contains(line)).count();
+            assert_eq!(done + late, 7, "{seed} {time} {lines:?}");
+            assert_eq!(counts, format!("{done} 0 "), "{seed} {time}");
+            if late == 0 {
+                return stopped;
+            }
+            stopped += late;
+            time += 1 + random.below(25) as i64;
+        }
+    });
+    assert!(stopped > 10_000, "only {stopped} requests came too late");
+}
+
 /// The compiler only makes programs that use the numbers for servers and requests as
 /// they should. This is bytecode that uses any number, in any order.
 #[test]
@@ -946,10 +1089,4 @@ fn an_error_is_shown_with_the_request() {
     let out = "cannot ask: nothing answers at localhost, port 8081\n";
     let found = cns(&["run", "--now", time, "nobody.cns"]);
     assert_eq!(found, (3, out.to_string(), error.to_string()));
-
-    let why = "only simulated runs have a network yet, see --now in `cns help`";
-    let (code, out, err) = cns(&["run", "a.cns"]);
-    assert_eq!((code, err.as_str()), (0, ""));
-    assert!(out.contains(&format!("cannot start: {why}\n")), "{out}");
-    assert!(out.contains(&format!("cannot ask: {why}\n")), "{out}");
 }

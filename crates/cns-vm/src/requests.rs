@@ -46,10 +46,13 @@ pub struct Requests {
 struct Server {
     /// Who takes its requests.
     task: TaskId,
-    /// Those that nobody has taken yet.
+    /// Those that nobody has taken yet. The first may have been answered in the meantime, as
+    /// they had to wait for too long.
     queue: VecDeque<u64>,
     /// How many microseconds a request can take.
     at_most: i64,
+    /// True if there will be no more of them.
+    has_stopped: bool,
 }
 
 struct Arrived {
@@ -83,7 +86,17 @@ impl Requests {
 
     /// Whether there is a server that could get some.
     pub fn are_expected(&self) -> bool {
-        !self.servers.is_empty()
+        self.servers.values().any(|server| !server.has_stopped)
+    }
+
+    /// Whether something could happen in the network that a task waits for.
+    pub fn need_network(&self) -> bool {
+        self.are_expected() || !self.sent.is_empty()
+    }
+
+    /// When the time is up for the next request.
+    pub fn deadline(&self) -> Option<i64> {
+        self.deadlines.first().map(|&(time, _)| time)
     }
 
     fn number(&mut self) -> u64 {
@@ -96,12 +109,17 @@ impl Requests {
     fn respond(&mut self, id: u64, response: Response, network: &dyn Network) -> Option<TaskId> {
         let arrived = self.arrived.remove(&id)?;
         self.deadlines.remove(&(arrived.deadline, id));
-        // Those that were not taken in time are the first in the queue.
-        if let Some(server) = self.servers.get_mut(&arrived.server) {
-            server.queue.pop_front_if(|first| *first == id);
-        }
         network.respond(id, response);
         arrived.task
+    }
+
+    /// Forgets a server and its requests.
+    fn close(&mut self, server: u64, network: &dyn Network) {
+        self.servers.remove(&server);
+        network.close(server);
+        self.arrived.retain(|_, arrived| arrived.server != server);
+        let arrived = &self.arrived;
+        self.deadlines.retain(|(_, id)| arrived.contains_key(id));
     }
 
     /// Waits no longer for the answer to a request.
@@ -185,6 +203,16 @@ impl<'m> Vm<'m, '_> {
         // makes use them correctly. For others, any number has to do no harm.
         match func {
             Native::Listen => {
+                // After `serve` has returned, the task can do so again.
+                if let Some(last) = tasks.links().listens
+                    && requests
+                        .servers
+                        .get(&last)
+                        .is_some_and(|last| last.has_stopped)
+                {
+                    requests.close(last, network);
+                    tasks.links().listens = None;
+                }
                 let server = requests.number();
                 let port = regs.int(0);
                 let known = u16::try_from(port).ok().filter(|&port| port > 0);
@@ -194,11 +222,14 @@ impl<'m> Vm<'m, '_> {
                         Err("this task has a server already".to_string())
                     }
                     Some(port) => {
+                        // A program could not make a longer String either.
                         let max_body = usize::try_from(regs.int(1).max(0));
+                        let max_body = max_body.unwrap_or(usize::MAX);
                         let at = Listen {
                             host: regs.str(3).to_string(),
                             port,
-                            max_body: max_body.unwrap_or(usize::MAX),
+                            max_body: max_body.min(self.limits.max_string),
+                            at_most: regs.int(2),
                         };
                         network.listen(server, at)
                     }
@@ -209,6 +240,7 @@ impl<'m> Vm<'m, '_> {
                         task: me,
                         queue: VecDeque::new(),
                         at_most: regs.int(2),
+                        has_stopped: false,
                     };
                     requests.servers.insert(server, server_of_task);
                 }
@@ -218,9 +250,10 @@ impl<'m> Vm<'m, '_> {
             }
             Native::NextRequest => {
                 let server = requests.servers.get_mut(&(regs.int(0) as u64));
-                let next = server.map(|server| {
+                let next = server.and_then(|server| {
                     server.task = me;
-                    server.queue.pop_front()
+                    let next = server.queue.pop_front();
+                    (next.is_some() || !server.has_stopped).then_some(next)
                 });
                 if let Some(None) = next {
                     return self.wait(Waits::ForNetwork, at);
@@ -356,6 +389,12 @@ impl<'m> Vm<'m, '_> {
                         self.tasks.arrived(sent.task);
                     }
                 }
+                Event::Stopped(server) => {
+                    if let Some(server) = self.requests.servers.get_mut(&server) {
+                        server.has_stopped = true;
+                        self.tasks.arrived(server.task);
+                    }
+                }
             }
         }
     }
@@ -383,16 +422,6 @@ impl<'m> Vm<'m, '_> {
         Ok(())
     }
 
-    /// When something happens next that has to do with the network.
-    pub fn next_outside(&self) -> Option<i64> {
-        if self.requests.is_idle() {
-            return None;
-        }
-        let deadline = self.requests.deadlines.first().map(|&(time, _)| time);
-        let next = self.host.network.next();
-        deadline.into_iter().chain(next).min()
-    }
-
     /// The method and path of the request for which the current task works, if there
     /// is one that has no response yet.
     pub fn request(&self) -> Option<String> {
@@ -418,15 +447,7 @@ impl<'m> Vm<'m, '_> {
             requests.hang_up(id, network);
         }
         if let Some(server) = links.listens {
-            requests.servers.remove(&server);
-            network.close(server);
-            requests
-                .arrived
-                .retain(|_, arrived| arrived.server != server);
-            let arrived = &requests.arrived;
-            requests
-                .deadlines
-                .retain(|(_, id)| arrived.contains_key(id));
+            requests.close(server, network);
         }
         // Compiled programs always give a response before the task is over.
         if let Some(id) = links.answers {

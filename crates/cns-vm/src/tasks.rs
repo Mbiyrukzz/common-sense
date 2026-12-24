@@ -16,7 +16,7 @@ use crate::channel::Channel;
 use crate::heap::{Given, Handle, Object, Results, Slot, Text, give, object};
 use crate::requests::Links;
 use crate::word::Word;
-use crate::{Call, Caller, Stop, TrapKind, Vm};
+use crate::{Call, Caller, Host, Stop, TrapKind, Vm};
 
 /// How many calls, backward jumps and uses of channels a turn has, if nothing else
 /// is asked for.
@@ -543,10 +543,7 @@ impl<'m> Vm<'m, '_> {
             if let Some(index) = self.tasks.pick() {
                 break index;
             }
-            let alarm = self.tasks.alarms.first_key_value();
-            let alarm = alarm.map(|(alarm, _)| alarm.time);
-            let next = alarm.into_iter().chain(self.next_outside()).min();
-            self.host.clock.wait_until(next.ok_or(TrapKind::Stuck)?);
+            self.wait_outside()?;
             self.wake();
         };
         let task = self.tasks.current();
@@ -558,6 +555,19 @@ impl<'m> Vm<'m, '_> {
         self.share_room();
         self.start_turn(needs);
         Ok(())
+    }
+
+    /// Returns once one of the tasks may be able to go on, as all of them wait.
+    fn wait_outside(&self) -> Result<(), TrapKind> {
+        let alarm = self.tasks.alarms.first_key_value();
+        let alarm = alarm.map(|(alarm, _)| alarm.time);
+        let until = alarm.into_iter().chain(self.requests.deadline()).min();
+        let Host { network, clock, .. } = self.host;
+        let goes_on = match self.requests.need_network() {
+            true => network.wait(until, clock),
+            false => until.map(|time| clock.wait_until(time)).is_some(),
+        };
+        goes_on.then_some(()).ok_or(TrapKind::Stuck)
     }
 
     /// Puts all tasks in the queue whose alarm is due, or for which something has

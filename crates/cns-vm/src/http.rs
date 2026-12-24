@@ -1,5 +1,7 @@
 //! What HTTP allows in requests, responses and URLs.
 
+use std::fmt;
+
 use crate::TrapKind;
 
 /// Names and values. In a message that was checked, names are in small letters.
@@ -52,13 +54,15 @@ impl SendError {
     }
 }
 
+/// How many bytes there can be before the body of a request.
+pub const MAX_HEAD: usize = 16 << 10;
+
 /// These say where a message ends and what happens to the connection. If a program
-/// could set them, they could be wrong.
-const NOT_FOR_PROGRAMS: &[&str] = &[
+/// could set them, they could be wrong. It does not get to see them either.
+const ABOUT_THE_MESSAGE: &[&str] = &[
     "connection",
     "content-length",
     "expect",
-    "host",
     "keep-alive",
     "te",
     "trailer",
@@ -74,6 +78,8 @@ impl Request {
         check_headers(&mut self.headers)?;
         let (address, url) = split_url(&self.url)?;
         self.url = url;
+        let host = ("host".to_string(), address.to_string());
+        self.headers.insert(0, host);
         Ok(address)
     }
 
@@ -83,6 +89,17 @@ impl Request {
         let headers = self.headers.iter();
         let headers = headers.map(|(name, value)| name.len() + value.len() + ": \r\n".len());
         line + headers.sum::<usize>() + "\r\n".len()
+    }
+}
+
+/// As in the header `host`.
+impl fmt::Display for Address {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Address { secure, host, port } = self;
+        match (secure, port) {
+            (true, 443) | (false, 80) => f.write_str(host),
+            _ => write!(f, "{host}:{port}"),
+        }
     }
 }
 
@@ -113,9 +130,31 @@ impl Response {
     }
 }
 
+/// Whether a request can have this method.
+pub fn is_method(method: &str) -> bool {
+    let is_fit = |c: char| c.is_ascii_uppercase() || c == '-';
+    !method.is_empty() && method.chars().all(is_fit)
+}
+
+/// Whether a header can have this name.
+pub fn is_header_name(name: &str) -> bool {
+    let is_fit = |c: char| c.is_ascii_alphanumeric() || "!#$%&'*+-.^_`|~".contains(c);
+    !name.is_empty() && name.chars().all(is_fit)
+}
+
+/// The first character in the value of a header that cannot be there.
+pub fn wrong_in_header(value: &str) -> Option<char> {
+    value.chars().find(|&c| c.is_control() && c != '\t')
+}
+
+/// Whether a header, with its name in small letters, is only about how the message is
+/// sent.
+pub fn is_about_the_message(name: &str) -> bool {
+    ABOUT_THE_MESSAGE.contains(&name)
+}
+
 fn check_method(method: &str) -> Result<(), String> {
-    let is_known = |c: char| c.is_ascii_uppercase() || c == '-';
-    match !method.is_empty() && method.chars().all(is_known) {
+    match is_method(method) {
         true => Ok(()),
         false => Err(format!(
             "`{}` is not a method; they are in capitals, as in `GET`",
@@ -127,15 +166,14 @@ fn check_method(method: &str) -> Result<(), String> {
 /// Also brings them into the form in which they arrive.
 fn check_headers(headers: &mut Headers) -> Result<(), String> {
     for (name, value) in headers {
-        let is_fit = |c: char| c.is_ascii_alphanumeric() || "!#$%&'*+-.^_`|~".contains(c);
-        if name.is_empty() || !name.chars().all(is_fit) {
+        if !is_header_name(name) {
             return Err(format!("`{}` cannot be the name of a header", shown(name)));
         }
         name.make_ascii_lowercase();
-        if NOT_FOR_PROGRAMS.contains(&name.as_str()) {
+        if name == "host" || is_about_the_message(name) {
             return Err(format!("a program cannot set the header `{name}` itself"));
         }
-        if let Some(c) = value.chars().find(|&c| c.is_control() && c != '\t') {
+        if let Some(c) = wrong_in_header(value) {
             return Err(format!(
                 "the header `{name}` cannot contain `{}`",
                 c.escape_default()
