@@ -203,14 +203,32 @@ natives! {
     0x65 FileErrorToString(Int, Str) -> (Str)
 }
 
+/// What a program can do to the world outside of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Effect {
+    Files,
+}
+
+impl Effect {
+    pub const ALL: [Effect; 1] = [Effect::Files];
+}
+
+impl fmt::Display for Effect {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.pad(match self {
+            Effect::Files => "fs",
+        })
+    }
+}
+
 impl Native {
-    /// True if other tasks could notice when it is called.
-    pub fn uses_files(self) -> bool {
+    /// Not set for what reaches only whoever runs the program, such as the clock.
+    pub fn effect(self) -> Option<Effect> {
         use Native::*;
-        matches!(
-            self,
-            ReadFile | WriteFile | AppendFile | ListFolder | RemoveFile
-        )
+        match self {
+            ReadFile | WriteFile | AppendFile | ListFolder | RemoveFile => Some(Effect::Files),
+            _ => None,
+        }
     }
 }
 

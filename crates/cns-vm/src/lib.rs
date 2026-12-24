@@ -617,7 +617,7 @@ impl<'m> Vm<'m, '_> {
                     results,
                 } => {
                     // Tasks share the files, so it matters when they use them.
-                    if function.uses_files() {
+                    if function.effect().is_some() {
                         spend!(1);
                     }
                     let room = Room {

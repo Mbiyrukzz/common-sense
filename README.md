@@ -30,6 +30,7 @@ cargo build --release
 | `cns check [file]` | Reports errors without running |
 | `cns build [file] [-o out]` | Compiles to bytecode |
 | `cns disasm [file]` | Shows the bytecode |
+| `cns effects [file]` | Shows which packages use files, and how |
 
 `cns help` lists the options of `run`, such as limits. `--seeds 1000` runs a program with tasks in many
 orders to find mistakes, and `--seed` repeats one of these runs exactly.
@@ -60,7 +61,8 @@ No crate contains `unsafe` code; the workspace forbids it.
 language behaves, with expected results written as comments. Add one with every
 feature. Other tests damage source and bytecode at random and check that nothing
 crashes, and run random programs with tasks in many orders to check that the results stay the same and
-that channels lose nothing. Files in simulated runs are compared with real ones.
+that channels lose nothing. Files in simulated runs are compared with real ones,
+and the effects that the compiler finds with what the finished code calls.
 
 ## Documents
 

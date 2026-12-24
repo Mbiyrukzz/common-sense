@@ -3,6 +3,7 @@
 mod channels;
 mod check;
 mod collections;
+pub mod effects;
 mod enums;
 mod generics;
 pub mod hir;

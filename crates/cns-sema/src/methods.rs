@@ -7,6 +7,7 @@ use cns_syntax::ast::{self, Ident, Mode};
 use cns_syntax::{Diagnostic, Program as Source, Span};
 
 use crate::check::{Checker, Item, Signature, error};
+use crate::effects::What;
 use crate::hir::*;
 use crate::names::closest;
 use crate::types::traits::Has;
@@ -527,6 +528,14 @@ impl<'a> Checker<'a, '_> {
         for &wanted in &traits {
             let declared = self.types.declared_type(wanted).unwrap_or(wanted);
             if let Some(func) = self.member(declared, &name.name) {
+                let method = name.name.clone();
+                self.note_use(
+                    What::Open {
+                        param,
+                        name: method,
+                    },
+                    span,
+                );
                 let receiver = Some((base, wanted));
                 return self.call_declared(func, name, receiver, args, want, span);
             }

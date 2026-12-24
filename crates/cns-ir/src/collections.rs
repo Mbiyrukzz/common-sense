@@ -195,7 +195,7 @@ impl Lower<'_> {
     pub fn set_element(&mut self, target: &Expr, value: &Expr, span: Span) {
         let keys: Vec<&Expr> = steps(target).iter().map(|element| &element.key).collect();
         let mut later = HashSet::new();
-        value.effects(&mut |effect| later.extend(effect.ends()));
+        value.actions(&mut |action| later.extend(action.ends()));
         let keys = self.operands_before(&keys, later);
         let target = self.target(target, &mut keys.iter().map(|key| key.first));
 

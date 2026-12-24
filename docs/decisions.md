@@ -264,6 +264,13 @@ have changed, so that nobody looks for a file that is not there.
 **Files hold up all tasks.** The [design for effects](effects.md#choices) has the reasons. A task can therefore not be
 stopped in the middle of writing.
 
+**Effects are not written in the source.** The compiler finds them, and packages are where they matter. A method called
+through a trait counts for the code that chose the type. The [design](effects.md#choices) has the reasons for both.
+
+**`cns effects` looks at all functions, not only those that `main` leads to.** What `main` calls changes with every edit. `none`
+should mean that nothing in these files can use the disk, whatever the program calls next. That is also why a package of which
+nothing is imported is not `none`: nobody looked at it.
+
 **A file that is too large is an error, not the end of the program.** With a String that a program makes itself, the size is its
 own doing. A file comes from outside, and there is a Result to say so.
 
@@ -275,8 +282,8 @@ crosses a 32-byte line is slow. Any change to the interpreter moves all jumps, w
 
 ## Next, in order
 
-1. Effects (`net`, `fs`), inferred per function and enforced per package. See the [design](effects.md). The
-   functions for files are there.
+1. Effects (`net`, `fs`), inferred per function and enforced per package. See the [design](effects.md).
+   `cns effects` shows them. What is missing is `allow` in `common.toml`, and the error without it.
 2. HTTP and databases, and with them making JSON from structs and back.
 
 A JIT comes after these, using Cranelift.

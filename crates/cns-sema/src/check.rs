@@ -4,6 +4,7 @@ use cns_syntax::ast::{self, BinOp, Ident, Path, UnOp};
 use cns_syntax::{Diagnostic, Program as Source, Span};
 
 use crate::channels::is_channel_method;
+use crate::effects::{Effects, Use, What, Written};
 use crate::generics::{Request, Versions};
 use crate::hir::*;
 use crate::methods::{TO_STRING, check_traits, declare_traits};
@@ -232,7 +233,9 @@ pub fn check(program: &Source) -> Result<Program, Vec<Diagnostic>> {
     let mut versions = Versions::new(plain);
     let mut funcs = Vec::new();
     let mut generic = Vec::new();
-    for (item, signature) in all.iter().zip(&signatures) {
+    let mut uses = Vec::new();
+    let mut written = Vec::new();
+    for (index, (item, signature)) in all.iter().zip(&signatures).enumerate() {
         types.module = item.module;
         types.enter_params(&signature.own);
         let checker = Checker {
@@ -241,6 +244,8 @@ pub fn check(program: &Source) -> Result<Program, Vec<Diagnostic>> {
             members: &members,
             signatures: &signatures,
             versions: &mut versions,
+            uses: &mut uses,
+            index,
             origin: None,
             ret: signature.ret,
             locals: Vec::new(),
@@ -255,6 +260,11 @@ pub fn check(program: &Source) -> Result<Program, Vec<Diagnostic>> {
             Some(ty) => format!("{}.{}", checker.types.base_name(ty), item.func.name.name),
             None => item.func.name.name.clone(),
         };
+        written.push(Written {
+            name: name.clone(),
+            module: item.module,
+            span: signature.span,
+        });
         let checked = checker.func(item.func, &signature.params, name);
         match signature.own.is_empty() {
             true => funcs.push(checked),
@@ -269,11 +279,11 @@ pub fn check(program: &Source) -> Result<Program, Vec<Diagnostic>> {
         && let Some(request) = versions.work.pop_front()
     {
         let Request {
-            func,
+            func: index,
             types: given,
             origin,
         } = request;
-        let (func, signature) = (all[func].func, &signatures[func]);
+        let (func, signature) = (all[index].func, &signatures[index]);
         types.module = signature.module;
         // Those of the type come before those of the function itself.
         let (outer, inner) = given.split_at(given.len() - func.type_params.len());
@@ -304,6 +314,8 @@ pub fn check(program: &Source) -> Result<Program, Vec<Diagnostic>> {
             members: &members,
             signatures: &signatures,
             versions: &mut versions,
+            uses: &mut uses,
+            index,
             origin: Some(origin),
             ret,
             locals: Vec::new(),
@@ -322,6 +334,24 @@ pub fn check(program: &Source) -> Result<Program, Vec<Diagnostic>> {
         }
     }
 
+    let effects = match diags.is_empty() {
+        true => {
+            // This can lead to types that no code has.
+            let counts = types.counts();
+            let found = Effects::find(
+                written,
+                &uses,
+                &signatures,
+                &members,
+                &mut types,
+                &mut diags,
+            );
+            types.forget(counts);
+            found
+        }
+        false => Effects::default(),
+    };
+
     match main {
         Some(main) if diags.is_empty() => Ok(Program {
             structs: types.structs,
@@ -334,6 +364,7 @@ pub fn check(program: &Source) -> Result<Program, Vec<Diagnostic>> {
             funcs,
             generic,
             main: signatures[main].id,
+            effects,
         }),
         _ => {
             diags.sort_by_key(|d| d.span.start);
@@ -423,6 +454,9 @@ pub struct Checker<'a, 'p> {
     pub members: &'a HashMap<(Type, &'p str), usize>,
     pub signatures: &'a [Signature],
     pub versions: &'a mut Versions,
+    uses: &'a mut Vec<Use>,
+    /// Which function this is, by its position in the program.
+    index: usize,
     /// If this is a version of a generic function: the call that led to it.
     pub origin: Option<Span>,
     pub ret: Type,
@@ -440,6 +474,15 @@ pub struct Checker<'a, 'p> {
 }
 
 impl<'a> Checker<'a, '_> {
+    /// Notes something that can give the function an effect. Versions of generic
+    /// functions do nothing that is not in the function as written.
+    pub fn note_use(&mut self, what: What, span: Span) {
+        if self.origin.is_none() {
+            let by = self.index;
+            self.uses.push(Use { by, span, what });
+        }
+    }
+
     /// Checks a whole function.
     fn func(mut self, func: &ast::Func, params: &[(Mode, Type)], name: String) -> Func {
         let receiver = func.receiver.iter().map(|receiver| &receiver.name);
@@ -861,7 +904,7 @@ impl<'a> Checker<'a, '_> {
             | ExprKind::WaitAtMost(..)
             | ExprKind::Cancel(_) => true,
             ExprKind::Method { on, .. } => on.acts(),
-            ExprKind::Native(func, _) => func.uses_files(),
+            ExprKind::Native(func, _) => func.effect().is_some(),
             _ => false,
         };
         if !does_something && checked.ty != Type::Error {
@@ -1473,9 +1516,12 @@ impl<'a> Checker<'a, '_> {
         {
             return self.text_form(expr);
         }
-        if let Type::Param(_) = expr.ty
-            && !self.types.allows(expr.ty, Constraint::Text)
-        {
+        if let Type::Param(param) = expr.ty {
+            if self.types.allows(expr.ty, Constraint::Text) {
+                let name = TO_STRING.to_string();
+                self.note_use(What::Open { param, name }, expr.span);
+                return expr;
+            }
             let name = self.types.name(expr.ty);
             let mut diag = Diagnostic::new(
                 "E0322",

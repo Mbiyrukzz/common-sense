@@ -19,6 +19,8 @@ pub struct Program {
 pub struct Module {
     /// Where it is, such as `shop/orders`.
     pub path: String,
+    /// The package that it is in, by its position among those of the program.
+    pub package: usize,
     pub file: File,
     /// For each import in the file, which module that is.
     pub imports: Vec<usize>,
@@ -30,7 +32,8 @@ pub type Text = (String, String);
 /// Files with a `common.toml` of their own.
 #[derive(Debug, Default)]
 pub struct Package {
-    /// How to refer to it in messages. Not used for the program itself.
+    /// How to refer to it in messages. That of the program itself is not in the
+    /// paths of its modules.
     pub name: String,
     /// What its files call other packages, and which ones these are.
     pub dependencies: Vec<(String, usize)>,
@@ -69,7 +72,6 @@ pub fn load(
 ) -> (Program, Vec<Diagnostic>) {
     let mut loader = Loader {
         packages,
-        homes: Vec::new(),
         program: Program::default(),
         known: HashMap::new(),
         diags: Vec::new(),
@@ -111,8 +113,6 @@ type Find<'a> = dyn FnMut(Wanted) -> Result<Text, Missing> + 'a;
 struct Loader<'a> {
     packages: &'a [Package],
     program: Program,
-    /// The package that each module is in.
-    homes: Vec<usize>,
     /// The modules found so far, by package and path. The index is missing if
     /// there was a problem.
     known: HashMap<(usize, String), Option<usize>>,
@@ -132,10 +132,10 @@ impl Loader<'_> {
                 _ if path == ENTRY => self.packages[package].name.clone(),
                 _ => format!("{}/{path}", self.packages[package].name),
             },
+            package,
             file,
             imports: Vec::new(),
         });
-        self.homes.push(package);
         let key = (package, path.to_string());
         self.known.insert(key, Some(index));
         Some(index)
@@ -164,7 +164,7 @@ impl Loader<'_> {
 
     fn import(&mut self, from: usize, import: &Import, find: &mut Find) -> Option<usize> {
         let path = import.path.as_str();
-        let wanted = self.wanted(self.homes[from], path);
+        let wanted = self.wanted(self.program.modules[from].package, path);
         let key = (wanted.package, wanted.path.to_string());
         if let Some(&known) = self.known.get(&key) {
             return known;

@@ -7,6 +7,8 @@ pub use cns_bytecode::Native;
 use cns_syntax::Span;
 pub use cns_syntax::ast::{BinOp, Decimal, Mode, UnOp};
 
+use crate::effects::Effects;
+
 /// Index into `Program::structs`.
 pub type StructId = usize;
 /// Index into `Program::enums`.
@@ -73,6 +75,7 @@ pub struct Program {
     /// may do with any type: calls in it do not lead to the right function.
     pub generic: Vec<Func>,
     pub main: FuncId,
+    pub effects: Effects,
 }
 
 impl Program {
@@ -588,7 +591,7 @@ pub enum ArmBody {
 }
 
 /// Something an expression does besides computing a value.
-pub enum Effect<'e> {
+pub enum Action<'e> {
     Uses(&'e Place),
     Moves(&'e Place),
     /// A call may change this place.
@@ -597,12 +600,12 @@ pub enum Effect<'e> {
     Leaves,
 }
 
-impl Effect<'_> {
+impl Action<'_> {
     /// The variable whose value from before is gone after this.
     pub fn ends(&self) -> Option<LocalId> {
         match self {
-            Effect::Moves(place) | Effect::Changes(place) => Some(place.local),
-            Effect::Uses(_) | Effect::Leaves => None,
+            Action::Moves(place) | Action::Changes(place) => Some(place.local),
+            Action::Uses(_) | Action::Leaves => None,
         }
     }
 }
@@ -635,21 +638,21 @@ impl Expr {
         }
     }
 
-    /// Like `effects`, for an expression that says what to change.
-    fn target_effects(&self, visit: &mut dyn FnMut(Effect)) {
+    /// Like `actions`, for an expression that says what to change.
+    fn target_actions(&self, visit: &mut dyn FnMut(Action)) {
         match &self.kind {
-            ExprKind::Place(place) => visit(Effect::Changes(place)),
+            ExprKind::Place(place) => visit(Action::Changes(place)),
             ExprKind::Element(element) => {
-                element.of.target_effects(visit);
-                element.key.effects(visit);
+                element.of.target_actions(visit);
+                element.key.actions(visit);
             }
-            _ => self.effects(visit),
+            _ => self.actions(visit),
         }
     }
 
-    /// Calls `visit` for every effect in this expression. Blocks in it are not
+    /// Calls `visit` for every action in this expression. Blocks in it are not
     /// searched, because the expression is abandoned once one runs.
-    pub fn effects(&self, visit: &mut dyn FnMut(Effect)) {
+    pub fn actions(&self, visit: &mut dyn FnMut(Action)) {
         match &self.kind {
             ExprKind::Int(_)
             | ExprKind::Float(_)
@@ -658,26 +661,26 @@ impl Expr {
             | ExprKind::Str(_)
             | ExprKind::Old => {}
             ExprKind::Element(element) => {
-                element.of.effects(visit);
-                element.key.effects(visit);
+                element.of.actions(visit);
+                element.key.actions(visit);
             }
-            ExprKind::List(items) => items.iter().for_each(|item| item.effects(visit)),
+            ExprKind::List(items) => items.iter().for_each(|item| item.actions(visit)),
             ExprKind::Map(entries) => {
                 for (key, value) in entries {
-                    key.effects(visit);
-                    value.effects(visit);
+                    key.actions(visit);
+                    value.actions(visit);
                 }
             }
             ExprKind::Method { on, base, args } => {
                 if on.changes() {
-                    base.target_effects(visit);
+                    base.target_actions(visit);
                 } else {
-                    base.effects(visit);
+                    base.actions(visit);
                 }
-                args.iter().for_each(|arg| arg.effects(visit));
+                args.iter().for_each(|arg| arg.actions(visit));
             }
-            ExprKind::Place(place) => visit(Effect::Uses(place)),
-            ExprKind::Move(place) => visit(Effect::Moves(place)),
+            ExprKind::Place(place) => visit(Action::Uses(place)),
+            ExprKind::Move(place) => visit(Action::Moves(place)),
             ExprKind::Copy(inner)
             | ExprKind::Field(inner, _)
             | ExprKind::Unary(_, inner)
@@ -688,37 +691,37 @@ impl Expr {
             | ExprKind::Channel(inner)
             | ExprKind::Assert(inner)
             | ExprKind::ToInt(inner)
-            | ExprKind::ToFloat(inner) => inner.effects(visit),
+            | ExprKind::ToFloat(inner) => inner.actions(visit),
             ExprKind::Binary(_, a, b) | ExprKind::WaitAtMost(a, b) => {
-                a.effects(visit);
-                b.effects(visit);
+                a.actions(visit);
+                b.actions(visit);
             }
             ExprKind::Try(inner) => {
-                inner.effects(visit);
-                visit(Effect::Leaves);
+                inner.actions(visit);
+                visit(Action::Leaves);
             }
             ExprKind::Variant(_, values)
             | ExprKind::Native(_, values)
-            | ExprKind::Spawn(_, values) => values.iter().for_each(|value| value.effects(visit)),
+            | ExprKind::Spawn(_, values) => values.iter().for_each(|value| value.actions(visit)),
             ExprKind::Match(found) => {
-                visit(Effect::Uses(&found.place));
+                visit(Action::Uses(&found.place));
                 if let Some(init) = &found.init {
-                    init.effects(visit);
+                    init.actions(visit);
                 }
                 for arm in &found.arms {
                     match &arm.body {
-                        ArmBody::Value(value) => value.effects(visit),
-                        ArmBody::Block(_) => visit(Effect::Leaves),
+                        ArmBody::Value(value) => value.actions(visit),
+                        ArmBody::Block(_) => visit(Action::Leaves),
                     }
                 }
             }
-            ExprKind::Struct(fields) => fields.iter().for_each(|(_, value)| value.effects(visit)),
-            ExprKind::Format(parts) => parts.iter().for_each(|part| part.effects(visit)),
+            ExprKind::Struct(fields) => fields.iter().for_each(|(_, value)| value.actions(visit)),
+            ExprKind::Format(parts) => parts.iter().for_each(|part| part.actions(visit)),
             ExprKind::Call(_, args) => {
                 for arg in args {
                     match arg {
-                        Arg::Value(value) => value.effects(visit),
-                        Arg::Mut(target) => target.target_effects(visit),
+                        Arg::Value(value) => value.actions(visit),
+                        Arg::Mut(target) => target.target_actions(visit),
                     }
                 }
             }

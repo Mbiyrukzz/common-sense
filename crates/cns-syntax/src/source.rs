@@ -15,6 +15,15 @@ pub struct Source {
     pub start: u32,
 }
 
+impl Source {
+    /// The line and column at which `span` starts, both counted from 1.
+    pub fn position(&self, span: Span) -> (usize, usize) {
+        let before = &self.text[..(span.start - self.start) as usize];
+        let line = before.rsplit('\n').next().unwrap_or_default();
+        (before.matches('\n').count() + 1, line.chars().count() + 1)
+    }
+}
+
 /// All files, in the order they were found.
 #[derive(Debug, Default)]
 pub struct Sources {

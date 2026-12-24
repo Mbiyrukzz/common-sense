@@ -756,9 +756,9 @@ version = "0.1.0"
 
 The name consists of `a` to `z`, digits and `-`. The version may be left out.
 
-In a project, `cns run`, `cns check` and `cns build` need no file name. `cns check`
-then covers every file in `src`, including those that nothing imports yet. `cns build`
-writes `my-api.csbc` next to `common.toml`.
+In a project, `cns run`, `cns check`, `cns build` and `cns effects` need no file name. `cns check`
+and `cns effects` then cover every file in `src`, including those that nothing imports yet.
+`cns build` writes `my-api.csbc` next to `common.toml`.
 
 Without a project, `cns run main.cns` finds modules next to `main.cns`.
 
@@ -801,6 +801,47 @@ A project without `src/main.cns` is a library. `cns check` checks all of it, and
 is nothing to run or build. In a project, `cns check` covers the project itself and what
 it imports, but not unused files of other packages. A file made by `cns build`
 contains everything it needs.
+
+## Effects
+
+An effect is something a function does to the world outside of the program. So far there is one, `fs`: using
+[files](#files). `print`, the clock and `sleep` are no effects. The compiler works out which functions have which
+effects, and nothing in the source says so.
+
+`cns effects` shows the effects of the project and of each package it uses, directly or not:
+
+```
+$ cns effects
+shop      fs    main (src/main.cns:4:11) > report.save (../report/src/lib.cns:6:12) > File.write
+money     none
+report    fs    save (../report/src/lib.cns:6:12) > File.write
+```
+
+After each effect is the shortest way there. Here `main` calls `report.save` in line 4, which calls `File.write`.
+
+- A function has an effect if it calls something that has it, also with `spawn`.
+- All functions in the project and in the files it imports are looked at, even if nobody calls them. For a package of
+  which nothing is imported, it says `not imported`.
+- `cns effects hello.cns` does the same for one program. A `.csbc` file does not say what is from which package.
+
+A function can call a method of a type that it leaves open. That **counts for the code that chose the type**:
+
+```
+// ../jobs/src/lib.cns
+pub trait Job {
+    fn run(self) -> Bool
+}
+
+pub fn retry<T: Job>(job: T, times: Int) -> Bool {
+    for _ in 0..times {
+        if job.run() { return true }
+    }
+    return false
+}
+```
+
+`retry` has no effects, although it calls `run`. If `main` calls it with an `Export` whose `run` writes a file, it is
+`main` that has the effect. The same goes for the text form of an open type, as in `"${job}"`.
 
 ## Limits of types
 

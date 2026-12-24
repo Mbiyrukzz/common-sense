@@ -1,0 +1,358 @@
+//! What functions do to the world outside of the program. See `docs/effects.md`.
+//!
+//! This looks at functions as they are written. A generic one may call a method
+//! of a type that it leaves open. That counts for whoever chooses the type, so
+//! there it is as if that code called the method itself.
+
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
+
+use cns_bytecode::{Effect, Native};
+use cns_syntax::{Diagnostic, Span};
+
+use crate::check::Signature;
+use crate::hir::{ParamId, Type};
+use crate::natives::full_name;
+use crate::types::{Found, Types};
+
+/// Something in a function that matters for its effects.
+pub struct Use {
+    /// The function, by its position in the program.
+    pub by: usize,
+    pub span: Span,
+    pub what: What,
+}
+
+pub enum What {
+    /// Calls a built-in function that has an effect.
+    Native(Native),
+    /// Calls a function with a body, with these types for its parameters.
+    Call { func: usize, types: Vec<Type> },
+    /// Calls a method of a type that the function leaves open.
+    Open { param: ParamId, name: String },
+}
+
+/// The effects of each function.
+#[derive(Debug, Default)]
+pub struct Effects {
+    /// All functions with a body, generic ones as they are written.
+    pub funcs: Vec<Written>,
+    /// The fact behind each effect of a function.
+    has: BTreeMap<(usize, Effect), usize>,
+    facts: Vec<Known>,
+    sites: Vec<Site>,
+}
+
+#[derive(Debug)]
+pub struct Written {
+    pub name: String,
+    pub module: usize,
+    /// Where its name is.
+    pub span: Span,
+}
+
+/// How a function comes to an effect.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Way {
+    /// The functions on the way, each with the call in it that leads on.
+    pub steps: Vec<(usize, Span)>,
+    /// What the last one calls.
+    pub to: Native,
+}
+
+/// Something that is true for a function.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Fact<'u> {
+    Has(Effect),
+    /// It calls this method of a type that it leaves open, itself or by way of
+    /// another function.
+    Open(ParamId, &'u str),
+}
+
+/// A fact about a function, with the shortest way to what makes it true.
+#[derive(Debug)]
+struct Known {
+    func: usize,
+    /// How many functions there are on that way.
+    length: usize,
+    why: Why,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Why {
+    Native(Native, Span),
+    Open(Span),
+    /// It calls a function for which it is true, by position in `sites` and
+    /// `facts`.
+    Call {
+        site: usize,
+        fact: usize,
+    },
+}
+
+/// A call from one function to another.
+#[derive(Debug)]
+struct Site {
+    from: usize,
+    to: usize,
+    /// What the parameters of the other function stand for.
+    types: Vec<Type>,
+    span: Span,
+    /// If `from` only chose the type, and this is a method of it that others
+    /// call: the call that they got the type from, and the fact that they call
+    /// such a method.
+    through: Option<(usize, usize)>,
+    /// How many functions there are on the way to the other one.
+    length: usize,
+}
+
+impl Way {
+    /// What the last function calls, as it is written in a program.
+    pub fn target(&self) -> String {
+        full_name(self.to).unwrap_or_else(|| self.to.to_string())
+    }
+}
+
+impl Effects {
+    /// Works out the effects of `funcs`. The first `funcs.len()` signatures are
+    /// theirs, and `members` tells which function is behind a method of a type.
+    /// This can make new types.
+    pub fn find<'p>(
+        funcs: Vec<Written>,
+        uses: &[Use],
+        signatures: &[Signature],
+        members: &HashMap<(Type, &'p str), usize>,
+        types: &mut Types<'p>,
+        diags: &mut Vec<Diagnostic>,
+    ) -> Effects {
+        let mut effects = Effects {
+            funcs,
+            ..Effects::default()
+        };
+        // Most programs are done here.
+        if !uses.iter().any(|u| matches!(u.what, What::Native(_))) {
+            return effects;
+        }
+        let count = effects.funcs.len();
+        let mut search = Search {
+            effects: &mut effects,
+            signatures,
+            members,
+            types,
+            diags,
+            calls: vec![Vec::new(); count],
+            about: vec![Vec::new(); count],
+            settled: HashSet::new(),
+            called: HashSet::new(),
+            offers: Vec::new(),
+            queue: BinaryHeap::new(),
+        };
+        for &Use { by, span, ref what } in uses {
+            let offer = match what {
+                &What::Native(native) => {
+                    let Some(effect) = native.effect() else {
+                        continue;
+                    };
+                    Offer::Fact(by, Fact::Has(effect), Why::Native(native, span))
+                }
+                What::Open { param, name } => {
+                    Offer::Fact(by, Fact::Open(*param, name), Why::Open(span))
+                }
+                What::Call { func, types } => Offer::Site(Site {
+                    from: by,
+                    to: *func,
+                    types: types.clone(),
+                    span,
+                    through: None,
+                    length: 1,
+                }),
+            };
+            search.offer(1, span, offer);
+        }
+        search.run();
+        effects
+    }
+
+    /// The effects of a function, in a fixed order.
+    pub fn of(&self, func: usize) -> impl Iterator<Item = Effect> + '_ {
+        let all = Effect::ALL.into_iter();
+        all.filter(move |&effect| self.has.contains_key(&(func, effect)))
+    }
+
+    /// The function from which it is the shortest way to this effect, among
+    /// those that `is_wanted` accepts.
+    pub fn nearest(&self, effect: Effect, is_wanted: impl Fn(&Written) -> bool) -> Option<usize> {
+        let all = self.has.iter().filter(|((_, has), _)| *has == effect);
+        let all = all.filter(|((func, _), _)| is_wanted(&self.funcs[*func]));
+        let nearest = all.min_by_key(|&(&(func, _), &fact)| (self.facts[fact].length, func))?;
+        Some(nearest.0.0)
+    }
+
+    /// The shortest way from a function to an effect that it has.
+    pub fn way(&self, func: usize, effect: Effect) -> Option<Way> {
+        enum Part {
+            Fact(usize),
+            Site(usize),
+        }
+        let first = *self.has.get(&(func, effect))?;
+        let mut steps = Vec::with_capacity(self.facts[first].length);
+        // Not recursive, because a way can be very long.
+        let mut next = vec![Part::Fact(first)];
+        while let Some(part) = next.pop() {
+            match part {
+                Part::Fact(fact) => {
+                    let known = &self.facts[fact];
+                    match known.why {
+                        Why::Native(to, span) => {
+                            steps.push((known.func, span));
+                            return Some(Way { steps, to });
+                        }
+                        Why::Open(span) => steps.push((known.func, span)),
+                        Why::Call { site, fact } => {
+                            next.extend([Part::Fact(fact), Part::Site(site)]);
+                        }
+                    }
+                }
+                Part::Site(site) => match self.sites[site].through {
+                    Some((site, open)) => next.extend([Part::Fact(open), Part::Site(site)]),
+                    None => steps.push((self.sites[site].from, self.sites[site].span)),
+                },
+            }
+        }
+        None
+    }
+}
+
+/// Goes from the functions that are called to those that call them, and from
+/// short ways to longer ones. So everything is found once, and the shortest way
+/// first.
+struct Search<'s, 'u, 'p> {
+    effects: &'s mut Effects,
+    signatures: &'s [Signature],
+    members: &'s HashMap<(Type, &'p str), usize>,
+    types: &'s mut Types<'p>,
+    diags: &'s mut Vec<Diagnostic>,
+    /// For each function, the calls that lead to it.
+    calls: Vec<Vec<usize>>,
+    /// For each function, what is true for it.
+    about: Vec<Vec<(Fact<'u>, usize)>>,
+    settled: HashSet<(usize, Fact<'u>)>,
+    /// The calls that were found, without their positions.
+    called: HashSet<(usize, usize, Vec<Type>)>,
+    offers: Vec<Option<Offer<'u>>>,
+    /// The offers that were not looked at yet, with the length of the way. If that
+    /// is the same, the call that comes first in the source is better.
+    queue: BinaryHeap<Reverse<(usize, u32, usize)>>,
+}
+
+/// Something that was found, for which there may be a shorter way.
+enum Offer<'u> {
+    Fact(usize, Fact<'u>, Why),
+    Site(Site),
+}
+
+impl<'u> Search<'_, 'u, '_> {
+    /// `span` is where the way starts.
+    fn offer(&mut self, length: usize, span: Span, offer: Offer<'u>) {
+        let next = (length, span.start, self.offers.len());
+        self.queue.push(Reverse(next));
+        self.offers.push(Some(offer));
+    }
+
+    fn run(&mut self) {
+        while let Some(Reverse((length, _, offer))) = self.queue.pop() {
+            match self.offers[offer].take() {
+                Some(Offer::Fact(func, fact, why)) => {
+                    if !self.settled.insert((func, fact)) {
+                        continue;
+                    }
+                    let known = self.effects.facts.len();
+                    self.effects.facts.push(Known { func, length, why });
+                    if let Fact::Has(effect) = fact {
+                        self.effects.has.insert((func, effect), known);
+                    }
+                    self.about[func].push((fact, known));
+                    for site in self.calls[func].clone() {
+                        self.pass_on(site, fact, known);
+                    }
+                }
+                Some(Offer::Site(site)) => {
+                    let key = (site.from, site.to, site.types.clone());
+                    if !self.called.insert(key) {
+                        continue;
+                    }
+                    let (to, index) = (site.to, self.effects.sites.len());
+                    self.effects.sites.push(site);
+                    self.calls[to].push(index);
+                    for (fact, known) in self.about[to].clone() {
+                        self.pass_on(index, fact, known);
+                    }
+                }
+                None => {}
+            }
+        }
+    }
+
+    /// Finds out what a fact about a function means for one that calls it.
+    fn pass_on(&mut self, index: usize, fact: Fact<'u>, known: usize) {
+        let site = &self.effects.sites[index];
+        let length = site.length + self.effects.facts[known].length;
+        let why = Why::Call {
+            site: index,
+            fact: known,
+        };
+        let (from, span) = (site.from, site.span);
+        let Fact::Open(param, name) = fact else {
+            self.offer(length, span, Offer::Fact(from, fact, why));
+            return;
+        };
+        let own = &self.signatures[site.to].own;
+        let Some(place) = own.iter().position(|&own| own == param) else {
+            return;
+        };
+        let ty = site.types[place];
+        if let Type::Param(param) = ty {
+            self.offer(
+                length,
+                span,
+                Offer::Fact(from, Fact::Open(param, name), why),
+            );
+        } else if let Some((to, types)) = self.method(ty, name, from, span) {
+            self.offer(
+                length,
+                span,
+                Offer::Site(Site {
+                    from,
+                    to,
+                    types,
+                    span,
+                    through: Some((index, known)),
+                    length,
+                }),
+            );
+        }
+    }
+
+    /// The function behind a method of a type, and what its parameters stand for.
+    /// There is none for built-in types, whose methods have no effects.
+    fn method(
+        &mut self,
+        ty: Type,
+        name: &str,
+        from: usize,
+        span: Span,
+    ) -> Option<(usize, Vec<Type>)> {
+        let declared = self.types.declared_type(ty)?;
+        let index = *self.members.get(&(declared, name))?;
+        let signature = &self.signatures[index];
+        let &(_, this) = signature.params.first()?;
+        self.types.module = self.effects.funcs[from].module;
+        let mut found = Found::new(&signature.own);
+        self.types.learn(this, ty, &mut found);
+        // A trait can have parameters too, and the method can be from there.
+        self.types.learn_traits(&mut found, span, self.diags);
+        // A type can only be missing if it got too large, which was reported.
+        let types: Option<Vec<Type>> = found.types.into_iter().collect();
+        Some((index, types?))
+    }
+}

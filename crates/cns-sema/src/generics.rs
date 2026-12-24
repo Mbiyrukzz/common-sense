@@ -7,6 +7,7 @@ use cns_syntax::ast::{self, Ident};
 use cns_syntax::{Diagnostic, Span};
 
 use crate::check::{Checker, Signature};
+use crate::effects::What;
 use crate::hir::*;
 use crate::types::Found;
 
@@ -258,9 +259,19 @@ impl Checker<'_, '_> {
         );
     }
 
-    /// The function to call for these types.
-    pub fn function_for(&mut self, index: usize, types: Vec<Type>, name: &Ident) -> FuncId {
+    /// The function to call for these types. `span` is the whole call.
+    pub fn function_for(
+        &mut self,
+        index: usize,
+        types: Vec<Type>,
+        name: &Ident,
+        span: Span,
+    ) -> FuncId {
         let signature = &self.signatures[index];
+        if signature.has_body {
+            let (func, types) = (index, types.clone());
+            self.note_use(What::Call { func, types }, span);
+        }
         let settled = |&ty: &Type| ty != Type::Error && !self.types.is_open(ty);
         if signature.own.is_empty() {
             signature.id
@@ -333,7 +344,7 @@ impl Checker<'_, '_> {
             return crate::check::error(span);
         }
         let ret = self.types.replace(signature.ret, &found, span, self.diags);
-        let id = self.function_for(index, types, name);
+        let id = self.function_for(index, types, name, span);
         Expr {
             kind: ExprKind::Call(id, checked),
             ty: ret,

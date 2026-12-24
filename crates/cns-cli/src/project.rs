@@ -102,11 +102,25 @@ impl Root {
             shown_above = above(&shown_above);
         }
         let shown = shown.to_path_buf();
+        let package = Package {
+            name: name.to_string(),
+            dependencies: Vec::new(),
+        };
         let root = Root {
             folders: vec![Folder { dir, shown }],
-            packages: vec![Package::default()],
+            packages: vec![package],
         };
         Ok((root, name.into_owned()))
+    }
+
+    /// The name of a package, with its folder if others have the same name.
+    pub fn shown_name(&self, package: usize) -> String {
+        let name = &self.packages[package].name;
+        let same = self.packages.iter().filter(|other| other.name == *name);
+        match same.count() {
+            1 => name.clone(),
+            _ => format!("{name} ({})", self.home(package).display()),
+        }
     }
 
     /// Reads a module.
@@ -207,7 +221,12 @@ impl Root {
 
     /// Where the `common.toml` of a package is.
     fn manifest_of(&self, package: usize) -> PathBuf {
-        above(&self.folders[package].shown).join(MANIFEST)
+        self.home(package).join(MANIFEST)
+    }
+
+    /// The folder of a package.
+    fn home(&self, package: usize) -> PathBuf {
+        above(&self.folders[package].shown)
     }
 }
 
@@ -295,7 +314,13 @@ fn packages(dir: &Path, shown: &Path) -> Result<(Vec<Folder>, Vec<Package>), Pro
             return Err(Problem::Other(message));
         };
         let dependencies = match check_manifest(&text, start as usize) {
-            Ok(manifest) => manifest.dependencies,
+            Ok(manifest) => {
+                // The others are called what those who use them write.
+                if next == 0 {
+                    packages[0].name = manifest.name;
+                }
+                manifest.dependencies
+            }
             Err(mistakes) => {
                 diags.extend(mistakes);
                 Vec::new()

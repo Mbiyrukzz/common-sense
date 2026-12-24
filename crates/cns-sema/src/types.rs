@@ -491,6 +491,29 @@ impl<'a> Types<'a> {
             .map_or(&[], |instance| &instance.args)
     }
 
+    /// How many types there are of each kind that is made from others.
+    pub fn counts(&self) -> [usize; 6] {
+        [
+            self.structs.len(),
+            self.enums.len(),
+            self.lists.len(),
+            self.maps.len(),
+            self.tasks.len(),
+            self.channels.len(),
+        ]
+    }
+
+    /// Takes out what was added since then. Nothing may still use these types.
+    pub fn forget(&mut self, since: [usize; 6]) {
+        let [structs, enums, lists, maps, tasks, channels] = since;
+        self.structs.truncate(structs);
+        self.enums.truncate(enums);
+        self.lists.truncate(lists);
+        self.maps.truncate(maps);
+        self.tasks.truncate(tasks);
+        self.channels.truncate(channels);
+    }
+
     /// The module that a struct or enum is declared in.
     pub fn home(&self, ty: Type) -> Option<usize> {
         Some(self.homes.get(&self.declared_type(ty)?)?.module)

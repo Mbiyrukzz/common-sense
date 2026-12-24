@@ -1,7 +1,7 @@
 # Effects
 
 *Status: approved. The [steps](#steps) say what is implemented. How to use that is in the
-[language reference](language.md#files).*
+[language reference](language.md#effects).*
 
 An effect is something a function does to the world outside of the program, such as using files. The compiler
 works out which functions have which effects, and a package gets only those that it is allowed. This document
@@ -84,8 +84,8 @@ any function can use files, and its callers stay as they are.
 ```
 $ cns effects
 shop      fs    main (src/main.cns:4:11) > report.save (../report/src/lib.cns:6:12) > File.write
-report    fs    save (../report/src/lib.cns:6:12) > File.write
 money     none
+report    fs    save (../report/src/lib.cns:6:12) > File.write
 ```
 
 It also names what is allowed but not used.
@@ -252,14 +252,15 @@ rules.
   called through its traits are filled in. I tried this out: for the 103 test programs and examples that compile and 2,000 random
   ones, the result was exactly what the finished code calls. It took a tenth of the time of type checking.
 - It has to go from the functions that are called to those that call them. Repeating until nothing changes is simpler, but took 7
-  seconds for 20,000 functions that call each other in a row.
+  seconds for 20,000 functions that call each other in a row. Now it takes 0.03. It also goes from short ways to longer ones, so the
+  first way it finds is the one to show.
 - I also tried the rules for packages on 335,000 small random models of programs. 212,000 were accepted, and 19,000 of
   these use effects in packages. In none could code have an effect that was not allowed on the way to it. When
   I ignored the types handed to other packages, that happened in 1,200.
-- Modules know their package, and packages what they allow.
+- Modules know their package, and packages will know what they allow.
 - The functions for files are native functions, which go through `Host` like the clock. There is one implementation for
   the disk, and one that keeps changes in memory. The bytecode gets a new version, but contains nothing about effects.
-- The compiler already has an `Effect`, for the order of evaluation. It gets another name.
+- The compiler already had an `Effect`, for the order of evaluation. That is an `Action` now.
 
 ## Steps
 
@@ -267,10 +268,11 @@ Each is finished with its tests and a part in the language reference before the 
 
 1. *Done.* `File` and `FileError`, on the disk and simulated. *Test:* random operations give the same results on
    both, and a simulated run leaves the disk alone. `--seeds` finds two tasks that count in the same file.
-2. The effects of each function, and `cns effects`. *Test:* for all test programs and random ones they are what the
+2. *Done.* The effects of each function, and `cns effects`. *Test:* for all test programs and random ones they are what the
    finished code calls. 20,000 functions that call each other in a row take no noticeable time.
-3. `allow`, and the error. *Test:* random packages, some allowed too little. Those that are accepted use only what is
-   allowed on the way, and in the others the error names a call that really leads there.
+3. `allow`, and the error. `cns effects` names what is allowed but not used. *Test:* random packages, some allowed too
+   little. Those that are accepted use only what is allowed on the way, and in the others the error names a call that
+   really leads there.
 
 Left for later: limiting `fs` to folders and `net` to addresses, `env` and `run`, a project that forbids itself an
 effect, failures of files with `--seed`, and more functions for files: those that are not text, making folders, renaming,

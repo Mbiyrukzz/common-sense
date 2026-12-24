@@ -5,6 +5,7 @@ use cns_syntax::ast::{self, Ident};
 use cns_syntax::{Diagnostic, Span};
 
 use crate::check::{Checker, error};
+use crate::effects::What;
 use crate::hir::*;
 use crate::names::closest;
 use crate::types::{FILE, Types};
@@ -202,6 +203,14 @@ const ON_FILE: &[Known] = &[
     method("list", Native::ListFolder, &[Text], TriedMany(Text)),
     method("remove", Native::RemoveFile, &[Text], Tried(Bool)),
 ];
+
+/// What a program writes to call a function that uses something outside of it,
+/// such as `File.read`.
+pub fn full_name(func: Native) -> Option<String> {
+    let is_wanted = |usage: &Usage| matches!(usage.does, Does::Call(calls) if calls == func);
+    let (name, _) = ON_FILE.iter().find(|(_, usage)| is_wanted(usage))?;
+    Some(format!("{FILE}.{name}"))
+}
 
 /// The methods of a type, if it has any that are not about elements.
 fn methods(ty: Type, types: &Types) -> Option<&'static [Known]> {
@@ -404,7 +413,12 @@ impl Checker<'_, '_> {
         let kind = match usage.does {
             Does::Times(count) => with(BinOp::Mul, count),
             Does::Per(count) => with(BinOp::Div, count),
-            Does::Call(func) => ExprKind::Native(func, args),
+            Does::Call(func) => {
+                if func.effect().is_some() {
+                    self.note_use(What::Native(func), span);
+                }
+                ExprKind::Native(func, args)
+            }
         };
         Expr { kind, ty, span }
     }

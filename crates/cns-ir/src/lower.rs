@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use cns_bytecode::{Decimal, Native, Ty};
 use cns_sema::hir::{
-    self, AliasId, Arg, ArmBody, BinOp, Binding, Effect, Expr, ExprKind, LocalId, Method, Mode,
+    self, Action, AliasId, Arg, ArmBody, BinOp, Binding, Expr, ExprKind, LocalId, Method, Mode,
     Place, Type, UnOp,
 };
 use cns_syntax::Span;
@@ -288,11 +288,11 @@ impl Lower<'_> {
                 }
                 let to = self.place(place).first;
                 let mut needs_old = false;
-                value.effects(&mut |effect| match effect {
-                    Effect::Uses(used) | Effect::Moves(used) | Effect::Changes(used) => {
+                value.actions(&mut |action| match action {
+                    Action::Uses(used) | Action::Moves(used) | Action::Changes(used) => {
                         needs_old |= used.local == place.local;
                     }
-                    Effect::Leaves => needs_old = true,
+                    Action::Leaves => needs_old = true,
                 });
                 if needs_old && self.in_steps(value) {
                     // These are written one part at a time. The old value must
@@ -547,7 +547,7 @@ impl Lower<'_> {
         let mut keep = vec![false; exprs.len()];
         for (expr, keep) in exprs.iter().zip(&mut keep).rev() {
             *keep = in_place(expr).is_some_and(|place| changed_later.contains(&place.local));
-            expr.effects(&mut |effect| changed_later.extend(effect.ends()));
+            expr.actions(&mut |action| changed_later.extend(action.ends()));
         }
         exprs
             .iter()
