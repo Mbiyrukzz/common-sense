@@ -1,10 +1,10 @@
 # Databases
 
-*Status: proposed. Nothing of this is implemented.*
+*Status: approved. The [steps](#steps) say what is implemented.*
 
 Most backends keep their data in a database. This document says how a program uses one, how simulated runs can still
-repeat everything exactly, and in which order to build it. It starts with SQLite, and PostgreSQL follows with the same
-functions. [Choices](#choices) gives the reasons.
+repeat everything exactly, and in which order to build it. There are three databases from the start, all with the same
+functions: SQLite, PostgreSQL and MySQL. [Choices](#choices) gives the reasons.
 
 ## Example
 
@@ -109,6 +109,7 @@ A List in `${...}` stands for several values, as in `where name in ${names}`. It
 |---|---|
 | `sql.open(path, steps)` | the SQLite database in this file, which is made if it is not there |
 | `sql.memory(steps)` | a new one that only exists as long as the program uses it |
+| `sql.connect(url, steps)` | one on a [server](#postgresql-and-mysql), with PostgreSQL or MySQL |
 | `db.all(query)` | a List with all rows |
 | `db.first(query)` | the first row, as an Option |
 | `db.run(query)` | how many rows were changed |
@@ -126,16 +127,16 @@ A row can be a struct with `sql.Row`, for which the compiler writes the code. It
 the same name. Other columns are ignored. A column that is missing is an error, even if there are no rows at all, so the first
 run shows it. If there is only one column, a row can also be a plain value such as an Int.
 
-| Type | In SQLite | In PostgreSQL |
-|---|---|---|
-| Int, Float, String | `int`, `real`, `text` | the same, in all sizes |
-| Bool | `int`, 0 or 1 | `boolean` |
-| Decimal | `text` | `numeric` |
-| Date | `text`, `2026-12-24` | `date` |
-| Time | `text`, `2026-12-24T09:30:00.000000Z`, so that the order is right | `timestamptz` |
-| Json | `text` | `jsonb` |
-| an enum without values | `text`, as in [JSON](json.md#what-becomes-what) | `text` |
-| `Option<T>` | `null`, or the value | the same |
+| Type | In SQLite | In PostgreSQL | In MySQL |
+|---|---|---|---|
+| Int, Float, String | `int`, `real`, `text` | the same, in all sizes | the same, in all sizes |
+| Bool | `int`, 0 or 1 | `boolean` | `boolean` |
+| Decimal | `text` | `numeric` | `decimal` |
+| Date | `text`, `2026-12-24` | `date` | `date` |
+| Time | `text`, `2026-12-24T09:30:00.000000Z`, so that the order is right | `timestamptz` | `datetime(6)`, in UTC |
+| Json | `text` | `jsonb` | `json` |
+| an enum without values | `text`, as in [JSON](json.md#what-becomes-what) | `text` | `text` or `varchar` |
+| `Option<T>` | `null`, or the value | the same | the same |
 
 SQLite has no exact numbers with a point. A Decimal keeps all its digits there, but SQLite cannot add or compare them. For
 that, use whole cents in an `int`. Reading a `real` as a Decimal is an error, because some digits may already be gone.
@@ -156,7 +157,9 @@ fn tables() -> List<Sql> {
 
 - New steps go at the end. If one was changed after it ran, `open` gives an error that says which.
 - If the database has had more steps than the program knows, the program is too old for it, and that is an error as well.
-- Tables have to be `strict`. Otherwise, SQLite puts a text into a column for numbers without a word.
+- MySQL cannot undo a `create table`. So there, each step counts on its own as soon as it is done. If the program ends in the
+  middle of one, the next `open` says that somebody has to look at this step.
+- Tables in SQLite have to be `strict`. Otherwise, it puts a text into a column for numbers without a word.
 - Foreign keys are checked. In SQLite, this is off unless somebody asks for it.
 
 ### Transactions
@@ -193,7 +196,7 @@ enum Error {
 
 - Each of them calls for something else. `Exists` is often a 409, `NotAllowed` a 400, and `Failed` a mistake in the program.
 - The Strings say why, such as `users.email`. They contain no values.
-- `NoAnswer` is like that of [HTTP](http.md#sending-requests), and only happens with PostgreSQL. As there, an id for each order
+- `NoAnswer` is like that of [HTTP](http.md#sending-requests), and only happens with a server. As there, an id for each order
   makes it safe to try again.
 - A call waits at most 10 seconds for others, and then gives `Again`. After an error, a transaction only takes a new one:
   everything else gives the same error again.
@@ -224,24 +227,37 @@ fn main() {
 - With `--faults`, some calls give `Again`, `NotSent` or `NoAnswer`, whatever the database can really do. After a `NoAnswer`,
   a commit has happened in some runs and not in others.
 
-## PostgreSQL
+## PostgreSQL and MySQL
 
-`sql.connect(url, steps)` gives the same Database, for a server. The types, errors and functions are those above.
+`sql.connect(url, steps)` gives the same Database, for a server. The URL starts with `postgres://` or `mysql://`. The types,
+errors and functions are those above.
 
-- The queries are for this server. A program that uses `jsonb` does not run with SQLite, and nothing hides that.
-- Transactions are `serializable`. With the level that PostgreSQL has by default, two of them can read the same count, and
+- Transactions are `serializable`. With the level that both have by default, two of them can read the same count, and
   one sale gets lost. Now one of the two gets an `Again`.
 - Connections are kept and used again, up to 10 at a time. Others wait for one.
 - For a server on another computer, the connection has to be encrypted, with a certificate that is right.
 - The password should not be in the source. `Env.get("DATABASE_URL")` reads it from the environment, and gets the effect
-  `env`, as the [design for effects](effects.md#which-effects-there-are) says. That is a step of its own.
+  `env`, as the [design for effects](effects.md#which-effects-there-are) says.
 
-**In simulated runs**, there is no copy of PostgreSQL to put into `cns`. So the tests use a real one, which
-`cns run --seeds 1000 --postgres postgres://localhost` names. For each seed, `cns` empties a database there that it has made
-for this. As only one task uses it at a time, the seed still decides about everything:
+**The queries are for this one database.** A program that uses `jsonb` only runs with PostgreSQL, and nothing hides that. These
+differences are easy to miss:
+
+| | SQLite | PostgreSQL | MySQL |
+|---|---|---|---|
+| The id of a new row | `returning id` | `returning id` | `select last_insert_id()` in the same transaction |
+| `'TEA' = 'tea'` | false | false | true, unless the column says otherwise |
+| JSON that comes back | as it was | fields in another order | the same, and `19.90` is `19.9` |
+| `create table` in a transaction | can be undone | can be undone | ends the transaction, so this is an error |
+
+**In simulated runs**, there is no copy of these servers to put into `cns`. So the tests use a real one, which
+`cns run --seeds 1000 --database mysql://localhost` names. For each seed, `cns` makes a new database there, and removes it
+afterwards. It does not touch any other. As only one task uses the server at a time, the seed still decides about everything:
 
 - If a query waits for another transaction, `cns` asks the server for whom, and lets the others go on.
-- If transactions wait for each other in a circle, `cns` ends the last one.
+- If transactions wait for each other in a circle, one has to end. MySQL chooses it at once, always in the same way. For
+  PostgreSQL, `cns` ends the last one.
+- MySQL removes deleted rows for good at some later time, and until then they can hold up others. So `cns` keeps a
+  second connection open that still needs them, until the run is over.
 
 ## Effects
 
@@ -261,9 +277,15 @@ for effects](effects.md) says, where databases are a part of `net`.
 
 ## Choices
 
-**SQLite first.** It is a library, so each seed can have a database of its own, and a program needs nothing but `cns`. The tests
-then use exactly what runs later. For one server, it is also enough: many services never need more. PostgreSQL comes
-second and not instead, because a simulated run with it needs a server and took about 40 times as long.
+**Three databases from the start.** Most services have PostgreSQL or MySQL already, or will want one. SQLite is a library, so
+each seed can have a database of its own, and a program needs nothing but `cns`. A simulated run with a server took about
+40 times as long. If only one of them came first, the functions would fit that one, and the others would never feel right.
+
+**No common language for queries.** A layer that makes the three look the same would have to leave out what they are good at,
+and still not be right, as the table above shows. Whoever changes the database has to look at the queries.
+
+**`last_insert_id()`, not a function for new ids.** Only MySQL needs it, and has it already. A function of ours would be a
+second way to do the same for the other two.
 
 **Not a database of our own.** It could keep structs without any SQL. But people trust a database only after many years, and other
 programs could not read the data.
@@ -280,8 +302,8 @@ kind of statement, and the question what `return` and `?` do inside. With a valu
 the `commit` is the mistake that remains, and the compiler finds most of these.
 
 **The strictest order of transactions.** In a test with four customers and random transactions, PostgreSQL's default lost a sale
-in 55 of 60 runs, and `serializable` in none. The price is an `Again` now and then, after which the program has to try
-once more.
+in 55 of 60 runs, MySQL's in 142 of 150, and `serializable` in none. The price is an `Again` now and then, after which the
+program has to try once more.
 
 **The tables are a part of `open`.** So no program can start with tables that do not fit to it, and no tool has to run before.
 
@@ -311,8 +333,14 @@ confirmed, this is not right. It costs 9 to 20 ms for each commit on my laptop, 
   tables and ten queries, a seed takes 1.7 ms.
 - In queries, `random()` and the functions for dates can be replaced by our own. I tried this with `random()`,
   `current_timestamp`, also as the default of a column, and four that take `'now'`.
-- For PostgreSQL, I wrote a small client, and let the seed choose the order of random transactions in four tasks. Of 180 runs, each
-  came out exactly the same a second time, although a transaction had to wait in 128 cases. A run took 60 to 70 ms.
+- For both servers, I wrote a small client, and let the seed choose the order of random transactions in four tasks. Of 180 runs
+  with PostgreSQL, each came out exactly the same a second time, although a transaction had to wait in 128 cases. With
+  MySQL, 5% did not, because of the deleted rows. With new tables and the second connection, all 500 were the same, 200 of
+  them on a computer that was busy. A run took 60 to 70 ms with either.
+- The protocols of both servers are simple enough for code of our own, next to the event loop that HTTP has. The usual
+  crates bring a runtime of their own, with dozens of others. For passwords and TLS, `aws-lc-rs` and `rustls` are there already.
+- MariaDB speaks the same protocol as MySQL, and a first query worked. But it does not say soon enough who waits for whom,
+  so simulated runs with it need another way.
 - The examples here compile today with a stand-in for `std/sql`, except for `sql"..."`, the two traits, and `?` where it has to
   pass on a type.
 
@@ -328,11 +356,15 @@ JSON](json.md#steps) comes before them.
    point, nothing is left half done. A program that forgets the transaction is found.
 3. Real runs, with threads and shared commits. *Test:* the same results as in simulated runs. The program is killed at random
    moments under load: everything that got an `Ok` is there afterwards, and nothing is there by half.
-4. `--faults` for databases. *Test:* a program that gives up after `Again`, or repeats a payment after `NoAnswer`, is found.
-5. `Env.get` with its effect `env`, and `sql.connect` for PostgreSQL. *Test:* random programs give the same with both
-   databases. Connections break after every byte, and `NoAnswer` and `NotSent` are always right.
-6. Simulated runs with a real PostgreSQL. *Test:* as in 2 and 4, and random programs give the same twice for each seed, also on
-   a computer that is busy.
+4. `Env.get` with its effect `env`, and `sql.connect` for PostgreSQL. *Test:* random programs give the same with SQLite and
+   PostgreSQL. Connections break after every byte, and `NoAnswer` and `NotSent` are always right.
+5. `sql.connect` for MySQL. *Test:* the same as for PostgreSQL, and a program that ends in the middle of any step is noticed.
+6. Simulated runs with both servers. *Test:* as in 2, and random programs give the same twice for each seed, also on
+   a computer that is busy. Nothing is left behind on the server, and its other databases stay as they were.
+7. `--faults` for all three. *Test:* a program that gives up after `Again`, or repeats a payment after `NoAnswer`, is found.
 
-Left for later: checking queries when compiling, bytes, streams of rows, transactions that only read, MySQL and MariaDB,
-and a program that ends at a random moment in a simulated run and starts again.
+From the first step on, the types, errors and `Sql` are made for all three, and the tests of step 1 already compare what each of
+them would be sent.
+
+Left for later: checking queries when compiling, bytes, streams of rows, transactions that only read, MariaDB, and a program
+that ends at a random moment in a simulated run and starts again.

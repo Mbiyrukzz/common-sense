@@ -1,6 +1,6 @@
 # Goals and roadmap
 
-*Status: proposed. The [open questions](#open-questions) are at the end.*
+*Status: approved. The [open questions](#open-questions) are at the end.*
 
 ## What this is for
 
@@ -51,10 +51,11 @@ Each version is done when its last line is true, and not on a certain day. Every
 ### 0.2: a service that keeps its data
 
 1. [JSON from structs and back](json.md).
-2. [Databases with SQLite](databases.md): steps 1 to 4.
-3. `Env.get`, for settings and passwords, with the effect `env`.
+2. [Databases](databases.md): SQLite, PostgreSQL and MySQL, in real and simulated runs.
+3. `Env.get`, for settings and passwords, with the effect `env`. It is a part of the fourth step for databases.
 
-*Done when* `examples/stock` keeps its stock and orders in a database, and can be killed at any moment without losing an order.
+*Done when* `examples/stock` keeps its stock and orders in each of the three, and can be killed at any moment without losing an
+order.
 
 ### 0.3: others can try it
 
@@ -72,11 +73,10 @@ This is the first launch, as a preview that says so.
 
 ### 0.4: a real service relies on it
 
-1. [PostgreSQL](databases.md#postgresql): steps 5 and 6.
-2. What running a service needs: logs with levels and times, numbers for monitoring, and a type for bytes.
-3. The program ends at random moments in simulated runs, and starts again.
-4. Packages that can be downloaded, with fixed versions and their effects visible before.
-5. Whatever the people who tried 0.3 needed most.
+1. What running a service needs: logs with levels and times, numbers for monitoring, and a type for bytes.
+2. The program ends at random moments in simulated runs, and starts again.
+3. Packages that can be downloaded, with fixed versions and their effects visible before.
+4. Whatever the people who tried 0.3 needed most.
 
 *Done when* a service of our own has run for 3 months, and there is a simulated run for each mistake that it had.
 
@@ -90,15 +90,15 @@ This is the first launch, as a preview that says so.
 
 ### Later, if measurements or users ask for it
 
-A JIT with Cranelift, several VMs to use all cores, [actors](tasks.md#choices), streams and WebSockets, MySQL and MariaDB,
+A JIT with Cranelift, several VMs to use all cores, [actors](tasks.md#choices), streams and WebSockets, MariaDB,
 OpenAPI, Windows.
 
 ## Why in this order
 
 **Data before tools.** Without a database, a tutorial could only build toys, and what people say about those does not help much.
 
-**SQLite before the launch, PostgreSQL after it.** A preview shows whether people like the language and what simulated runs do.
-SQLite is enough for that, and needs no server to try it. PostgreSQL is a large part of the work on databases.
+**PostgreSQL and MySQL before the launch.** Most people who try the language already have one of them. SQLite is there as well, so
+that nobody needs a server to begin.
 
 **A real service of our own before 1.0.** Tests only find what somebody thought of.
 
@@ -114,8 +114,6 @@ These need a decision by the owner of the project.
 
 | Question | By | Suggestion |
 |---|---|---|
-| Is 0.3 the launch, or 0.4? | now | 0.3, called a preview |
-| May PostgreSQL wait until after the launch? | now | yes |
 | Which licence? | 0.3 | Apache 2.0 or MIT. Both are common, and let companies use it |
 | Is the name free? "Common sense" is hard to find in a search, and may belong to somebody as a brand | 0.3 | look into it before anything is public |
 | Which service of our own runs on it first? | 0.4 | a small one that would not hurt if it stops |

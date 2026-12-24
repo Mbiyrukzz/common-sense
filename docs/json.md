@@ -1,6 +1,6 @@
 # JSON from structs and back
 
-*Status: proposed. Nothing of this is implemented.*
+*Status: approved. The [steps](#steps) say what is implemented.*
 
 Today, a program takes a [Json](language.md#json) apart field by field, and builds one the same way. For a type with ten
 fields, that is twenty lines in which it is easy to mix up two names. This document says how the compiler can write them.
