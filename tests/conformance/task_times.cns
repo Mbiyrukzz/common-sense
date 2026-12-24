@@ -1,0 +1,156 @@
+// options: --now 2026-12-24T09:30:00Z
+// The clock stands still, except that it jumps ahead when all tasks wait.
+
+enum Problem {
+    Missing(Int)
+    TooSlow
+}
+
+fn after(ms: Int, text: String) -> String {
+    sleep(Duration.milliseconds(ms))
+    print("${text} at ${ms}")
+    return text
+}
+
+fn load(id: Int) -> Result<String, Problem> {
+    sleep(Duration.seconds(id))
+    if id == 4 { return Err(Problem.Missing(id)) }
+    return Ok("page ${id}")
+}
+
+fn nap(duration: Duration) { sleep(duration) }
+
+fn tick() {
+    while true { sleep(Duration.hours(1)) }
+}
+
+fn list(n: Int) -> List<Int> {
+    var all: List<Int> = []
+    for i in 0..n {
+        sleep(Duration.seconds(1))
+        all.push(i)
+    }
+    return all
+}
+
+fn sleeping() {
+    let start = Time.now()
+    print(start)
+    // expect: 2026-12-24T09:30:00Z
+    sleep(Duration.minutes(90))
+    print(Time.now())
+    // expect: 2026-12-24T11:00:00Z
+
+    // Both sleep at the same time.
+    scope {
+        spawn after(300, "a")
+        spawn after(100, "b")
+        spawn after(200, "c")
+    }
+    // expect: b at 100
+    // expect: c at 200
+    // expect: a at 300
+    print(Time.now() - start - Duration.minutes(90))
+    // expect: 0.3s
+
+    // Not a pause.
+    sleep(Duration.seconds(0))
+    sleep(Duration.seconds(-5))
+    print(Time.now() - start - Duration.minutes(90))
+    // expect: 0.3s
+
+    // At the same moment, whoever started first goes first.
+    scope {
+        spawn after(20, "one")
+        spawn after(20, "two")
+        spawn after(20, "three")
+    }
+    // expect: one at 20
+    // expect: two at 20
+    // expect: three at 20
+}
+
+fn answer(id: Int) -> Result<String, Problem> {
+    scope {
+        // Stopped with everything else when this function returns.
+        spawn tick()
+        let page = spawn load(id)
+        return match page.wait_at_most(Duration.milliseconds(4_500)) {
+            Some(result) => result
+            None => Err(Problem.TooSlow)
+        }
+    }
+}
+
+fn limits() {
+    let start = Time.now()
+    for id in 3..6 {
+        match answer(id) {
+            Ok(page) => print(page)
+            Err(problem) => match problem {
+                Missing(id) => print("no page ${id}")
+                TooSlow => print("too slow")
+            }
+        }
+    }
+    // expect: page 3
+    // expect: no page 4
+    // expect: too slow
+    print(Time.now() - start)
+    // expect: 11.5s
+
+    scope {
+        // A task without a result says whether it finished.
+        let short = spawn nap(Duration.seconds(1))
+        let long = spawn nap(Duration.seconds(9))
+        print("${short.wait_at_most(Duration.seconds(2))} ${long.wait_at_most(Duration.seconds(2))}")
+        // expect: true false
+
+        // The time counts from here, and not from the start of the task.
+        let two = spawn list(2)
+        let three = spawn list(3)
+        sleep(Duration.seconds(2))
+        match two.wait_at_most(Duration.seconds(0)) {
+            Some(all) => print("${all.len()}")
+            None => print("not yet")
+        }
+        // expect: not yet
+        sleep(Duration.seconds(5))
+        // Done long ago, so there is nothing to wait for.
+        match three.wait_at_most(Duration.seconds(0)) {
+            Some(all) => print("${all.len()}")
+            None => print("not yet")
+        }
+        // expect: 3
+    }
+}
+
+fn cancelling() {
+    let start = Time.now()
+    scope {
+        let ticks = spawn tick()
+        let done = spawn after(5, "done")
+        sleep(Duration.seconds(1))
+        // expect: done at 5
+        ticks.cancel()
+        // Has no effect any more.
+        done.cancel()
+        var all: Map<Int, Task> = [:]
+        for i in 0..3 { all[i] = spawn tick() }
+        for i in 0..3 {
+            match all.remove(i) {
+                Some(task) => task.cancel()
+                None => print("lost")
+            }
+        }
+        // Nothing is left to wait for, or this would never end.
+    }
+    print(Time.now() - start)
+    // expect: 1s
+}
+
+fn main() {
+    sleeping()
+    limits()
+    cancelling()
+}

@@ -17,6 +17,7 @@ const BUILTINS: &[&str] = &[
     "to_float",
     "to_decimal",
     "copy",
+    "sleep",
 ];
 /// How to get a Task from where it cannot be moved from. It cannot be copied.
 const TAKE_OUT: &str = "take it out of the List or Map first, with `remove`";
@@ -846,7 +847,10 @@ impl<'a> Checker<'a, '_> {
             ast::ExprKind::Call { .. } | ast::ExprKind::Try(_) | ast::ExprKind::Spawn(_)
         ) || match checked.kind {
             // Written like a method if the function is in another module.
-            ExprKind::Call(..) | ExprKind::Wait(_) => true,
+            ExprKind::Call(..)
+            | ExprKind::Wait(_)
+            | ExprKind::WaitAtMost(..)
+            | ExprKind::Cancel(_) => true,
             ExprKind::Method { on, .. } => on.changes(),
             _ => false,
         };
@@ -860,7 +864,7 @@ impl<'a> Checker<'a, '_> {
                 )
                 .help("store it with `let`, or `return` it"),
             );
-        } else if self.enum_kind(checked.ty) == Some(EnumKind::Result) && self.origin.is_none() {
+        } else if self.origin.is_none() && self.gives_result(&checked) {
             // Whether a type parameter happens to be a Result does not matter.
             self.diags.push(
                 Diagnostic::new(
@@ -886,6 +890,15 @@ impl<'a> Checker<'a, '_> {
             );
         }
         checked
+    }
+
+    /// True for a Result, and for a task that would give one in time.
+    fn gives_result(&self, expr: &Expr) -> bool {
+        let ty = match expr.kind {
+            ExprKind::WaitAtMost(..) => self.payload(expr.ty, 0),
+            _ => Some(expr.ty),
+        };
+        ty.is_some_and(|ty| self.enum_kind(ty) == Some(EnumKind::Result))
     }
 
     fn condition(&mut self, cond: &ast::Expr) -> Expr {
@@ -1785,6 +1798,10 @@ impl<'a> Checker<'a, '_> {
                     return error(span);
                 }
                 (ExprKind::Copy(Box::new(arg)), ty)
+            }
+            "sleep" => {
+                self.expect_type(&arg, Type::Duration, |d| d);
+                (ExprKind::Sleep(Box::new(arg)), Type::Unit)
             }
             _ => unreachable!("{name} is not in BUILTINS"),
         };

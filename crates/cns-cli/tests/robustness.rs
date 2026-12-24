@@ -61,7 +61,7 @@ fn programs() -> Vec<Files> {
 
 /// Runs a program with a clock that is of no use, as nothing may depend on it.
 fn run(module: &VerifiedModule, limits: &Limits, out: &mut dyn Write) -> Result<(), Trap> {
-    let clock = &|| i64::MIN;
+    let clock = &cns_vm::SimulatedClock::new(i64::MIN);
     // Finds more ways for tasks to get in each other's way than taking turns.
     let seed = Some(1);
     cns_vm::run(module, limits, Host { out, clock, seed })

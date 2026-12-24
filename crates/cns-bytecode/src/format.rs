@@ -8,7 +8,7 @@ use crate::{Collection, CollectionIdx, Const, Files, FuncIdx, Function, Instr, M
 
 pub const MAGIC: [u8; 4] = *b"CSBC";
 /// Changes whenever the encoding or an instruction's meaning changes.
-pub const VERSION: u16 = 8;
+pub const VERSION: u16 = 9;
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct DecodeError {

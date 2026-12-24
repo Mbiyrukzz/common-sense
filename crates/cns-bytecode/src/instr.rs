@@ -253,6 +253,13 @@ instructions! {
     0x5b JoinScope {}
     /// Stops all tasks in the innermost scope, and closes it.
     0x5c CancelScope {}
+    /// Stops a task, which is moved. Does nothing if it is done.
+    0x5d Cancel { task: Reg }
+    /// Waits until a task is done, or until this many microseconds have passed.
+    /// `done` says which. The task stays where it is.
+    0x5e WaitAtMost { done: Reg, task: Reg, duration: Reg }
+    /// Waits for this many microseconds.
+    0x5f Sleep { duration: Reg }
 
     0x60 Print { src: Reg }
     /// Calls a function of the VM. Its signature gives the length of both lists.

@@ -446,6 +446,13 @@ pub enum ExprKind {
     Spawn(FuncId, Vec<Expr>),
     /// Waits for a Task, and gives its result.
     Wait(Box<Expr>),
+    /// The same as an Option, or as a Bool if the task gives nothing. If the task is
+    /// not done after this Duration, it is stopped.
+    WaitAtMost(Box<Expr>, Box<Expr>),
+    /// Stops a Task.
+    Cancel(Box<Expr>),
+    /// Pauses for a Duration.
+    Sleep(Box<Expr>),
     Print(Box<Expr>),
     /// From a Float or Decimal.
     ToInt(Box<Expr>),
@@ -625,9 +632,11 @@ impl Expr {
             | ExprKind::Unary(_, inner)
             | ExprKind::Print(inner)
             | ExprKind::Wait(inner)
+            | ExprKind::Cancel(inner)
+            | ExprKind::Sleep(inner)
             | ExprKind::ToInt(inner)
             | ExprKind::ToFloat(inner) => inner.effects(visit),
-            ExprKind::Binary(_, a, b) => {
+            ExprKind::Binary(_, a, b) | ExprKind::WaitAtMost(a, b) => {
                 a.effects(visit);
                 b.effects(visit);
             }

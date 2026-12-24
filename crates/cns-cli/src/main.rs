@@ -5,12 +5,12 @@ mod project;
 use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ariadne::{Color, Config, IndexType, Label, Report, ReportKind};
 use cns_bytecode::{MAGIC, Module, VerifiedModule};
 use cns_syntax::{Diagnostic, Sources, Text};
-use cns_vm::{Host, Limits, Location, Trap, TrapKind};
+use cns_vm::{Clock, Host, Limits, Location, SimulatedClock, Trap, TrapKind};
 
 use crate::project::{Problem, Root, Target};
 
@@ -29,10 +29,12 @@ Options for run:
   --budget <n>            Stop after n calls and loop iterations
   --memory <mb>           Stop when strings, lists and maps need more than this
                           many megabytes (default 1024)
-  --now <time>            Let the clock stand still at a time such as
-                          2026-12-24T09:30:00Z, to repeat a run exactly
+  --now <time>            Start with a clock that shows a time such as
+                          2026-12-24T09:30:00Z. It stands still, except that it
+                          jumps ahead when all tasks wait. So nothing takes any
+                          time, and every run is the same
   --seed <n>              Let tasks take turns in a random order. The same n
-                          always gives the same run, as the clock stands still
+                          always gives the same run. The clock is as with --now
   --tasks <n>             Stop when there are more than n tasks at once
                           (default 100000)
 
@@ -111,9 +113,11 @@ fn command(args: &[String]) -> Result<(), Failure> {
                 ))
             });
             let now = now.transpose()?.or(seed.and(Some(SEED_TIME)));
-            let clock = || now.unwrap_or_else(system_time);
             let module = load(&options.program()?.file, false)?;
-            run(&module, &limits, &clock, seed)
+            match now {
+                Some(now) => run(&module, &limits, &SimulatedClock::new(now), seed),
+                None => run(&module, &limits, &RealClock(Instant::now()), seed),
+            }
         }
         "check" => {
             let options = Options::parse(rest, &[])?;
@@ -314,22 +318,39 @@ fn show(diag: &Diagnostic, sources: &Sources) {
     let _ = report.finish().eprint(ariadne::sources(texts));
 }
 
-/// What the clock shows with `--seed`, if there is no `--now`: the start of 2000.
+/// What the clock first shows with `--seed`, if there is no `--now`: the start of
+/// 2000.
 const SEED_TIME: i64 = 946_684_800_000_000;
 
-/// The time in microseconds since the start of 1970.
-fn system_time() -> i64 {
-    let micros = |time: Duration| i64::try_from(time.as_micros()).unwrap_or(i64::MAX);
-    match SystemTime::now().duration_since(UNIX_EPOCH) {
-        Ok(since) => micros(since),
-        Err(before) => -micros(before.duration()),
+/// The clock of this computer, and when the program started.
+struct RealClock(Instant);
+
+fn micros(time: Duration) -> i64 {
+    i64::try_from(time.as_micros()).unwrap_or(i64::MAX)
+}
+
+impl Clock for RealClock {
+    fn now(&self) -> i64 {
+        match SystemTime::now().duration_since(UNIX_EPOCH) {
+            Ok(since) => micros(since),
+            Err(before) => -micros(before.duration()),
+        }
+    }
+
+    fn elapsed(&self) -> i64 {
+        micros(self.0.elapsed())
+    }
+
+    fn wait_until(&self, elapsed: i64) {
+        let left = elapsed.saturating_sub(self.elapsed());
+        std::thread::sleep(Duration::from_micros(left.max(0) as u64));
     }
 }
 
 fn run(
     module: &VerifiedModule,
     limits: &Limits,
-    clock: &dyn Fn() -> i64,
+    clock: &dyn Clock,
     seed: Option<u64>,
 ) -> Result<(), Failure> {
     // Stdout is line-buffered, so output appears as the program produces it.

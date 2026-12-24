@@ -98,6 +98,16 @@ pub enum StmtKind {
         task: LocalId,
         results: Vec<LocalId>,
     },
+    /// Waits for a Duration at most. `done` receives whether the task is done,
+    /// and the task stays where it is.
+    WaitAtMost {
+        done: LocalId,
+        task: LocalId,
+        duration: LocalId,
+    },
+    /// Stops a task.
+    Cancel(LocalId),
+    Sleep(LocalId),
     // These change a collection. Other collections are moved into it.
     SetPart {
         to: LocalId,
@@ -131,7 +141,9 @@ impl StmtKind {
     pub fn moves(&self, local: LocalId) -> bool {
         match self {
             StmtKind::Assign(_, Rvalue::Move(src)) => *src == local,
-            StmtKind::Clear(src) | StmtKind::SetPart { src, .. } => *src == local,
+            StmtKind::Clear(src) | StmtKind::Cancel(src) | StmtKind::SetPart { src, .. } => {
+                *src == local
+            }
             StmtKind::Call { args, .. } | StmtKind::Spawn { args, .. } => args.contains(&local),
             StmtKind::Wait { task, .. } => *task == local,
             StmtKind::Push { values, .. }
@@ -143,7 +155,9 @@ impl StmtKind {
 
     pub fn writes(&self, local: LocalId) -> bool {
         match self {
-            StmtKind::Assign(dst, _) | StmtKind::Spawn { task: dst, .. } => *dst == local,
+            StmtKind::Assign(dst, _)
+            | StmtKind::Spawn { task: dst, .. }
+            | StmtKind::WaitAtMost { done: dst, .. } => *dst == local,
             StmtKind::Call { results, .. }
             | StmtKind::Native { results, .. }
             | StmtKind::Wait { results, .. } => results.contains(&local),

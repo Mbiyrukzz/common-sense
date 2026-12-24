@@ -314,6 +314,21 @@ impl Emitter<'_> {
                 StmtKind::OpenScope => Instr::OpenScope {},
                 StmtKind::JoinScope => Instr::JoinScope {},
                 StmtKind::CancelScope => Instr::CancelScope {},
+                StmtKind::Cancel(task) => Instr::Cancel {
+                    task: self.reg(*task),
+                },
+                StmtKind::WaitAtMost {
+                    done,
+                    task,
+                    duration,
+                } => Instr::WaitAtMost {
+                    done: self.reg(*done),
+                    task: self.reg(*task),
+                    duration: self.reg(*duration),
+                },
+                StmtKind::Sleep(duration) => Instr::Sleep {
+                    duration: self.reg(*duration),
+                },
                 StmtKind::Spawn { task, func, args } => Instr::Spawn {
                     dst: self.reg(*task),
                     func: FuncIdx(*func as u16),

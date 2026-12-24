@@ -19,7 +19,7 @@ impl Checker<'_, '_> {
     }
 
     /// The first value of a variant, by position.
-    fn payload(&self, ty: Type, variant: usize) -> Option<Type> {
+    pub fn payload(&self, ty: Type, variant: usize) -> Option<Type> {
         match ty {
             Type::Enum(id) => self.types.enums[id].variants[variant]
                 .payload

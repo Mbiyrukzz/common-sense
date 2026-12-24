@@ -105,6 +105,12 @@ fn ignored() {
         let _ = spawn half(1)
         let used = spawn half(1)
         let _ = used.wait()
+        let limited = spawn half(1)
+        limited.wait_at_most(Duration.seconds(1)) // expect-error: E0326
+        let stopped = spawn half(1)
+        stopped.cancel()
+        let number = spawn one()
+        number.wait_at_most(Duration.seconds(1))
     }
 }
 
@@ -113,6 +119,7 @@ fn taken_out(borrowed: Task<Int>) {
     scope {
         let tasks = [spawn one()]
         print("${tasks[0].wait()}") // expect-error: E0320
+        tasks[0].cancel() // expect-error: E0320
         for task in tasks {
             print("${task.wait()}") // expect-error: E0320
         }
@@ -138,6 +145,14 @@ fn wrong_methods() {
     scope {
         let task = spawn one()
         task.stop() // expect-error: E0316
+        task.cancel(1) // expect-error: E0315
+        task.wait_at_most() // expect-error: E0315
+        task.wait_at_most(5) // expect-error: E0310
+        sleep(5) // expect-error: E0310
+        sleep() // expect-error: E0315
+        spawn sleep(Duration.seconds(1)) // expect-error: E0347
+        let soon = spawn one().wait_at_most(Duration.seconds(1)) // expect-error: E0206
+        let nothing = task.cancel() // expect-error: E0312
         task.wait(1) // expect-error: E0315
         let map: Map<Task<Int>, Int> = [:] // expect-error: E0333
     }

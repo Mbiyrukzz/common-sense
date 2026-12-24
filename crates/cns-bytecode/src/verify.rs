@@ -317,6 +317,17 @@ impl<'m> Checker<'m> {
             }
             Wait { task, results } => self.expect_list(results, self.expect_task(task)?),
             OpenScope {} | JoinScope {} | CancelScope {} => Ok(()),
+            Cancel { task } => self.expect_task(task).map(|_| ()),
+            WaitAtMost {
+                done,
+                task,
+                duration,
+            } => {
+                self.expect(done, Ty::Bool)?;
+                self.expect_task(task)?;
+                self.expect(duration, Ty::Int)
+            }
+            Sleep { duration } => self.expect(duration, Ty::Int),
             Return { values } => self.expect_list(values, &self.func.results),
             Print { src } => self.expect_text(src),
             Native {
@@ -610,6 +621,17 @@ impl<'m> Checker<'m> {
                 },
             },
             OpenScope {} | JoinScope {} | CancelScope {} => access(Regs::None, Regs::None),
+            Cancel { task } => Access {
+                reads: Regs::None,
+                moves: Regs::One([task]),
+                writes: Regs::None,
+            },
+            WaitAtMost {
+                done,
+                task,
+                duration,
+            } => access(Regs::Two([task, duration]), Regs::One([done])),
+            Sleep { duration } => access(Regs::One([duration]), Regs::None),
             JumpIf { cond, .. } | JumpIfNot { cond, .. } => access(Regs::One([cond]), Regs::None),
             Return { values } => {
                 access(list(values, self.func.results.count().total()), Regs::None)
@@ -1319,7 +1341,8 @@ mod tests {
     /// A function that starts tasks. `Task` is a Task that gives an Int, and
     /// `Other` one that gives nothing. The function `f1` gives an Int.
     fn with_tasks(code: Vec<Instr>) -> Module {
-        let regs = vec![TASK, OTHER, Ty::Collection(CollectionIdx(0)), Ty::Int];
+        let list = Ty::Collection(CollectionIdx(0));
+        let regs = vec![TASK, OTHER, list, Ty::Int, Ty::Bool];
         let mut main = func([regs, vec![Ty::Str]].concat(), code);
         main.args = vec![R0, Reg::object(3)];
         let one = vec![Instr::LoadInt { dst: R0, value: 1 }, RET];
@@ -1334,6 +1357,7 @@ mod tests {
 
     const TASK: Ty = Ty::Collection(CollectionIdx(2));
     const OTHER: Ty = Ty::Collection(CollectionIdx(3));
+    const LOAD: Instr = Instr::LoadInt { dst: R0, value: 1 };
     const OPEN: Instr = Instr::OpenScope {};
     const JOIN: Instr = Instr::JoinScope {};
     const CANCEL: Instr = Instr::CancelScope {};
@@ -1353,6 +1377,18 @@ mod tests {
         }
     }
 
+    fn cancel(task: Reg) -> Instr {
+        Instr::Cancel { task }
+    }
+
+    fn at_most(done: Reg, task: Reg, duration: Reg) -> Instr {
+        Instr::WaitAtMost {
+            done,
+            task,
+            duration,
+        }
+    }
+
     #[test]
     fn accepts_tasks_and_round_trips() {
         for code in [
@@ -1365,6 +1401,17 @@ mod tests {
                 RET,
             ],
             vec![OPEN, OPEN, spawn(O0), CANCEL, JOIN, RET],
+            // The task stays where it is until it is taken or stopped.
+            vec![
+                LOAD,
+                OPEN,
+                spawn(O0),
+                at_most(R1, O0, R0),
+                at_most(R1, O0, R0),
+                cancel(O0),
+                JOIN,
+                RET,
+            ],
             // Something for a variable without a task.
             vec![Instr::New { dst: O1 }, Instr::Clear { reg: O1 }, RET],
         ] {
@@ -1423,6 +1470,13 @@ mod tests {
             // The result is an Int, and not a String.
             (wait(O0, 1), "expected"),
             (wait(O0, 2), "out of range"),
+            (cancel(list), "o2 is a List, expected a Task"),
+            (cancel(R0), "expected"),
+            (at_most(R0, O0, R0), "r0 is Int, expected Bool"),
+            (at_most(R1, list, R0), "o2 is a List, expected a Task"),
+            (at_most(R1, O0, R1), "r1 is Bool, expected Int"),
+            (at_most(R1, O0, O0), "expected Int"),
+            (Instr::Sleep { duration: R1 }, "r1 is Bool, expected Int"),
             (part, "o0 is a Task, expected a List or Map"),
             (Instr::Len { dst: R0, src: O0 }, "o0 is a Task"),
             (Instr::Sort { list: O0 }, "o0 is a Task"),
@@ -1441,6 +1495,16 @@ mod tests {
         rejects(with_tasks(code), "o0 is read before it is written");
         let code = vec![OPEN, wait(O0, 0), JOIN, RET];
         rejects(with_tasks(code), "o0 is read before it is written");
+        for (last, message) in [
+            (wait(O0, 0), "o0 is read before"),
+            (cancel(O0), "o0 is read before"),
+            (at_most(R1, O0, R0), "o0 is read before"),
+        ] {
+            let code = vec![OPEN, spawn(O0), cancel(O0), last, JOIN, RET];
+            rejects(with_tasks(code), message);
+        }
+        let code = vec![Instr::Sleep { duration: R0 }, RET];
+        rejects_code(vec![Ty::Int], code, "r0 is read before it is written");
         let mut module = with_tasks(vec![OPEN, spawn(O0), JOIN, RET]);
         module.funcs[1].params.words = 1;
         rejects(module, "r0 is read before it is written");

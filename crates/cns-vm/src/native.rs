@@ -12,7 +12,7 @@ use crate::decimal::{self, Rounding};
 use crate::heap::{List, Meter, Object, Slot, Text, object};
 use crate::json::{self, Json};
 use crate::word::Word;
-use crate::{TrapKind, text};
+use crate::{Clock, TrapKind, text};
 
 type Result<T> = std::result::Result<T, TrapKind>;
 
@@ -21,7 +21,7 @@ pub struct Room<'a> {
     pub meter: &'a Rc<Meter>,
     /// The longest string, in bytes.
     pub max: usize,
-    pub clock: &'a dyn Fn() -> i64,
+    pub clock: &'a dyn Clock,
 }
 
 impl Room<'_> {
@@ -269,7 +269,7 @@ pub fn call(
         Native::DateStart => regs.give(calendar::start(regs.int(0))),
         Native::DateToString => regs.give_object(room.copy(&calendar::date_text(regs.int(0)))?),
 
-        Native::Now => regs.give(calendar::from_clock((room.clock)())),
+        Native::Now => regs.give(calendar::from_clock(room.clock.now())),
         Native::TimeDate => regs.give(calendar::date_of(regs.int(0))),
         Native::TimeHour => regs.give(calendar::clock(regs.int(0))[0]),
         Native::TimeMinute => regs.give(calendar::clock(regs.int(0))[1]),

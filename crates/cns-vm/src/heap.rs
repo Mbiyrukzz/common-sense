@@ -53,9 +53,8 @@ impl Meter {
         Ok(())
     }
 
-    #[cfg(test)]
-    pub fn is_unused(&self) -> bool {
-        self.used.get() == 0
+    pub fn used(&self) -> usize {
+        self.used.get()
     }
 
     fn refund(&self, bytes: usize) {
@@ -200,6 +199,10 @@ impl Handle {
 
     pub fn give(&self, results: Results) {
         self.results.replace(Some(results));
+    }
+
+    pub fn is_done(&self) -> bool {
+        self.results.borrow().is_some()
     }
 
     pub fn take(&self) -> Option<Results> {

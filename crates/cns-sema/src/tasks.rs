@@ -6,7 +6,18 @@ use cns_syntax::{Diagnostic, Span};
 use crate::check::{Checker, error};
 use crate::hir::*;
 
-const METHODS: &[(&str, ())] = &[("wait", ())];
+#[derive(Clone, Copy, PartialEq)]
+enum TaskMethod {
+    Wait,
+    WaitAtMost,
+    Cancel,
+}
+
+const METHODS: &[(&str, TaskMethod)] = &[
+    ("wait", TaskMethod::Wait),
+    ("wait_at_most", TaskMethod::WaitAtMost),
+    ("cancel", TaskMethod::Cancel),
+];
 
 const STORE_FIRST: &str =
     "store the task first, as in `let task = spawn load(id)`; then write `task.wait()`";
@@ -16,7 +27,11 @@ const STORE_FIRST: &str =
 fn uses_result(expr: &ast::Expr) -> bool {
     let inner = match &expr.kind {
         ast::ExprKind::Try(inner) => inner,
-        ast::ExprKind::MethodCall { base, name, .. } if name.name == "wait" => base,
+        ast::ExprKind::MethodCall { base, name, .. }
+            if METHODS.iter().any(|(known, _)| *known == name.name) =>
+        {
+            base
+        }
         _ => return false,
     };
     matches!(
@@ -84,7 +99,7 @@ impl Checker<'_, '_> {
         }
     }
 
-    /// `task.wait()`
+    /// `task.wait()` and the others
     pub fn task_method(
         &mut self,
         task: Expr,
@@ -94,21 +109,32 @@ impl Checker<'_, '_> {
         span: Span,
     ) -> Expr {
         let known = self.known_method(task.ty, METHODS, name, args);
-        if known.is_none() {
-            return error(span);
-        }
-        for arg in args {
-            self.value(&arg.expr, None);
-        }
-        if !self.check_arg_count(name, args.len(), 0, None) {
-            return error(span);
-        }
         let task = self.consume(task);
-        Expr {
-            kind: ExprKind::Wait(Box::new(task)),
-            ty: result,
-            span,
+        let given = args.iter();
+        let given = given.map(|arg| self.value(&arg.expr, Some(Type::Duration)));
+        let mut given: Vec<Expr> = given.collect();
+        let Some(method) = known else {
+            return error(span);
+        };
+        let wanted = usize::from(method == TaskMethod::WaitAtMost);
+        if !self.check_arg_count(name, args.len(), wanted, None) {
+            return error(span);
         }
+        let task = Box::new(task);
+        let (kind, ty) = match method {
+            TaskMethod::Wait => (ExprKind::Wait(task), result),
+            TaskMethod::Cancel => (ExprKind::Cancel(task), Type::Unit),
+            TaskMethod::WaitAtMost => {
+                let duration = given.remove(0);
+                self.expect_type(&duration, Type::Duration, |d| d);
+                let ty = match result {
+                    Type::Unit => Type::Bool,
+                    _ => self.types.option(result, span, self.diags),
+                };
+                (ExprKind::WaitAtMost(task, Box::new(duration)), ty)
+            }
+        };
+        Expr { kind, ty, span }
     }
 
     /// What a Task gives, if this is one and it gives something.

@@ -1,0 +1,69 @@
+// Asks several services at once. Each has a time limit, and is asked again if it
+// fails. Try `cns run --seed 1 examples/services.cns`: nothing really waits then.
+
+enum Problem {
+    Busy
+    Down(String)
+    TooSlow(String)
+}
+
+// Stands in for a request over the network.
+fn request(service: String, attempt: Int) -> Result<String, Problem> {
+    if service == "stock" {
+        sleep(Duration.milliseconds(40))
+        if attempt < 3 { return Err(Problem.Busy) }
+    } else if service == "search" {
+        sleep(Duration.seconds(30))
+    } else if service == "mail" {
+        return Err(Problem.Busy)
+    }
+    return Ok("${service} is fine after ${attempt}")
+}
+
+// Waits a little longer after each attempt. Knows nothing of a time limit.
+fn ask(service: String) -> Result<String, Problem> {
+    var pause = Duration.milliseconds(10)
+    for attempt in 1..5 {
+        match request(service, attempt) {
+            Ok(answer) => return Ok(answer)
+            Err(_) => sleep(pause)
+        }
+        pause = pause * 2
+    }
+    return Err(Problem.Down(service))
+}
+
+// After the limit, `ask` is stopped, whatever it is doing at that moment.
+fn ask_for(service: String, limit: Duration) -> Result<String, Problem> {
+    scope {
+        let answer = spawn ask(service)
+        return match answer.wait_at_most(limit) {
+            Some(result) => result
+            None => Err(Problem.TooSlow(service))
+        }
+    }
+}
+
+fn show(result: Result<String, Problem>) {
+    match result {
+        Ok(answer) => print(answer)
+        Err(problem) => match problem {
+            Busy => print("busy")
+            Down(service) => print("${service} is down")
+            TooSlow(service) => print("${service} takes too long")
+        }
+    }
+}
+
+fn main() {
+    let start = Time.now()
+    scope {
+        var tasks: List<Task<Result<String, Problem>>> = []
+        for service in ["users", "stock", "search", "mail"] {
+            tasks.push(spawn ask_for(service, Duration.milliseconds(300)))
+        }
+        while tasks.len() > 0 { show(tasks.remove(0).wait()) }
+    }
+    // As long as the slowest one, not as long as all of them together.
+    print(Time.now() - start < Duration.milliseconds(600))
+}

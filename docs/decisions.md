@@ -221,13 +221,22 @@ That also forbids a few things that would be fine, such as taking a Task out of 
 **A task that is stopped cannot notice it.** Code that runs while stopping could wait, fail or start tasks.
 As a task shares nothing that changes, there is nothing to clean up.
 
+**`wait_at_most` stops the task.** Otherwise it would go on using memory and connections for a result that nobody
+looks at.
+
+**With a simulated clock, only waiting takes time.** Time that depends on how fast the computer is would make each run
+different. The two clocks give the same results as long as the time goes into waiting, which it mostly does in a backend.
+
+**Time limits do not follow the clock on the wall.** They go by one that is never set back or ahead. Otherwise a
+correction of the time could end all of them at once, or make them an hour longer.
+
 **Speed is compared with jumps in the same places.** On many Intel processors since 2015, a jump that
 crosses a 32-byte line is slow. Any change to the interpreter moves all jumps, which made the same instructions up to
 25% faster or slower. Builds with `RUSTFLAGS="-C llvm-args=-x86-branches-within-32B-boundaries"` can be compared.
 
 ## Next, in order
 
-1. The rest of tasks: deadlines, a simulated clock, channels. See the
+1. The rest of tasks: channels, and limits for how many run at once. See the
    [steps](tasks.md#steps).
 2. Effects (`net`, `fs`), inferred per function and enforced per package.
 3. HTTP and databases, and with them making JSON from structs and back.

@@ -11,6 +11,12 @@ fn main() {
         let other = spawn one()
         print("${finish(other)}")
         print("${other.wait()}") // expect-error: E0501
+        let stopped = spawn one()
+        stopped.cancel()
+        print("${stopped.wait()}") // expect-error: E0501
+        let limited = spawn one()
+        let _ = limited.wait_at_most(Duration.seconds(1))
+        limited.cancel() // expect-error: E0501
         let last = spawn one()
         while true {
             print("${last.wait()}") // expect-error: E0501

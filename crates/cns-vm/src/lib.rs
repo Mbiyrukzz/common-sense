@@ -5,6 +5,7 @@
 //! fails. What a word is does not even get checked, see [`Word`].
 
 mod calendar;
+mod clock;
 mod decimal;
 mod heap;
 mod json;
@@ -24,6 +25,7 @@ use cns_bytecode::{
 };
 
 pub use calendar::parse_time;
+pub use clock::{Clock, SimulatedClock};
 use heap::{Given, Handle, Key, List, Map, Meter, Object, Slot, Text, give, object};
 use native::Room;
 use tasks::{At, Pause, Stack, Tasks};
@@ -67,8 +69,7 @@ impl Default for Limits {
 /// is, so that a run can be repeated exactly.
 pub struct Host<'a> {
     pub out: &'a mut dyn Write,
-    /// Gives the time, in microseconds since the start of 1970 in UTC.
-    pub clock: &'a dyn Fn() -> i64,
+    pub clock: &'a dyn Clock,
     /// Which order tasks take turns in. Without a seed it is first come, first
     /// served. With one it is random, but always the same for this seed.
     pub seed: Option<u64>,
@@ -591,7 +592,10 @@ impl<'m> Vm<'m, '_> {
                 | Instr::Spawn { .. }
                 | Instr::Wait { .. }
                 | Instr::JoinScope {}
-                | Instr::CancelScope {} => pause!(Pause::Task),
+                | Instr::CancelScope {}
+                | Instr::Cancel { .. }
+                | Instr::WaitAtMost { .. }
+                | Instr::Sleep { .. } => pause!(Pause::Task),
 
                 _ => attempt!(collection(instr, func, regs, objs, &self.empty)),
             }

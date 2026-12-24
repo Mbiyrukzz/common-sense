@@ -1,13 +1,16 @@
 //! Tasks take turns in many orders, and that must not change what they give.
 
+use std::cell::Cell;
 use std::collections::HashSet;
 use std::fmt::Write;
+use std::process::Command;
+use std::time::{Duration, Instant};
 
 use cns_bytecode::{
     ArgsIdx, Collection, CollectionIdx, Files, FuncIdx, Function, Instr, Module, Reg, Ty,
     VerifiedModule,
 };
-use cns_vm::{Host, Limits, Trap, TrapKind};
+use cns_vm::{Clock, Host, Limits, SimulatedClock, Trap, TrapKind};
 
 /// A small deterministic random generator (xorshift), so failures reproduce.
 struct Random(u64);
@@ -35,11 +38,22 @@ fn compile(source: &str) -> VerifiedModule {
     cns_bytecode::verify(module).unwrap()
 }
 
+/// Debug builds of the VM check at the end of a program that all memory was freed
+/// and no task is left, so each run here is a test of that as well.
 fn run(module: &VerifiedModule, limits: &Limits, seed: Option<u64>) -> (String, Option<Trap>) {
+    run_at(module, limits, seed, &SimulatedClock::new(0))
+}
+
+fn run_at(
+    module: &VerifiedModule,
+    limits: &Limits,
+    seed: Option<u64>,
+    clock: &dyn Clock,
+) -> (String, Option<Trap>) {
     let mut out = Vec::new();
     let host = Host {
         out: &mut out,
-        clock: &|| 0,
+        clock,
         seed,
     };
     let trap = cns_vm::run(module, limits, host).err();
@@ -75,6 +89,8 @@ impl Kind {
 /// So they mean the same when all calls are normal ones.
 struct Writer {
     random: Random,
+    /// Whether tasks also sleep, are stopped, and have only so much time.
+    timed: bool,
     out: String,
     kinds: Vec<Kind>,
     /// The function that is being written. It only calls later ones.
@@ -86,9 +102,10 @@ struct Writer {
 }
 
 impl Writer {
-    fn program(random: Random) -> String {
+    fn program(random: Random, timed: bool) -> String {
         let mut writer = Writer {
             random,
+            timed,
             out: String::new(),
             kinds: vec![Kind::Number],
             func: 0,
@@ -110,7 +127,11 @@ impl Writer {
         for func in 0..writer.kinds.len() {
             writer.function(func);
         }
-        writer.out += "fn main() { for n in 0..6 { print(\"${f0(n)}\") } }\n";
+        writer.out += "fn main() {
+            let start = Time.now()
+            for n in 0..6 { print(\"${f0(n)}\") }
+            print(Time.now() - start)
+        }\n";
         writer.out
     }
 
@@ -153,7 +174,7 @@ impl Writer {
         // The variables with a task that nobody has waited for yet.
         let mut tasks: Vec<(String, Kind)> = Vec::new();
         for _ in 0..2 + self.random.below(5) {
-            match self.random.below(12) {
+            match self.random.below(if self.timed { 16 } else { 12 }) {
                 0 => {
                     let n = self.random.below(100);
                     writeln!(self.out, "total = mix(total, {n})").unwrap();
@@ -190,6 +211,15 @@ impl Writer {
                     self.wait(&name, kind);
                 }
                 8 if self.scopes > 0 => self.many(),
+                12 | 13 => {
+                    let duration = self.duration();
+                    writeln!(self.out, "sleep({duration})").unwrap();
+                }
+                14 if !tasks.is_empty() => {
+                    let at = self.random.below(tasks.len());
+                    let (name, _) = tasks.swap_remove(at);
+                    writeln!(self.out, "{name}.cancel()").unwrap();
+                }
                 _ if self.scopes > 0 => tasks.extend(self.start()),
                 _ => {}
             }
@@ -225,7 +255,35 @@ impl Writer {
         Some((name, kind))
     }
 
+    /// Of random length, so that no two things happen at the same time. If they
+    /// did, their order would matter.
+    fn duration(&mut self) -> String {
+        let (a, b) = (self.random.below(1_000), self.random.below(1_000_000));
+        format!("Duration.microseconds(total * {a} + {b})")
+    }
+
     fn wait(&mut self, name: &str, kind: Kind) {
+        if self.timed && self.random.below(2) == 0 {
+            let use_it = match kind {
+                Kind::Number | Kind::Sum => "{ total = mix(total, given) }",
+                Kind::Risky => {
+                    "match given { Ok(n) => { total = mix(total, n) }
+                     Err(text) => { total = mix(total, text.len()) } }"
+                }
+                Kind::Change => "{ for x in given { total = mix(total, x) } }",
+                Kind::Text => "{ total = mix(total, given.len()) }",
+            };
+            let duration = self.duration();
+            writeln!(
+                self.out,
+                "match {name}.wait_at_most({duration}) {{
+                     Some(given) => {use_it}
+                     None => {{ total = mix(total, 5) }}
+                 }}"
+            )
+            .unwrap();
+            return;
+        }
         let text = match kind {
             Kind::Number | Kind::Sum => format!("total = mix(total, {name}WAIT)"),
             Kind::Risky if self.kinds[self.func] == Kind::Risky => {
@@ -270,48 +328,231 @@ fn without_tasks(source: &str) -> String {
     source.replace("List<TASK<Int>>", "List<Int>")
 }
 
+/// Runs `test` for each number up to `count`, spread over the available cores, and
+/// returns the sum of the results. Each gets a random generator of its own.
+fn for_many(count: usize, test: impl Fn(Random) -> usize + Sync) -> usize {
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
+    let some = |thread: usize| -> usize {
+        let numbers = (thread..count).step_by(threads);
+        // Spread out, as the first numbers for similar seeds are similar.
+        let seeds = numbers.map(|n| (n as u64 + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        seeds.map(|seed| test(Random(seed))).sum()
+    };
+    std::thread::scope(|scope| {
+        let some = &some;
+        let all: Vec<_> = (0..threads).map(|i| scope.spawn(move || some(i))).collect();
+        all.into_iter().map(|thread| thread.join().unwrap()).sum()
+    })
+}
+
 #[test]
 fn every_order_gives_the_same_results() {
-    let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
-    let test = |thread: usize| {
-        let (mut compared, mut spawned) = (0, 0);
-        for number in (thread..600).step_by(threads) {
-            // Spread out, as the first numbers for similar seeds are similar.
-            let seed = (number as u64 + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15);
-            let source = Writer::program(Random(seed));
-            let limits = Limits {
-                budget: Some(20_000),
-                ..Limits::default()
-            };
-            let (wanted, trap) = run(&compile(&without_tasks(&source)), &limits, None);
-            if trap.is_some() {
-                // Calls of calls in loops can add up to very many.
-                continue;
-            }
-            let source = with_tasks(&source);
-            let module = compile(&source);
-            for seed in [None].into_iter().chain((0..15).map(Some)) {
-                let (found, trap) = run(&module, &Limits::default(), seed);
-                assert!(trap.is_none(), "{seed:?} {trap:?}\n{source}");
-                assert_eq!(found, wanted, "{seed:?}\n{source}");
-            }
-            compared += 1;
-            spawned += source.matches("spawn").count();
+    let spawned = for_many(600, |random| {
+        let source = Writer::program(random, false);
+        let limits = Limits {
+            budget: Some(20_000),
+            ..Limits::default()
+        };
+        let (wanted, trap) = run(&compile(&without_tasks(&source)), &limits, None);
+        if trap.is_some() {
+            // Calls of calls in loops can add up to very many.
+            return 0;
         }
-        (compared, spawned)
-    };
-    let (mut compared, mut spawned) = (0, 0);
-    std::thread::scope(|scope| {
-        let all: Vec<_> = (0..threads).map(|i| scope.spawn(move || test(i))).collect();
-        for thread in all {
-            let counts = thread.join().unwrap();
-            compared += counts.0;
-            spawned += counts.1;
+        let source = with_tasks(&source);
+        let module = compile(&source);
+        for seed in [None].into_iter().chain((0..15).map(Some)) {
+            let (found, trap) = run(&module, &Limits::default(), seed);
+            assert!(trap.is_none(), "{seed:?} {trap:?}\n{source}");
+            assert_eq!(found, wanted, "{seed:?}\n{source}");
         }
+        source.matches("spawn").count()
     });
     // Guards against the test quietly checking nothing.
-    assert!(compared > 300, "only {compared} programs were compared");
     assert!(spawned > 3_000, "only {spawned} calls were in tasks");
+}
+
+/// Which tasks are done in time depends on how long they sleep, but not on the
+/// order in which they take turns.
+#[test]
+fn every_order_takes_the_same_time() {
+    let waits = for_many(600, |random| {
+        let source = with_tasks(&Writer::program(random, true));
+        let module = compile(&source);
+        let limits = Limits {
+            budget: Some(20_000),
+            ..Limits::default()
+        };
+        let (wanted, trap) = run(&module, &limits, None);
+        if trap.is_some() {
+            return 0;
+        }
+        for seed in 0..15 {
+            let (found, trap) = run(&module, &Limits::default(), Some(seed));
+            assert!(trap.is_none(), "{seed:?} {trap:?}\n{source}");
+            assert_eq!(found, wanted, "{seed:?}\n{source}");
+        }
+        source.matches("wait_at_most").count()
+    });
+    assert!(waits > 1_000, "only {waits} tasks had a time limit");
+}
+
+/// Each look at this clock moves it. The VM looks before each turn if somebody
+/// waits for a certain time, so a limit of `n` ends at the n-th turn.
+struct CountingClock {
+    looks: Cell<i64>,
+    limit: i64,
+}
+
+impl Clock for CountingClock {
+    fn now(&self) -> i64 {
+        self.limit
+    }
+
+    fn elapsed(&self) -> i64 {
+        self.looks.set(self.looks.get() + 1);
+        self.looks.get()
+    }
+
+    fn wait_until(&self, elapsed: i64) {
+        self.looks.set(elapsed.max(self.looks.get()));
+    }
+}
+
+#[test]
+fn a_task_can_be_stopped_at_every_turn() {
+    // Does a bit of everything: lists and maps that are half changed, tasks that
+    // wait for others, sleep, have a limit of their own, or have nobody left who
+    // wants their result.
+    let module = compile(
+        "enum Problem { Odd(String), Late }
+         fn words(n: Int) -> List<String> {
+             var all: List<String> = []
+             for i in 0..n { all.push(\"word ${i}\") }
+             return all
+         }
+         fn count(n: Int) -> Result<Int, Problem> {
+             var seen: Map<String, List<String>> = [:]
+             for i in 0..n {
+                 seen[\"${i % 7}\"] = words(i % 5)
+                 seen[\"${i % 7}\"].push(\"last\")
+             }
+             if n % 2 == 1 { return Err(Problem.Odd(\"${n}\")) }
+             return Ok(seen.len())
+         }
+         fn napping(name: take List<String>) -> Int {
+             for i in 1..8 { sleep(Duration.microseconds(i * 3)) }
+             return name.len()
+         }
+         fn tree(depth: Int) -> Int {
+             if depth == 0 { return words(3).len() }
+             scope {
+                 let left = spawn tree(depth - 1)
+                 let right = spawn tree(depth - 1)
+                 return left.wait() + right.wait()
+             }
+         }
+         fn all(n: Int) -> Result<Int, Problem> {
+             var total = 0
+             scope {
+                 var naps: List<Task<Int>> = []
+                 for i in 0..3 { naps.push(spawn napping([\"a\", \"b ${i}\"])) }
+                 let tree = spawn tree(3)
+                 let unused = spawn words(20)
+                 let count = spawn count(n)
+                 match count.wait_at_most(Duration.microseconds(60)) {
+                     Some(result) => { total += result? }
+                     None => return Err(Problem.Late)
+                 }
+                 total += tree.wait()
+                 naps.remove(1).cancel()
+                 while naps.len() > 0 { total += naps.remove(0).wait() }
+             }
+             return Ok(total)
+         }
+         fn main() {
+             let limit = Time.now() - Time.from_unix(0)
+             scope {
+                 let task = spawn all(40)
+                 let odd = spawn all(41)
+                 match task.wait_at_most(limit) {
+                     Some(result) => match result {
+                         Ok(_) => print(\"done\")
+                         Err(_) => print(\"late\")
+                     }
+                     None => print(\"stopped\")
+                 }
+                 let _ = odd.wait_at_most(Duration.microseconds(5))
+             }
+             print(\"end\")
+         }",
+    );
+    let limits = Limits {
+        max_tasks: 60,
+        max_memory: 200_000,
+        ..Limits::default()
+    };
+    let stopped = for_many(200, |mut random| {
+        let seed = random.next();
+        let mut stopped = 0;
+        for limit in 0.. {
+            let clock = CountingClock {
+                looks: Cell::new(0),
+                limit,
+            };
+            let (out, trap) = run_at(&module, &limits, Some(seed), &clock);
+            assert!(trap.is_none(), "{seed} {limit} {trap:?}");
+            match out.as_str() {
+                "stopped\nend\n" => stopped += 1,
+                "done\nend\n" | "late\nend\n" => return stopped,
+                _ => panic!("{seed} {limit} {out}"),
+            }
+        }
+        unreachable!("it is done at some point");
+    });
+    assert!(stopped > 5_000, "only stopped {stopped} times");
+}
+
+/// The command uses the clock of this computer, unless it is told otherwise.
+#[test]
+fn real_time_passes() {
+    let source = "fn nap(n: Int) -> Int { sleep(Duration.milliseconds(n))\n return n }
+         fn forever() { while true { } }
+         fn main() {
+             let start = Time.now()
+             scope {
+                 let a = spawn nap(60)
+                 let b = spawn nap(50)
+                 print(a.wait() + b.wait())
+                 let late = spawn forever()
+                 print(late.wait_at_most(Duration.milliseconds(20)))
+             }
+             print(Time.now() - start < Duration.milliseconds(80))
+         }";
+    let file = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("real_time.cns");
+    std::fs::write(&file, source).unwrap();
+    let start = Instant::now();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_cns"));
+    let output = command.arg("run").arg(&file).output().unwrap();
+    assert!(start.elapsed() >= Duration::from_millis(80));
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        "110\nfalse\nfalse\n"
+    );
+
+    // An hour that is over at once.
+    let hour = source.replace("milliseconds", "minutes");
+    std::fs::write(&file, hour.replace("while true { }", "nap(30)")).unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_cns"));
+    let output = command
+        .args(["run", "--seed", "1"])
+        .arg(&file)
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        "110\nfalse\nfalse\n"
+    );
+    assert!(start.elapsed() < Duration::from_secs(60));
 }
 
 #[test]

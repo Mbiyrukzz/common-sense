@@ -624,6 +624,50 @@ impl Lower<'_> {
         self.emit(StmtKind::Spawn { task, func, args }, span);
     }
 
+    /// Waits for a task that may take too long, and is stopped then. The slots from
+    /// `dst` on receive an Option, or a Bool if the task gives nothing.
+    fn wait_at_most(&mut self, task: &Expr, duration: &Expr, ty: Type, dst: LocalId, span: Span) {
+        let slots = self.operands(&[task, duration]);
+        let (task, duration) = (slots[0].first, slots[1].first);
+        let in_time = match ty {
+            Type::Bool => dst,
+            _ => self.temp(Type::Bool).first,
+        };
+        let kind = StmtKind::WaitAtMost {
+            done: in_time,
+            task,
+            duration,
+        };
+        self.emit(kind, span);
+        let (yes, no, done) = (self.new_block(), self.new_block(), self.new_block());
+        let branch = Terminator::Branch {
+            cond: in_time,
+            yes,
+            no,
+        };
+        self.end(branch, span);
+
+        self.current = yes;
+        let mut results = Vec::new();
+        if ty != Type::Bool {
+            let (start, value) = self.layouts.payload(ty, 0)[0];
+            let first = dst + start;
+            results.extend(first..first + self.layouts.slots(value).len());
+        }
+        self.emit(StmtKind::Wait { task, results }, span);
+        if ty != Type::Bool {
+            self.finish_variant(ty, 0, dst, span);
+        }
+        self.end(Terminator::Goto(done), span);
+
+        self.current = no;
+        self.emit(StmtKind::Cancel(task), span);
+        if ty != Type::Bool {
+            self.finish_variant(ty, 1, dst, span);
+        }
+        self.goto_and_enter(done, span);
+    }
+
     fn call(&mut self, func: hir::FuncId, args: &[Arg], dst: Slots, span: Span) {
         let mut exprs: Vec<&Expr> = Vec::new();
         for arg in args {
@@ -939,6 +983,20 @@ impl Lower<'_> {
                 let count = self.layouts.slots(expr.ty).len();
                 let results = (dst..dst + count).collect();
                 self.emit(StmtKind::Wait { task, results }, span);
+                return self.reuse_temps(outer_temps, span);
+            }
+            ExprKind::WaitAtMost(task, duration) => {
+                self.wait_at_most(task, duration, expr.ty, dst, span);
+                return self.reuse_temps(outer_temps, span);
+            }
+            ExprKind::Cancel(task) => {
+                let task = self.operand(task).first;
+                self.emit(StmtKind::Cancel(task), span);
+                return self.reuse_temps(outer_temps, span);
+            }
+            ExprKind::Sleep(duration) => {
+                let duration = self.operand(duration).first;
+                self.emit(StmtKind::Sleep(duration), span);
                 return self.reuse_temps(outer_temps, span);
             }
             ExprKind::Print(value) => {

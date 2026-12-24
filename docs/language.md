@@ -112,8 +112,8 @@ The text of a Date is like `2026-12-24`, that of a Time like `2026-12-24T09:30:0
 [RFC 3339](https://www.rfc-editor.org/rfc/rfc3339) describes, except for leap seconds. An offset or
 `Z` has to be there, or it would not be clear which moment is meant.
 
-`cns run --now 2026-12-24T09:30:00Z` makes the clock stand still at that time, to
-repeat a run.
+`cns run --now 2026-12-24T09:30:00Z` sets the clock to that time, to repeat a run. It then only moves when the
+program [waits](#time-limits).
 
 ## Strings
 
@@ -901,7 +901,7 @@ the sign of the left side.
 ## Built-in functions
 
 `print(value)`, `to_string(value)`, `to_int(Float or Decimal)`,
-`to_float(Int or Decimal)`, `to_decimal(Int)`, `copy(value)`
+`to_float(Int or Decimal)`, `to_decimal(Int)`, `copy(value)`, `sleep(Duration)`
 
 ## Tasks
 
@@ -927,13 +927,20 @@ A `mut` parameter is an error, as two tasks could change the same variable. So t
 share anything that changes.
 
 `spawn load_user(id)` gives a `Task<Result<User, Problem>>`, and one of a function without a result a `Task`.
-Its only method is `wait()`, which pauses until the task is done and gives the result.
 
-- A Task has one owner, like a List, but cannot be copied. `wait` takes it, so waiting twice is an
-  error. To wait for one in a List or Map, take it out with `remove` or `pop`.
+| Method | Does |
+|---|---|
+| `wait()` | pauses until the task is done, and gives the result |
+| `wait_at_most(duration)` | see [Time limits](#time-limits) |
+| `cancel()` | stops the task and everything it has started, wherever they are |
+
+- A Task has one owner, like a List, but cannot be copied. All three methods take it, so waiting twice, or for a
+  task that was stopped, is an error. To wait for one in a List or Map, take it out with `remove` or `pop`.
 - A Task stays in its scope. It cannot be returned from there or given to another task. A variable from
   outside of the scope that can hold a Task cannot be changed inside.
 - A Task that gives a Result cannot be ignored. Use it, or write `let _ = spawn save()`.
+- A task that is stopped cannot prevent or notice it, and its values are freed. What it has already done in the
+  world outside stays done.
 
 At its closing `}`, a scope waits for all its tasks. `return`, `?`, `break` and `continue` leave
 the scope early, and stop the tasks that are left, with everything those have started. In the example, a
@@ -941,6 +948,35 @@ missing user means that the orders are no longer loaded. Either way, no task is 
 
 An error that [stops the program](#stopping) does so in any task. The calls that are shown go on where
 the task was started.
+
+### Time limits
+
+`sleep(duration)` pauses the task that calls it. With a duration of zero or less it does nothing.
+
+`wait_at_most(duration)` waits for a task, but only for so long:
+
+```
+fn answer(id: Int) -> Result<Page, Problem> {
+    scope {
+        let page = spawn load_page(id)
+        return match page.wait_at_most(Duration.seconds(2)) {
+            Some(result) => result
+            None => Err(Problem.TooSlow)
+        }
+    }
+}
+```
+
+It gives the result as an Option. When the time is up it stops the task and gives `None`. For a task without a result it
+gives a Bool: whether the task finished. The time counts from this call, not from the start of the task. If the task
+is done already, a duration of zero is enough.
+
+`load_page` and everything it started end after two seconds. None of these functions has to know about the limit.
+
+With `cns run --now <time>` or `--seed <n>`, the clock stands still while any task can run. When all of them are waiting, it
+jumps to the moment at which the next one goes on. So an hour of `sleep` is over at once, and
+the times are the same in every run. The price is that calculating takes no time. A task that calculates without end is
+never stopped by a time limit then; add `--budget` if that can happen.
 
 ### Order
 
@@ -950,7 +986,7 @@ It is first come, first served.
 
 What a task gives does not depend on the order. What can depend on it is which task prints first. `cns run --seed 42`
 lets them take turns in a random order, with turns of random length. The same number always gives the
-same order, so a run can be repeated. The clock then stands still at 2000-01-01T00:00:00Z,
+same order, so a run can be repeated. The clock then starts at 2000-01-01T00:00:00Z,
 or at the time from `--now`.
 
 ## Stopping

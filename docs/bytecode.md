@@ -1,4 +1,4 @@
-# CSBC and CSVM, version 8
+# CSBC and CSVM, version 9
 
 The instruction set is defined in one table in
 `crates/cns-bytecode/src/instr.rs`. This document covers what the table does not.
@@ -41,6 +41,11 @@ The instruction set is defined in one table in
 - A task belongs to the innermost scope that is open in the task that started it. `OpenScope` opens one. `JoinScope`
   waits for all tasks in it and closes it, and `CancelScope` ends them and closes it. A task that ends has none open,
   so tasks form a tree.
+- `Cancel` ends one task. `Sleep` waits for a number of microseconds. `WaitAtMost` waits for a task or for a number of
+  microseconds, and says in a Bool which it was. The task stays in its register, so that `Wait` or `Cancel` can follow.
+- A task that waits for some time has an alarm. The VM looks at the clock at the end of each turn, if there are any
+  alarms. If no task can run, it asks whoever runs it to wait until the next one is due. With a `SimulatedClock`, that
+  moves the clock and takes no time.
 - The VM works on the registers of one task, and swaps them when its turn is over. An instruction
   that has to wait does nothing, and runs again when the wait is over. A turn has 1,000 units of the budget, and
   ends at the check for the budget. So programs without tasks do not pay for them.

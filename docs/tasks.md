@@ -285,7 +285,7 @@ Each is finished with its tests and a part in the language reference before the 
 1. *Done.* `scope`, `spawn` and `wait`, turns, `--seed`, and the report for programs that are stuck.
    *Test:* programs that only spawn and wait give the same results for every seed. No
    existing program gets slower.
-2. `sleep`, `cancel`, `wait_at_most`, and the simulated clock. *Test:* cancelling at every possible turn
+2. *Done.* `sleep`, `cancel`, `wait_at_most`, and the simulated clock. *Test:* cancelling at every possible turn
    leaves no memory or task behind.
 3. Channels. *Test:* random programs with several senders and receivers lose and repeat no value.
 4. `scope limit`, `wait_all`, `wait_all_ok`, `assert` and `--seeds`. *Test:* a program with a planted

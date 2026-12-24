@@ -514,10 +514,10 @@ mod tests {
         let room = Room {
             meter: &meter,
             max: 1_000,
-            clock: &|| 0,
+            clock: &crate::SimulatedClock::new(0),
         };
         let result = run(&room);
-        assert!(meter.is_unused(), "something was not freed");
+        assert_eq!(meter.used(), 0, "something was not freed");
         result
     }
 
