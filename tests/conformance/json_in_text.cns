@@ -1,0 +1,7 @@
+// Nothing here is about JSON, except for what is inside of a String.
+// expect: 5
+// expect: and "a \"b\""
+fn main() {
+    print("${to_json(5)}")
+    print("and ${"${to_json("a \"b\"")}"}")
+}

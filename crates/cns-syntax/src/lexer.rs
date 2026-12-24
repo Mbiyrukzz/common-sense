@@ -86,6 +86,17 @@ pub struct Token {
     pub newline: bool,
 }
 
+impl Token {
+    /// Whether this token is one like that, or has one inside of a `${...}`.
+    pub fn any(&self, is_wanted: &impl Fn(&Tok) -> bool) -> bool {
+        let in_hole = |part: &StrTok| match part {
+            StrTok::Text(_) => false,
+            StrTok::Hole(tokens) => tokens.iter().any(|token| token.any(is_wanted)),
+        };
+        is_wanted(&self.tok) || matches!(&self.tok, Tok::Str(parts) if parts.iter().any(in_hole))
+    }
+}
+
 /// How deeply strings may nest inside `${...}` holes.
 const MAX_STRING_NESTING: u32 = 8;
 

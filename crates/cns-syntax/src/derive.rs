@@ -23,7 +23,7 @@ pub fn needs_json(tokens: &[Token]) -> bool {
     let known = |name: &str| TRAITS.iter().any(|&(a, b)| name == a || name == b);
     tokens
         .iter()
-        .any(|token| matches!(&token.tok, Tok::Ident(name) if known(name)))
+        .any(|token| token.any(&|tok| matches!(tok, Tok::Ident(name) if known(name))))
 }
 
 /// Adds the functions that the types in a file leave to the compiler.
