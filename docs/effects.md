@@ -1,6 +1,6 @@
 # Effects
 
-*Status: implemented for files and the network. How to use it is in the [language reference](language.md#effects).*
+*Status: implemented for files, the network and databases. How to use it is in the [language reference](language.md#effects).*
 
 An effect is something a function does to the world outside of the program, such as using files. The compiler
 works out which functions have which effects, and a package gets only those that it is allowed. This document
@@ -61,9 +61,11 @@ started to write files, the project would no longer compile, and the error would
 | Effect | A function has it if it |
 |---|---|
 | `fs` | uses files |
-| `net` | uses the network, databases included |
+| `net` | uses the network |
+| `sql` | uses a database |
 
-`fs` came first, with the [functions for files](#files). `net` came with [HTTP](http.md).
+`fs` came first, with the [functions for files](#files). `net` came with [HTTP](http.md), and `sql` with
+[databases](databases.md#effects). Opening a database in a file is `fs` as well.
 
 `print`, the clock and `sleep` are no effects. They reach only whoever runs the program, and `--now` and
 `--seed` already control the clock.

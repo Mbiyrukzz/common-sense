@@ -1,6 +1,7 @@
 //! The `cns` command.
 
 mod client;
+mod databases;
 mod disk;
 mod effects;
 mod http1;
@@ -8,11 +9,14 @@ mod network;
 mod project;
 mod server;
 mod signals;
+mod sql;
+mod sqlite;
 mod tls;
 
 use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ariadne::{Color, Config, IndexType, Label, Report, ReportKind};
@@ -20,6 +24,7 @@ use cns_bytecode::{MAGIC, Module, VerifiedModule};
 use cns_syntax::{Diagnostic, Sources, Text};
 use cns_vm::{Clock, Host, Limits, Location, SimulatedClock, SimulatedNetwork, Trap, TrapKind};
 
+use crate::databases::{RealDatabases, SimulatedDatabases, TemporaryFolder};
 use crate::disk::{RealDisk, SimulatedDisk};
 use crate::network::RealNetwork;
 use crate::project::{Problem, Root, Target};
@@ -34,7 +39,8 @@ Commands:
   check [file]            Look for errors without running
   build [file] [-o out]   Compile to bytecode
   disasm [file]           Show the bytecode
-  effects [file]          Show which packages use files or the network, and how
+  effects [file]          Show which packages use files, the network or databases,
+                          and how
 
 Options for run:
   --budget <n>            Stop after n calls and loop iterations
@@ -47,12 +53,12 @@ Options for run:
   --now <time>            Start with a clock that shows a time such as
                           2026-12-24T09:30:00Z. It stands still, except that it
                           jumps ahead when all tasks wait. So nothing takes any
-                          time, and every run is the same. Files that the
-                          program changes stay as they are on the disk, and
-                          requests only reach the servers in the program itself
+                          time, and every run is the same. Files and databases
+                          that the program changes stay as they are on the disk,
+                          and requests only reach the servers in the program itself
   --seed <n>              Let tasks take turns in a random order. The same n
-                          always gives the same run. The clock, the files and
-                          the network are as with --now
+                          always gives the same run. The clock, the files, the
+                          databases and the network are as with --now
   --seeds <n>             Try the seeds 1 to n without showing what the program
                           prints. If one stops the program, run that one again
                           and show everything
@@ -156,6 +162,7 @@ fn command(args: &[String]) -> Result<(), Failure> {
                 limits: &limits,
                 now: now.unwrap_or(SEED_TIME),
                 faults,
+                folder: Rc::new(TemporaryFolder::new(seeds.is_some())),
             };
             match (seeds, now) {
                 (Some(seeds), _) => simulation.try_seeds(seeds),
@@ -168,6 +175,7 @@ fn command(args: &[String]) -> Result<(), Failure> {
                         clock,
                         disk: &RealDisk,
                         network,
+                        databases: Rc::new(RealDatabases),
                         // Whoever started the program is not there for each request.
                         failed: Some(&mut |trap| show_trap(trap, true)),
                         seed: None,
@@ -518,6 +526,8 @@ struct Simulation<'a> {
     now: i64,
     /// Whether some requests go wrong.
     faults: bool,
+    /// For copies of databases.
+    folder: Rc<TemporaryFolder>,
 }
 
 impl Simulation<'_> {
@@ -525,14 +535,16 @@ impl Simulation<'_> {
         &self,
         seed: Option<u64>,
         out: &mut dyn Write,
-        disk: &SimulatedDisk,
+        disk: &Rc<SimulatedDisk>,
         network: &SimulatedNetwork,
     ) -> Result<(), Trap> {
+        let databases = SimulatedDatabases::new(seed.unwrap_or(0), disk, &self.folder);
         let host = Host {
             out,
             clock: &SimulatedClock::new(self.now),
-            disk,
+            disk: &**disk,
             network,
+            databases: Rc::new(databases),
             failed: None,
             seed,
         };
@@ -546,7 +558,7 @@ impl Simulation<'_> {
 
     /// Runs the program once, and shows everything.
     fn show(&self, seed: Option<u64>) -> Result<(), Failure> {
-        let (disk, network) = (SimulatedDisk::default(), self.network(seed));
+        let (disk, network) = (Rc::<SimulatedDisk>::default(), self.network(seed));
         let result = self.run(seed, &mut io::stdout().lock(), &disk, &network);
         let result = show_result(result);
         let changes = disk.changes();
@@ -580,7 +592,7 @@ impl Simulation<'_> {
     /// Looks for a seed that stops the program, starting at 1.
     fn try_seeds(&self, seeds: u64) -> Result<(), Failure> {
         let stops = |&seed: &u64| {
-            let (disk, network) = (SimulatedDisk::default(), self.network(Some(seed)));
+            let (disk, network) = (Rc::<SimulatedDisk>::default(), self.network(Some(seed)));
             let result = self.run(Some(seed), &mut io::sink(), &disk, &network);
             result.is_err()
         };

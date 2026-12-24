@@ -15,6 +15,7 @@ cns-bytecode.workspace = true
 cns-vm.workspace = true
 ariadne = "0.6.0"
 mio = { version = "1.2.6", features = ["net", "os-poll"] }
+rusqlite = { version = "0.43.0", default-features = false, features = ["bundled", "functions", "hooks", "limits"] }
 rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 rustls-native-certs = "0.8.5"
 socket2 = "0.6.7"

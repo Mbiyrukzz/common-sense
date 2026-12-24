@@ -1,0 +1,21 @@
+// A query is not a String, and nothing can make one out of a String.
+import std/sql
+
+fn work(db: sql.Database, name: String) -> Result<Int, sql.Error> {
+    let a = db.run("delete from items where name = '${name}'")?         // expect-error: E0310
+    let b = sql"delete from items where name = " + name                 // expect-error: E0313
+    let c = name + sql"delete from items"                               // expect-error: E0313
+    var d = sql"delete"
+    d += " from items"                                                  // expect-error: E0313
+    let e: String = sql"delete from items"                              // expect-error: E0310
+    let f = "${sql"delete"}"                                            // expect-error: E0322
+    print(sql"delete")                                                  // expect-error: E0322
+    let g = sql"a" == sql"a"                                            // expect-error: E0313
+    let h = sql"a".texts                                                // expect-error: E0338
+    let i = Sql { texts: [name], values: [], marks: [] }                // expect-error: E0338
+    let j = sql.new([name], [])                                         // expect-error: E0338 E0323
+    let k: List<sql.Cell> = []                                          // expect-error: E0338
+    return Ok(0)
+}
+
+fn main() { }

@@ -21,14 +21,16 @@ pub enum Kind {
     JsonList,
     /// A Map from String to the same parts.
     JsonMap,
+    /// A database.
+    Link,
+    /// A List of values for a database: two Ints, a Float and a String each. The first Int says
+    /// where the value is, see `std/sql.cns`.
+    Cells,
 }
 
 impl Kind {
     pub fn is_object(self) -> bool {
-        matches!(
-            self,
-            Kind::Str | Kind::Strs | Kind::Pairs | Kind::JsonList | Kind::JsonMap
-        )
+        !matches!(self, Kind::Int | Kind::Float | Kind::Bool)
     }
 }
 
@@ -231,6 +233,18 @@ natives! {
     0x77 UrlParts(Str) -> (Strs)
     /// The value for a name behind the `?`, if there is one.
     0x78 UrlQuery(Str, Str) -> (Int, Str)
+
+    // Databases. These give a Result: 0 and what is wanted, or 1 and what went wrong. That is an
+    // enum with the variants exists, not allowed, again, not sent, no answer and failed, which
+    // all have a String.
+    /// Opens the database in a file, and carries out the steps that it has not had.
+    0x80 OpenDatabase(Str, Strs) -> (Int, Int, Link, Str)
+    /// The same for a new one that is gone after the last reference to it.
+    0x81 OpenMemory(Strs) -> (Int, Int, Link, Str)
+    /// Carries out a query. This gets 0 if there should be no rows, 1 for all rows, or 2 for the
+    /// first one, then the texts of the query, and the values between these. Gives how many rows
+    /// were changed, the names of the columns, and the values of all rows.
+    0x82 AskDatabase(Int, Link, Strs, Cells) -> (Int, Int, Int, Strs, Cells, Str)
 }
 
 /// What a program can do to the world outside of it.
@@ -238,10 +252,11 @@ natives! {
 pub enum Effect {
     Files,
     Network,
+    Databases,
 }
 
 impl Effect {
-    pub const ALL: [Effect; 2] = [Effect::Files, Effect::Network];
+    pub const ALL: [Effect; 3] = [Effect::Files, Effect::Network, Effect::Databases];
 }
 
 impl fmt::Display for Effect {
@@ -249,18 +264,21 @@ impl fmt::Display for Effect {
         f.pad(match self {
             Effect::Files => "fs",
             Effect::Network => "net",
+            Effect::Databases => "sql",
         })
     }
 }
 
 impl Native {
-    /// Not set for what reaches only whoever runs the program, such as the clock.
-    pub fn effect(self) -> Option<Effect> {
+    /// None for what reaches only whoever runs the program, such as the clock.
+    pub fn effects(self) -> &'static [Effect] {
         use Native::*;
         match self {
-            ReadFile | WriteFile | AppendFile | ListFolder | RemoveFile => Some(Effect::Files),
-            Listen | NextRequest | TakeRequest | GiveResponse | Exchange => Some(Effect::Network),
-            _ => None,
+            ReadFile | WriteFile | AppendFile | ListFolder | RemoveFile => &[Effect::Files],
+            Listen | NextRequest | TakeRequest | GiveResponse | Exchange => &[Effect::Network],
+            OpenDatabase => &[Effect::Files, Effect::Databases],
+            OpenMemory | AskDatabase => &[Effect::Databases],
+            _ => &[],
         }
     }
 }

@@ -12,11 +12,13 @@ use cns_sema::hir::{Compound, Place, Program, Step, Type};
 ///   in the collection itself.
 /// - A Task is one slot as well. Its result is somewhere else until it is done.
 /// - So is a Channel. The values in it are laid out like elements.
+/// - A Link is one slot, and has nothing in it.
 pub struct Layouts<'p> {
     compound: Compound<'p>,
     structs: Vec<Option<StructLayout>>,
     enums: Vec<Option<EnumLayout>>,
-    /// The slot types of all lists, then of all maps, tasks and channels.
+    /// The slot types of all lists, then of all maps, tasks and channels, and then that of a
+    /// Link if the program needs it.
     slots: Vec<Ty>,
     /// The collections by their numbers in bytecode. Those that contain a type
     /// parameter are at the end, and do not get into the bytecode.
@@ -47,12 +49,14 @@ pub enum Kind {
     Map(Ty),
     Task,
     Channel,
+    Link,
 }
 
 struct StructLayout {
     slots: Vec<Ty>,
     /// Where each field starts, and its type.
     fields: Vec<(usize, Type)>,
+    moves: bool,
 }
 
 struct EnumLayout {
@@ -72,7 +76,10 @@ impl<'p> Layouts<'p> {
         let tasks = tasks.map(|(id, task)| (Type::Task(id), task.is_open));
         let channels = program.channels.iter().enumerate();
         let channels = channels.map(|(id, channel)| (Type::Channel(id), channel.is_open));
-        let all = lists.chain(maps).chain(tasks).chain(channels);
+        let mut fields = program.structs.iter().flat_map(|s| &s.fields);
+        let link = fields.any(|field| field.ty == Type::Link);
+        let link = link.then_some((Type::Link, false));
+        let all = lists.chain(maps).chain(tasks).chain(channels).chain(link);
         let all: Vec<(Type, bool)> = all.collect();
         let (mut order, mut slots) = (Vec::new(), vec![Ty::Int; all.len()]);
         let mut closed = 0;
@@ -112,7 +119,11 @@ impl<'p> Layouts<'p> {
             Type::Struct(id) if self.structs[id].is_none() => {
                 let types = program.structs[id].fields.iter().map(|field| field.ty);
                 let (slots, fields) = self.run(types, program);
-                self.structs[id] = Some(StructLayout { slots, fields });
+                self.structs[id] = Some(StructLayout {
+                    slots,
+                    fields,
+                    moves: program.structs[id].moves(),
+                });
             }
             Type::Enum(id) if self.enums[id].is_none() => {
                 let mut slots = vec![Ty::Int];
@@ -165,7 +176,11 @@ impl<'p> Layouts<'p> {
             Type::List(id) => &self.slots[id..=id],
             Type::Map(id) => &self.slots[self.lists.len() + id..][..1],
             Type::Task(id) => &self.slots[self.lists.len() + self.maps.len() + id..][..1],
-            Type::Channel(id) => &self.slots[self.slots.len() - self.channels.len() + id..][..1],
+            Type::Channel(id) => {
+                let before = self.lists.len() + self.maps.len() + self.tasks.len();
+                &self.slots[before + id..][..1]
+            }
+            Type::Link => &self.slots[self.slots.len() - 1..],
             // Only in generic functions, which are not run. All that counts is
             // that there is something to keep track of.
             Type::Param(_) => &[Ty::Int],
@@ -180,6 +195,7 @@ impl<'p> Layouts<'p> {
         let used = self.order[..self.closed].iter();
         used.map(|&ty| {
             let (kind, item) = match ty {
+                Type::Link => (Kind::Link, Type::Unit),
                 Type::List(id) => (Kind::List, self.lists[id]),
                 Type::Map(id) => {
                     let (key, value) = self.maps[id];
@@ -260,7 +276,8 @@ impl<'p> Layouts<'p> {
     /// True if values of this type are moved rather than copied.
     pub fn moves(&self, ty: Type) -> bool {
         match ty {
-            Type::Struct(_) | Type::List(_) | Type::Map(_) | Type::Task(_) => true,
+            Type::Struct(id) => self.structs[id].as_ref().expect("laid out").moves,
+            Type::List(_) | Type::Map(_) | Type::Task(_) => true,
             Type::Enum(id) => self.enums[id].as_ref().expect("laid out").moves,
             Type::Param(id) => self.params[id],
             _ => false,

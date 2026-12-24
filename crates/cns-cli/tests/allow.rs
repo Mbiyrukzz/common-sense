@@ -31,7 +31,7 @@ enum Method {
 /// A line in the body of a function.
 #[derive(Clone, Debug)]
 enum Op {
-    /// Uses files or the network.
+    /// Uses files, the network or a database.
     Use(Effect),
     /// Calls a function with values of these types.
     Call(usize, Vec<Ty>),
@@ -257,6 +257,7 @@ impl Packages {
             text += &match op {
                 Op::Use(Effect::Files) => "let _ = File.remove(\"x\")".to_string(),
                 Op::Use(Effect::Network) => "let _ = http.get(\"x\")".to_string(),
+                Op::Use(Effect::Databases) => "let _ = sql.memory([])".to_string(),
                 Op::Call(func, types) => {
                     let name = Self::at(*package, self.funcs[*func].0, &format!("f{func}"));
                     let values = types.iter().map(|ty| self.value(*package, ty, params));
@@ -290,9 +291,14 @@ impl Packages {
         let mut text: String = listed.map(|other| format!("import p{other}\n")).collect();
         // The standard library takes longer to compile than all the rest.
         let own = self.bodies.iter().filter(|body| body.package == package);
-        let mut own = own.flat_map(|body| &body.ops);
-        if own.any(|op| matches!(op, Op::Use(Effect::Network))) {
-            text += "import std/http\n";
+        let own: Vec<&Op> = own.flat_map(|body| &body.ops).collect();
+        for (effect, module) in [(Effect::Network, "http"), (Effect::Databases, "sql")] {
+            if own
+                .iter()
+                .any(|op| matches!(op, Op::Use(used) if *used == effect))
+            {
+                text += &format!("import std/{module}\n");
+            }
         }
         for (i, body) in self.bodies.iter().enumerate() {
             if body.package != package {
@@ -664,7 +670,7 @@ fn compare(packages: &mut Packages, compiled: &Compiled, effect: Effect, seen: &
 #[test]
 fn packages_do_only_what_they_may() {
     let mut seen = Seen::default();
-    for seed in 1..=3000_u64 {
+    for seed in 1..=4000_u64 {
         let mut random = Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
         let mut packages = Packages::random(&mut random);
         let compiled = packages.compile();

@@ -1,0 +1,46 @@
+// Functions that give the time and random numbers follow the run.
+// options: --now 2026-12-24T09:30:00.1239Z
+import std/sql
+
+fn text(db: sql.Database, query: Sql) -> String {
+    let found: Result<List<String>, sql.Error> = db.all(query)
+    return match found { Ok(all) => all.join(", "), Err(error) => "${error}" }
+}
+
+fn main() {
+    let steps = [sql"create table notes (
+        id integer primary key, at text not null default current_timestamp, day text default (date('now')),
+        code text default (hex(randomblob(4)))
+    ) strict"]
+    let db = match sql.memory(steps) { Ok(db) => db, Err(_) => return }
+    // Making it took a millisecond, as each call does.
+    print(text(db, sql"select current_timestamp union all select current_date union all select current_time"))
+    // expect: 2026-12-24 09:30:00, 2026-12-24, 09:30:00
+    print(text(db, sql"select datetime('now') union all select date('NOW', '+1 month', 'start of month', '-1 day')"))
+    // expect: 2026-12-24 09:30:00, 2026-12-31
+    print(text(db, sql"select strftime('%H:%M:%f', 'now') union all select strftime('%s') union all select time()"))
+    // expect: 09:30:00.127, 1798104600, 09:30:00
+    print(text(db, sql"select time('subsec') union all select datetime('now', 'subsec', '-1 hour')"))
+    // expect: 09:30:00.128, 2026-12-24 08:30:00.128
+    // The time zone of the computer does not matter.
+    print(text(db, sql"select datetime('now', 'localtime') union all select time('12:00', 'utc')"))
+    // expect: 2026-12-24 09:30:00, 12:00:00
+    print(text(db, sql"select julianday('now') || '' union all select unixepoch() || ''"))
+    // expect: 2461398.895834838, 1798104600
+    print(text(db, sql"select timediff('now', '2026-12-24')")) // expect: +0000-00-00 09:30:00.131
+    // For other times, they do what they always do.
+    print(text(db, sql"select date(${"2024-02-29"}, '+1 year') union all select ifnull(date(null), 'nothing')"))
+    // expect: 2025-03-01, nothing
+    print(text(db, sql"select ifnull(date('nonsense'), 'nothing') union all select strftime('now', '2026-01-01')"))
+    // expect: nothing, now
+    print(text(db, sql"select datetime(1798104600, 'unixepoch') union all select strftime('%Y', '2025-06-01')"))
+    // expect: 2026-12-24 09:30:00, 2025
+
+    let _ = db.run(sql"insert into notes default values")
+    print(text(db, sql"select at || ' ' || day || ' ' || length(code) from notes"))
+    // expect: 2026-12-24 09:30:00 2026-12-24 8
+    // Within one run, they are different, and in the next one the same.
+    print(text(db, sql"select count(distinct random()) || '' from (values (1), (2), (3))")) // expect: 3
+    print(text(db, sql"select typeof(random()) || ' ' || typeof(randomblob(3)) || ' ' || length(randomblob(-1))"))
+    // expect: integer blob 1
+}

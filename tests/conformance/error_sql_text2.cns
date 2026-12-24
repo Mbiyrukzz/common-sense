@@ -1,0 +1,4 @@
+// A quote or comment that is open would swallow what comes after this query.
+fn main() {
+    let a = sql"select * from items where name = 'tea"                  // expect-error: E0108
+}

@@ -195,6 +195,8 @@ impl Programs {
             r#"let _ = File.remove("a")"#,
             r#"let _ = http.get("a")"#,
             r#"let _ = http.post("a", Json.Null)"#,
+            "let _ = sql.memory([])",
+            r#"let _ = sql.open("a", [sql"b"])"#,
             // Uses the network, and does what this type does in `answer`.
             "let _ = http.serve(80, V { n: 1 })",
         ];
@@ -262,7 +264,7 @@ impl Programs {
     }
 
     fn write(&mut self) -> String {
-        let mut out = "import std/http\n".to_string();
+        let mut out = "import std/http\nimport std/sql\n".to_string();
         let lines = vec!["return http.Response.new(200)".to_string()];
         out += "struct V: http.Service {\nn: Int\n";
         out += "fn answer(self, request: http.Request) -> http.Response ";
@@ -591,10 +593,11 @@ fn main() { let _ = File.remove("x") }
     assert_eq!(diags[0].message, message);
 }
 
-/// The functions of `File` have an effect, and nothing else has.
+/// The functions of `File`, some of `http` and some of `sql` have an effect, and nothing else has.
 #[test]
-fn only_files_and_the_network_have_an_effect() {
+fn only_some_functions_have_an_effect() {
     let source = r#"import std/http
+import std/sql
 
 fn read() { let _ = File.read("a") }
 fn write() { let _ = File.write("a", "b") }
@@ -607,6 +610,15 @@ fn serve_with(service: Shop) { let _ = http.serve_with(http.Settings.new(1), ser
 fn get() { let _ = http.get("a") }
 fn post() { let _ = http.post("a", Json.Null) }
 fn send(request: http.Request) { let _ = http.send(request, Duration.seconds(1)) }
+
+fn open() { let _ = sql.open("a", []) }
+fn memory() { let _ = sql.memory([]) }
+fn all(db: sql.Database) { let rows: Result<List<Row>, sql.Error> = db.all(sql"a") }
+fn first(db: sql.Database) { let row: Result<Option<Int>, sql.Error> = db.first(sql"a") }
+fn run(db: sql.Database) { let _ = db.run(sql"a") }
+
+enum Color: sql.Row { Red }
+struct Row: sql.Row { color: Color }
 
 struct Shop: http.Service {
     name: String
@@ -630,6 +642,7 @@ fn others(shop: Shop) {
     let _ = "[1]".parse_json()
     var list = ["b", "a"]
     list.sort()
+    let query = sql"a ${1}" + sql"b ${list}" + sql"c ${Color.Red}"
 }
 
 fn main() { }
@@ -643,28 +656,30 @@ fn main() { }
             assert_eq!(way.is_some(), has.contains(&effect));
             let Some(way) = way else { continue };
             if func.in_std.is_none() {
-                let from = match effect {
-                    Effect::Files => "File",
-                    Effect::Network => "http",
-                };
-                assert_eq!(way.target(), format!("{from}.{}", func.name));
+                assert!(way.target().ends_with(&format!(".{}", func.name)));
                 assert_eq!(way.steps.len(), 1);
-                found.insert(way.target(), way.to);
+                found.insert(format!("{effect} {}", way.target()), way.to);
             }
         }
     }
     let targets: Vec<&str> = found.keys().map(String::as_str).collect();
     let expected = [
-        "File.append",
-        "File.list",
-        "File.read",
-        "File.remove",
-        "File.write",
-        "http.get",
-        "http.post",
-        "http.send",
-        "http.serve",
-        "http.serve_with",
+        "fs File.append",
+        "fs File.list",
+        "fs File.read",
+        "fs File.remove",
+        "fs File.write",
+        "fs sql.open",
+        "net http.get",
+        "net http.post",
+        "net http.send",
+        "net http.serve",
+        "net http.serve_with",
+        "sql sql.Database.all",
+        "sql sql.Database.first",
+        "sql sql.Database.run",
+        "sql sql.memory",
+        "sql sql.open",
     ];
     assert_eq!(targets, expected);
     // The others are only of use with the number that `Listen` gives.
@@ -675,7 +690,7 @@ fn main() { }
     ];
     for native in Native::ALL
         .iter()
-        .filter(|native| native.effect().is_some())
+        .filter(|native| !native.effects().is_empty())
     {
         let is_found = found.values().any(|to| to == native);
         assert!(is_found != inside.contains(native), "{native:?}");

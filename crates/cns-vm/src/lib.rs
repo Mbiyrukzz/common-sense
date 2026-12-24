@@ -7,6 +7,7 @@
 mod calendar;
 mod channel;
 mod clock;
+mod databases;
 mod decimal;
 mod disk;
 mod faults;
@@ -31,9 +32,11 @@ use cns_bytecode::{
     VerifiedModule,
 };
 
-pub use calendar::{http_time, parse_time};
+pub use calendar::{http_time, parse_time, time_text};
 use channel::Channel;
 pub use clock::{Clock, SimulatedClock};
+use databases::Link;
+pub use databases::{Answer, Databases, NoDatabases, Query, Refused, SqlError, Value, Wants};
 pub use disk::{Disk, FileError, NoDisk};
 use heap::{Given, Handle, Key, List, Map, Meter, Object, Slot, Text, give, object};
 pub use http::{
@@ -42,6 +45,7 @@ pub use http::{
 };
 use native::Room;
 pub use network::{Event, Listen, Network, NoNetwork, Outgoing, SimulatedNetwork};
+pub use random::Random;
 use requests::Requests;
 use tasks::{At, Pause, Stack, Tasks};
 use word::Word;
@@ -87,6 +91,8 @@ pub struct Host<'a> {
     pub clock: &'a dyn Clock,
     pub disk: &'a dyn Disk,
     pub network: &'a dyn Network,
+    /// Unlike the others, what a program has of a database can tell when it is gone.
+    pub databases: Rc<dyn Databases>,
     /// What to do with an error in the answer to a request. All others go on after
     /// that. Without this, it stops the program like any other error.
     pub failed: Option<&'a mut dyn FnMut(&Trap)>,
@@ -358,6 +364,7 @@ fn empty(ty: &Collection, meter: &Rc<Meter>) -> Result<Slot, TrapKind> {
             channel.close();
             Object::Channel(Box::new(channel)).into()
         }
+        Collection::Link => Object::Link(Link::new(None, meter)?).into(),
     })
 }
 
@@ -379,7 +386,7 @@ struct Vm<'m, 'o> {
     strings: Vec<Slot>,
     /// An empty collection of each type. All new ones start as a copy, which
     /// allocates nothing until something is added. For a Task, one that never ends,
-    /// and for a Channel, one that is closed.
+    /// for a Channel, one that is closed, and for a Link, one that leads nowhere.
     empty: Vec<Slot>,
     meter: Rc<Meter>,
     limits: &'m Limits,
@@ -657,11 +664,11 @@ impl<'m> Vm<'m, '_> {
                     args,
                     results,
                 } => {
-                    match function.effect() {
-                        None => {}
+                    match function.effects() {
+                        [] => {}
                         // Tasks share the files, so it matters when they use them.
-                        Some(Effect::Files) => spend!(1),
-                        Some(Effect::Network) => pause!(Pause::Task),
+                        [Effect::Files] => spend!(1),
+                        _ => pause!(Pause::Task),
                     }
                     let room = Room::new(&self.meter, self.limits, &self.host);
                     attempt!(native::call(

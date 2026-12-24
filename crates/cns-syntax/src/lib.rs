@@ -8,11 +8,12 @@ mod lexer;
 mod modules;
 mod parser;
 mod source;
+mod sql;
 
-pub use derive::{FROM_JSON, HIDDEN, TO_JSON};
+pub use derive::{FROM_CELL, FROM_JSON, HIDDEN, ROWS, SQL, TO_JSON, TO_SQL};
 pub use diag::{Diagnostic, Span};
 pub use modules::{
-    ENTRY, Missing, Module, Package, Program, STD, STD_JSON, Text, Wanted, is_std, load,
+    ENTRY, Missing, Module, Package, Program, STD, STD_JSON, STD_SQL, Text, Wanted, is_std, load,
 };
 pub use source::{MAX_SOURCE, Source, Sources};
 

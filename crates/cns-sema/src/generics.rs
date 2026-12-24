@@ -8,8 +8,8 @@ use cns_syntax::{Diagnostic, Span};
 
 use crate::check::{Checker, Signature};
 use crate::effects::What;
+use crate::forms::Does;
 use crate::hir::*;
-use crate::json::Does;
 use crate::types::Found;
 
 /// How many versions of generic functions a program may need.
@@ -146,7 +146,7 @@ impl Checker<'_, '_> {
                     return name.name != "Some" || args.into_iter().any(|a| self.leaves_open(a));
                 }
                 if let Some(does) = self.converts(name) {
-                    return does != Does::To;
+                    return !matches!(does, Does::ToJson | Does::ToSql);
                 }
                 let func = self.signature(name);
                 func.is_some_and(|(_, func)| self.call_leaves_open(func, args))

@@ -68,7 +68,7 @@ pub enum Ty {
     Float,
     Bool,
     Str,
-    /// A List, Map, Task or Channel. Two of them are the same type if the index is
+    /// A List, Map, Task, Channel or Link. Two of them are the same type if the index is
     /// the same.
     Collection(CollectionIdx),
 }
@@ -102,7 +102,14 @@ pub enum Collection {
     /// Unlike the others, all references to a Channel see the same one change. Its
     /// values never have a Channel of the same type in them.
     Channel(Files<Vec<Ty>>),
+    /// A database. All references to one lead to the same, and it is gone with the last.
+    Link,
 }
+
+static NOTHING: Files<Vec<Ty>> = Files {
+    words: Vec::new(),
+    objects: Vec::new(),
+};
 
 impl Collection {
     /// The types of the values that make up one element, or the result of a Task.
@@ -113,6 +120,7 @@ impl Collection {
             | Collection::Map { value: parts, .. }
             | Collection::Task(parts)
             | Collection::Channel(parts) => parts,
+            Collection::Link => &NOTHING,
         }
     }
 
@@ -122,6 +130,7 @@ impl Collection {
             Collection::Map { .. } => "Map",
             Collection::Task(_) => "Task",
             Collection::Channel(_) => "Channel",
+            Collection::Link => "Link",
         }
     }
 }

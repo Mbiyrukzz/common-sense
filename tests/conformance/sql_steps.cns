@@ -1,0 +1,93 @@
+// Steps that lead to the tables that a program needs, and databases in files.
+// options: --now 2026-12-24T09:30:00Z
+import std/sql
+
+fn first_steps() -> List<Sql> {
+    return [
+        sql"create table people (id integer primary key, name text not null) strict",
+        sql"create table pets (owner int not null references people(id) on delete cascade, name text not null) strict",
+    ]
+}
+
+fn attempt(path: String, steps: List<Sql>) {
+    match sql.open(path, steps) { Ok(_) => print("ok"), Err(error) => print(error) }
+}
+
+fn count(path: String, steps: List<Sql>, query: Sql) -> Result<Int, sql.Error> {
+    let db = sql.open(path, steps)?
+    let _ = db.run(sql"insert or ignore into people (id, name) values (1, 'Ada'), (2, 'Bob')")?
+    let _ = db.run(sql"insert or ignore into pets select 1, 'Tom' where not exists (select 1 from pets)")?
+    let found: Option<Int> = db.first(query)?
+    return Ok(match found { Some(found) => found, None => -1 })
+}
+
+fn show(result: Result<Int, sql.Error>) {
+    match result { Ok(count) => print(count), Err(error) => print(error) }
+}
+
+fn main() {
+    let path = "new-in-this-run.db"
+    show(count(path, first_steps(), sql"select count(*) from pets")) // expect: 1
+    // Opening it again finds what is there, and new steps come after the old ones.
+    var steps = first_steps()
+    steps.push(sql"alter table people add column age int")
+    show(count(path, steps, sql"select count(age) + count(*) from people")) // expect: 2
+    attempt(path, steps) // expect: ok
+    attempt("./" + path, steps) // expect: ok
+    attempt(path, first_steps())
+    // expect: this database has had 3 steps, but the program only knows 2, so the program is too old for it
+    // Only the words of a step matter.
+    steps[2] = sql"
+        alter table people
+            add column age int"
+    attempt(path, steps) // expect: ok
+    steps[2] = sql"alter table people add column size int"
+    attempt(path, steps)
+    // expect: step 3 is not the one that this database has had; to change something, add a new step at the end
+
+    // To change a column, one makes a new table. This does not remove the pets.
+    steps[2] = sql"alter table people add column age int"
+    steps.push(sql"create table new_people (id integer primary key, name text not null unique, age int) strict")
+    steps.push(sql"insert into new_people select * from people")
+    steps.push(sql"drop table people")
+    steps.push(sql"alter table new_people rename to people")
+    show(count(path, steps, sql"select count(*) from pets")) // expect: 1
+    show(count(path, steps, sql"delete from people where id = 1 returning id")) // expect: 1
+    show(count(path, steps, sql"select (select count(*) from pets) + 10 * (select count(*) from people)")) // expect: 21
+
+    // All new steps count, or none of them.
+    let more = steps.len()
+    steps.push(sql"create table a (id int) strict")
+    steps.push(sql"insert into people values (1, 'Eve', null)")
+    attempt(path, steps) // expect: step 9: there are already rows with the same people.id
+    let _ = steps.pop()
+    steps.push(sql"delete from people")
+    attempt(path, steps)
+    // expect: after the new steps, a row in `pets` would refer to one in `people` that is not there
+    let _ = steps.pop()
+    steps.push(sql"create table b (id int)")
+    attempt(path, steps)
+    // expect: step 9: the table `b` has to be strict, as in `create table b (...) strict`
+    let _ = steps.pop()
+    steps.push(sql"select 1")
+    attempt(path, steps) // expect: step 9: this query gives rows, so it needs `all` or `first`
+    let _ = steps.pop()
+    steps.push(sql"begin")
+    attempt(path, steps)
+    // expect: step 9: `begin`, `commit` and the like cannot be used in a query, as all tasks have the same connection
+    let _ = steps.pop()
+    steps.push(sql"insert into people values (${7}, 'x', null)")
+    attempt(path, steps) // expect: step 9 has a value in it, but it always has to be the same
+    let _ = steps.pop()
+    let _ = steps.pop()
+    assert(steps.len() == more)
+    show(count(path, steps, sql"select count(*) from sqlite_schema where name in ('a', 'b')")) // expect: 0
+
+    // The program can also remove the file, or write something else into it.
+    match File.remove(path) { Ok(there) => print(there), Err(error) => print(error) } // expect: true
+    attempt(path, first_steps()) // expect: ok
+    let _ = File.write("other.db", "This is a text and not a database, whatever its name says, and it is long enough for one.")
+    attempt("other.db", []) // expect: cannot open `other.db`: file is not a database
+    attempt("no/such/folder.db", []) // expect: cannot open `no/such/folder.db`: there is no such folder
+    attempt(".", []) // expect: cannot open `.`: this is a folder
+}

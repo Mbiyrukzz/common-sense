@@ -42,6 +42,8 @@ pub enum Type {
     Map(MapId),
     Task(TaskId),
     Channel(ChannelId),
+    /// What a program has of a database. Only the standard library can name this.
+    Link,
     /// A type that a generic function or type leaves open.
     Param(ParamId),
     /// Only for what a type parameter asks for. No value has this type.
@@ -94,6 +96,13 @@ impl Program {
 #[derive(Debug)]
 pub struct Struct {
     pub fields: Vec<Field>,
+}
+
+impl Struct {
+    /// False if it is only a name for a Link, which is copied.
+    pub fn moves(&self) -> bool {
+        !matches!(self.fields[..], [Field { ty: Type::Link, .. }])
+    }
 }
 
 #[derive(Debug)]
@@ -240,9 +249,15 @@ pub enum Constraint {
     ToJson,
     /// The other way.
     FromJson,
+    /// To be a row of a database: `sql.Row`. Declared structs say so themselves, and anything
+    /// else can be the only column.
+    Row,
+    /// To be in a column. Only the standard library can ask for this.
+    Column,
 }
 
 impl Constraint {
+    /// Those that every program can name.
     pub const ALL: [(&str, Constraint); 7] = [
         ("Equal", Constraint::Equal),
         ("Key", Constraint::Key),
@@ -252,6 +267,14 @@ impl Constraint {
         ("ToJson", Constraint::ToJson),
         ("FromJson", Constraint::FromJson),
     ];
+
+    /// True if a declared type can say that it has this.
+    pub fn is_for_types(self) -> bool {
+        matches!(
+            self,
+            Constraint::ToJson | Constraint::FromJson | Constraint::Row
+        )
+    }
 
     pub fn includes(self, other: Constraint) -> bool {
         use Constraint::*;

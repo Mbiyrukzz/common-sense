@@ -91,6 +91,7 @@ fn what_it_is(effect: Effect) -> &'static str {
     match effect {
         Effect::Files => "use files",
         Effect::Network => "use the network",
+        Effect::Databases => "use databases",
     }
 }
 

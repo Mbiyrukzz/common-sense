@@ -98,7 +98,7 @@ pub fn finished(compiled: &Compiled, effect: Effect) -> Vec<Finished> {
                 Instr::Call { func, .. } | Instr::Spawn { func, .. } => {
                     found.calls.push((usize::from(func.0), at));
                 }
-                Instr::Native { func, .. } if func.effect() == Some(effect) => {
+                Instr::Native { func, .. } if func.effects().contains(&effect) => {
                     found.uses.push((*func, at));
                     found.length = Some(1);
                 }

@@ -1,12 +1,15 @@
 //! Hostile input must be rejected or run within its limits, never crash.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::Path;
+use std::rc::Rc;
 
 use cns_bytecode::VerifiedModule;
-use cns_vm::{Disk, FileError, Host, Limits, Trap};
+use cns_vm::{
+    Answer, Databases, Disk, FileError, Host, Limits, Query, Refused, SqlError, Trap, Value, Wants,
+};
 
 /// A small deterministic random generator (xorshift), so failures reproduce.
 struct Random(u64);
@@ -96,21 +99,88 @@ impl Disk for Memory {
     }
 }
 
+/// Databases that have an answer for everything, whether it makes sense or not. Each word in a
+/// query is the name of a column.
+#[derive(Default)]
+struct Parrot {
+    open: Cell<usize>,
+    asked: Cell<usize>,
+}
+
+impl Databases for Parrot {
+    fn open(&self, path: Option<&str>, steps: &[&str], _: i64) -> Result<u64, SqlError> {
+        if path == Some("") {
+            return Err(SqlError::Again(steps.concat()));
+        }
+        self.open.set(self.open.get() + 1);
+        Ok(steps.len() as u64)
+    }
+
+    fn ask(&self, id: u64, query: &Query, now: i64) -> Result<Answer, Refused> {
+        let asked = self.asked.get() + 1;
+        self.asked.set(asked);
+        if asked.is_multiple_of(7) {
+            return Err(SqlError::Exists(id.to_string()).into());
+        }
+        let text = query.texts.join(" ");
+        let words = text.split(|c: char| !c.is_alphanumeric() && c != '_');
+        let mut columns: Vec<String> = Vec::new();
+        for word in words.filter(|word| !word.is_empty()) {
+            if !columns.iter().any(|known| known == word) {
+                columns.push(word.to_string());
+            }
+        }
+        let rows = match query.wants {
+            Wants::Nothing => 0,
+            Wants::AllRows => asked % 4,
+            Wants::FirstRow => 1,
+        };
+        let own = [
+            Value::Null,
+            Value::Int(now),
+            Value::Time(now),
+            Value::Text(text),
+        ];
+        let values = own.iter().chain(&query.values).cycle().skip(asked);
+        let mut answer = Answer {
+            changed: asked as u64,
+            columns,
+            values: Vec::new(),
+            steps: asked as u64 * 10,
+        };
+        let mut room = query.room;
+        for value in values.take(rows * answer.columns.len()) {
+            room = room.checked_sub(value.size()).ok_or(Refused::NoRoom)?;
+            answer.values.push(value.clone());
+        }
+        Ok(answer)
+    }
+
+    fn close(&self, _: u64) {
+        self.open.set(self.open.get() - 1);
+    }
+}
+
 /// Runs a program with a clock that is of no use, as nothing may depend on it.
 fn run(module: &VerifiedModule, limits: &Limits, out: &mut dyn Write) -> Result<(), Trap> {
     let clock = &cns_vm::SimulatedClock::new(i64::MIN);
     // Finds more ways for tasks to get in each other's way than taking turns.
     let seed = Some(1);
+    let parrot = Rc::new(Parrot::default());
     let host = Host {
         out,
         clock,
         disk: &Memory::default(),
+        databases: Rc::<Parrot>::clone(&parrot),
         network: &cns_vm::SimulatedNetwork::default(),
         // More can go wrong if the others go on.
         failed: Some(&mut |_| {}),
         seed,
     };
-    cns_vm::run(module, limits, host)
+    let result = cns_vm::run(module, limits, host);
+    // However a program ends, it leaves none open.
+    assert_eq!(parrot.open.get(), 0);
+    result
 }
 
 fn compile(source: &str) -> Option<cns_bytecode::Module> {

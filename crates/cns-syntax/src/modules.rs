@@ -10,7 +10,14 @@ use crate::{Diagnostic, Span, derive, lexer, parser};
 pub const STD: usize = usize::MAX;
 
 /// The modules of the standard library.
-const STD_MODULES: &[(&str, &str)] = &[("http", include_str!("../std/http.cns"))];
+const STD_MODULES: &[(&str, &str)] = &[
+    ("http", include_str!("../std/http.cns")),
+    ("sql", include_str!("../std/sql.cns")),
+];
+
+/// The path of the module with the type `Sql`. It is there if something needs that, even without
+/// an import.
+pub const STD_SQL: &str = "std/sql";
 
 /// The path of a module that no program can import. It is there if something needs it.
 pub const STD_JSON: &str = "std/json";
@@ -27,6 +34,14 @@ pub struct Program {
     /// The first one is where the program starts.
     pub modules: Vec<Module>,
     pub sources: Sources,
+}
+
+impl Program {
+    /// The module of the standard library with this path, if the program needs it.
+    pub fn std_module(&self, path: &str) -> Option<usize> {
+        let mut modules = self.modules.iter();
+        modules.position(|module| module.package == STD && module.path == path)
+    }
 }
 
 /// One file.
@@ -90,6 +105,7 @@ pub fn load(
         packages,
         program: Program::default(),
         known: HashMap::new(),
+        needs_sql: false,
         needs_json: false,
         diags: Vec::new(),
     };
@@ -103,7 +119,9 @@ pub fn load(
     loop {
         if next == loader.program.modules.len() {
             let Some((path, (name, text))) = others.next() else {
-                if std::mem::take(&mut loader.needs_json) && !loader.add_json() {
+                // The second one can be for the first.
+                let has_sql = !loader.needs_sql || loader.add_std(STD_SQL);
+                if !has_sql || loader.needs_json && !loader.add_std(STD_JSON) {
                     loader.diags.push(too_large(Span::default()));
                 }
                 break;
@@ -136,7 +154,9 @@ struct Loader<'a> {
     /// The modules found so far, by package and path. The index is missing if
     /// there was a problem.
     known: HashMap<(usize, String), Option<usize>>,
-    /// Whether a module so far has something to do with `ToJson` or `FromJson`.
+    /// Whether a module so far has an `sql"..."`, or names its type.
+    needs_sql: bool,
+    /// Whether one has something to do with `ToJson` or `FromJson`.
     needs_json: bool,
     diags: Vec<Diagnostic>,
 }
@@ -148,6 +168,7 @@ impl Loader<'_> {
         let before = self.diags.len();
         let tokens = lexer::lex(&source.text, start, &mut self.diags);
         let mut file = parser::parse(&tokens, package == STD, &mut self.diags);
+        self.needs_sql |= derive::needs_sql(&tokens);
         self.needs_json |= derive::needs_json(&tokens);
         // After other mistakes, a part of the file can be missing.
         if self.diags.len() == before {
@@ -170,13 +191,17 @@ impl Loader<'_> {
         Some(index)
     }
 
-    /// Adds the module that turns values into JSON and back. This gives false if there is no
-    /// more room for it.
-    fn add_json(&mut self) -> bool {
-        // An import of this path does not get here, but has an error.
-        let path = STD_JSON.trim_start_matches("std/");
-        let name = format!("<{STD_JSON}>");
-        self.add((STD, path), name, JSON.to_string()).is_some()
+    /// Adds a module of the standard library that the program uses without an import, unless it
+    /// is there. This gives false if there is no more room for it.
+    fn add_std(&mut self, path: &str) -> bool {
+        let name = path.trim_start_matches("std/");
+        if self.known.contains_key(&(STD, name.to_string())) {
+            return true;
+        }
+        let known = STD_MODULES.iter().find(|(known, _)| *known == name);
+        let text = known.map_or(JSON, |(_, text)| text);
+        self.add((STD, name), format!("<{path}>"), text.to_string())
+            .is_some()
     }
 
     /// What an import in a file of `package` leads to.

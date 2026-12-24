@@ -487,6 +487,9 @@ pub fn call(
         | Native::NextRequest
         | Native::TakeRequest
         | Native::GiveResponse
-        | Native::Exchange => unreachable!("the main loop hands these over"),
+        | Native::Exchange
+        | Native::OpenDatabase
+        | Native::OpenMemory
+        | Native::AskDatabase => unreachable!("the main loop hands these over"),
     }
 }

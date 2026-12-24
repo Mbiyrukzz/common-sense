@@ -101,7 +101,11 @@ let order = match by { Name => sql"name", Count => sql"count desc" }
 db.all(sql"select * from items where count > ${least} order by ${order}")
 ```
 
-A List in `${...}` stands for several values, as in `where name in ${names}`. It can be empty.
+A List in `${...}` stands for several values, as in `where name in ${names}`. It can be empty. It comes with brackets, unless the
+query has some around it.
+
+`= ${value}` finds nothing if the value is `None`, as this is `null`. This is how SQL works, and `is ${value}` does what one
+may expect.
 
 ## A database
 
@@ -135,8 +139,11 @@ run shows it. If there is only one column, a row can also be a plain value such 
 | Date | `text`, `2026-12-24` | `date` | `date` |
 | Time | `text`, `2026-12-24T09:30:00.000000Z`, so that the order is right | `timestamptz` | `datetime(6)`, in UTC |
 | Json | `text` | `jsonb` | `json` |
-| an enum without values | `text`, as in [JSON](json.md#what-becomes-what) | `text` | `text` or `varchar` |
+| an enum with `sql.Row` | `text`, as in [JSON](json.md#what-becomes-what) | `text` | `text` or `varchar` |
 | `Option<T>` | `null`, or the value | the same | the same |
+
+An enum says `sql.Row` as well, and cannot have values. A struct with `private` fields cannot be a row: the database could have
+anything in it. The names behind `as` in a struct are for JSON only. A query can rename its columns itself.
 
 SQLite has no exact numbers with a point. A Decimal keeps all its digits there, but SQLite cannot add or compare them. For
 that, use whole cents in an `int`. Reading a `real` as a Decimal is an error, because some digits may already be gone.
@@ -160,7 +167,22 @@ fn tables() -> List<Sql> {
 - MySQL cannot undo a `create table`. So there, each step counts on its own as soon as it is done. If the program ends in the
   middle of one, the next `open` says that somebody has to look at this step.
 - Tables in SQLite have to be `strict`. Otherwise, it puts a text into a column for numbers without a word.
-- Foreign keys are checked. In SQLite, this is off unless somebody asks for it.
+- Foreign keys are checked. In SQLite, this is off unless somebody asks for it. While the steps run, it is off as well, and
+  everything is checked at the end. To change a column in SQLite, one has to make a new table and remove the old one. With the keys
+  on, that would remove all rows that refer to it, without a word.
+- The steps are in a table of their own, `cns_steps`.
+
+### What a query cannot do
+
+These would get in the way of other tasks, or change something outside of the database. So they are a `Failed`:
+
+- `begin`, `commit` and savepoints. For that, there is `db.begin()`.
+- `last_insert_rowid()`, `changes()` and tables that are `temp`. In the next query, they could be about something else. For
+  the id of a new row, there is `returning id`, and `run` gives the number of changed rows.
+- `attach` and `vacuum`, which use other files, and a `pragma` that changes something.
+- Placeholders of its own, such as `?`, and more than one query at once.
+
+Each query happens as a whole, also with `insert or fail`, which would keep half of it.
 
 ### Transactions
 
@@ -223,7 +245,11 @@ fn main() {
 
 - Each call takes a millisecond, in which others can go on. If `buy` first read the count and then wrote a new one without a
   transaction, `--seeds` would find that.
-- `random()`, `current_timestamp` and `'now'` in a query follow the seed and the clock of the run.
+- `random()`, `current_timestamp` and `'now'` in a query follow the seed and the clock of the run. The time zone of the
+  computer does not matter.
+- If other programs use the database at that moment, the copy is as it was after one of their changes, and never in the
+  middle of one. It is made without SQLite, which would make new files next to the real one.
+- The copies are gone after the run. If `cns` was killed, the next run with a database removes what is left.
 - With `--faults`, some calls give `Again`, `NotSent` or `NoAnswer`, whatever the database can really do. After a `NoAnswer`,
   a commit has happened in some runs and not in others.
 
@@ -273,6 +299,9 @@ for effects](effects.md) says, where databases are a part of `net`.
   Preparing a query with a join takes 67 µs.
 - Images and other bytes need a type that does not exist yet.
 - Rows arrive all at once, not as a stream.
+- If a query with `returning` changes something, and the rows do not fit the type, the change stays although there is an error.
+  With the second step, `all` and `first` can use a transaction for that.
+- `current_timestamp` in SQLite is a text that a Time does not read, `2026-12-24 09:30:00`. The program can give the Time.
 - With SQLite, only one computer can use the database.
 
 ## Choices
@@ -317,8 +346,9 @@ confirmed, this is not right. It costs 9 to 20 ms for each commit on my laptop, 
 
 ## In the compiler and the VM
 
-- `Sql` is a built-in type: a List of texts, and one of values. `Database` and `Transaction` are objects like a Channel. When
-  the last reference to a transaction is gone, the VM tells the `Host` to undo it. As there is no garbage collector, that is
+- `Sql` is a struct in `std/sql` with a List of texts and one of values, but every program knows its name. Its functions are
+  written in the language itself. `Database` and `Transaction` have an object like a Channel. When the last reference to a
+  transaction is gone, the VM tells the `Host` to undo it. As there is no garbage collector, that is
   at once, and also when a task is stopped.
 - The VM knows databases only as a part of its `Host`, like files and the network. So it still depends on nothing.
 - SQLite comes with the crate `rusqlite`. It makes `cns` 2.3 MB larger, and the first build about two minutes longer. The
@@ -349,9 +379,9 @@ confirmed, this is not right. It costs 9 to 20 ms for each commit on my laptop, 
 Each is finished with its tests and a part in the language reference before the next one starts. The [first step for
 JSON](json.md#steps) comes before them.
 
-1. `sql"..."`, `sql.open` and `sql.memory` with their steps, `all`, `first`, `run`, `sql.Row`, and the effect `sql`, in simulated
-   runs. A real run says that it is not supported yet. *Test:* random queries give the same as the SQLite of Python. Every
-   text arrives as it was, whatever is in it. The real file never changes, and each seed starts the same.
+1. *Done.* `sql"..."`, `sql.open` and `sql.memory` with their steps, `all`, `first`, `run`, `sql.Row`, and the effect `sql`,
+   in simulated runs. A real run says that it is not supported yet. *Test:* random queries give the same as the SQLite of
+   Python. Every text arrives as it was, whatever is in it. The real file never changes, and each seed starts the same.
 2. Transactions. *Test:* random transfers between accounts keep their sum with every seed. If a task is stopped at any
    point, nothing is left half done. A program that forgets the transaction is found.
 3. Real runs, with threads and shared commits. *Test:* the same results as in simulated runs. The program is killed at random

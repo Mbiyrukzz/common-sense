@@ -1,0 +1,19 @@
+// All rows have to fit into the memory of the program.
+// options: --now 2026-12-24T09:30:00Z --memory 4
+import std/sql
+
+fn main() {
+    match sql.memory([sql"create table notes (text text not null) strict"]) {
+        Err(error) => print(error)
+        Ok(db) => {
+            let _ = db.run(sql"
+                insert into notes with recursive n(i) as (select 1 union all select i + 1 from n where i < 100)
+                select hex(zeroblob(50000)) from n")
+            // This works, as only the length is there in the end.
+            let sum: Result<Option<Int>, sql.Error> = db.first(sql"select sum(length(text)) from notes")
+            match sum { Ok(sum) => match sum { Some(sum) => print(sum), None => {} }, Err(error) => print(error) }
+            // expect: 10000000
+            let all: Result<List<String>, sql.Error> = db.all(sql"select text from notes") // expect-trap: R0010
+        }
+    }
+}

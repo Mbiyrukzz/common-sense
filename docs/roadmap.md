@@ -17,8 +17,8 @@ Each has a way to tell whether it is reached.
 | Goal | Reached when | Today |
 |---|---|---|
 | **Mistakes show before they do harm** | For each kind in the [list](#mistakes-to-find), there is a program with it, and `cns run --seeds 1000 --faults` finds it in 10 seconds | 5 of 8 kinds |
-| **A package does only what it may** | No package can use files, the network, a database or the environment without `allow` | files and the network |
-| **A service needs nothing else** | A shop with accounts, orders and payments is written without anything but `cns` and a database | no database yet |
+| **A package does only what it may** | No package can use files, the network, a database or the environment without `allow` | all but the environment |
+| **A service needs nothing else** | A shop with accounts, orders and payments is written without anything but `cns` and a database | databases only in simulated runs |
 | **It can be learned in an afternoon** | Four of five people who know another language build the service of the tutorial in 3 hours, without help | nobody has tried |
 | **The tools never make you wait** | `cns check` takes less than a second for 50,000 lines, and a program starts in less than 10 ms | 0.4 s, and 1.2 ms |
 | **It is fast enough to forget about** | 10,000 requests per second with a query each, on a laptop | 38,000 without one |

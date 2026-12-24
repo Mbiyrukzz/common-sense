@@ -1,0 +1,31 @@
+// Types that cannot be in a column, and results that do not say what they are.
+import std/sql
+import std/sql as other
+
+struct Plain { a: Int }
+struct Inner: sql.Row { a: Int }
+
+struct Fields: sql.Row {
+    a: Plain                                                            // expect-error: E0355
+    b: Inner                                                            // expect-error: E0355
+    c: List<Int>                                                        // expect-error: E0355
+    d: Option<Option<Int>>
+    e: Map<String, Int>                                                 // expect-error: E0355
+    f: Sql                                                              // expect-error: E0355
+}
+
+struct Any<T: sql.Row>: sql.Row { value: T }                            // expect-error: E0355
+
+fn plain(db: sql.Database) -> Result<List<Plain>, sql.Error> {
+    return db.all(sql"select 1 as a")                                   // expect-error: E0334
+}
+
+fn lists(db: sql.Database) -> Result<Option<List<Int>>, sql.Error> {
+    return db.first(sql"select 1")                                      // expect-error: E0334
+}
+
+fn unknown(db: other.Database) {
+    let all = db.all(sql"select 1")                                     // expect-error: E0323
+}
+
+fn main() { }

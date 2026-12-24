@@ -5,6 +5,7 @@
 //! inside parentheses or square brackets.
 
 use crate::ast::*;
+use crate::derive::{Code, NEW_SQL, TO_SQL};
 use crate::lexer::{StrTok, Tok, Token};
 use crate::{Diagnostic, Span};
 
@@ -1031,6 +1032,7 @@ impl<'t> Parser<'t, '_> {
             Tok::False => ExprKind::Bool(false),
             Tok::This => ExprKind::Name("self".to_string()),
             Tok::Str(parts) => return self.string(parts),
+            Tok::Sql(parts) => return self.query(parts),
             Tok::Ident(_) => return self.name(),
             Tok::Match => return self.match_expr(),
             Tok::LBracket => return self.list_or_map(),
@@ -1092,26 +1094,60 @@ impl<'t> Parser<'t, '_> {
             out.push(match part {
                 StrTok::Text(text) => StrPart::Text(text.clone()),
                 StrTok::Hole(tokens) => {
-                    let mut hole = Parser {
-                        in_std: self.in_std,
-                        tokens,
-                        pos: 0,
-                        depth: self.depth,
-                        parens: 1,
-                        header: false,
-                        tallest: 0,
-                        diags: self.diags,
-                    };
-                    let expr = hole.expr()?;
-                    if hole.peek() != &Tok::Eof {
-                        return hole.unexpected("`}`");
-                    }
+                    let expr = self.hole(tokens)?;
                     height = height.max(1 + expr.height);
                     StrPart::Expr(expr)
                 }
             });
         }
         self.node(ExprKind::Str(out), span, height)
+    }
+
+    /// What is in a `${...}`.
+    fn hole(&mut self, tokens: &'t [Token]) -> Parse<Expr> {
+        let mut hole = Parser {
+            in_std: self.in_std,
+            tokens,
+            pos: 0,
+            depth: self.depth,
+            parens: 1,
+            header: false,
+            tallest: 0,
+            diags: self.diags,
+        };
+        let expr = hole.expr()?;
+        match hole.peek() {
+            Tok::Eof => Ok(expr),
+            _ => hole.unexpected("`}`"),
+        }
+    }
+
+    /// `sql"a = ${b}"` means `%sql.new(["a = ", ""], [%to_sql(b)])`. There is always one more
+    /// text than values.
+    fn query(&mut self, parts: &'t [StrTok]) -> Parse<Expr> {
+        let span = self.advance().span;
+        let code = Code(span);
+        let mut texts = vec![String::new()];
+        let mut values = Vec::new();
+        for part in parts {
+            match part {
+                StrTok::Text(text) => *texts.last_mut().expect("never empty") += text,
+                StrTok::Hole(tokens) => {
+                    let value = self.hole(tokens)?;
+                    let (span, height) = (value.span, 1 + value.height);
+                    let kind = Code(span).call(TO_SQL, vec![value]).kind;
+                    values.push(self.node(kind, span, height)?);
+                    texts.push(String::new());
+                }
+            }
+        }
+        let height = values.iter().map(|value| value.height).max().unwrap_or(0) + 2;
+        let texts = texts.iter().map(|text| code.text(text)).collect();
+        let args = vec![
+            code.expr(ExprKind::List(texts)),
+            code.expr(ExprKind::List(values)),
+        ];
+        self.node(code.call(NEW_SQL, args).kind, span, height)
     }
 
     /// A name on its own, a call, or a struct value.
@@ -1340,6 +1376,7 @@ fn describe(tok: &Tok) -> String {
         Tok::Ident(name) => return format!("`{name}`"),
         Tok::Int(_) | Tok::Float(_) | Tok::Decimal(_) => "a number",
         Tok::Str(_) => "a string",
+        Tok::Sql(_) => "a query",
         Tok::Eof => "the end of the code",
         Tok::Fn => "`fn`",
         Tok::Struct => "`struct`",

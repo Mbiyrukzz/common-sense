@@ -11,8 +11,8 @@ use cns_bytecode::{Effect, Native};
 use cns_syntax::{Diagnostic, Span};
 
 use crate::check::Signature;
+use crate::forms::{Does, Forms};
 use crate::hir::{ParamId, Type};
-use crate::json::{Does, Json};
 use crate::natives::full_name;
 use crate::types::{Found, Types};
 
@@ -141,13 +141,13 @@ enum Part {
 
 impl Effects {
     /// Works out the effects of `funcs`. The first `funcs.len()` signatures are
-    /// theirs, and `json` knows which function is behind a method of a type, or behind
-    /// `to_json` and `from_json`. This can make new types.
+    /// theirs, and `forms` knows which function is behind a method of a type, or behind
+    /// `to_json` and the like. This can make new types.
     pub fn find<'p>(
         funcs: Vec<Written>,
         uses: &[Use],
         signatures: &[Signature],
-        json: Json<'_, 'p>,
+        forms: Forms<'_, 'p>,
         types: &mut Types<'p>,
         diags: &mut Vec<Diagnostic>,
     ) -> Effects {
@@ -163,7 +163,7 @@ impl Effects {
         let mut search = Search {
             effects: &mut effects,
             signatures,
-            json,
+            forms,
             types,
             diags,
             calls: vec![Vec::new(); count],
@@ -176,10 +176,11 @@ impl Effects {
         for &Use { by, span, ref what } in uses {
             let offer = match what {
                 &What::Native(native) => {
-                    let Some(effect) = native.effect() else {
-                        continue;
-                    };
-                    Offer::Fact(by, Fact::Has(effect), Why::Native(native, span))
+                    for &effect in native.effects() {
+                        let why = Why::Native(native, span);
+                        search.offer(1, span, Offer::Fact(by, Fact::Has(effect), why));
+                    }
+                    continue;
                 }
                 What::Open { param, name } => {
                     Offer::Fact(by, Fact::Open(*param, name), Why::Open(span))
@@ -285,7 +286,7 @@ impl Effects {
 struct Search<'s, 'u, 'p> {
     effects: &'s mut Effects,
     signatures: &'s [Signature],
-    json: Json<'s, 'p>,
+    forms: Forms<'s, 'p>,
     types: &'s mut Types<'p>,
     diags: &'s mut Vec<Diagnostic>,
     /// For each function, the calls that lead to it.
@@ -400,9 +401,9 @@ impl<'u> Search<'_, 'u, '_> {
         span: Span,
     ) -> Option<(usize, Vec<Type>)> {
         let Some(declared) = self.types.declared_type(ty) else {
-            return self.json.find(Does::named(name)?, ty, self.types);
+            return self.forms.find(Does::named(name)?, ty, self.types);
         };
-        let index = *self.json.members.get(&(declared, name))?;
+        let index = *self.forms.members.get(&(declared, name))?;
         let signature = &self.signatures[index];
         if !signature.has_self {
             return Some((index, self.types.args(ty).to_vec()));

@@ -1,0 +1,13 @@
+// What cannot be a row, or in one.
+import std/sql
+
+struct Plain { a: Int }
+struct Inner: sql.Row { a: Int }
+
+struct Private: sql.Row { private a: Int }                              // expect-error: E0351
+enum WithValue: sql.Row { A(Int), B }                                   // expect-error: E0351
+struct Named: sql.Row { a: Int as "A" }                                 // expect-error: E0354
+enum Unused { A as "a" }                                                // expect-error: E0354
+enum Twice: sql.Row { A, B as "A" }                                     // expect-error: E0353
+
+fn main() { }

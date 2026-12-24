@@ -1,4 +1,4 @@
-# CSBC and CSVM, version 14
+# CSBC and CSVM, version 15
 
 The instruction set is defined in one table in
 `crates/cns-bytecode/src/instr.rs`. This document covers what the table does not.
@@ -70,10 +70,17 @@ The instruction set is defined in one table in
   memory. There are also two networks. `SimulatedNetwork` consists of the servers of the program. The real one has a thread for
   services in `crates/cns-cli/src/server.rs`, which gives whole requests to the VM and gets whole responses, and one for
   sending in `client.rs`.
+- Databases are behind `Host` too, as `Databases`. The VM only hands over queries, as texts with values between them, and
+  makes objects out of the rows. SQLite is in `crates/cns-cli/src/sqlite.rs`, and `sql.rs` there knows how each kind of
+  database wants to get a query.
+- A Link is an object that stands for an open database. It has no parts, and copying it gives the same one. When the last reference
+  is gone, `Host` is told to close it. A `sql.Database` is a struct with a Link.
+- A call to a database waits for a millisecond, and runs the query at the end of it. The instructions of SQLite count for the
+  budget, in steps of 1,000.
 - When all tasks wait and one of them needs the network, the VM waits there. Otherwise it waits with the clock. After
   each turn it looks whether something has arrived.
-- Functions for strings, decimals, dates, times, JSON, files and HTTP are part of the VM, and called with `Native`. The table in
-  `crates/cns-bytecode/src/native.rs` lists them with their signatures. A new
+- Functions for strings, decimals, dates, times, JSON, files, HTTP and databases are part of the VM, and
+  called with `Native`. The table in `crates/cns-bytecode/src/native.rs` lists them with their signatures. A new
   one needs an entry there, but no new instruction. Unlike `Call`, `Native` leaves its
   arguments where they are. A result that may be missing is an Option as described
   above: 0 and the value, or 1 and a zero.
@@ -96,6 +103,9 @@ The instruction set is defined in one table in
   registers: `Int`, `Bool`, `Int`, `Int`, `Str`, a List and a Map. The elements of both
   collections have these same parts. The verifier checks that for functions that take or
   give one.
+- The VM knows nothing of `sql"..."`. An `Sql` is a struct with a List of texts and one of values, and the functions that put
+  it together are in `crates/cns-syntax/std/sql.cns`. A value there consists of three words and a String: its kind, an Int, a Float
+  and a text, of which one is used.
 
 ## File format
 
@@ -106,7 +116,7 @@ Little-endian. Lists and strings start with a u32 length.
 | magic | `CSBC` |
 | version | u16 |
 | source files | list of names |
-| collection types | list of: tag byte (0 List, 1 Map, 2 Task, 3 Channel), key type for a Map, part types |
+| collection types | list of: tag byte (0 List, 1 Map, 2 Task, 3 Channel, 4 Link), key type for a Map, part types |
 | constants | list of: tag byte (0 Int, 1 Float, 2 String), then the value |
 | functions | list, see below |
 | entry | u16 function index |

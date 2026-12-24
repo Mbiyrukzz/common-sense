@@ -1,0 +1,11 @@
+// A query that never ends counts as much as a loop.
+// options: --now 2026-12-24T09:30:00Z --budget 1000000
+import std/sql
+
+fn main() {
+    let db = match sql.memory([]) { Ok(db) => db, Err(_) => return }
+    let count: Result<Option<Int>, sql.Error> = db.first(sql"select 1")
+    print(match count { Ok(_) => "ok", Err(_) => "failed" }) // expect: ok
+    let endless = sql"with recursive n(i) as (select 1 union all select i + 1 from n) select count(*) from n"
+    let all: Result<Option<Int>, sql.Error> = db.first(endless) // expect-trap: R0006
+}

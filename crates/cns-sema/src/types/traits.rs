@@ -33,15 +33,37 @@ pub struct Requires {
     pub constraints: Vec<Constraint>,
 }
 
-/// The built-in constraint that this means, if it is one.
-pub fn builtin_constraint(wanted: &TypeExpr) -> Option<Constraint> {
-    let plain = wanted.name.module.is_none() && wanted.args.is_empty();
-    let name = wanted.name.name.name.as_str();
-    let known = Constraint::ALL.iter().find(|(known, _)| *known == name);
-    known.filter(|_| plain).map(|&(_, constraint)| constraint)
-}
-
 impl Types<'_> {
+    /// The built-in constraint that this means, if it is one.
+    pub fn constraint(&self, wanted: &TypeExpr) -> Option<Constraint> {
+        if !wanted.args.is_empty() {
+            return None;
+        }
+        // These are declared like any other trait, but it is not methods that they stand for.
+        match self.at_path(&wanted.name) {
+            Some(found) if Some(found) == self.row => return Some(Constraint::Row),
+            Some(found) if Some(found) == self.column => return Some(Constraint::Column),
+            _ => {}
+        }
+        let name = wanted.name.name.name.as_str();
+        let known = Constraint::ALL.iter().find(|(known, _)| *known == name);
+        let known = known.filter(|_| wanted.name.module.is_none());
+        known.map(|&(_, constraint)| constraint)
+    }
+
+    /// Whether this trait only tells the compiler to write something.
+    pub fn is_only_a_mark(&self, of: Type) -> bool {
+        Some(of) == self.row || Some(of) == self.column
+    }
+
+    /// The names of all constraints, as the current module would write them.
+    fn constraint_names(&self) -> impl Iterator<Item = (String, Constraint)> {
+        let known = Constraint::ALL.iter();
+        let known = known.map(|&(name, constraint)| (name.to_string(), constraint));
+        let row = self.row.map(|row| (self.name(row), Constraint::Row));
+        known.chain(row)
+    }
+
     /// Notes the traits that type parameters ask for. These have to be in scope.
     /// `by` is what they belong to, if other modules can use that.
     pub fn param_traits(
@@ -56,7 +78,7 @@ impl Types<'_> {
         for (param, &id) in params.iter().zip(ids) {
             let mut seen: Vec<Has> = Vec::new();
             for wanted in &param.constraints {
-                if builtin_constraint(wanted).is_some() {
+                if self.constraint(wanted).is_some() {
                     continue;
                 }
                 if let Some(found) = self.resolve_trait(wanted, diags) {
@@ -91,10 +113,10 @@ impl Types<'_> {
     ) {
         let mut seen = Vec::new();
         for wanted in traits {
-            if let Some(constraint) = builtin_constraint(wanted) {
-                if !matches!(constraint, Constraint::ToJson | Constraint::FromJson) {
+            if let Some(constraint) = self.constraint(wanted) {
+                if !constraint.is_for_types() {
                     diags.push(cannot_add(wanted, constraint));
-                } else if let Some(first) = self.with_json.insert((ty, constraint), wanted.span) {
+                } else if let Some(first) = self.asked.insert((ty, constraint), wanted.span) {
                     diags.push(twice("trait", &wanted.name.name, first));
                 }
                 continue;
@@ -128,7 +150,7 @@ impl Types<'_> {
         let mut requires = Requires::default();
         let mut seen = Vec::new();
         for wanted in &decl.requires {
-            match builtin_constraint(wanted) {
+            match self.constraint(wanted) {
                 Some(constraint @ (Constraint::Number | Constraint::Sortable)) => {
                     diags.push(cannot_add(wanted, constraint));
                 }
@@ -460,10 +482,10 @@ impl Types<'_> {
         if let Some(id) = self.selves.iter().position(|&own| own == param) {
             // The type that has a trait gets it from what the trait requires.
             let requires = &self.requires[&Type::Trait(id)];
-            let names = Constraint::ALL.iter();
+            let names = self.constraint_names();
             let names =
                 names.filter(|(_, c)| Some(*c) == constraint || requires.constraints.contains(c));
-            let names = names.map(|&(name, _)| name.to_string());
+            let names = names.map(|(name, _)| name);
             let traits = requires.traits.iter().map(|&(ty, _)| ty).chain(added);
             let all: Vec<String> = names.chain(traits.map(|ty| self.name(ty))).collect();
             let name = self.base_name(Type::Trait(id));
@@ -471,11 +493,11 @@ impl Types<'_> {
         }
         let param = &self.params[param];
         let kept = |c: &Constraint| Some(*c) == constraint || param.constraints.contains(c);
-        let names = Constraint::ALL.iter().filter(|(_, c)| {
+        let names = self.constraint_names().filter(|(_, c)| {
             // `Key` need not be written next to `Equal`, for example.
             kept(c) && (Some(*c) == constraint || !constraint.is_some_and(|n| n.includes(*c)))
         });
-        let names = names.map(|&(name, _)| name.to_string());
+        let names = names.map(|(name, _)| name);
         let traits = param.traits[..param.written].iter().copied().chain(added);
         let all: Vec<String> = names.chain(traits.map(|ty| self.name(ty))).collect();
         format!("`{}: {}` where it is declared", param.name, all.join(" + "))
@@ -565,7 +587,7 @@ fn cannot_add(wanted: &TypeExpr, constraint: Constraint) -> Diagnostic {
         Constraint::Equal | Constraint::Key => {
             "leave this out: enums without values have it, and no other declared type".to_string()
         }
-        Constraint::ToJson | Constraint::FromJson => unreachable!("types can have these"),
+        _ => unreachable!("types can have these"),
     };
     Diagnostic::new(
         "E0344",

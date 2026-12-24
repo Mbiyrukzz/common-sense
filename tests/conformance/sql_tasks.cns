@@ -1,0 +1,46 @@
+// Tasks can use the same database. Each query happens as a whole, but others can come between two.
+// options: --now 2026-12-24T09:30:00Z
+import std/sql
+
+fn left(db: sql.Database) -> Int {
+    let found: Result<Option<Int>, sql.Error> = db.first(sql"select count from items where name = 'tea'")
+    return match found { Ok(count) => match count { Some(count) => count, None => -1 }, Err(_) => -2 }
+}
+
+// With a query of its own for the check, two customers can get the last one.
+fn buy_wrong(db: sql.Database) {
+    let count = left(db)
+    if count > 0 { let _ = db.run(sql"update items set count = ${count - 1} where name = 'tea'") }
+}
+
+fn buy(db: sql.Database) -> Bool {
+    let sold = db.run(sql"update items set count = count - 1 where name = 'tea' and count > 0")
+    return match sold { Ok(sold) => sold == 1, Err(_) => false }
+}
+
+fn keep(db: sql.Database, count: Int) {
+    let _ = db.run(sql"insert into items values ('tea', ${count}) on conflict do update set count = excluded.count")
+}
+
+fn main() {
+    let db = match sql.memory([sql"create table items (name text primary key, count int not null) strict"]) {
+        Ok(db) => db
+        Err(_) => return
+    }
+    keep(db, 10)
+    scope { for i in 0..4 { let _ = spawn buy_wrong(db) } }
+    print(left(db)) // expect: 9
+    keep(db, 3)
+    var sold = 0
+    scope {
+        var all: List<Task<Bool>> = []
+        for i in 0..5 { all.push(spawn buy(db)) }
+        for sale in all.wait_all() { if sale { sold += 1 } }
+    }
+    print("${sold} sold, ${left(db)} left") // expect: 3 sold, 0 left
+
+    // All of them ask at the same time, so this takes a millisecond.
+    let start = Time.now()
+    scope { for i in 0..100 { let _ = spawn left(db) } }
+    print(Time.now() - start) // expect: 0.001s
+}

@@ -224,6 +224,9 @@ const IN_STD: &[(&str, &str, Native)] = &[
     ("std/http", "path_parts", Native::UrlParts),
     ("std/http", "query_value", Native::UrlQuery),
     ("std/json", "digits", Native::FloatDigits),
+    ("std/sql", "open_file", Native::OpenDatabase),
+    ("std/sql", "open_memory", Native::OpenMemory),
+    ("std/sql", "ask", Native::AskDatabase),
 ];
 
 pub fn in_std(module: &str, name: &str) -> Option<Native> {
@@ -442,7 +445,7 @@ impl Checker<'_, '_> {
     }
 
     fn note_effect(&mut self, func: Native, span: Span) {
-        if func.effect().is_some() {
+        if !func.effects().is_empty() {
             self.note_use(What::Native(func), span);
         }
     }

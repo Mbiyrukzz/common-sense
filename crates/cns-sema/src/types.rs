@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 
 use cns_syntax::ast::{self, Ident, Path, TypeExpr};
-use cns_syntax::{Diagnostic, Program, Span};
+use cns_syntax::{Diagnostic, HIDDEN, Program, SQL, STD_SQL, Span};
 
 use crate::hir::{
     Channel, Compound, Constraint, Enum, EnumId, EnumKind, Field, List, Map, Param, ParamId,
@@ -14,7 +14,7 @@ use crate::methods::TO_STRING;
 use crate::names::closest;
 
 pub mod traits;
-use traits::{Has, Requires, builtin_constraint};
+use traits::{Has, Requires};
 
 const PRIMITIVES: [(&str, Type); 8] = [
     ("Int", Type::Int),
@@ -36,6 +36,9 @@ const FILE_ERROR: &str = "FileError";
 pub const FILE: &str = "File";
 
 pub const CHANNEL: &str = "Channel";
+
+/// Only for `std/sql`.
+const LINK: &str = "Link";
 
 /// What messages call the type that has a trait. It cannot be written.
 const SELF: &str = "Self";
@@ -114,8 +117,12 @@ pub struct Types<'a> {
     selves: Vec<ParamId>,
     /// The declared types with a `to_string` method.
     with_text: HashSet<Type>,
-    /// The declared types with `ToJson` or `FromJson`, and where they say so.
-    with_json: HashMap<(Type, Constraint), Span>,
+    /// The declared types with `ToJson`, `FromJson` or `sql.Row`, and where they say so.
+    asked: HashMap<(Type, Constraint), Span>,
+    /// The module `std/sql`, if it is there, and two of its traits.
+    sql: Option<usize>,
+    row: Option<Type>,
+    column: Option<Type>,
     /// What the type parameters around the current code stand for.
     pub scope: HashMap<String, Type>,
     /// The type `Json`, if it was used before.
@@ -209,12 +216,13 @@ impl<'a> Types<'a> {
             struct_names.chain(enum_names).chain(trait_names).collect();
         declarations.sort_by_key(|(_, name, ..)| name.span.start);
 
+        let sql = program.std_module(STD_SQL);
         let mut ids: HashMap<(usize, &str), Type> = HashMap::new();
         let mut homes: HashMap<Type, Home> = HashMap::new();
         for &(module, name, public, ty) in &declarations {
             let key = (module, name.name.as_str());
             let constraint = Constraint::ALL.iter().any(|(known, _)| *known == name.name);
-            if is_builtin(&name.name) {
+            if is_builtin(&name.name) && Some(module) != sql {
                 diags.push(builtin_name(name));
             } else if constraint && matches!(ty, Type::Trait(_)) {
                 let message = format!("`{}` is a built-in constraint", name.name);
@@ -267,6 +275,8 @@ impl<'a> Types<'a> {
         });
         let imports = imports.collect();
 
+        let in_sql = |name| ids.get(&(sql?, name)).copied();
+        let (row, column) = (in_sql("Row"), in_sql("Column"));
         let mut types = Types {
             ids,
             homes,
@@ -286,7 +296,10 @@ impl<'a> Types<'a> {
             requires: HashMap::new(),
             selves: Vec::new(),
             with_text: HashSet::new(),
-            with_json: HashMap::new(),
+            asked: HashMap::new(),
+            sql,
+            row,
+            column,
             scope: HashMap::new(),
             json: None,
             file_error: None,
@@ -594,11 +607,13 @@ impl<'a> Types<'a> {
             if let Some(first) = seen.insert(&name.name, name.span) {
                 diags.push(twice("type parameter", name, first));
             }
-            let constraints = param.constraints.iter().filter_map(builtin_constraint);
+            let constraints = param.constraints.iter();
+            let constraints = constraints.filter_map(|wanted| self.constraint(wanted));
+            let constraints = constraints.collect();
             ids.push(self.params.len());
             self.params.push(Param {
                 name: name.name.clone(),
-                constraints: constraints.collect(),
+                constraints,
                 traits: Vec::new(),
                 written: 0,
                 implied: Vec::new(),
@@ -688,9 +703,22 @@ impl<'a> Types<'a> {
             .collect()
     }
 
-    /// The struct, enum or trait with this name in the current module.
+    /// The struct, enum or trait with this name in the current module, or in the one for
+    /// databases if the name is for that.
     pub fn declared(&self, name: &str) -> Option<Type> {
-        self.ids.get(&(self.module, name)).copied()
+        let hidden = name.strip_prefix(HIDDEN);
+        let hidden = hidden.and_then(|name| name.strip_prefix("sql."));
+        let (module, name) = match hidden {
+            Some(name) => (self.sql?, name),
+            None if name == SQL => (self.sql?, name),
+            None => (self.module, name),
+        };
+        self.ids.get(&(module, name)).copied()
+    }
+
+    /// The type of `sql"..."`, if the program has one.
+    pub fn query(&self) -> Option<Type> {
+        self.ids.get(&(self.sql?, SQL)).copied()
     }
 
     pub fn declared_names(&self) -> impl Iterator<Item = &'a str> + '_ {
@@ -850,6 +878,9 @@ impl<'a> Types<'a> {
             diags.push(self.not_at_path(module, &ty.name.name));
             return Type::Error;
         }
+        if name == LINK && Some(self.module) == self.sql {
+            return Type::Link;
+        }
         let builtin = GENERICS.iter().find(|(known, ..)| *known == name);
         let primitive = PRIMITIVES.iter().find(|(known, _)| *known == name);
         let known = self.enum_called(name, ty.span, diags);
@@ -894,12 +925,12 @@ impl<'a> Types<'a> {
             (None, None) => {
                 let names = PRIMITIVES.iter().map(|&(known, _)| known);
                 let names = names.chain(GENERICS.iter().map(|&(known, ..)| known));
-                let names = names.chain([JSON, FILE_ERROR]);
+                let names = names.chain([JSON, FILE_ERROR, SQL]);
                 let help = match closest(name, names.chain(self.declared_names())) {
                     Some(similar) => format!("did you mean `{similar}`?"),
                     None => "define it with `struct` or `enum`; the built-in types are \
                              Int, Float, Decimal, Bool, String, Date, Time, Duration, \
-                             Json, FileError, Option, Result, List, Map, Task and Channel"
+                             Json, Sql, FileError, Option, Result, List, Map, Task and Channel"
                         .to_string(),
                 };
                 diags.push(
@@ -1373,7 +1404,7 @@ impl<'a> Types<'a> {
     /// True if values of this type can do this.
     pub fn allows(&self, ty: Type, constraint: Constraint) -> bool {
         use Constraint::*;
-        if let ToJson | FromJson = constraint {
+        if let ToJson | FromJson | Row | Column = constraint {
             return self.obstacle(ty, constraint).is_none();
         }
         match ty {
@@ -1397,9 +1428,10 @@ impl<'a> Types<'a> {
         }
     }
 
-    /// If `ty` cannot be turned into JSON, or not be read from it: the type because of which that
-    /// is so, which can be somewhere inside of `ty`.
+    /// If `ty` cannot be turned into JSON, not be read from it, or not be a row or a column: the
+    /// type because of which that is so, which can be somewhere inside of `ty`.
     pub fn obstacle(&self, ty: Type, constraint: Constraint) -> Option<Type> {
+        let (row, column) = (Constraint::Row, Constraint::Column);
         let allowed = match ty {
             Type::Param(id) => self.params[id].allows(constraint),
             Type::Error
@@ -1410,48 +1442,86 @@ impl<'a> Types<'a> {
             | Type::String
             | Type::Date
             | Type::Time => true,
+            // For an enum, `sql.Row` means that it can be a column.
+            Type::Struct(_) if constraint == column => false,
+            Type::List(_) | Type::Map(_) if [row, column].contains(&constraint) => false,
             Type::List(id) => return self.obstacle(self.lists[id].item, constraint),
             Type::Map(id) if self.maps[id].key == Type::String => {
                 return self.obstacle(self.maps[id].value, constraint);
             }
             Type::Enum(id) if self.enums[id].kind == EnumKind::Option => {
-                return self.obstacle(*self.args(ty).first()?, constraint);
+                // Not every row can be missing: only the values in it.
+                let inner = if constraint == row {
+                    column
+                } else {
+                    constraint
+                };
+                return self.obstacle(*self.args(ty).first()?, inner);
             }
             _ if self.is_json(ty) => true,
             _ => {
+                let asked = if constraint == column {
+                    row
+                } else {
+                    constraint
+                };
                 let declared = self.declared_type(ty);
-                declared.is_some_and(|ty| self.with_json.contains_key(&(ty, constraint)))
+                declared.is_some_and(|ty| self.asked.contains_key(&(ty, asked)))
             }
         };
         (!allowed).then_some(ty)
     }
 
-    /// Where a declared type says that it has one of the constraints for JSON.
+    /// The same for a value in a query. A List stands for several values.
+    pub fn query_obstacle(&self, ty: Type) -> Option<Type> {
+        match ty {
+            _ if Some(ty) == self.query() => None,
+            Type::List(id) => self.obstacle(self.lists[id].item, Constraint::Column),
+            _ => self.obstacle(ty, Constraint::Column),
+        }
+    }
+
+    /// Where a declared type says that it has a constraint.
     pub fn asks_for(&self, declared: Type, constraint: Constraint) -> Option<Span> {
-        self.with_json.get(&(declared, constraint)).copied()
+        self.asked.get(&(declared, constraint)).copied()
     }
 
     /// What to do about an `obstacle`.
-    pub fn json_help(&self, ty: Type, needed: Constraint) -> String {
+    pub fn form_help(&self, ty: Type, needed: Constraint) -> String {
         if let Some(help) = self.constraint_help(ty, needed) {
             return help;
         }
+        if Some(ty) == self.query() {
+            return "a query is not a value; to join several, use `+`".to_string();
+        }
+        let is_for_sql = matches!(needed, Constraint::Row | Constraint::Column);
         let name = match needed {
-            Constraint::ToJson => "ToJson",
-            _ => "FromJson",
+            Constraint::ToJson => "ToJson".to_string(),
+            Constraint::FromJson => "FromJson".to_string(),
+            // Without the import, one that would be right after it.
+            _ => self.row.map_or(String::new(), |row| self.name(row)),
         };
         if let Some(declared) = self.declared_type(ty) {
             let path = self.home(declared).map_or("", |home| self.path(home));
             let ty = self.base_name(ty);
-            return match path.starts_with("std/") {
-                true => format!("`{ty}` is not made for this; use the parts of it that you need"),
-                false => format!(
+            return match (path.starts_with("std/"), declared) {
+                (true, _) => {
+                    format!("`{ty}` is not made for this; use the parts of it that you need")
+                }
+                (false, Type::Struct(_)) if needed == Constraint::Column => {
+                    "a struct can be a whole row, but not a value in one; use its fields"
+                        .to_string()
+                }
+                (false, _) => format!(
                     "give the type this trait: `{} {ty}: {name}`",
                     keyword(declared)
                 ),
             };
         }
         let help = match ty {
+            Type::List(_) | Type::Map(_) if is_for_sql => {
+                "a column has one value; use a table of its own for these, or a Json"
+            }
             Type::Map(_) => "the keys of an object in JSON are always Strings",
             Type::Duration => {
                 "there is no usual form for it; use a number, with a name that says what it \
@@ -1460,6 +1530,12 @@ impl<'a> Types<'a> {
             Type::Task(_) => "get the result first, with `.wait()`",
             Type::Enum(id) if self.enums[id].kind == EnumKind::Result => {
                 "get the value first, with `?` or `match`"
+            }
+            _ if is_for_sql => {
+                return format!(
+                    "numbers, Bool, String, Date, Time and Json can be there, and enums with \
+                     `{name}`"
+                );
             }
             _ => {
                 return format!(
@@ -1597,10 +1673,11 @@ impl<'a> Types<'a> {
             ),
             Constraint::ToJson => ("ToJson", ""),
             Constraint::FromJson => ("FromJson", ""),
+            Constraint::Row | Constraint::Column => ("sql.Row", ""),
         };
         let (name, param) = (self.name(ty), &self.params[param].name);
         let help = match self.obstacle(ty, constraint) {
-            Some(obstacle) if help_for_known.is_empty() => self.json_help(obstacle, constraint),
+            Some(obstacle) if help_for_known.is_empty() => self.form_help(obstacle, constraint),
             _ => {
                 let help = self.constraint_help(ty, constraint);
                 help.unwrap_or(help_for_known.to_string())
@@ -1633,6 +1710,7 @@ impl<'a> Types<'a> {
         }
         match ty {
             Type::Param(id) => self.params[id].name.clone(),
+            Type::Link => LINK.to_string(),
             Type::Unit => "nothing".to_string(),
             Type::Error => "unknown".to_string(),
             Type::Struct(_) | Type::Enum(_) | Type::Trait(_) => self.home_name(ty),
@@ -1664,7 +1742,7 @@ impl<'a> Types<'a> {
     fn home_name(&self, declared: Type) -> String {
         let home = &self.homes[&declared];
         let name = &home.name.name;
-        if home.module == self.module {
+        if home.module == self.module || Some(declared) == self.query() {
             return name.clone();
         }
         let imports = self.imports[self.module].iter();
@@ -1682,10 +1760,11 @@ impl<'a> Types<'a> {
 
     /// True if storing or passing on a value of this type moves it. That goes
     /// for structs, lists, maps, and enums that contain one of these. Other
-    /// values are copied.
+    /// values are copied, and so is a database.
     pub fn moves(&self, ty: Type) -> bool {
         match ty {
-            Type::Struct(_) | Type::List(_) | Type::Map(_) | Type::Task(_) => true,
+            Type::Struct(id) => self.structs[id].moves(),
+            Type::List(_) | Type::Map(_) | Type::Task(_) => true,
             Type::Enum(id) => self.enums[id].moves,
             Type::Param(id) => self.params[id].moves(),
             _ => false,
@@ -1728,7 +1807,7 @@ impl<'a> Types<'a> {
         // An enum also holds which variant it is.
         let mut values = usize::from(matches!(ty, Type::Enum(_)));
         let mut nesting = 1;
-        let mut moves = matches!(ty, Type::Struct(_));
+        let mut moves = matches!(ty, Type::Struct(id) if self.structs[id].moves());
         let mut fits = true;
         let mut limit = None;
         for part in self.parts(ty) {
@@ -1843,7 +1922,7 @@ pub fn is_primitive(ty: Type) -> bool {
 fn is_builtin(name: &str) -> bool {
     PRIMITIVES.iter().any(|(known, _)| *known == name)
         || GENERICS.iter().any(|(known, ..)| *known == name)
-        || [JSON, FILE_ERROR, FILE, SELF].contains(&name)
+        || [JSON, FILE_ERROR, FILE, SELF, SQL].contains(&name)
 }
 
 fn builtin_name(name: &Ident) -> Diagnostic {

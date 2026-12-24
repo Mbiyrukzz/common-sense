@@ -50,6 +50,7 @@ fn collection(contents: Contents) -> Collection {
         Kind::Map(key) => Collection::Map { key, value },
         Kind::Task => Collection::Task(value),
         Kind::Channel => Collection::Channel(value),
+        Kind::Link => Collection::Link,
     }
 }
 

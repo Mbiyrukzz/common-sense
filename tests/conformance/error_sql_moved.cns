@@ -1,0 +1,7 @@
+// Like a struct, a query belongs to one place at a time.
+fn both(query: take Sql) -> List<Sql> {
+    let first = query
+    return [first, query]                                               // expect-error: E0501
+}
+
+fn main() { let _ = both(sql"select 1") }

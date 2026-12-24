@@ -17,6 +17,7 @@ be spread over several [modules](#modules).
 | `Decimal` | exact decimal numbers, see [Decimals](#decimals) |
 | `Date` `Time` `Duration` | see [Dates and times](#dates-and-times) |
 | `Json` | any JSON value, see [JSON](#json) |
+| `Sql` | a query for a database, see [Databases](#databases) |
 | `Bool` | `true`, `false` |
 | `FileError` | why a file cannot be used, see [Files](#files) |
 | `String` | Immutable UTF-8 text, see [Strings](#strings) |
@@ -633,6 +634,7 @@ has to be able to do:
 | `T: Text` | `print`, `to_string`, `"${...}"` | numbers, Bool, String, dates and times, Json, types with a [text form](#text-forms) |
 | `T: ToJson` | `to_json` | what has a [form in JSON](#json-from-structs-and-back) |
 | `T: FromJson` | `from_json` | the same |
+| `T: sql.Row` | `all` and `first` of a [database](#databases) | what can be a [row](#rows) |
 
 ```
 fn largest<T: Number>(items: List<T>, start: T) -> T {
@@ -907,9 +909,9 @@ contains everything it needs.
 
 ## Effects
 
-An effect is something a function does to the world outside of the program. There are two: `fs` is using
-[files](#files), and `net` is using the network, with [HTTP](#http). `print`, the clock and `sleep` are no effects. The
-compiler works out which functions have which effects, and nothing in the source says so.
+An effect is something a function does to the world outside of the program. There are three: `fs` is using
+[files](#files), `net` is using the network, with [HTTP](#http), and `sql` is using a [database](#databases). `print`, the clock
+and `sleep` are no effects. The compiler works out which functions have which effects, and nothing in the source says so.
 
 `cns effects` shows the effects of the project and of each package it uses, directly or not:
 
@@ -958,7 +960,8 @@ money = { path = "../money" }
 report = { path = "../report", allow = ["fs"] }
 ```
 
-For both effects, it would be `allow = ["fs", "net"]`. Without this `allow`, `cns run`, `cns check` and `cns build` report the first call that needs it:
+For all effects, it would be `allow = ["fs", "net", "sql"]`. Without this `allow`, `cns run`, `cns check` and `cns build`
+report the first call that needs it:
 
 ```
 [E0602] Error: `report` is not allowed to use files
@@ -999,7 +1002,7 @@ an error.
 
 ## Ownership
 
-Every struct, List and Map has one owner, and so has every enum with one of these
+Every struct, Sql, List and Map has one owner, and so has every enum with one of these
 somewhere inside, such as `Option<User>`. Storing it in another variable or field, returning
 it, or passing it to a `take` parameter moves it, and the old variable can no
 longer be used:
@@ -1015,7 +1018,8 @@ print(user.name)   // error: `user` was moved
 - The compiler follows every path, so moving in only one branch, or in a loop,
   is caught too.
 
-Everything else is never moved. It is copied when used. A copy of a Channel is the same channel.
+Everything else is never moved. It is copied when used. A copy of a Channel is the same channel, and one of a
+`sql.Database` the same database.
 
 An element belongs to its List or Map. It can be read and changed in place, but to
 keep it elsewhere, copy it or take it out:
@@ -1051,6 +1055,7 @@ value out first with `var mine = user`.
 - Decimal: `1.50d`, `3d`
 - String: `"text"`, on one line. Escapes: `\n \t \r \0 \" \\ \$`.
 - `"${expression}"` inserts the text form of a value.
+- Sql: `sql"select 1"`, also over several lines, see [Queries](#queries)
 
 ## Variables
 
@@ -1122,7 +1127,7 @@ From tightest to loosest:
 | `value.field` `value[key]` `value?` | structs; List and Map; Option and Result |
 | `-x` `!x` | numbers and Duration; Bool |
 | `*` `/` `%` | two numbers of the same type; for Duration see [Dates and times](#dates-and-times) |
-| `+` `-` | the same; `+` also joins Strings |
+| `+` `-` | the same; `+` also joins two Strings, or two Sql |
 | `<` `<=` `>` `>=` | two numbers, Strings, Dates, Times or Durations of the same type |
 | `==` `!=` | two values of one type, except structs, enums with values, lists and maps |
 | `&&` | Bool; the right side runs only if needed |
@@ -1605,6 +1610,157 @@ These can happen, all equally often. What takes longer does so by a millisecond 
 - A test should wait a few minutes before it counts, as in `sleep(Duration.minutes(5))`. That takes no time here.
 - `--faults` needs `--seed` or `--seeds`, as the seed decides what goes wrong. Files never fail this way.
 
+## Databases
+
+`import std/sql` is for databases. So far, this is only SQLite, and it only works in [simulated runs](#simulated-runs): with
+`--now`, `--seed` or `--seeds`. The [design](databases.md) says what comes next.
+
+```
+import std/sql
+
+struct Item: sql.Row {
+    name: String
+    count: Int
+}
+
+fn tables() -> List<Sql> {
+    return [sql"create table items (name text primary key, count int not null) strict"]
+}
+
+fn sell(db: sql.Database, name: String) -> Result<Bool, sql.Error> {
+    let sold = db.run(sql"update items set count = count - 1 where name = ${name} and count > 0")?
+    return Ok(sold == 1)
+}
+
+fn work() -> Result<List<Item>, sql.Error> {
+    let db = sql.open("shop.db", tables())?
+    let _ = db.run(sql"insert into items values ('tea', 1) on conflict do update set count = 1")?
+    print(sell(db, "tea")?)    // true
+    print(sell(db, "tea")?)    // false
+    return db.all(sql"select * from items order by name")
+}
+```
+
+| Call | Gives |
+|---|---|
+| `sql.open(path, steps)` | the database in this file, which is made if it is not there |
+| `sql.memory(steps)` | a new one, only for this program |
+| `db.all(query)` | a List with all [rows](#rows) |
+| `db.first(query)` | the first row, as an Option |
+| `db.run(query)` | how many rows were added, changed or removed, for a query that gives none |
+
+- All of them give a Result with a [`sql.Error`](#what-can-go-wrong).
+- A query happens as a whole, or not at all. Between two of them, other tasks can change something. So `sell` looks at the
+  count in the same query that changes it.
+- A `sql.Database` can be copied and given to tasks, and is always the same database. It is closed when nobody has it any
+  more.
+- Whoever opens a database has the [effect](#effects) `sql`, and with `sql.open` also `fs`. Queries only have `sql`.
+
+### Queries
+
+`sql"..."` is a query, of the type `Sql`. What is in `${...}` goes to the database separately, as a value. So it cannot change
+the query, whatever is in it:
+
+```
+let name = "'; drop table items; --"
+db.all(sql"select * from items where name = ${name}")    // looks for an item with this name
+db.all("select * from items where name = '${name}'")     // error: this is a String, not an Sql
+```
+
+There is no way to make an `Sql` out of a String. But one can be a part of another, and `+` joins two:
+
+```
+var query = sql"select * from items where count > ${least}"
+if only_tea { query += sql" and name = 'tea'" }
+let order = match by { Name => sql"name", Count => sql"count desc" }
+db.all(sql"${query} order by ${order}")
+```
+
+- A value can be a number, Bool, String, Date, Time, Json, an enum with `sql.Row`, or an Option of these. `None` is
+  `null`, and as always in SQL, `= ${None}` finds nothing. For that, there is `is ${value}`.
+- A List of values stands for all of them, as in `where name in ${names}`. It can be empty.
+- A value does not have quotes around it, and cannot be the name of a table or column.
+- A query can have several lines and comments. Quotes and comments have to end in the `sql"..."` in which they start.
+
+### Rows
+
+A struct with `sql.Row` takes each field from the column with the same name. The query can give a column another name, as in
+`select count(*) as total`. If there is only one column, a row can also be a value, as in
+`let count: Option<Int> = db.first(sql"select count(*) from items")?`.
+
+| Type | In SQLite | When reading |
+|---|---|---|
+| Int | `int` | |
+| Float | `real` | an `int` is fine too |
+| String | `text` | |
+| Bool | `int` | 0 or 1 |
+| Decimal | `text` with all digits | an `int` is fine too, but not a `real`, as this can have lost digits |
+| Date | `text`, `2026-12-24` | what `parse_date` reads |
+| Time | `text`, `2026-12-24T09:30:00.000000Z` | what `parse_time` reads |
+| Json | `text` | |
+| an enum with `sql.Row` | `text` with the name of the variant, or the one behind [`as`](#json-from-structs-and-back) | any other text is an error |
+| `Option<T>` | `null`, or the value | |
+
+- Columns for which there is no field are ignored. A field for which there is no column is an error, even if there are no rows.
+- `null` is an error if the field is not an Option.
+- For SQLite, a Decimal is a text, so it cannot add or compare them. For that, use whole cents in an `int`.
+- The names behind `as` in a struct are only for JSON.
+- A struct with `private` fields cannot be a row, and an enum with values cannot be in a column.
+- All rows have to fit into the memory of the program. For large tables, use `limit`.
+
+### Tables
+
+`steps` lead to the tables that the program needs. The database remembers which it has had, in the table `cns_steps`. `open`
+does the others, all or none:
+
+```
+fn tables() -> List<Sql> {
+    return [
+        sql"create table items (name text primary key, count int not null) strict",
+        sql"alter table items add column price text",    // came with the second version
+    ]
+}
+```
+
+- New steps go at the end. It is an error if one was changed that the database has had already, or if it has had more steps
+  than the program knows.
+- Each step is one query without `${...}` values.
+- Tables have to be `strict`. Otherwise, SQLite puts a text into a column for numbers without a word.
+- Foreign keys are checked. During the steps, this happens at the end. So a step can remove a table to which others refer, if
+  there is a new one with this name afterwards.
+
+### What can go wrong
+
+| `sql.Error` | Means |
+|---|---|
+| `Exists(what)` | there is one already, where only one can be, such as `users.email` |
+| `NotAllowed(why)` | another rule of the table forbids it |
+| `Again(why)` | others were in the way, and trying again can help |
+| `NotSent(why)` | there is no connection |
+| `NoAnswer(why)` | the connection broke, and nobody knows whether it has happened |
+| `Failed(why)` | anything else, such as a mistake in the query |
+
+Only with `NoAnswer`, something can have happened. `Again`, `NotSent` and `NoAnswer` do not come from SQLite in a simulated run. The
+texts never contain a value, as that could be a password.
+
+A query cannot do what would get in the way of others: `begin` and `commit`, `attach`, `vacuum`, `temp` tables, and `pragma`s that
+change something. Instead of `last_insert_rowid()`, there is `returning`:
+
+```
+let id: Option<Int> = db.first(sql"insert into users (name) values (${name}) returning id")?
+```
+
+If `all` or `first` is used for such a query and the rows do not fit the type, there is an error, but the change stays.
+
+### Databases in simulated runs
+
+A program works with a copy of the database in a temporary folder. The real file stays as it is, also if other programs use
+it at the same time, and `cns` says at the end that it would have changed. With `--seeds`, each seed starts with the same data.
+
+- Each call takes a millisecond. Meanwhile, others can go on.
+- `random()`, `randomblob()`, `current_timestamp` and `'now'` in a query follow the seed and the clock of the run.
+- What a query does counts for `--budget` too.
+
 ## Stopping
 
 These stop the program and show the active calls:
@@ -1616,11 +1772,11 @@ These stop the program and show the active calls:
 | R0003 | Too many nested calls |
 | R0004 | `to_int` of a number that does not fit |
 | R0005 | String longer than 64 MiB |
-| R0006 | Budget from `--budget` spent |
+| R0006 | Budget from `--budget` spent, also by a query that takes too long |
 | R0007 | Output could not be written |
 | R0008 | No element at this position of a List |
 | R0009 | Key missing from a Map |
-| R0010 | Strings, lists, maps, channels and requests on their way need more memory than allowed: 1 GiB, or what `--memory` says |
+| R0010 | Strings, lists, maps, channels, rows of a database and requests on their way need more memory than allowed: 1 GiB, or what `--memory` says |
 | R0011 | No such positions in a String for `slice` |
 | R0012 | `split` or `replace` looking for an empty String |
 | R0013 | Decimal result with too many digits |

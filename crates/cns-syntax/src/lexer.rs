@@ -1,4 +1,5 @@
 use crate::ast::Decimal;
+use crate::sql::{self, Piece};
 use crate::{Diagnostic, Span};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -8,6 +9,8 @@ pub enum Tok {
     Float(f64),
     Decimal(Decimal),
     Str(Vec<StrTok>),
+    /// `sql"..."`
+    Sql(Vec<StrTok>),
     Fn,
     Struct,
     Enum,
@@ -93,7 +96,8 @@ impl Token {
             StrTok::Text(_) => false,
             StrTok::Hole(tokens) => tokens.iter().any(|token| token.any(is_wanted)),
         };
-        is_wanted(&self.tok) || matches!(&self.tok, Tok::Str(parts) if parts.iter().any(in_hole))
+        is_wanted(&self.tok)
+            || matches!(&self.tok, Tok::Str(parts) | Tok::Sql(parts) if parts.iter().any(in_hole))
     }
 }
 
@@ -208,11 +212,13 @@ impl Lexer<'_, '_> {
             return self.number();
         }
         if c == '"' {
-            return Some(self.string());
+            return Some(Tok::Str(self.string(None)));
         }
         if c.is_alphabetic() || c == '_' {
             let word = self.take_while(|c| c.is_alphanumeric() || c == '_');
-            return Some(keyword(word).unwrap_or_else(|| Tok::Ident(word.to_string())));
+            let word = keyword(word).unwrap_or_else(|| Tok::Ident(word.to_string()));
+            let is_query = self.byte(0) == b'"' && word == Tok::Ident("sql".to_string());
+            return Some(if is_query { self.query() } else { word });
         }
 
         let two = match (self.byte(0), self.byte(1)) {
@@ -343,7 +349,29 @@ impl Lexer<'_, '_> {
         Some(parsed.unwrap_or(Tok::Int(0)))
     }
 
-    fn string(&mut self) -> Tok {
+    /// The part of `sql"..."` that starts with the quote.
+    fn query(&mut self) -> Tok {
+        let mut pieces = Vec::new();
+        let before = self.diags.len();
+        let mut parts = self.string(Some(&mut pieces));
+        // After other mistakes, a part can be missing.
+        if self.diags.len() == before {
+            match sql::check(&pieces) {
+                Ok(false) => {}
+                // What gets joined to this must not become a part of the comment.
+                Ok(true) => match parts.last_mut() {
+                    Some(StrTok::Text(text)) => text.push('\n'),
+                    _ => parts.push(StrTok::Text("\n".to_string())),
+                },
+                Err(diag) => self.diags.push(diag),
+            }
+        }
+        Tok::Sql(parts)
+    }
+
+    /// The parts of a string. With `pieces`, it is a query, which can go over several lines.
+    /// They get each character and each `${...}` of it.
+    fn string(&mut self, mut pieces: Option<&mut Vec<Piece>>) -> Vec<StrTok> {
         let start = self.pos;
         self.pos += 1;
         let mut parts = Vec::new();
@@ -351,6 +379,15 @@ impl Lexer<'_, '_> {
         loop {
             let at = self.pos;
             let c = match self.peek() {
+                None if pieces.is_some() => {
+                    let message = "unterminated query";
+                    let label = "this needs a closing `\"`";
+                    let open = self.span(start, start + 1);
+                    self.diags
+                        .push(Diagnostic::new("E0104", open, message, label));
+                    break;
+                }
+                Some('\n') if pieces.is_some() => '\n',
                 None | Some('\n') => {
                     self.diags.push(Diagnostic::new(
                         "E0104",
@@ -363,6 +400,7 @@ impl Lexer<'_, '_> {
                 Some(c) => c,
             };
             self.pos += c.len_utf8();
+            let length = text.len();
             match c {
                 '"' => break,
                 '\\' => {
@@ -409,14 +447,22 @@ impl Lexer<'_, '_> {
                         break;
                     }
                     self.pos += 1;
+                    if let Some(pieces) = &mut pieces {
+                        pieces.push((self.span(at, self.pos), None));
+                    }
                 }
                 c => text.push(c),
+            }
+            if let Some(pieces) = &mut pieces
+                && let Some(c) = text[length.min(text.len())..].chars().next()
+            {
+                pieces.push((self.span(at, self.pos), Some(c)));
             }
         }
         if !text.is_empty() || parts.is_empty() {
             parts.push(StrTok::Text(text));
         }
-        Tok::Str(parts)
+        parts
     }
 }
 

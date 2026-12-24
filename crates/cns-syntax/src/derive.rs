@@ -1,5 +1,5 @@
-//! Writes the functions of types that name `ToJson` or `FromJson` and leave them to
-//! the compiler. See `docs/json.md`.
+//! Writes the functions of types that name `ToJson`, `FromJson` or `sql.Row` and leave them to
+//! the compiler. See `docs/json.md` and `docs/databases.md`.
 
 use std::collections::HashMap;
 
@@ -8,30 +8,68 @@ use crate::ast::{
     Path, Pattern, Receiver, Stmt, StmtKind, StrPart, Struct, TypeExpr, TypeParam, Variant,
 };
 use crate::lexer::{Tok, Token};
+use crate::modules::STD_SQL;
 use crate::{Diagnostic, Span};
 
 pub const TO_JSON: &str = "to_json";
 pub const FROM_JSON: &str = "from_json";
-/// Names that start with this are functions in `std/json`. No source can have them.
+/// Makes a value a part of a query. Nobody can call this or the next two by name.
+pub const TO_SQL: &str = "%to_sql";
+/// Gives a List with all rows of an answer.
+pub const ROWS: &str = "%rows";
+pub const FROM_CELL: &str = "%from_cell";
+/// Puts a query together from its texts and values.
+pub const NEW_SQL: &str = "%sql.new";
+/// The type of a query.
+pub const SQL: &str = "Sql";
+/// Names that start with this are only for code that the compiler writes. `%json.field` is
+/// `field` in `std/json`, even if that is private.
 pub const HIDDEN: char = '%';
 
 /// What types name, with the function that this is about.
 const TRAITS: [(&str, &str); 2] = [("ToJson", TO_JSON), ("FromJson", FROM_JSON)];
+/// The same in `std/sql`.
+const ROW: &str = "Row";
 
 /// Whether something in this source needs `std/json`.
 pub fn needs_json(tokens: &[Token]) -> bool {
     let known = |name: &str| TRAITS.iter().any(|&(a, b)| name == a || name == b);
-    tokens
-        .iter()
-        .any(|token| token.any(&|tok| matches!(tok, Tok::Ident(name) if known(name))))
+    let needs = |tok: &Tok| matches!(tok, Tok::Ident(name) if known(name));
+    tokens.iter().any(|token| token.any(&needs))
+}
+
+/// The same for `std/sql`, if nothing imports that.
+pub fn needs_sql(tokens: &[Token]) -> bool {
+    let needs = |tok: &Tok| match tok {
+        Tok::Sql(_) => true,
+        Tok::Ident(name) => name == SQL,
+        _ => false,
+    };
+    tokens.iter().any(|token| token.any(&needs))
 }
 
 /// Adds the functions that the types in a file leave to the compiler.
 pub fn derive(file: &mut File, diags: &mut Vec<Diagnostic>) {
+    let imports = file.imports.iter();
+    let imports = imports.filter(|import| import.path == STD_SQL);
+    let modules: Vec<String> = imports.map(|import| import.name.name.clone()).collect();
+    // Where a type says that it is a row.
+    let row = |traits: &[TypeExpr]| {
+        let mut all = traits.iter();
+        let row = all.find(|ty| match &ty.name.module {
+            Some(module) => modules.contains(&module.name) && ty.name.name.name == ROW,
+            None => false,
+        });
+        row.filter(|ty| ty.args.is_empty()).map(|ty| ty.span)
+    };
     for decl in &mut file.structs {
         let wanted = wanted(&decl.traits, &decl.funcs);
         let names = decl.fields.iter().map(|f| (&f.name, f.in_json.as_ref()));
-        check_names(&decl.name, "fields", names, wanted.is_empty(), diags);
+        let unused = wanted.is_empty().then_some(match row(&decl.traits) {
+            Some(_) => "; for a column, the query can do that, as in `select total as sum`",
+            None => "",
+        });
+        check_names(&decl.name, "fields", names, unused, diags);
         let private = decl.fields.iter().find(|field| field.private);
         for (func, span) in wanted {
             if let Some(field) = private {
@@ -51,11 +89,31 @@ pub fn derive(file: &mut File, diags: &mut Vec<Diagnostic>) {
                 _ => from_json(decl, span),
             });
         }
+        match (row(&decl.traits), private) {
+            (Some(asked), Some(field)) => diags.push(
+                Diagnostic::new(
+                    "E0351",
+                    field.name.span,
+                    "a struct like this cannot be a row",
+                    "is private",
+                )
+                .note(asked, "asked for here")
+                .help("the database could have anything in it; use another struct for the rows"),
+            ),
+            (Some(asked), None) => {
+                let func = rows(decl, asked);
+                decl.funcs.push(func);
+            }
+            (None, _) => {}
+        }
     }
     for decl in &mut file.enums {
         let wanted = wanted(&decl.traits, &decl.funcs);
+        let row = row(&decl.traits);
         let names = decl.variants.iter().map(|v| (&v.name, v.in_json.as_ref()));
-        check_names(&decl.name, "variants", names, wanted.is_empty(), diags);
+        let is_unused = wanted.is_empty() && row.is_none();
+        let unused = is_unused.then_some(", or `sql.Row`");
+        check_names(&decl.name, "variants", names, unused, diags);
         let with_values = decl.variants.iter().find(|v| !v.payload.is_empty());
         for (func, span) in wanted {
             if let Some(variant) = with_values {
@@ -80,6 +138,23 @@ pub fn derive(file: &mut File, diags: &mut Vec<Diagnostic>) {
                 _ => enum_from_json(decl, span),
             });
         }
+        match (row, with_values) {
+            (Some(asked), Some(variant)) => diags.push(
+                Diagnostic::new(
+                    "E0351",
+                    variant.name.span,
+                    "an enum like this cannot be in a column",
+                    "comes with a value",
+                )
+                .note(asked, "asked for here")
+                .help("use another column for the value, or a Json for both"),
+            ),
+            (Some(asked), None) => {
+                let funcs = [enum_to_sql(decl, asked), enum_from_cell(decl, asked)];
+                decl.funcs.extend(funcs);
+            }
+            (None, _) => {}
+        }
     }
 }
 
@@ -90,22 +165,22 @@ fn impossible(func: &str, kind: &str, asked: Span, span: Span, label: &str) -> D
 }
 
 /// Checks the names in JSON: each belongs to one field or variant, and there is a reason to
-/// give them.
+/// give them. If there is none, `unused` is what else to say about that.
 fn check_names<'a>(
     decl: &Ident,
     members: &str,
     names: impl Iterator<Item = (&'a Ident, Option<&'a Ident>)>,
-    is_unused: bool,
+    unused: Option<&str>,
     diags: &mut Vec<Diagnostic>,
 ) {
     let mut seen: HashMap<&str, (Span, bool)> = HashMap::new();
     for (own, in_json) in names {
         let is_other = in_json.is_some();
-        if let Some(name) = in_json.filter(|_| is_unused) {
+        if let (Some(name), Some(more)) = (in_json, unused) {
             let message = "this name in JSON is never used";
             let help = format!(
                 "it is for the functions that the compiler writes: `{}` needs `ToJson` or \
-                 `FromJson` for that, without a function of its own",
+                 `FromJson` for that, without a function of its own{more}",
                 decl.name
             );
             diags.push(Diagnostic::new("E0354", name.span, message, "has no effect").help(help));
@@ -174,6 +249,12 @@ fn to_json(decl: &Struct, span: Span) -> Func {
 /// `fn to_json(self) -> Json { return Json.String(match self { Open => "open", ... }) }`
 fn enum_to_json(decl: &Enum, span: Span) -> Func {
     let code = Code(span);
+    let text = code.method("Json", "String", name_of_self(decl, &code));
+    code.writer(text, whole_enum(decl))
+}
+
+/// `match self { Open => "open", ... }`
+fn name_of_self(decl: &Enum, code: &Code) -> Expr {
     let arm = |variant: &Variant| Arm {
         pattern: Pattern {
             name: variant.name.clone(),
@@ -181,13 +262,132 @@ fn enum_to_json(decl: &Enum, span: Span) -> Func {
         },
         body: ArmBody::Value(code.text(name_in_json(variant))),
     };
-    let name = code.expr(ExprKind::Match {
+    code.expr(ExprKind::Match {
         value: Box::new(code.name("self")),
         arms: decl.variants.iter().map(arm).collect(),
+    })
+}
+
+/// `if text == "open" { return Ok(Name.Open) } ...`, for each variant.
+fn compare_names(decl: &Enum, text: &str, code: &Code) -> Vec<Stmt> {
+    let compare = |variant: &Variant| {
+        let name = Box::new(code.text(name_in_json(variant)));
+        let is_this = code.expr(ExprKind::Binary(BinOp::Eq, Box::new(code.name(text)), name));
+        let value = code.field(code.name(&decl.name.name), variant.name.clone());
+        let found = code.stmt(StmtKind::Return(Some(code.call("Ok", vec![value]))));
+        let body = Block {
+            stmts: vec![found],
+            span: code.0,
+        };
+        code.stmt(StmtKind::If {
+            arms: vec![(is_this, body)],
+            otherwise: None,
+        })
+    };
+    decl.variants.iter().map(compare).collect()
+}
+
+/// `["open", ...]`
+fn all_names(decl: &Enum, code: &Code) -> Expr {
+    let names = decl.variants.iter().map(|v| code.text(name_in_json(v)));
+    code.expr(ExprKind::List(names.collect()))
+}
+
+/// `fn %to_sql(self) -> Sql { return %sql.string_to(match self { Open => "open", ... }) }`
+fn enum_to_sql(decl: &Enum, span: Span) -> Func {
+    let code = Code(span);
+    let value = code.call("%sql.string_to", vec![name_of_self(decl, &code)]);
+    let ret = code.ty(SQL, Vec::new());
+    code.of_self(TO_SQL, ret, value, whole_enum(decl))
+}
+
+/// `fn %from_cell(cell: Cell) -> Result<Name, String>`, with the same names.
+fn enum_from_cell(decl: &Enum, span: Span) -> Func {
+    const CELL: &str = "%cell";
+    const TEXT: &str = "%text";
+    let code = Code(span);
+    let text = code.call("%sql.string_from", vec![code.name(CELL)]);
+    let mut body = vec![code.stmt(StmtKind::Let {
+        name: code.ident(TEXT),
+        ty: None,
+        mutable: false,
+        init: code.expr(ExprKind::Try(Box::new(text))),
+    })];
+    body.extend(compare_names(decl, TEXT, &code));
+    let why = code.call("%sql.none_of", vec![all_names(decl, &code)]);
+    body.push(code.stmt(StmtKind::Return(Some(code.call("Err", vec![why])))));
+    let param = (CELL, code.ty("%sql.Cell", Vec::new()));
+    let ret = code.tried(code.this(&decl.name, &decl.type_params));
+    code.func(FROM_CELL, vec![param], ret, body, whole_enum(decl))
+}
+
+/// Reads all rows of an answer, after finding the column of each field:
+/// ```text
+/// fn %rows(answer: Answer) -> Result<List<Name>, String> {
+///     let at = find(answer, ["name", ...])?
+///     var all: List<Name> = []
+///     for row in 0..count(answer) {
+///         all.push(Name { name: column(answer, at, row, 0)?, ... })
+///     }
+///     return Ok(all)
+/// }
+/// ```
+fn rows(decl: &Struct, span: Span) -> Func {
+    const ANSWER: &str = "%answer";
+    const AT: &str = "%at";
+    const ALL: &str = "%all";
+    const ROW: &str = "%row";
+    let code = Code(span);
+    let names = decl.fields.iter().map(|field| code.text(&field.name.name));
+    let names = code.expr(ExprKind::List(names.collect()));
+    let found = code.call("%sql.find", vec![code.name(ANSWER), names]);
+    let list = || code.ty("List", vec![code.this(&decl.name, &decl.type_params)]);
+    let read = |(i, field): (usize, &Field)| {
+        // What is wrong with a field is reported at its type.
+        let at = Code(field.ty.span);
+        let mut args = Vec::from([ANSWER, AT, ROW].map(|name| at.name(name)));
+        args.push(at.expr(ExprKind::Int(i as i64)));
+        let value = at.call("%sql.column", args);
+        (field.name.clone(), at.expr(ExprKind::Try(Box::new(value))))
+    };
+    let value = code.expr(ExprKind::Struct {
+        name: Path {
+            module: None,
+            name: code.ident(&decl.name.name),
+        },
+        fields: decl.fields.iter().enumerate().map(read).collect(),
     });
-    let text = code.method("Json", "String", name);
-    let last = decl.variants.last().map(|variant| variant.name.span);
-    code.writer(text, whole(&decl.name, last))
+    let push = code.stmt(StmtKind::Expr(code.method(ALL, "push", value)));
+    let body = vec![
+        code.stmt(StmtKind::Let {
+            name: code.ident(AT),
+            ty: None,
+            mutable: false,
+            init: code.expr(ExprKind::Try(Box::new(found))),
+        }),
+        code.stmt(StmtKind::Let {
+            name: code.ident(ALL),
+            ty: Some(list()),
+            mutable: true,
+            init: code.expr(ExprKind::List(Vec::new())),
+        }),
+        code.stmt(StmtKind::For {
+            name: code.ident(ROW),
+            start: code.expr(ExprKind::Int(0)),
+            end: code.call("%sql.count", vec![code.name(ANSWER)]),
+            body: Block {
+                stmts: vec![push],
+                span,
+            },
+        }),
+        code.stmt(StmtKind::Return(Some(
+            code.call("Ok", vec![code.name(ALL)]),
+        ))),
+    ];
+    let last = decl.fields.last().map(|field| field.ty.span);
+    let param = (ANSWER, code.ty("%sql.Answer", Vec::new()));
+    let ret = code.tried(list());
+    code.func(ROWS, vec![param], ret, body, whole(&decl.name, last))
 }
 
 /// `fn from_json(json: Json) -> Result<Name, String>`, which first makes sure that this is an
@@ -197,12 +397,12 @@ fn from_json(decl: &Struct, span: Span) -> Func {
         let at = Code(field.ty.span);
         let name = field.in_json.as_ref().unwrap_or(&field.name);
         let args = vec![at.name(JSON), at.text(&name.name)];
-        let found = at.call(&format!("{HIDDEN}field"), args);
+        let found = at.call("%json.field", args);
         let value = at.expr(ExprKind::Try(Box::new(found)));
         (field.name.clone(), value)
     };
     let code = Code(span);
-    let check = code.call(&format!("{HIDDEN}check_object"), vec![code.name(JSON)]);
+    let check = code.call("%json.check_object", vec![code.name(JSON)]);
     let check = code.expr(ExprKind::Try(Box::new(check)));
     let value = code.expr(ExprKind::Struct {
         name: Path {
@@ -226,25 +426,14 @@ fn from_json(decl: &Struct, span: Span) -> Func {
 fn enum_from_json(decl: &Enum, span: Span) -> Func {
     const TEXT: &str = "%text";
     let code = Code(span);
-    let block = |stmts| Block { stmts, span };
-    let compare = |variant: &Variant| {
-        let name = Box::new(code.text(name_in_json(variant)));
-        let is_this = code.expr(ExprKind::Binary(BinOp::Eq, Box::new(code.name(TEXT)), name));
-        let value = code.field(code.name(&decl.name.name), variant.name.clone());
-        let found = code.stmt(StmtKind::Return(Some(code.call("Ok", vec![value]))));
-        code.stmt(StmtKind::If {
-            arms: vec![(is_this, block(vec![found]))],
-            otherwise: None,
-        })
-    };
     let arm = |name: &str, bindings, stmts| Arm {
         pattern: Pattern {
             name: code.ident(name),
             bindings,
         },
-        body: ArmBody::Block(block(stmts)),
+        body: ArmBody::Block(Block { stmts, span }),
     };
-    let compared = decl.variants.iter().map(compare).collect();
+    let compared = compare_names(decl, TEXT, &code);
     let search = code.expr(ExprKind::Match {
         value: Box::new(code.name(JSON)),
         arms: vec![
@@ -252,20 +441,22 @@ fn enum_from_json(decl: &Enum, span: Span) -> Func {
             arm("_", Vec::new(), Vec::new()),
         ],
     });
-    let names = decl.variants.iter().map(|v| code.text(name_in_json(v)));
-    let names = code.expr(ExprKind::List(names.collect()));
-    let why = code.call(&format!("{HIDDEN}none_of"), vec![names, code.name(JSON)]);
+    let names = all_names(decl, &code);
+    let why = code.call("%json.none_of", vec![names, code.name(JSON)]);
     let body = vec![
         code.stmt(StmtKind::Expr(search)),
         code.stmt(StmtKind::Return(Some(code.call("Err", vec![why])))),
     ];
-    let last = decl.variants.last().map(|variant| variant.name.span);
-    let whole = whole(&decl.name, last);
-    code.reader(&decl.name, &decl.type_params, body, whole)
+    code.reader(&decl.name, &decl.type_params, body, whole_enum(decl))
 }
 
 fn name_in_json(variant: &Variant) -> &str {
     &variant.in_json.as_ref().unwrap_or(&variant.name).name
+}
+
+fn whole_enum(decl: &Enum) -> Span {
+    let last = decl.variants.last().map(|variant| variant.name.span);
+    whole(&decl.name, last)
 }
 
 /// From the name of a type to its last field or variant.
@@ -282,7 +473,7 @@ fn arg(expr: Expr) -> Arg {
 const JSON: &str = "%json";
 
 /// Makes code that belongs to one place in the source.
-struct Code(Span);
+pub struct Code(pub Span);
 
 impl Code {
     fn ident(&self, name: &str) -> Ident {
@@ -292,7 +483,7 @@ impl Code {
         }
     }
 
-    fn expr(&self, kind: ExprKind) -> Expr {
+    pub fn expr(&self, kind: ExprKind) -> Expr {
         Expr {
             kind,
             span: self.0,
@@ -305,7 +496,7 @@ impl Code {
         self.expr(ExprKind::Name(name.to_string()))
     }
 
-    fn text(&self, text: &str) -> Expr {
+    pub fn text(&self, text: &str) -> Expr {
         self.expr(ExprKind::Str(vec![StrPart::Text(text.to_string())]))
     }
 
@@ -314,7 +505,7 @@ impl Code {
         self.expr(ExprKind::Field { base, name })
     }
 
-    fn call(&self, name: &str, args: Vec<Expr>) -> Expr {
+    pub fn call(&self, name: &str, args: Vec<Expr>) -> Expr {
         self.expr(ExprKind::Call {
             name: self.ident(name),
             args: args.into_iter().map(arg).collect(),
@@ -345,8 +536,25 @@ impl Code {
         }
     }
 
+    /// `Result<ty, String>`
+    fn tried(&self, ty: TypeExpr) -> TypeExpr {
+        self.ty("Result", vec![ty, self.ty("String", Vec::new())])
+    }
+
+    /// A declared type with its own parameters.
+    fn this(&self, name: &Ident, type_params: &[TypeParam]) -> TypeExpr {
+        let args = type_params.iter();
+        let args = args.map(|param| self.ty(&param.name.name, Vec::new()));
+        self.ty(&name.name, args.collect())
+    }
+
     /// The function `to_json` that returns `value`.
     fn writer(&self, value: Expr, whole: Span) -> Func {
+        self.of_self(TO_JSON, self.ty("Json", Vec::new()), value, whole)
+    }
+
+    /// A method without parameters that returns `value`.
+    fn of_self(&self, name: &str, ret: TypeExpr, value: Expr, whole: Span) -> Func {
         let receiver = Receiver {
             mode: Mode::Read,
             name: self.ident("self"),
@@ -354,13 +562,7 @@ impl Code {
         let body = vec![self.stmt(StmtKind::Return(Some(value)))];
         Func {
             receiver: Some(receiver),
-            ..self.func(
-                TO_JSON,
-                Vec::new(),
-                self.ty("Json", Vec::new()),
-                body,
-                whole,
-            )
+            ..self.func(name, Vec::new(), ret, body, whole)
         }
     }
 
@@ -372,15 +574,8 @@ impl Code {
         body: Vec<Stmt>,
         whole: Span,
     ) -> Func {
-        let args = type_params.iter();
-        let args = args.map(|param| self.ty(&param.name.name, Vec::new()));
-        let this = self.ty(&name.name, args.collect());
-        let ret = self.ty("Result", vec![this, self.ty("String", Vec::new())]);
-        let param = Param {
-            name: self.ident(JSON),
-            mode: Mode::Read,
-            ty: self.ty("Json", Vec::new()),
-        };
+        let ret = self.tried(self.this(name, type_params));
+        let param = (JSON, self.ty("Json", Vec::new()));
         self.func(FROM_JSON, vec![param], ret, body, whole)
     }
 
@@ -388,17 +583,22 @@ impl Code {
     fn func(
         &self,
         name: &str,
-        params: Vec<Param>,
+        params: Vec<(&str, TypeExpr)>,
         ret: TypeExpr,
         stmts: Vec<Stmt>,
         whole: Span,
     ) -> Func {
+        let params = params.into_iter().map(|(name, ty)| Param {
+            name: self.ident(name),
+            mode: Mode::Read,
+            ty,
+        });
         Func {
             public: true,
             name: self.ident(name),
             type_params: Vec::new(),
             receiver: None,
-            params,
+            params: params.collect(),
             ret: Some(ret),
             has_body: true,
             is_derived: true,

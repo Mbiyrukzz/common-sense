@@ -82,6 +82,7 @@ fn run_with(
         out: &mut out,
         clock,
         disk: &NoDisk,
+        databases: std::rc::Rc::new(cns_vm::NoDatabases),
         network,
         failed: Some(&mut keep),
         seed,

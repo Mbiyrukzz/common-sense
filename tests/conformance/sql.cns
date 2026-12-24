@@ -1,0 +1,98 @@
+// Queries and their values.
+// options: --now 2026-12-24T09:30:00Z
+import std/sql
+
+struct Item: sql.Row { name: String, count: Int }
+
+fn show(db: sql.Database, query: Sql) -> Result<Int, sql.Error> {
+    let items: List<Item> = db.all(query)?
+    var line = "-"
+    for item in items { line += " ${item.name} ${item.count}" }
+    print(line)
+    return Ok(items.len())
+}
+
+// Something that a program may not want to repeat.
+fn at_least(count: Int) -> Sql { return sql"count >= ${count}" }
+
+fn work() -> Result<Int, sql.Error> {
+    let db = sql.memory([sql"create table items (name text primary key, count int not null) strict"])?
+    let names = ["tea", "'; drop table items; --", "\${name}", "50%", "", "é\n\"x\"\\", "a\0b"]
+    for i, name in names {
+        let _ = db.run(sql"insert into items values (${name}, ${i})")?
+    }
+    let count: Option<Int> = db.first(sql"select count(*) from items")?
+    match count { Some(count) => print(count), None => print("nothing") } // expect: 7
+    // Every text comes back as it was.
+    for i, name in names {
+        let same: Option<String> = db.first(sql"select name from items where name = ${name} and count = ${i}")?
+        match same { Some(same) => assert(same == name), None => assert(false) }
+    }
+
+    // Only the number of a value is in the text, so nothing has to stand around it.
+    let two = 2
+    let _ = show(db, sql"select * from items where count<${two}order by count desc")?
+    // expect: - '; drop table items; -- 1 tea 0
+    let _ = show(db, sql"
+        select *          -- a comment
+        from items        /* and ' another */
+        where name = 'tea' or name = ${"50%"}
+        order by count -- the last one")?
+    // expect: - tea 0 50% 3
+
+    // Queries can be made of others.
+    let order = order_by(Order.Count)
+    var query = sql"select * from items where ${at_least(5)} order by ${order}"
+    print(db.run(sql"update items set name = 'x' where ${at_least(5)} and count < ${6}")?) // expect: 1
+    query += sql" limit ${1}"
+    let parts: List<Sql> = db_parts()
+    query = sql"select * from (" + query + parts[0]
+    let _ = db.run(sql"update items set name = 'six' where count = ${6}")?
+    let _ = show(db, query)?
+    // expect: - six 6
+
+    // A List stands for several values, with brackets or without.
+    let some = ["tea", "50%", "none"]
+    let _ = show(db, sql"select * from items where name in ${some} order by count")?
+    // expect: - tea 0 50% 3
+    let _ = show(db, sql"select * from items where name in ( ${some} ) and count in ${[3, 4]}")?
+    // expect: - 50% 3
+    // It does not matter which piece of the query has the brackets.
+    let _ = show(db, sql"select * from items where (name in (${sql"${some}"}) and count in (" + sql"${[3]}" + sql"))")?
+    // expect: - 50% 3
+    let none: List<Int> = []
+    print(show(db, sql"select * from items where count in ${none}")?)
+    // expect: -
+    // expect: 0
+    let _ = show(db, sql"select * from items where count not in (${none}) and count < ${2} order by count")?
+    // expect: - tea 0 '; drop table items; -- 1
+    let row = ["x", "y"]
+    match db.run(sql"insert into items (name, count) values ${row}") { Ok(_) => print("?"), Err(error) => print(error) }
+    // expect: this is not allowed: cannot store TEXT value in INT column items.count
+
+    // How many rows are different now.
+    print(db.run(sql"update items set count = count + ${10} where count < ${3}")?) // expect: 3
+    print(db.run(sql"update items set count = 0 where count > ${100}")?) // expect: 0
+    print(db.run(sql"create table others (id int) strict")?) // expect: 0
+    print(db.run(sql"insert into others values (1), (2) on conflict do nothing")?) // expect: 2
+    print(db.run(sql"delete from items")?) // expect: 7
+    let new: List<Item> = db.all(sql"insert into items values ('a', 1), ('b', 2) returning *")?
+    print(new.len()) // expect: 2
+    let first: Option<Item> = db.first(sql"delete from items returning *")?
+    match first { Some(item) => print(item.name), None => {} } // expect: a
+    let gone: Option<Item> = db.first(sql"select * from items")?
+    match gone { Some(item) => print(item.name), None => print("nothing") } // expect: nothing
+    // Each new one is empty.
+    let other = sql.memory([])?
+    return other.run(sql"delete from items")
+}
+
+enum Order { Name, Count }
+
+fn order_by(order: Order) -> Sql { return match order { Name => sql"name", Count => sql"count desc" } }
+
+fn db_parts() -> List<Sql> { return [sql")", sql""] }
+
+fn main() {
+    match work() { Ok(_) => print("?"), Err(error) => print(error) } // expect: no such table: items
+}

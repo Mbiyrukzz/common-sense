@@ -96,7 +96,7 @@ pub fn declare_traits<'p>(
             });
         }
         types.check_used(&decl.type_params, &used, "function", diags);
-        if decl.funcs.is_empty() && decl.requires.is_empty() {
+        if decl.funcs.is_empty() && decl.requires.is_empty() && !types.is_only_a_mark(of) {
             let message = format!("trait `{}` has no functions", decl.name.name);
             let label = "needs at least one function";
             diags.push(Diagnostic::new("E0318", decl.name.span, message, label));
@@ -322,6 +322,10 @@ fn check_constraints(
             Constraint::FromJson => (
                 format!("`{ty}` is not `FromJson`, which `{wanted}` requires"),
                 "add `FromJson` to its traits",
+            ),
+            Constraint::Row | Constraint::Column => (
+                format!("`{ty}` is not `sql.Row`, which `{wanted}` requires"),
+                "add `sql.Row` to its traits",
             ),
             Constraint::Equal | Constraint::Sortable | Constraint::Number => (
                 format!("`{ty}` does not work with `==`, which `{wanted}` requires"),

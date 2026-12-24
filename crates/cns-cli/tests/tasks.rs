@@ -56,6 +56,7 @@ fn run_at(
         out: &mut out,
         clock,
         disk: &NoDisk,
+        databases: std::rc::Rc::new(cns_vm::NoDatabases),
         network: &SimulatedNetwork::default(),
         failed: None,
         seed,

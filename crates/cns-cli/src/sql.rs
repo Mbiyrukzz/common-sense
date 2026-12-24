@@ -1,0 +1,227 @@
+//! How each kind of database wants to get a query and its values.
+
+use std::borrow::Cow;
+use std::fmt::Write;
+
+use cns_vm::{SqlError, Value};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "steps 4 and 5 of docs/databases.md")
+)]
+pub enum Dialect {
+    Sqlite,
+    Postgres,
+    Mysql,
+}
+
+/// The values of a query in SQLite are called `:cns1`, `:cns2` and so on. That is how to notice
+/// if a program has placeholders of its own.
+pub const PREFIX: &str = ":cns";
+
+/// The text of a query with a placeholder for each value, and the values. What the database has
+/// no type for became something that it has.
+pub fn render<'v>(
+    dialect: Dialect,
+    texts: &[&str],
+    values: &'v [Value],
+) -> Result<(String, Vec<Cow<'v, Value>>), SqlError> {
+    let mut texts = texts.iter();
+    // The compiler always makes one more text than values.
+    let mut query = texts.next().copied().unwrap_or_default().to_string();
+    let mut sent = Vec::new();
+    for (value, after) in values.iter().zip(texts) {
+        // Something such as `limit$1` would be a name.
+        if query.ends_with(is_in_name) {
+            query.push(' ');
+        }
+        if let Value::Empty(kind) = value {
+            query += &nothing(dialect, kind);
+        } else {
+            sent.push(in_dialect(dialect, value)?);
+            // Writing to a String cannot fail.
+            let _ = match dialect {
+                Dialect::Sqlite => write!(query, "{PREFIX}{}", sent.len()),
+                Dialect::Postgres => write!(query, "${}", sent.len()),
+                Dialect::Mysql => write!(query, "?"),
+            };
+        }
+        // In SQLite, `(` and `:` can also belong to the name of a placeholder.
+        if after.starts_with(|c| is_in_name(c) || c == '(' || c == ':') {
+            query.push(' ');
+        }
+        query += after;
+    }
+    if query.contains('\0') {
+        return Err(failed("there is a NUL character in the query"));
+    }
+    Ok((query, sent))
+}
+
+fn is_in_name(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_' || c == '$' || !c.is_ascii()
+}
+
+pub fn failed(why: impl Into<String>) -> SqlError {
+    SqlError::Failed(why.into())
+}
+
+/// A query without rows, which stands for a List without values. There are always brackets
+/// around it.
+fn nothing(dialect: Dialect, kind: &Value) -> String {
+    let null = match (dialect, kind) {
+        // It would take the null for a text, and not compare that with a number.
+        (Dialect::Postgres, Value::Int(_)) => "null::bigint",
+        (Dialect::Postgres, Value::Float(_)) => "null::double precision",
+        (Dialect::Postgres, Value::Bool(_)) => "null::boolean",
+        (Dialect::Postgres, Value::Decimal(_)) => "null::numeric",
+        (Dialect::Postgres, Value::Date(_)) => "null::date",
+        (Dialect::Postgres, Value::Time(_)) => "null::timestamptz",
+        (Dialect::Postgres, Value::Json(_)) => "null::jsonb",
+        _ => "null",
+    };
+    let from = match dialect {
+        Dialect::Mysql => " from dual",
+        _ => "",
+    };
+    format!("select {null}{from} where 1 = 0")
+}
+
+fn in_dialect(dialect: Dialect, value: &Value) -> Result<Cow<'_, Value>, SqlError> {
+    let changed = match (dialect, value) {
+        // SQLite would make a null out of it.
+        (Dialect::Sqlite, Value::Float(float)) if float.is_nan() => {
+            return Err(failed("SQLite cannot keep a Float that is not a number"));
+        }
+        (Dialect::Mysql, Value::Float(float)) if !float.is_finite() => {
+            return Err(failed(
+                "MySQL cannot keep a Float that is not a normal number",
+            ));
+        }
+        (Dialect::Postgres, Value::Text(text)) if text.contains('\0') => {
+            return Err(failed("PostgreSQL cannot keep a text with a NUL character"));
+        }
+        (Dialect::Sqlite | Dialect::Mysql, Value::Bool(value)) => Value::Int(i64::from(*value)),
+        (Dialect::Sqlite, Value::Time(time)) => Value::Text(time_text(*time)),
+        _ => return Ok(Cow::Borrowed(value)),
+    };
+    Ok(Cow::Owned(changed))
+}
+
+/// Such as `2026-12-24T09:30:00.000000Z`. It always has the same length, so the order of the
+/// texts is that of the times.
+pub fn time_text(time: i64) -> String {
+    let text = cns_vm::time_text(time);
+    let text = text.trim_end_matches('Z');
+    let (seconds, fraction) = text.split_once('.').unwrap_or((text, ""));
+    format!("{seconds}.{fraction:0<6}Z")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ALL: [Dialect; 3] = [Dialect::Sqlite, Dialect::Postgres, Dialect::Mysql];
+
+    fn text(text: &str) -> String {
+        text.to_string()
+    }
+
+    /// What each database would be sent, in the order of `ALL`.
+    fn sent(texts: &[&str], values: &[Value]) -> [String; 3] {
+        ALL.map(|dialect| match render(dialect, texts, values) {
+            Ok((query, values)) => {
+                let values: Vec<_> = values.iter().map(|value| format!("{value:?}")).collect();
+                format!("{query} | {}", values.join(", "))
+            }
+            Err(error) => format!("{error:?}"),
+        })
+    }
+
+    #[test]
+    fn each_database_gets_its_own_placeholders() {
+        let texts = ["select * from t where a = ", " and b in (", ", ", ")"];
+        let values = [Value::Int(1), Value::Text(text("x")), Value::Null];
+        assert_eq!(
+            sent(&texts, &values),
+            [
+                "select * from t where a = :cns1 and b in (:cns2, :cns3) | Int(1), Text(\"x\"), Null",
+                "select * from t where a = $1 and b in ($2, $3) | Int(1), Text(\"x\"), Null",
+                "select * from t where a = ? and b in (?, ?) | Int(1), Text(\"x\"), Null",
+            ]
+        );
+        // Next to a word, it would become a part of it.
+        let values = [Value::Int(1), Value::Int(2), Value::Int(3), Value::Int(4)];
+        let texts = ["limit", "offset", "é", "::int, a$", "(b)"];
+        assert_eq!(
+            sent(&texts, &values)[1],
+            "limit $1 offset $2 é $3 ::int, a$ $4 (b) | Int(1), Int(2), Int(3), Int(4)"
+        );
+        assert_eq!(
+            sent(&["(", ") + (", ")"], &values[..2])[0],
+            "(:cns1) + (:cns2) | Int(1), Int(2)"
+        );
+    }
+
+    #[test]
+    fn values_become_what_the_database_has() {
+        // 2026-12-24T09:30:00.5Z
+        let time = 1_798_104_600_500_000;
+        let values = [
+            Value::Bool(true),
+            Value::Decimal(text("19.90")),
+            Value::Date(text("2026-12-24")),
+            Value::Time(time),
+            Value::Json(text("{}")),
+        ];
+        let [sqlite, postgres, mysql] = ALL.map(|dialect| {
+            let texts = ["", " ", " ", " ", " ", ""];
+            let (_, sent) = render(dialect, &texts, &values).unwrap();
+            sent.into_iter().map(Cow::into_owned).collect::<Vec<_>>()
+        });
+        assert_eq!(sqlite[0], Value::Int(1));
+        assert_eq!(sqlite[3], Value::Text(text("2026-12-24T09:30:00.500000Z")));
+        assert_eq!((&sqlite[1..3], &sqlite[4]), (&values[1..3], &values[4]));
+        assert_eq!(postgres, values);
+        assert_eq!(mysql[0], Value::Int(1));
+        assert_eq!(mysql[1..], values[1..]);
+        assert_eq!(time_text(time - 500_000), "2026-12-24T09:30:00.000000Z");
+        assert_eq!(time_text(time + 1), "2026-12-24T09:30:00.500001Z");
+    }
+
+    #[test]
+    fn a_list_without_values_is_a_query_without_rows() {
+        let nothing = |kind: Value| sent(&["a in (", ")"], &[Value::Empty(Box::new(kind))]);
+        assert_eq!(
+            nothing(Value::Int(0)),
+            [
+                "a in (select null where 1 = 0) | ",
+                "a in (select null::bigint where 1 = 0) | ",
+                "a in (select null from dual where 1 = 0) | ",
+            ]
+        );
+        assert_eq!(
+            nothing(Value::Text(text("")))[1],
+            "a in (select null where 1 = 0) | "
+        );
+        // It has no number, so the next one gets it.
+        let values = [Value::Empty(Box::new(Value::Null)), Value::Int(5)];
+        assert_eq!(
+            sent(&["a in (", ") and b = ", ""], &values)[1],
+            "a in (select null where 1 = 0) and b = $1 | Int(5)"
+        );
+    }
+
+    #[test]
+    fn some_values_cannot_be_kept() {
+        let works = |value: Value| sent(&["", ""], &[value]).map(|sent| !sent.contains("Failed"));
+        assert_eq!(works(Value::Float(f64::NAN)), [false, true, false]);
+        assert_eq!(works(Value::Float(f64::INFINITY)), [true, true, false]);
+        assert_eq!(works(Value::Float(-0.0)), [true, true, true]);
+        assert_eq!(works(Value::Text(text("a\0b"))), [true, false, true]);
+        for dialect in ALL {
+            assert!(render(dialect, &["select '\0'"], &[]).is_err());
+        }
+    }
+}

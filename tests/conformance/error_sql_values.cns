@@ -1,0 +1,23 @@
+// What cannot be a value in a query.
+import std/sql
+
+struct Point { x: Int }
+struct Line: sql.Row { x: Int }
+enum Plain { A, B }
+
+fn any<T>(value: T) -> Sql { return sql"${value}" }                     // expect-error: E0355
+fn row<T: sql.Row>(value: T) -> Sql { return sql"${value}" }            // expect-error: E0355
+
+fn main() {
+    let point = sql"${Point { x: 1 }}"                                  // expect-error: E0355
+    let line = sql"${Line { x: 1 }}"                                    // expect-error: E0355
+    let plain = sql"${Plain.A}"                                         // expect-error: E0355
+    let map = sql"${["a": 1]}"                                          // expect-error: E0355
+    let lists = sql"${[[1], [2]]}"                                      // expect-error: E0355
+    let queries = sql"${[sql"a", sql"b"]}"                              // expect-error: E0355
+    let duration = sql"${Duration.seconds(1)}"                          // expect-error: E0355
+    let maybe: Option<List<Int>> = None
+    let list = sql"${maybe}"                                            // expect-error: E0355
+    let result = sql"${sql.memory([])}"                                 // expect-error: E0355
+    let unknown = sql"${nothing}"                                       // expect-error: E0311
+}

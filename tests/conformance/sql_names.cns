@@ -1,0 +1,27 @@
+// Nothing that a program calls something gets in the way of what the compiler writes.
+// options: --now 2026-12-24T09:30:00Z
+import std/sql as database
+
+struct Cell: database.Row { kind: Int, as: String, cell: Color }
+enum Color: database.Row { cell, Ok as "Some" }
+struct Answer: database.Row { at: Int, row: Int, all: Int }
+
+fn new(text: String) -> Int { return text.len() }
+fn rows(rows: Int) -> Int { return rows }
+fn to_sql(sql: Int) -> Int { return sql + 1 }
+fn from_cell(cell: Int) -> Int { return to_sql(cell) }
+fn find() -> Int { return 1 }
+fn query(Sql: take Sql) -> Sql { return Sql }
+
+fn work() -> Result<Int, database.Error> {
+    let sql = database.memory([])?
+    let cells: List<Cell> = sql.all(query(sql"select ${rows(3)} as kind, 'x' as \"as\", ${Color.Ok} as cell"))?
+    print("${cells[0].kind} ${cells[0].as}") // expect: 3 x
+    match cells[0].cell { cell => print("cell"), Ok => print("Ok") } // expect: Ok
+    let answers: List<Answer> = sql.all(sql"select null as self, 1 as at, 2 as row, ${from_cell(2)} as [all]")?
+    return Ok(answers[0].at + answers[0].row + answers[0].all)
+}
+
+fn main() {
+    match work() { Ok(sum) => print(sum), Err(error) => print(error) } // expect: 6
+}

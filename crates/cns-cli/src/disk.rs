@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf, is_separator};
+use std::rc::Rc;
 
 use cns_vm::{Disk, FileError};
 
@@ -173,12 +174,29 @@ enum Now {
     /// It has more in it than on the disk: this, at the end. Files that programs
     /// append to are often large.
     With(Vec<u8>),
+    /// The program has opened it as a database.
+    Database(Rc<Copied>),
+}
+
+/// A copy that stands for a database.
+pub struct Copied {
+    pub at: PathBuf,
+    /// Whether the program has changed it.
+    pub is_changed: Cell<bool>,
+}
+
+/// What there is to copy for a database.
+pub enum Original<'a> {
+    Missing,
+    File(&'a Path),
+    /// The program has written it itself.
+    Bytes(Vec<u8>),
 }
 
 impl Now {
     fn held(&self) -> usize {
         match self {
-            Now::Gone => 0,
+            Now::Gone | Now::Database(_) => 0,
             Now::Only(bytes) | Now::With(bytes) => bytes.len(),
         }
     }
@@ -225,7 +243,7 @@ impl SimulatedDisk {
             if let Some(change) = self.changes.borrow().get(&at) {
                 return Ok(spot(match change.now {
                     Now::Gone => Found::Nothing,
-                    Now::Only(_) | Now::With(_) => Found::File,
+                    _ => Found::File,
                 }));
             }
             match fs::symlink_metadata(&at).map_err(problem) {
@@ -276,13 +294,50 @@ impl SimulatedDisk {
     /// The files that would be different now, as the program called them.
     pub fn changes(&self) -> Vec<String> {
         let changes = self.changes.borrow();
-        let changes = changes.iter().filter_map(|(at, change)| match change.now {
+        let changes = changes.iter().filter_map(|(at, change)| match &change.now {
             // It was made and removed in the same run.
             Now::Gone if fs::symlink_metadata(at).is_err() => None,
             Now::Gone => Some(format!("{} (removed)", change.path)),
-            Now::Only(_) | Now::With(_) => Some(change.path.clone()),
+            Now::Database(copied) if !copied.is_changed.get() => None,
+            _ => Some(change.path.clone()),
         });
         changes.collect()
+    }
+
+    /// Gives what stands for the database in this file. `copy` makes it when the program opens
+    /// it for the first time.
+    pub fn database(
+        &self,
+        path: &str,
+        copy: impl FnOnce(Original) -> io::Result<PathBuf>,
+    ) -> Result<Rc<Copied>, FileError> {
+        let at = self.target(path)?;
+        let mut is_changed = true;
+        let bytes = match self.changes.borrow().get(&at).map(|change| &change.now) {
+            Some(Now::Database(copied)) => return Ok(Rc::clone(copied)),
+            Some(Now::Gone) => None,
+            Some(Now::Only(bytes)) => Some(bytes.clone()),
+            Some(Now::With(more)) => {
+                let mut bytes = fs::read(&at).map_err(problem)?;
+                bytes.extend(more);
+                Some(bytes)
+            }
+            None => {
+                is_changed = !at.exists();
+                None
+            }
+        };
+        let original = match bytes {
+            Some(bytes) => Original::Bytes(bytes),
+            None if is_changed => Original::Missing,
+            None => Original::File(&at),
+        };
+        let copied = Rc::new(Copied {
+            at: copy(original).map_err(|error| failed(&error.to_string()))?,
+            is_changed: Cell::new(is_changed),
+        });
+        self.change(at, path, Now::Database(Rc::clone(&copied)))?;
+        Ok(copied)
     }
 }
 
@@ -295,6 +350,7 @@ impl Disk for SimulatedDisk {
         let (mut bytes, more) = match changes.get(&at).map(|change| &change.now) {
             Some(Now::Only(bytes)) => (Vec::new(), bytes.as_slice()),
             Some(Now::With(bytes)) => (read(&at, max)?, bytes.as_slice()),
+            Some(Now::Database(copied)) => (read(&copied.at, max)?, &[][..]),
             _ => (read(&at, max)?, &[][..]),
         };
         let left = max.saturating_add(1) - bytes.len();
@@ -310,6 +366,17 @@ impl Disk for SimulatedDisk {
 
     fn append(&self, path: &str, text: &str) -> Result<u64, FileError> {
         let at = self.target(path)?;
+        let database = match self.changes.borrow().get(&at).map(|change| &change.now) {
+            Some(Now::Database(copied)) => Some(Rc::clone(copied)),
+            _ => None,
+        };
+        if let Some(copied) = database {
+            let mut bytes = fs::read(&copied.at).map_err(problem)?;
+            bytes.extend_from_slice(text.as_bytes());
+            let size = bytes.len() as u64;
+            self.change(at, path, Now::Only(bytes))?;
+            return Ok(size);
+        }
         self.hold(self.held.get() + text.len())?;
         let size = fs::metadata(&at).ok().map(|about| about.len());
         let mut changes = self.changes.borrow_mut();
@@ -328,6 +395,7 @@ impl Disk for SimulatedDisk {
                 *now = Now::Only(text.as_bytes().to_vec());
                 return Ok(text.len() as u64);
             }
+            Now::Database(_) => unreachable!("they were handled before"),
         };
         bytes.extend_from_slice(text.as_bytes());
         Ok(before + bytes.len() as u64)
@@ -344,7 +412,7 @@ impl Disk for SimulatedDisk {
             let name = name.to_str().ok_or(FileError::NotText)?;
             match change.now {
                 Now::Gone => names.remove(name),
-                Now::Only(_) | Now::With(_) => names.insert(name.to_string()),
+                _ => names.insert(name.to_string()),
             };
         }
         Ok(names.into_iter().collect())

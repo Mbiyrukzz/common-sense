@@ -1,4 +1,4 @@
-//! Strings, lists, maps, tasks and channels: values that live outside the registers.
+//! Strings, lists, maps, tasks, channels and links: values that live outside the registers.
 //!
 //! Several registers may share one of these. A shared list or map is copied
 //! when it is changed, so a program cannot tell. Values can never contain
@@ -13,6 +13,7 @@ use cns_bytecode::{Decimal, Files, Reg, Ty};
 
 use crate::TrapKind;
 use crate::channel::Channel;
+use crate::databases::Link;
 use crate::decimal::compare;
 use crate::tasks::TaskId;
 use crate::word::Word;
@@ -77,6 +78,7 @@ pub enum Object {
     Map(Box<Map>),
     Task(Box<Handle>),
     Channel(Box<Channel>),
+    Link(Link),
 }
 
 /// The contents of an object register, or of an object in an element. Nothing
@@ -378,7 +380,17 @@ impl List {
 
     /// Adds an element that consists of these objects.
     pub fn push_objects<const N: usize>(&mut self, objects: [Slot; N]) -> Result<()> {
+        self.push_parts([], objects)
+    }
+
+    /// The same with words.
+    pub fn push_parts<const W: usize, const O: usize>(
+        &mut self,
+        words: [Word; W],
+        objects: [Slot; O],
+    ) -> Result<()> {
         self.grow()?;
+        self.parts.words.extend(words);
         self.parts.objects.extend(objects);
         self.len += 1;
         Ok(())
@@ -614,7 +626,7 @@ pub fn release(mut objects: Vec<Slot>) {
                 objects.extend(task.take().into_iter().flat_map(|given| given.objects));
             }
             Some(Object::Channel(mut channel)) => objects.extend(channel.take_objects()),
-            Some(Object::Text(_)) | None => {}
+            Some(Object::Text(_) | Object::Link(_)) | None => {}
         }
     }
 }
@@ -671,6 +683,18 @@ impl Object {
     /// The objects of all elements.
     pub fn objects(&self) -> &[Slot] {
         &self.parts().objects
+    }
+
+    /// The words of all elements.
+    pub fn words(&self) -> &[Word] {
+        &self.parts().words
+    }
+
+    pub fn link(&self) -> &Link {
+        match self {
+            Object::Link(link) => link,
+            _ => wrong_object(),
+        }
     }
 
     pub fn handle(&self) -> &Handle {
@@ -792,7 +816,7 @@ fn copy(object: &Object) -> Result<Object> {
                 meter: Rc::clone(&map.meter),
             }))
         }
-        Object::Text(_) | Object::Task(_) | Object::Channel(_) => {
+        Object::Text(_) | Object::Task(_) | Object::Channel(_) | Object::Link(_) => {
             unreachable!("these are never changed as a copy")
         }
     })

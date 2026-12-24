@@ -1,0 +1,358 @@
+// Databases. `docs/databases.md` says how programs use them.
+//
+// The type `Sql` is always there, and this file with it if a program needs it. The compiler knows
+// the names of some functions here: it turns `sql"..."` into a call of `new`, and chooses one of
+// those below for `to_sql`, `rows` and `from_cell`, or that of the type itself.
+
+// For structs that are a row, and enums that are in a column. The compiler does the rest.
+pub trait Row {}
+
+// What can be in a column. No other file can see this.
+trait Column {}
+
+// A query. The values are never a part of the text. There is one more text than values.
+pub struct Sql {
+    private texts: List<String>
+    private values: List<Cell>
+    // One for each value. 1 is for the first one of a List, 2 for the last one, 3 for the only
+    // one, and 0 for all others.
+    private marks: List<Int>
+}
+
+// One value on its way to a database or back. The VM knows the kinds as well:
+//
+//     0   nothing, which is `null`
+//     1   an Int, in `int`
+//     2   a Float, in `float`
+//     3   a Bool, as 0 or 1 in `int`
+//     4   a Decimal, and from here on it is in `text`
+//     5   a String
+//     6   a Date
+//     7   a Time
+//     8   a Json
+//     9   a List without values, which would have been of the kind in `int`
+struct Cell {
+    kind: Int
+    int: Int
+    float: Float
+    text: String
+}
+
+// Queries.
+
+fn new(texts: List<String>, parts: List<Sql>) -> Sql {
+    var all: List<String> = []
+    var values: List<Cell> = []
+    var marks: List<Int> = []
+    var text = texts[0]
+    for i, part in parts {
+        text += part.texts[0]
+        for j, value in part.values {
+            all.push(text)
+            values.push(copy(value))
+            marks.push(part.marks[j])
+            text = part.texts[j + 1]
+        }
+        text += texts[i + 1]
+    }
+    all.push(text)
+    return Sql { texts: all, values: values, marks: marks }
+}
+
+// The texts of a query that is complete. Both `in ${names}` and `in (${names})` are right, so a
+// List gets brackets if there are none yet.
+fn finished(query: Sql) -> List<String> {
+    var texts = copy(query.texts)
+    var first = 0
+    for i, mark in query.marks {
+        if mark == 1 || mark == 3 { first = i }
+        if mark >= 2 {
+            let is_open = texts[first].trim().ends_with("(")
+            if !is_open || !texts[i + 1].trim().starts_with(")") {
+                texts[first] = texts[first] + "("
+                texts[i + 1] = ")" + texts[i + 1]
+            }
+        }
+    }
+    return texts
+}
+
+// What `+` does.
+fn join(first: Sql, second: Sql) -> Sql { return new(["", "", ""], [copy(first), copy(second)]) }
+
+fn one(cell: take Cell) -> Sql { return Sql { texts: ["", ""], values: [cell], marks: [0] } }
+
+fn in_text(kind: Int, text: String) -> Sql {
+    return one(Cell { kind: kind, int: 0, float: 0.0, text: text })
+}
+
+fn sql_to(value: Sql) -> Sql { return copy(value) }
+fn int_to(value: Int) -> Sql { return one(Cell { kind: 1, int: value, float: 0.0, text: "" }) }
+fn float_to(value: Float) -> Sql { return one(Cell { kind: 2, int: 0, float: value, text: "" }) }
+
+fn bool_to(value: Bool) -> Sql {
+    var int = 0
+    if value { int = 1 }
+    return one(Cell { kind: 3, int: int, float: 0.0, text: "" })
+}
+
+fn decimal_to(value: Decimal) -> Sql { return in_text(4, "${value}") }
+fn string_to(value: String) -> Sql { return in_text(5, value) }
+fn date_to(value: Date) -> Sql { return in_text(6, "${value}") }
+fn time_to(value: Time) -> Sql { return in_text(7, "${value}") }
+fn json_to(value: Json) -> Sql { return in_text(8, "${value}") }
+
+fn option_to<T: Column>(value: Option<T>) -> Sql {
+    return match value { Some(value) => to_sql(value), None => in_text(0, "") }
+}
+
+// `kind` is that of its elements. Without any, nothing else would say it.
+fn list_to<T: Column>(list: List<T>, kind: Int) -> Sql {
+    var texts = [""]
+    var values: List<Cell> = []
+    var marks: List<Int> = []
+    for i, value in list {
+        let part = to_sql(value)
+        values.push(copy(part.values[0]))
+        marks.push(0)
+        if i > 0 { texts.push(", ") }
+    }
+    if list.len() == 0 {
+        values.push(Cell { kind: 9, int: kind, float: 0.0, text: "" })
+        marks.push(0)
+    }
+    texts.push("")
+    marks[0] += 1
+    marks[marks.len() - 1] += 2
+    return Sql { texts: texts, values: values, marks: marks }
+}
+
+// Rows.
+
+struct Answer {
+    // How many rows are different now.
+    changed: Int
+    columns: List<String>
+    // One row after another.
+    cells: List<Cell>
+}
+
+// Where the columns with these names are.
+fn find(answer: Answer, names: List<String>) -> Result<List<Int>, String> {
+    var all: List<Int> = []
+    for name in names {
+        var at = -1
+        for i, column in answer.columns {
+            if column == name && at >= 0 { return Err("there are two columns called `${name}`") }
+            if column == name { at = i }
+        }
+        if at < 0 { return Err("there is no column `${name}`") }
+        all.push(at)
+    }
+    return Ok(all)
+}
+
+fn count(answer: Answer) -> Int { return answer.cells.len() / answer.columns.len() }
+
+// The value for a field of a struct. `at` is what `find` gave.
+fn column<T: Column>(answer: Answer, at: List<Int>, row: Int, field: Int) -> Result<T, String> {
+    let place = at[field]
+    let value: Result<T, String> = from_cell(answer.cells[row * answer.columns.len() + place])
+    return match value {
+        Ok(value) => Ok(value)
+        Err(why) => Err("${answer.columns[place]}: ${why}")
+    }
+}
+
+// For rows that are only a value.
+fn value_rows<T: Column>(answer: Answer) -> Result<List<T>, String> {
+    let columns = answer.columns.len()
+    if columns != 1 { return Err("this needs a struct with `sql.Row`, as there are ${columns} columns") }
+    var all: List<T> = []
+    for cell in answer.cells { all.push(from_cell(cell)?) }
+    return Ok(all)
+}
+
+fn int_from(cell: Cell) -> Result<Int, String> {
+    if cell.kind == 1 { return Ok(cell.int) }
+    // In other databases, the sum of whole numbers can be one of these.
+    if cell.kind == 4 {
+        match cell.text.parse_decimal() {
+            Some(value) => {
+                let whole = value.round_down(0)
+                match "${whole}".parse_int() {
+                    Some(int) => { if whole == value { return Ok(int) } }
+                    None => {}
+                }
+            }
+            None => {}
+        }
+    }
+    return Err(not_a("a whole number", cell))
+}
+
+fn float_from(cell: Cell) -> Result<Float, String> {
+    if cell.kind == 2 { return Ok(cell.float) }
+    if cell.kind == 1 { return Ok(to_float(cell.int)) }
+    if cell.kind == 4 {
+        match cell.text.parse_float() { Some(value) => return Ok(value), None => {} }
+    }
+    return Err(not_a("a number", cell))
+}
+
+fn decimal_from(cell: Cell) -> Result<Decimal, String> {
+    if cell.kind == 1 { return Ok(to_decimal(cell.int)) }
+    if cell.kind == 4 || cell.kind == 5 {
+        match cell.text.parse_decimal() { Some(value) => return Ok(value), None => {} }
+    }
+    if cell.kind == 2 { return Err("expected an exact number, found a Float, which can have lost digits") }
+    return Err(not_a("an exact number", cell))
+}
+
+fn bool_from(cell: Cell) -> Result<Bool, String> {
+    let is_bool = cell.kind == 3 || cell.kind == 1 && (cell.int == 0 || cell.int == 1)
+    if is_bool { return Ok(cell.int == 1) }
+    return Err(not_a("a boolean, or 0 or 1", cell))
+}
+
+fn string_from(cell: Cell) -> Result<String, String> {
+    if cell.kind == 5 { return Ok(cell.text) }
+    return Err(not_a("a text", cell))
+}
+
+fn date_from(cell: Cell) -> Result<Date, String> {
+    if cell.kind == 6 || cell.kind == 5 {
+        match cell.text.parse_date() { Some(value) => return Ok(value), None => {} }
+    }
+    return Err(not_a("a date such as 2026-12-24", cell))
+}
+
+fn time_from(cell: Cell) -> Result<Time, String> {
+    if cell.kind == 7 || cell.kind == 5 {
+        match cell.text.parse_time() { Some(value) => return Ok(value), None => {} }
+    }
+    return Err(not_a("a time such as 2026-12-24T09:30:00Z", cell))
+}
+
+fn json_from(cell: Cell) -> Result<Json, String> {
+    if cell.kind == 8 || cell.kind == 5 {
+        match cell.text.parse_json() { Ok(value) => return Ok(value), Err(_) => {} }
+    }
+    return Err(not_a("JSON", cell))
+}
+
+fn option_from<T: Column>(cell: Cell) -> Result<Option<T>, String> {
+    if cell.kind == 0 { return Ok(None) }
+    return Ok(Some(from_cell(cell)?))
+}
+
+// What is wrong with a text that is none of the names of an enum.
+fn none_of(names: List<String>) -> String {
+    var wanted = ""
+    for i, name in names {
+        if i > 0 && i < names.len() - 1 { wanted += ", " }
+        if i > 0 && i == names.len() - 1 { wanted += " or " }
+        wanted += "`${name}`"
+    }
+    return "expected ${wanted}, found another text"
+}
+
+// This never says what the value was, as that can be a password.
+fn not_a(wanted: String, cell: Cell) -> String {
+    let all = [
+        "null", "another whole number", "a number with a point", "a boolean", "another exact number",
+        "another text", "a date", "a time", "JSON",
+    ]
+    var found = all[cell.kind]
+    if cell.kind == 1 && !wanted.contains(" 1") { found = "a whole number" }
+    if cell.kind == 5 && !wanted.contains("such as") && wanted != "JSON" { found = "a text" }
+    return "expected ${wanted}, found ${found}"
+}
+
+// Databases.
+
+// Why something did not work. The Strings never have a value in them. The VM knows the order.
+pub enum Error {
+    // There is one already, where only one can be. With the columns, such as `users.email`.
+    Exists(String)
+    // Another rule of the table forbids it.
+    NotAllowed(String)
+    // Others were in the way. Nothing has happened, and trying again can help.
+    Again(String)
+    // There is no connection. Nothing has happened.
+    NotSent(String)
+    // The connection broke, and nobody knows whether it has happened.
+    NoAnswer(String)
+    // Anything else, such as a wrong query. Nothing has happened.
+    Failed(String)
+
+    pub fn to_string(self) -> String {
+        return match self {
+            Exists(what) => "there is already one with the same ${what}"
+            NotAllowed(why) => "this is not allowed: ${why}"
+            Again(why) => "others were in the way: ${why}"
+            NotSent(why) => "this could not be sent: ${why}"
+            NoAnswer(why) => "this has happened or not: ${why}"
+            Failed(why) => why
+        }
+    }
+}
+
+// A copy of this is the same database.
+pub struct Database {
+    private link: Link
+
+    // All rows that a query gives. What they are follows from where they go.
+    pub fn all<T: Row>(self, query: Sql) -> Result<List<T>, Error> {
+        return read(ask(self.link, 1, finished(query), query.values)?)
+    }
+
+    // Only the first one, if there is one.
+    pub fn first<T: Row>(self, query: Sql) -> Result<Option<T>, Error> {
+        var all: List<T> = read(ask(self.link, 2, finished(query), query.values)?)?
+        if all.len() == 0 { return Ok(None) }
+        return Ok(Some(all.remove(0)))
+    }
+
+    // For a query without rows. Tells how many of them it has changed.
+    pub fn run(self, query: Sql) -> Result<Int, Error> {
+        let answer = ask(self.link, 0, finished(query), query.values)?
+        return Ok(answer.changed)
+    }
+}
+
+fn read<T: Row>(answer: Answer) -> Result<List<T>, Error> {
+    let found: Result<List<T>, String> = rows(answer)
+    return match found { Ok(all) => Ok(all), Err(why) => Err(Error.Failed(why)) }
+}
+
+// The SQLite database in this file, which is made if it is not there. `steps` lead to the tables
+// that the program needs. The database remembers which of them it has had, and does the others.
+pub fn open(path: String, steps: List<Sql>) -> Result<Database, Error> {
+    return Ok(Database { link: open_file(path, texts_of(steps)?)? })
+}
+
+// A new one that only exists as long as the program uses it.
+pub fn memory(steps: List<Sql>) -> Result<Database, Error> {
+    return Ok(Database { link: open_memory(texts_of(steps)?)? })
+}
+
+fn texts_of(steps: List<Sql>) -> Result<List<String>, Error> {
+    var all: List<String> = []
+    for i, step in steps {
+        if step.values.len() > 0 {
+            return Err(Error.Failed("step ${i + 1} has a value in it, but it always has to be the same"))
+        }
+        all.push(step.texts[0])
+    }
+    return Ok(all)
+}
+
+// These are part of the VM. A Link is what a program has of a database.
+
+fn open_file(path: String, steps: List<String>) -> Result<Link, Error>
+
+fn open_memory(steps: List<String>) -> Result<Link, Error>
+
+// `wants` is 0 for no rows, 1 for all and 2 for the first one.
+fn ask(link: Link, wants: Int, texts: List<String>, values: List<Cell>) -> Result<Answer, Error>

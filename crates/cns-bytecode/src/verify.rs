@@ -95,7 +95,8 @@ fn sorted(module: &Module, types: &Files<Vec<Ty>>) -> bool {
 fn check_collections(module: &Module) -> Result<(), &'static str> {
     for collection in &module.collections {
         let parts = collection.parts();
-        let least = usize::from(!matches!(collection, Collection::Task(_)));
+        let can_be_empty = matches!(collection, Collection::Task(_) | Collection::Link);
+        let least = usize::from(!can_be_empty);
         if !(least..=MAX_PARTS).contains(&parts.count().total()) {
             return Err("collection has a wrong number of parts");
         }
@@ -244,7 +245,7 @@ impl<'m> Checker<'m> {
             .ok_or_else(|| "argument list is out of range".to_string())
     }
 
-    /// The type of a List, Map, Task or Channel.
+    /// The type of a List, Map, Task, Channel or Link.
     fn compound(&self, reg: Reg) -> Result<&'m Collection, String> {
         match self.reg(reg)? {
             // The index was checked together with the registers.
@@ -600,6 +601,17 @@ impl<'m> Checker<'m> {
                     return self.expect_same(reg, parts, &Files::sort([Ty::Str, Ty::Str]));
                 }
                 Kind::JsonList | Kind::JsonMap => return self.expect_json(reg, kind),
+                Kind::Link => {
+                    return match self.compound(reg)? {
+                        Collection::Link => Ok(()),
+                        other => Err(format!("{reg} is a {}, expected a Link", other.kind())),
+                    };
+                }
+                Kind::Cells => {
+                    let parts = self.expect_list_type(reg)?;
+                    let wanted = Files::sort([Ty::Int, Ty::Int, Ty::Float, Ty::Str]);
+                    return self.expect_same(reg, parts, &wanted);
+                }
             };
             self.expect(reg, ty)
         })

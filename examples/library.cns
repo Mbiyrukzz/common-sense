@@ -1,0 +1,83 @@
+// A library that lends books, with a database.
+//
+// Databases only work in simulated runs so far: cns run --seed 1 examples/library.cns
+import std/sql
+
+enum State: sql.Row { Free as "free", Lent as "lent" }
+
+struct Book: sql.Row {
+    id: Int
+    title: String
+    state: State
+    due: Option<Date>
+}
+
+fn tables() -> List<Sql> {
+    return [
+        sql"create table books (id integer primary key, title text not null unique, state text not null) strict",
+        // Books have to be back at some day since the second version.
+        sql"alter table books add column due text",
+    ]
+}
+
+fn add(db: sql.Database, title: String) -> Result<Int, sql.Error> {
+    let id: Option<Int> = db.first(sql"
+        insert into books (title, state) values (${title}, ${State.Free}) returning id")?
+    return Ok(match id { Some(id) => id, None => 0 })
+}
+
+// If two want the same book, only one of them changes its row.
+fn lend(db: sql.Database, id: Int, days: Int) -> Result<Bool, sql.Error> {
+    let due = Time.now().date().add_days(days)
+    let lent = db.run(sql"
+        update books set state = ${State.Lent}, due = ${due} where id = ${id} and state = ${State.Free}")?
+    return Ok(lent == 1)
+}
+
+// Books with one of these words in the title, or all if there is none.
+fn search(db: sql.Database, words: List<String>, state: Option<State>) -> Result<List<Book>, sql.Error> {
+    var query = sql"select * from books where true"
+    for word in words { query += sql" and title like ${"%${word}%"}" }
+    match state { Some(state) => query += sql" and state = ${state}", None => {} }
+    return db.all(query + sql" order by title")
+}
+
+fn show(books: List<Book>) {
+    for book in books {
+        let when = match book.due { Some(due) => ", back on ${due}", None => "" }
+        print("${book.id}. ${book.title}${when}")
+    }
+}
+
+fn work() -> Result<Int, sql.Error> {
+    let db = sql.memory(tables())?
+    for title in ["Middlemarch", "Dead Souls", "Emma"] { let _ = add(db, title)? }
+    match add(db, "Emma") {
+        Ok(_) => print("there are two now")
+        Err(error) => print(error)
+    }
+
+    // Everybody wants the same book at the same time.
+    var lent = 0
+    scope {
+        var all: List<Task<Result<Bool, sql.Error>>> = []
+        for i in 0..5 { all.push(spawn lend(db, 3, 14 + i)) }
+        for result in all.wait_all() {
+            match result { Ok(is_mine) => { if is_mine { lent += 1 } }, Err(error) => print(error) }
+        }
+    }
+    assert(lent == 1)
+
+    print("Free:")
+    show(search(db, [], Some(State.Free))?)
+    print("With an M:")
+    show(search(db, ["m"], None)?)
+    return Ok(lent)
+}
+
+fn main() {
+    match work() {
+        Ok(_) => {}
+        Err(error) => print("this did not work: ${error}")
+    }
+}

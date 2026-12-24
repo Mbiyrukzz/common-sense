@@ -5,9 +5,9 @@ use cns_syntax::{Diagnostic, FROM_JSON, Program as Source, STD, STD_JSON, Span, 
 
 use crate::channels::is_channel_method;
 use crate::effects::{Effects, Use, What, Written};
+use crate::forms::{Does, Forms, wrong_form};
 use crate::generics::{Request, Versions};
 use crate::hir::*;
-use crate::json::{Does, Json, wrong_form};
 use crate::methods::{TO_STRING, check_traits, declare_traits};
 use crate::names::closest;
 use crate::natives::{in_std, method_call, time_arithmetic, time_help};
@@ -261,7 +261,7 @@ pub fn check(program: &Source) -> Result<Program, Vec<Diagnostic>> {
         }
     }
 
-    let json = Json::new(program, &ids, &members);
+    let forms = Forms::new(program, &ids, &members);
     // What the compiler wrote only makes sense if all that is declared does.
     let skips_derived = !diags.is_empty();
     let mut versions = Versions::new(plain);
@@ -276,7 +276,7 @@ pub fn check(program: &Source) -> Result<Program, Vec<Diagnostic>> {
             types: &mut types,
             ids: &ids,
             members: &members,
-            json,
+            forms,
             signatures: &signatures,
             versions: &mut versions,
             uses: &mut uses,
@@ -359,7 +359,7 @@ pub fn check(program: &Source) -> Result<Program, Vec<Diagnostic>> {
             types: &mut types,
             ids: &ids,
             members: &members,
-            json,
+            forms,
             signatures: &signatures,
             versions: &mut versions,
             uses: &mut uses,
@@ -386,7 +386,7 @@ pub fn check(program: &Source) -> Result<Program, Vec<Diagnostic>> {
         true => {
             // This can lead to types that no code has.
             let counts = types.counts();
-            let found = Effects::find(written, &uses, &signatures, json, &mut types, &mut diags);
+            let found = Effects::find(written, &uses, &signatures, forms, &mut types, &mut diags);
             types.forget(counts);
             found
         }
@@ -495,7 +495,7 @@ pub struct Checker<'a, 'p> {
     pub types: &'a mut Types<'p>,
     ids: &'a HashMap<(usize, &'p str), usize>,
     pub members: &'a HashMap<(Type, &'p str), usize>,
-    pub json: Json<'a, 'p>,
+    pub forms: Forms<'a, 'p>,
     pub signatures: &'a [Signature],
     pub versions: &'a mut Versions,
     uses: &'a mut Vec<Use>,
@@ -950,7 +950,7 @@ impl<'a> Checker<'a, '_> {
             | ExprKind::WaitAtMost(..)
             | ExprKind::Cancel(_) => true,
             ExprKind::Method { on, .. } => on.acts(),
-            ExprKind::Native(func, _) => func.effect().is_some(),
+            ExprKind::Native(func, _) => !func.effects().is_empty(),
             _ => false,
         };
         if !does_something && checked.ty != Type::Error {
@@ -1044,6 +1044,11 @@ impl<'a> Checker<'a, '_> {
             format!("this is {name}"),
         );
         let help = conversion_help(expr, want).or_else(|| self.wrapping_help(expr, want));
+        let help = help.or_else(|| {
+            let is_text = expr.ty == Type::String && Some(want) == self.types.query();
+            let help = "a query is written as `sql\"...\"`, in which no value can change it";
+            is_text.then(|| help.to_string())
+        });
         let help = help.or_else(|| {
             let waits = self.task_result(expr.ty) == Some(want);
             waits.then(|| "get the result with `.wait()`".to_string())
@@ -1335,6 +1340,13 @@ impl<'a> Checker<'a, '_> {
                     span,
                 };
             }
+            Add if Some(ty) == self.types.query() => {
+                let kind = ExprKind::Call(
+                    self.join_queries(span),
+                    vec![left, right].into_iter().map(Arg::Value).collect(),
+                );
+                return Expr { kind, ty, span };
+            }
             Add | Sub | Mul | Div | Rem if is_number => Some(ty),
             Lt | Le | Gt | Ge if self.types.allows(ty, Constraint::Sortable) => Some(Type::Bool),
             Eq | Ne if self.types.allows(ty, Constraint::Equal) => Some(Type::Bool),
@@ -1365,6 +1377,8 @@ impl<'a> Checker<'a, '_> {
                 }
             } else if let Some(help) = time_help(op, ty, right.ty) {
                 Some(help.to_string())
+            } else if op == Add && [ty, right.ty].map(Some).contains(&self.types.query()) {
+                Some("a query can only be joined to another `sql\"...\"`, in which `${...}` stands for a value".to_string())
             } else if op == Add && (ty == Type::String || right.ty == Type::String) {
                 Some("to build text from other values, write \"${value}\"".to_string())
             } else if matches!((ty, right.ty), (Type::Struct(a), Type::Struct(b)) if a == b) {
@@ -1393,6 +1407,19 @@ impl<'a> Checker<'a, '_> {
             ty: result,
             span,
         }
+    }
+
+    /// The function that puts two queries together.
+    fn join_queries(&mut self, span: Span) -> FuncId {
+        let name = Ident {
+            name: "%sql.join".to_string(),
+            span,
+        };
+        // It is there if the type is.
+        let func = self.signature(&name);
+        func.map_or(0, |(index, _)| {
+            self.function_for(index, Vec::new(), &name, span)
+        })
     }
 
     /// Checks that a place may be changed. `text` is how the source refers to it
@@ -1579,6 +1606,14 @@ impl<'a> Checker<'a, '_> {
                 diag = diag.help(help);
             }
             self.diags.push(diag);
+            return error(expr.span);
+        }
+        if Some(expr.ty) == self.types.query() {
+            let message = "a query has no text form".to_string();
+            self.diags.push(
+                Diagnostic::new("E0322", expr.span, message, "cannot be shown")
+                    .help("only a database can do something with it"),
+            );
             return error(expr.span);
         }
         if let Type::Struct(id) = expr.ty {

@@ -30,12 +30,13 @@ cargo build --release
 | `cns check [file]` | Reports errors without running |
 | `cns build [file] [-o out]` | Compiles to bytecode |
 | `cns disasm [file]` | Shows the bytecode |
-| `cns effects [file]` | Shows which packages use files or the network, how, and whether they may |
+| `cns effects [file]` | Shows which packages use files, the network or databases, how, and whether they may |
 
 `cns help` lists the options of `run`, such as limits. `--seeds 1000` runs a program with tasks in many
 orders to find mistakes, and `--seed` repeats one of these runs exactly. In such runs, services and
 those who send them requests are in the same program, as in `examples/stock/src/test.cns`. With
-`--faults`, some requests get lost or come late, as in `examples/stock/src/faults.cns`.
+`--faults`, some requests get lost or come late, as in `examples/stock/src/faults.cns`. Databases only work in
+such runs so far, as in `cns run --seed 1 examples/library.cns`.
 
 Without a file, these work on the project in the current folder: the one with a
 `common.toml`, which starts at `src/main.cns`. `examples/stock` is one, with a service that answers
@@ -57,7 +58,7 @@ read a file, 3 the program was stopped while running.
 | `cns-cli` | The `cns` command |
 
 No crate contains `unsafe` code; the workspace forbids it. Building needs a C compiler, for the library
-that `https` uses.
+that `https` uses, and for SQLite.
 
 ## Test
 
@@ -67,14 +68,15 @@ feature. Other tests damage source and bytecode at random and check that nothing
 crashes, and run random programs with tasks in many orders to check that the results stay the same and
 that channels lose nothing. Files in simulated runs are compared with real ones,
 and the effects that the compiler finds with what the finished code calls. In random projects,
-packages use files and the network only where `common.toml` allows it. Random services
+packages use files, the network and databases only where `common.toml` allows it. Random services
 answer the same in every order, and leave nothing behind when they fail, are too slow or are stopped.
 A real server gives the same answers as a simulated one to requests that arrive in any pieces, and
 survives broken ones. When a connection breaks, after any byte, a program that has sent a request
 knows whether the other side can have seen it. This is also tested with TLS, false certificates, and the
 server of Python, if there is one. With `--faults`, programs that pay twice are found, and those that do it
 right pass. Values of random types go into JSON and back, and if one place in the JSON is broken, the message names
-exactly this place.
+exactly this place. Random queries give what the SQLite of Python gives for them, if there is one. A database that others change
+at the same time, or that was left by a crash, is copied for a simulated run as it was at one moment, and stays as it is.
 
 ## Documents
 

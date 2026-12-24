@@ -18,6 +18,7 @@ fn write_module(out: &mut String, module: &Module) -> std::fmt::Result {
             Collection::Map { key, .. } => writeln!(out, "c{i} = Map {key} {parts}")?,
             Collection::Task(_) => writeln!(out, "c{i} = Task {parts}")?,
             Collection::Channel(_) => writeln!(out, "c{i} = Channel {parts}")?,
+            Collection::Link => writeln!(out, "c{i} = Link")?,
         }
     }
     for (i, value) in module.consts.iter().enumerate() {

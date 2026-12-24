@@ -1,0 +1,16 @@
+// Each of these queries is short, but all of them count.
+// options: --now 2026-12-24T09:30:00Z --budget 1000000
+import std/sql
+
+fn main() {
+    let db = match sql.memory([]) { Ok(db) => db, Err(_) => return }
+    var i = 0
+    // expect: 0
+    // expect: 1
+    while i < 100 {
+        let numbers = sql"with recursive n(i) as (select 1 union all select i + 1 from n where i < 20000) select count(*) from n"
+        let count: Result<Option<Int>, sql.Error> = db.first(numbers) // expect-trap: R0006
+        print(i)
+        i = i + 1
+    }
+}

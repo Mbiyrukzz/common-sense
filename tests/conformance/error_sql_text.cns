@@ -1,0 +1,5 @@
+// Queries that can never be right, whatever the database is.
+fn main() {
+    let name = "tea"
+    let a = sql"select * from items where name = '${name}'"             // expect-error: E0107
+}

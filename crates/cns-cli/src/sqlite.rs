@@ -1,0 +1,680 @@
+//! SQLite, as programs use it.
+
+use std::cell::Cell;
+use std::path::Path;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use cns_vm::{Answer, Query, Random, Refused, SqlError, Value, Wants};
+use rusqlite::config::DbConfig;
+use rusqlite::functions::{Context, FunctionFlags};
+use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+use rusqlite::limits::Limit;
+use rusqlite::types::{Value as Stored, ValueRef};
+use rusqlite::{Connection, Error, ErrorCode, Statement, params_from_iter};
+
+use crate::sql::{Dialect, PREFIX, failed, render, time_text};
+
+/// How many instructions of SQLite there are between two looks at the budget.
+const LOOK_AFTER: u16 = 1_000;
+
+/// How many bytes a database can grow in a simulated run.
+const ROOM: i64 = 1 << 30;
+
+/// The longest text that SQLite can have, unless it is built differently.
+const LONGEST: usize = 1_000_000_000;
+
+/// A connection to a database.
+pub struct Sqlite {
+    connection: Connection,
+    state: Shared,
+    /// Changes with each change of a table, index and so on.
+    version: Cell<i64>,
+}
+
+/// What the functions need that SQLite calls while a query runs. All of that happens in the
+/// same thread, but the crate cannot know this.
+type Shared = Arc<Mutex<State>>;
+
+struct State {
+    /// The query is one of ours, which can do everything.
+    is_ours: bool,
+    /// What the clock shows.
+    now: i64,
+    /// How many instructions there can be, and were.
+    steps: u64,
+    used: u64,
+    /// Why the query cannot be used.
+    denied: Option<&'static str>,
+    /// The tables that the query makes.
+    new_tables: Vec<String>,
+}
+
+fn lock<T>(of: &Mutex<T>) -> MutexGuard<'_, T> {
+    of.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// What all databases of a run have in common.
+pub struct Simulated {
+    /// Another database, only for its functions. They do what ours do for any other time.
+    dates: Arc<Mutex<Connection>>,
+    random: Arc<Mutex<Random>>,
+}
+
+impl Simulated {
+    pub fn new(seed: u64) -> Result<Self, SqlError> {
+        let dates = Connection::open_in_memory().map_err(|error| failed(error.to_string()))?;
+        Ok(Simulated {
+            dates: Arc::new(Mutex::new(dates)),
+            random: Arc::new(Mutex::new(Random::new(seed))),
+        })
+    }
+}
+
+impl Sqlite {
+    /// Opens a database for a simulated run. It is slower to repeat such a run if everything
+    /// has to be on the disk, and nobody needs it afterwards.
+    pub fn open(path: &Path, simulated: &Simulated) -> Result<Self, SqlError> {
+        let state = State {
+            is_ours: true,
+            now: 0,
+            steps: u64::MAX,
+            used: 0,
+            denied: None,
+            new_tables: Vec::new(),
+        };
+        let state = Arc::new(Mutex::new(state));
+        let open = || {
+            let mut connection = Connection::open(path)?;
+            // Otherwise, a wrong name in quotes is a text.
+            connection.set_db_config(DbConfig::SQLITE_DBCONFIG_DQS_DML, false)?;
+            connection.set_db_config(DbConfig::SQLITE_DBCONFIG_DQS_DDL, false)?;
+            connection.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?;
+            // This is the first that looks into the file.
+            connection.execute_batch(
+                "pragma synchronous = off; pragma journal_mode = wal; pragma foreign_keys = on",
+            )?;
+            let number = |name| pragma(&connection, name);
+            let most = number("page_count")? + ROOM / number("page_size")?.max(1);
+            connection.execute_batch(&format!("pragma max_page_count = {most}"))?;
+            replace_functions(&connection, &state, simulated)?;
+            let shared = Arc::clone(&state);
+            connection.authorizer(Some(move |about: AuthContext| allowed(&about, &shared)))?;
+            let shared = Arc::clone(&state);
+            let look = move || {
+                let mut state = lock(&shared);
+                if state.is_ours {
+                    return false;
+                }
+                state.used += u64::from(LOOK_AFTER);
+                state.used > state.steps
+            };
+            connection.progress_handler(LOOK_AFTER.into(), Some(look))?;
+            let version = Cell::new(pragma(&connection, "schema_version")?);
+            Ok((connection, version))
+        };
+        let (connection, version) = open().map_err(|error| what_is_wrong(&error))?;
+        Ok(Sqlite {
+            connection,
+            state,
+            version,
+        })
+    }
+
+    /// Carries out the steps that this database has not had yet, all or none. Tells if there
+    /// were any.
+    pub fn catch_up(&self, steps: &[&str], now: i64) -> Result<bool, SqlError> {
+        let had = self.steps_had().map_err(|error| what_is_wrong(&error))?;
+        // Moving the lines of a query to the right does not change it.
+        let words = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+        for (i, (had, step)) in had.iter().zip(steps).enumerate() {
+            if words(had) != words(step) {
+                return Err(failed(format!(
+                    "step {} is not the one that this database has had; to change something, add \
+                     a new step at the end",
+                    i + 1
+                )));
+            }
+        }
+        let Some(new) = steps.get(had.len()..) else {
+            return Err(failed(format!(
+                "this database has had {} steps, but the program only knows {}, so the program is \
+                 too old for it",
+                had.len(),
+                steps.len()
+            )));
+        };
+        if new.is_empty() {
+            return Ok(false);
+        }
+        // To change some things about a table, one has to make a new one and remove the old one.
+        // With the keys on, that would remove all rows that refer to it. This does nothing
+        // inside of a transaction.
+        self.ours("pragma foreign_keys = off")?;
+        let result = self.in_transaction(|| {
+            self.ours(
+                "create table if not exists cns_steps \
+                 (position integer primary key, step text not null) strict",
+            )?;
+            for (step, position) in new.iter().zip(had.len() + 1..) {
+                self.step(step, now).map_err(|error| match error {
+                    Refused::Error(SqlError::Again(why)) => SqlError::Again(why).into(),
+                    other => Refused::Error(in_step(position, other)),
+                })?;
+                let _ours = self.as_ours();
+                let values = (position as i64, step);
+                self.connection
+                    .execute("insert into cns_steps values (?1, ?2)", values)
+                    .map_err(|error| what_is_wrong(&error))?;
+            }
+            self.check_keys()
+        });
+        self.ours("pragma foreign_keys = on")?;
+        match result {
+            Ok(()) => Ok(true),
+            Err(Refused::Error(error)) => Err(error),
+            Err(_) => Err(failed("the steps take too much memory or time")),
+        }
+    }
+
+    fn steps_had(&self) -> rusqlite::Result<Vec<String>> {
+        let _ours = self.as_ours();
+        let is_there = self.has_table("cns_steps", false)?;
+        if !is_there {
+            return Ok(Vec::new());
+        }
+        let all = "select step from cns_steps order by position";
+        let mut statement = self.connection.prepare(all)?;
+        let steps = statement.query_map((), |row| row.get(0))?;
+        steps.collect()
+    }
+
+    fn step(&self, step: &str, now: i64) -> Result<(), Refused> {
+        let query = Query {
+            wants: Wants::Nothing,
+            texts: vec![step],
+            values: Vec::new(),
+            room: LONGEST,
+            max_text: 0,
+            steps: u64::MAX,
+        };
+        self.carry_out(&query, now, |run| run()).map(|_| ())
+    }
+
+    /// What `foreign_keys` would have done for each change.
+    fn check_keys(&self) -> Result<(), Refused> {
+        let _ours = self.as_ours();
+        let find = "select \"table\", parent from pragma_foreign_key_check limit 1";
+        let mut statement = self
+            .connection
+            .prepare(find)
+            .map_err(|error| what_is_wrong(&error))?;
+        let first = statement.query_row((), |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        });
+        match first {
+            Err(Error::QueryReturnedNoRows) => Ok(()),
+            Err(error) => Err(what_is_wrong(&error).into()),
+            Ok((from, to)) => {
+                let why = format!(
+                    "after the new steps, a row in `{from}` would refer to one in `{to}` that is \
+                     not there"
+                );
+                Err(failed(why).into())
+            }
+        }
+    }
+
+    /// Carries out a query. All of it happens, or nothing.
+    pub fn ask(&self, query: &Query, now: i64) -> Result<Answer, Refused> {
+        self.carry_out(query, now, |run| self.in_transaction(run))
+    }
+
+    /// Tells whether there are other tables than when this was called the last time.
+    pub fn has_new_tables(&self) -> bool {
+        let _ours = self.as_ours();
+        let version = pragma(&self.connection, "schema_version").unwrap_or(-1);
+        self.version.replace(version) != version
+    }
+
+    /// `change` gets what changes something, and decides about the transaction.
+    fn carry_out(
+        &self,
+        query: &Query,
+        now: i64,
+        change: impl FnOnce(&mut dyn FnMut() -> Result<Answer, Refused>) -> Result<Answer, Refused>,
+    ) -> Result<Answer, Refused> {
+        let (text, values) = render(Dialect::Sqlite, &query.texts, &query.values)?;
+        *lock(&self.state) = State {
+            is_ours: false,
+            now,
+            steps: query.steps,
+            used: 0,
+            denied: None,
+            new_tables: Vec::new(),
+        };
+        // With less, not even a table could be made.
+        let longest = query.room.clamp(1 << 20, LONGEST);
+        let refused = |error| self.refused(&error);
+        self.connection
+            .set_limit(Limit::SQLITE_LIMIT_LENGTH, longest as i32)
+            .map_err(refused)?;
+        let mut statement = self.connection.prepare(&text).map_err(refused)?;
+        let names = (1..=statement.parameter_count()).map(|i| statement.parameter_name(i));
+        let ours = (1..=values.len()).map(|i| format!("{PREFIX}{i}"));
+        let ours: Vec<String> = ours.collect();
+        if !names.eq(ours.iter().map(|name| Some(name.as_str()))) {
+            return Err(failed("a value in a query is written as `${...}`").into());
+        }
+        match (query.wants, statement.column_count()) {
+            (Wants::Nothing, 1..) => {
+                let why = "this query gives rows, so it needs `all` or `first`";
+                return Err(failed(why).into());
+            }
+            (Wants::AllRows | Wants::FirstRow, 0) => {
+                return Err(failed("this query gives no rows, so it needs `run`").into());
+            }
+            _ => {}
+        }
+        for (value, i) in values.iter().zip(1..) {
+            bind(&mut statement, i, value).map_err(refused)?;
+        }
+        let mut answer = if statement.readonly() {
+            self.run(&mut statement, query)?
+        } else {
+            let mut known = Vec::new();
+            let new = lock(&self.state).new_tables.clone();
+            for name in new {
+                let _ours = self.as_ours();
+                if self.has_table(&name, false).map_err(refused)? {
+                    known.push(name);
+                }
+            }
+            change(&mut || {
+                let before = self.connection.total_changes();
+                let mut answer = self.run(&mut statement, query)?;
+                if self.connection.total_changes() != before {
+                    answer.changed = self.connection.changes();
+                }
+                self.only_strict(&known)?;
+                Ok(answer)
+            })?
+        };
+        answer.steps = lock(&self.state).used;
+        Ok(answer)
+    }
+
+    /// Gives what a statement gives. If it changes something, all of that happens.
+    fn run(&self, statement: &mut Statement, query: &Query) -> Result<Answer, Refused> {
+        let columns = (0..statement.column_count()).map(|i| statement.column_name(i));
+        let columns = columns.map(|name| name.map(str::to_string));
+        let columns: rusqlite::Result<Vec<String>> = columns.collect();
+        let columns = columns.map_err(|error| self.refused(&error))?;
+        let only_one = query.wants == Wants::FirstRow;
+        let can_stop = only_one && statement.readonly();
+        let mut room = query.room;
+        let mut values = Vec::new();
+        let mut rows = statement.raw_query();
+        while let Some(row) = rows.next().map_err(|error| self.refused(&error))? {
+            if only_one && !values.is_empty() {
+                continue;
+            }
+            for (i, column) in columns.iter().enumerate() {
+                let value = row.get_ref(i).map_err(|error| self.refused(&error))?;
+                let value = read(value, query, room).map_err(|error| match error {
+                    Refused::Error(SqlError::Failed(why)) => {
+                        failed(format!("{column}: {why}")).into()
+                    }
+                    other => other,
+                })?;
+                room = room.checked_sub(value.size()).ok_or(Refused::NoRoom)?;
+                values.push(value);
+            }
+            if can_stop {
+                break;
+            }
+        }
+        Ok(Answer {
+            changed: 0,
+            columns,
+            values,
+            steps: 0,
+        })
+    }
+
+    /// Fails if the query made a table that is not strict. `known` were there before.
+    fn only_strict(&self, known: &[String]) -> Result<(), Refused> {
+        let new = lock(&self.state).new_tables.clone();
+        let _ours = self.as_ours();
+        for name in new.iter().filter(|name| !known.contains(name)) {
+            let is_other = self.has_table(name, true);
+            if is_other.map_err(|error| what_is_wrong(&error))? {
+                let why = format!(
+                    "the table `{name}` has to be strict, as in `create table {name} (...) strict`"
+                );
+                return Err(failed(why).into());
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether there is a table with this name, or one that is not strict. Tables that belong
+    /// to others, such as those of an index for texts, do not count.
+    fn has_table(&self, name: &str, not_strict: bool) -> rusqlite::Result<bool> {
+        let find = "select count(*) from pragma_table_list where schema = 'main' \
+                    and type = 'table' and name = ?1 collate nocase and strict <= ?2";
+        let most = i64::from(!not_strict);
+        let found = |row: &rusqlite::Row| row.get::<_, i64>(0);
+        let count = self.connection.query_row(find, (name, most), found)?;
+        Ok(count > 0)
+    }
+
+    fn in_transaction<T>(&self, run: impl FnOnce() -> Result<T, Refused>) -> Result<T, Refused> {
+        self.ours("begin immediate")?;
+        let result = run().and_then(|value| {
+            self.ours("commit")?;
+            Ok(value)
+        });
+        // Some errors have already ended it.
+        if result.is_err() && !self.connection.is_autocommit() {
+            self.ours("rollback")?;
+        }
+        result
+    }
+
+    fn ours(&self, query: &str) -> Result<(), SqlError> {
+        let _ours = self.as_ours();
+        let done = self.connection.execute_batch(query);
+        done.map_err(|error| what_is_wrong(&error))
+    }
+
+    /// Until this is gone, queries can do everything.
+    fn as_ours(&self) -> Ours<'_> {
+        let mut state = lock(&self.state);
+        let before = std::mem::replace(&mut state.is_ours, true);
+        Ours(&self.state, before)
+    }
+
+    fn refused(&self, error: &Error) -> Refused {
+        let state = lock(&self.state);
+        if state.used > state.steps {
+            return Refused::NoSteps;
+        }
+        match (state.denied, what_is_wrong(error)) {
+            (Some(why), _) => failed(why).into(),
+            // This is noticed before anybody is asked.
+            (None, SqlError::Failed(why)) if why.contains("cannot VACUUM") => {
+                failed(OTHER_FILES).into()
+            }
+            (None, error) => error.into(),
+        }
+    }
+}
+
+struct Ours<'a>(&'a Shared, bool);
+
+impl Drop for Ours<'_> {
+    fn drop(&mut self) {
+        lock(self.0).is_ours = self.1;
+    }
+}
+
+fn pragma(connection: &Connection, name: &str) -> rusqlite::Result<i64> {
+    connection.query_row(&format!("pragma {name}"), (), |row| row.get(0))
+}
+
+fn bind(statement: &mut Statement, i: usize, value: &Value) -> rusqlite::Result<()> {
+    match value {
+        Value::Null | Value::Empty(_) => statement.raw_bind_parameter(i, Stored::Null),
+        Value::Int(int) => statement.raw_bind_parameter(i, int),
+        Value::Float(float) => statement.raw_bind_parameter(i, float),
+        Value::Bool(value) => statement.raw_bind_parameter(i, value),
+        Value::Time(time) => statement.raw_bind_parameter(i, time_text(*time)),
+        Value::Decimal(text) | Value::Text(text) | Value::Date(text) | Value::Json(text) => {
+            statement.raw_bind_parameter(i, text)
+        }
+    }
+}
+
+fn read(value: ValueRef, query: &Query, room: usize) -> Result<Value, Refused> {
+    Ok(match value {
+        ValueRef::Null => Value::Null,
+        ValueRef::Integer(int) => Value::Int(int),
+        ValueRef::Real(float) => Value::Float(float),
+        ValueRef::Text(bytes) => {
+            if bytes.len() > query.max_text {
+                return Err(failed("this text is longer than a String can be").into());
+            }
+            if bytes.len() > room {
+                return Err(Refused::NoRoom);
+            }
+            let text = std::str::from_utf8(bytes);
+            Value::Text(
+                text.map_err(|_| failed("this text is not UTF-8"))?
+                    .to_string(),
+            )
+        }
+        ValueRef::Blob(_) => return Err(failed("bytes cannot be read yet").into()),
+    })
+}
+
+fn in_step(position: usize, error: Refused) -> SqlError {
+    let why = match error {
+        Refused::Error(SqlError::Exists(what)) => {
+            format!("there are already rows with the same {what}")
+        }
+        Refused::Error(
+            SqlError::NotAllowed(why)
+            | SqlError::Again(why)
+            | SqlError::NotSent(why)
+            | SqlError::NoAnswer(why)
+            | SqlError::Failed(why),
+        ) => why,
+        Refused::NoRoom | Refused::NoSteps => "this takes too much memory or time".to_string(),
+    };
+    failed(format!("step {position}: {why}"))
+}
+
+/// The messages of SQLite name tables and columns, but never values.
+fn what_is_wrong(error: &Error) -> SqlError {
+    let (code, extended, message) = match error {
+        Error::SqliteFailure(error, message) => {
+            let message = message.clone().unwrap_or_else(|| error.to_string());
+            (error.code, error.extended_code, message)
+        }
+        Error::SqlInputError { error, msg, .. } => (error.code, error.extended_code, msg.clone()),
+        Error::MultipleStatement => return failed("this is more than one query"),
+        Error::Empty => return failed("there is no query in it"),
+        other => return failed(other.to_string()),
+    };
+    match (code, extended) {
+        // A unique column, a primary key, and the number of a row.
+        (_, 2067 | 1555 | 2579) => {
+            let what = message.split_once("constraint failed: ");
+            SqlError::Exists(what.map_or(message.as_str(), |(_, what)| what).to_string())
+        }
+        (ErrorCode::ConstraintViolation, _) => SqlError::NotAllowed(message),
+        (ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked, _) => SqlError::Again(message),
+        _ => failed(message),
+    }
+}
+
+const OTHER_FILES: &str = "`attach`, `detach` and `vacuum` cannot be used here";
+
+/// Called for everything that a query is about to do, before it runs.
+fn allowed(about: &AuthContext, state: &Shared) -> Authorization {
+    let mut state = lock(state);
+    if state.is_ours {
+        return Authorization::Allow;
+    }
+    let why = match about.action {
+        AuthAction::CreateTable { table_name } => {
+            state.new_tables.push(table_name.to_string());
+            return Authorization::Allow;
+        }
+        AuthAction::Attach { .. } | AuthAction::Detach { .. } => OTHER_FILES,
+        AuthAction::Transaction { .. } | AuthAction::Savepoint { .. } => {
+            "`begin`, `commit` and the like cannot be used in a query, as all tasks have the same \
+             connection"
+        }
+        AuthAction::CreateTempTable { .. }
+        | AuthAction::CreateTempView { .. }
+        | AuthAction::CreateTempTrigger { .. }
+        | AuthAction::CreateTempIndex { .. } => {
+            "nothing can be `temp`, as the next query can have another connection"
+        }
+        // Inside of a trigger, no other query can come between.
+        AuthAction::Function { function_name } if about.accessor.is_none() => match function_name {
+            "last_insert_rowid" => {
+                "`last_insert_rowid()` could be about the row of another task; use `returning`"
+            }
+            "changes" | "total_changes" => {
+                "`changes()` could be about the query of another task; use what `run` gives"
+            }
+            _ => return Authorization::Allow,
+        },
+        AuthAction::Pragma {
+            pragma_name,
+            pragma_value,
+        } => {
+            let only_reads = match pragma_name.to_ascii_lowercase().as_str() {
+                "table_info" | "table_xinfo" | "table_list" | "index_list" | "index_info"
+                | "index_xinfo" | "foreign_key_list" | "foreign_key_check" | "integrity_check"
+                | "quick_check" => true,
+                "user_version" | "schema_version" | "application_id" | "foreign_keys"
+                | "encoding" | "page_count" | "page_size" | "freelist_count" | "journal_mode"
+                | "function_list" | "collation_list" | "module_list" | "pragma_list"
+                | "compile_options" => pragma_value.is_none(),
+                _ => false,
+            };
+            if only_reads {
+                return Authorization::Allow;
+            }
+            "a `pragma` can only be used to look at something"
+        }
+        _ => return Authorization::Allow,
+    };
+    state.denied = Some(why);
+    Authorization::Deny
+}
+
+/// Replaces the functions that would give something else in the next run.
+fn replace_functions(
+    connection: &Connection,
+    state: &Shared,
+    simulated: &Simulated,
+) -> rusqlite::Result<()> {
+    let always = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_INNOCUOUS;
+    let random = Arc::clone(&simulated.random);
+    connection.create_scalar_function("random", 0, always, move |_| {
+        // As in SQLite, `abs` has to work with it.
+        Ok((lock(&random).number() as i64).max(-i64::MAX))
+    })?;
+    let random = Arc::clone(&simulated.random);
+    connection.create_scalar_function("randomblob", 1, always, move |args| {
+        let count = args.get::<Option<i64>>(0)?.unwrap_or(0).max(1);
+        let count = usize::try_from(count)
+            .ok()
+            .filter(|&count| count <= LONGEST);
+        let Some(count) = count else {
+            return Err(Error::UserFunctionError("string or blob too big".into()));
+        };
+        let mut random = lock(&random);
+        let mut bytes = Vec::with_capacity(count + 8);
+        while bytes.len() < count {
+            bytes.extend(random.number().to_le_bytes());
+        }
+        bytes.truncate(count);
+        Ok(bytes)
+    })?;
+
+    // In one query, they always see the same time.
+    let same = always | FunctionFlags::SQLITE_DETERMINISTIC;
+    // The first argument that is a time, and how many there can be.
+    for (name, of, first, count) in [
+        ("current_date", "date", 0, 0),
+        ("current_time", "time", 0, 0),
+        ("current_timestamp", "datetime", 0, 0),
+        ("date", "date", 0, -1),
+        ("time", "time", 0, -1),
+        ("datetime", "datetime", 0, -1),
+        ("julianday", "julianday", 0, -1),
+        ("unixepoch", "unixepoch", 0, -1),
+        ("strftime", "strftime", 1, -1),
+        ("timediff", "timediff", 0, 2),
+    ] {
+        let (state, dates) = (Arc::clone(state), Arc::clone(&simulated.dates));
+        connection.create_scalar_function(name, count, same, move |args| {
+            let now = lock(&state).now;
+            let args = with_time(args, first, of == "timediff", now);
+            let places = vec!["?"; args.len()].join(", ");
+            let query = format!("select {of}({places})");
+            lock(&dates).query_row(&query, params_from_iter(args), |row| {
+                row.get::<_, Stored>(0)
+            })
+        })?;
+    }
+    Ok(())
+}
+
+/// The arguments of a function for dates, with the time of the run instead of `'now'`, and
+/// without the time zone of this computer.
+fn with_time(args: &mut Context, first: usize, all_are_times: bool, now: i64) -> Vec<Stored> {
+    // SQLite has milliseconds, and no `T` in its own texts.
+    let now = time_text(now);
+    let now = || Stored::Text(format!("{} {}", &now[..10], &now[11..23]));
+    let mut found = Vec::new();
+    for i in 0..args.len() {
+        let value = args.get_raw(i);
+        let text = value.as_str().unwrap_or_default().to_ascii_lowercase();
+        let is_time = i == first || all_are_times;
+        match text.as_str() {
+            "now" if is_time => found.push(now()),
+            "subsec" | "subsecond" if is_time => {
+                found.push(now());
+                if !all_are_times {
+                    found.push(Stored::Text(text));
+                }
+            }
+            "localtime" | "utc" if i > first && !all_are_times => {}
+            _ => found.push(value.try_into().unwrap_or(Stored::Null)),
+        }
+    }
+    if args.len() == first {
+        found.push(now());
+    }
+    found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn answers_stay_within_their_room() {
+        let simulated = Simulated::new(1).unwrap();
+        let database = Sqlite::open(Path::new(":memory:"), &simulated).unwrap();
+        let steps = ["create table t (n int not null) strict"];
+        assert_eq!(database.catch_up(&steps, 0), Ok(true));
+        let ask = |text, wants, room| {
+            let query = Query {
+                wants,
+                texts: vec![text],
+                values: Vec::new(),
+                room,
+                max_text: 100,
+                steps: u64::MAX,
+            };
+            database.ask(&query, 0)
+        };
+        let row = Value::Int(1).size();
+        // Only the first row takes up something, but all of them are added.
+        let add = "insert into t values (1), (2), (3) returning n";
+        let added = ask(add, Wants::FirstRow, row).unwrap();
+        assert_eq!((added.values.len(), added.changed), (1, 3));
+        let all = "select n from t";
+        let found = ask(all, Wants::AllRows, 3 * row).unwrap();
+        assert_eq!(found.values, [1, 2, 3].map(Value::Int));
+        let too_much = ask(all, Wants::AllRows, 3 * row - 1);
+        assert!(matches!(too_much, Err(Refused::NoRoom)), "{too_much:?}");
+    }
+}

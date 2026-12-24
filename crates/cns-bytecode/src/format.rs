@@ -8,7 +8,7 @@ use crate::{Collection, CollectionIdx, Const, Files, FuncIdx, Function, Instr, M
 
 pub const MAGIC: [u8; 4] = *b"CSBC";
 /// Changes whenever the encoding or an instruction's meaning changes.
-pub const VERSION: u16 = 14;
+pub const VERSION: u16 = 15;
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct DecodeError {
@@ -38,6 +38,7 @@ pub fn encode(module: &Module) -> Vec<u8> {
             }
             Collection::Task(_) => out.push(2),
             Collection::Channel(_) => out.push(3),
+            Collection::Link => return out.push(4),
         }
         write_types(out, collection.parts());
     });
@@ -94,6 +95,7 @@ pub fn decode(bytes: &[u8]) -> Result<Module, DecodeError> {
                 },
                 2 => Collection::Task(read_types(r)?),
                 3 => Collection::Channel(read_types(r)?),
+                4 => Collection::Link,
                 _ => return Err(r.error("unknown collection type")),
             })
         })?,

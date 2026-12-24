@@ -10,7 +10,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::rc::{Rc, Weak};
 
-use cns_bytecode::{ArgsIdx, Files, Function, Instr, Ty};
+use cns_bytecode::{ArgsIdx, Effect, Files, Function, Instr, Ty};
 
 use crate::channel::Channel;
 use crate::heap::{Given, Handle, Object, Results, Slot, Text, give, object};
@@ -98,8 +98,8 @@ pub enum Pause {
     /// The instruction needs more than what is left for this turn. It has done
     /// nothing yet.
     Spent(u64),
-    /// The instruction before `pc` is about tasks, or uses the network. The main loop
-    /// would be slower if it had to hand it over.
+    /// The instruction before `pc` is about tasks, or uses the network or a database. The main
+    /// loop would be slower if it had to hand it over.
     Task,
     /// The first call of the task returned these values.
     Done(ArgsIdx),
@@ -608,6 +608,19 @@ impl<'m> Vm<'m, '_> {
         self.later = all - self.budget;
     }
 
+    /// How much of the budget there still is.
+    pub fn steps_left(&self) -> u64 {
+        self.budget + self.later
+    }
+
+    /// Takes something from the budget that has already happened. The turn can be over because
+    /// of that.
+    pub fn pay(&mut self, amount: u64) {
+        let left = self.steps_left().saturating_sub(amount);
+        self.budget = self.budget.saturating_sub(amount);
+        self.later = left - self.budget;
+    }
+
     fn spent(&mut self, amount: u64, at: &mut At<'m>) -> Result<(), TrapKind> {
         if amount > self.budget + self.later {
             return Err(TrapKind::BudgetSpent);
@@ -806,7 +819,10 @@ impl<'m> Vm<'m, '_> {
                 func,
                 args,
                 results,
-            } => self.network(func, args, results, at)?,
+            } => match func.effects() {
+                [Effect::Network] => self.network(func, args, results, at)?,
+                _ => self.databases(func, args, results, at)?,
+            },
             _ => unreachable!("the main loop runs all others"),
         }
         Ok(())
