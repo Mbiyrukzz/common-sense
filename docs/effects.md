@@ -1,7 +1,6 @@
 # Effects
 
-*Status: approved. The [steps](#steps) say what is implemented. How to use that is in the
-[language reference](language.md#effects).*
+*Status: implemented for files. How to use it is in the [language reference](language.md#effects). `net` comes with HTTP.*
 
 An effect is something a function does to the world outside of the program, such as using files. The compiler
 works out which functions have which effects, and a package gets only those that it is allowed. This document
@@ -50,7 +49,7 @@ With `report = { path = "../report" }` in its `common.toml`, this project does n
    │            ──────────────┬──────────────
    │                          ╰──────────────── here
    │
-   │ Help: if it should, write `report = { path = "../report", allow = ["fs"] }` in common.toml
+   │ Help: if it should be, write `report = { path = "../report", allow = ["fs"] }` in common.toml
 ───╯
 ```
 
@@ -88,7 +87,12 @@ money     none
 report    fs    save (../report/src/lib.cns:6:12) > File.write
 ```
 
-It also names what is allowed but not used.
+It also names what is allowed but not used:
+
+```
+Allowed in common.toml, but not needed:
+    `money` may use files
+```
 
 ## What a package may do
 
@@ -257,7 +261,10 @@ rules.
 - I also tried the rules for packages on 335,000 small random models of programs. 212,000 were accepted, and 19,000 of
   these use effects in packages. In none could code have an effect that was not allowed on the way to it. When
   I ignored the types handed to other packages, that happened in 1,200.
-- Modules know their package, and packages will know what they allow.
+- The same test on 3,000 random projects, with the real compiler: 2,311 are accepted, 584 of them with files. In all of these, the
+  finished code uses files only where every line on the way allows it. In the others, each error is at the first call that needs
+  the effect, and the way it shows leads from there to the file.
+- Modules know their package, and packages know what they allow.
 - The functions for files are native functions, which go through `Host` like the clock. There is one implementation for
   the disk, and one that keeps changes in memory. The bytecode gets a new version, but contains nothing about effects.
 - The compiler already had an `Effect`, for the order of evaluation. That is an `Action` now.
@@ -270,7 +277,7 @@ Each is finished with its tests and a part in the language reference before the 
    both, and a simulated run leaves the disk alone. `--seeds` finds two tasks that count in the same file.
 2. *Done.* The effects of each function, and `cns effects`. *Test:* for all test programs and random ones they are what the
    finished code calls. 20,000 functions that call each other in a row take no noticeable time.
-3. `allow`, and the error. `cns effects` names what is allowed but not used. *Test:* random packages, some allowed too
+3. *Done.* `allow`, and the error. `cns effects` names what is allowed but not used. *Test:* random packages, some allowed too
    little. Those that are accepted use only what is allowed on the way, and in the others the error names a call that
    really leads there.
 

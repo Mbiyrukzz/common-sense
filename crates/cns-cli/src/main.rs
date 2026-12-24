@@ -194,7 +194,14 @@ fn command(args: &[String]) -> Result<(), Failure> {
                     target.file.display()
                 )));
             };
-            print_all(&effects::table(&compile(&target, text, whole)?))
+            // To decide what to allow, one has to know what there is.
+            let compiled = compile_anyway(&target, text, whole)?;
+            let mut shown = effects::table(&compiled);
+            if whole {
+                shown += &effects::unused(&compiled);
+            }
+            print_all(&shown)?;
+            only_allowed(compiled).map(|_| ())
         }
         "help" | "--help" | "-h" => {
             println!("{USAGE}");
@@ -317,6 +324,20 @@ struct Compiled {
 /// Compiles the program that starts with this text. `whole` includes the files
 /// of the project that nothing imports.
 fn compile(target: &Target, text: Text, whole: bool) -> Result<Compiled, Failure> {
+    only_allowed(compile_anyway(target, text, whole)?)
+}
+
+/// Rejects a program if one of its packages does what it may not.
+fn only_allowed(compiled: Compiled) -> Result<Compiled, Failure> {
+    let diags = effects::not_allowed(&compiled);
+    match diags.is_empty() {
+        true => Ok(compiled),
+        false => Err(reject(&diags, &compiled.source.sources)),
+    }
+}
+
+/// The same as `compile`, whatever its packages do.
+fn compile_anyway(target: &Target, text: Text, whole: bool) -> Result<Compiled, Failure> {
     let (root, name) = Root::of(&target.file)?;
     // No import can lead to a module without a name.
     let name = if target.is_library() { "" } else { &name };

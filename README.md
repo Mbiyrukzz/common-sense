@@ -30,14 +30,14 @@ cargo build --release
 | `cns check [file]` | Reports errors without running |
 | `cns build [file] [-o out]` | Compiles to bytecode |
 | `cns disasm [file]` | Shows the bytecode |
-| `cns effects [file]` | Shows which packages use files, and how |
+| `cns effects [file]` | Shows which packages use files, how, and whether they may |
 
 `cns help` lists the options of `run`, such as limits. `--seeds 1000` runs a program with tasks in many
 orders to find mistakes, and `--seed` repeats one of these runs exactly.
 
 Without a file, these work on the project in the current folder: the one with a
-`common.toml`, which starts at `src/main.cns`. `examples/shop` is one, and it uses
-the package in `examples/money`.
+`common.toml`, which starts at `src/main.cns`. `examples/shop` is one. It uses
+the packages in `examples/money` and `examples/receipts`, and allows the second one to use files.
 
 Exit codes: 0 success, 1 the code has errors, 2 `cns` was misused or could not
 read a file, 3 the program was stopped while running.
@@ -62,7 +62,8 @@ language behaves, with expected results written as comments. Add one with every
 feature. Other tests damage source and bytecode at random and check that nothing
 crashes, and run random programs with tasks in many orders to check that the results stay the same and
 that channels lose nothing. Files in simulated runs are compared with real ones,
-and the effects that the compiler finds with what the finished code calls.
+and the effects that the compiler finds with what the finished code calls. In random projects,
+packages use files only where `common.toml` allows it.
 
 ## Documents
 

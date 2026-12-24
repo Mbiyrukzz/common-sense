@@ -4,6 +4,8 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::path::{Component, Path, PathBuf};
 
+use cns_bytecode::Effect;
+use cns_sema::allow::Line;
 use cns_sema::names::closest;
 use cns_syntax::{Diagnostic, ENTRY, MAX_SOURCE, Missing, Package, Sources, Span, Text, Wanted};
 use toml::Spanned;
@@ -17,6 +19,10 @@ pub struct Root {
     folders: Vec<Folder>,
     /// The first one is the program itself.
     pub packages: Vec<Package>,
+    /// For each package, what it allows each of its dependencies.
+    pub lines: Vec<Vec<Line>>,
+    /// Where they are, as written there.
+    paths: Vec<Vec<String>>,
 }
 
 struct Folder {
@@ -90,9 +96,8 @@ impl Root {
         for src in dir.ancestors() {
             let project = src.parent().filter(|_| src.ends_with("src"));
             if let Some(project) = project.filter(|project| project.join(MANIFEST).is_file()) {
-                let (mut folders, packages) = packages(project, &above(&shown_above))?;
-                folders[0].shown = shown_above;
-                let root = Root { folders, packages };
+                let mut root = packages(project, &above(&shown_above))?;
+                root.folders[0].shown = shown_above;
                 let parts = below.iter().rev().map(String::as_str);
                 let parts: Vec<&str> = parts.chain([name.as_ref()]).collect();
                 return Ok((root, parts.join("/")));
@@ -109,6 +114,8 @@ impl Root {
         let root = Root {
             folders: vec![Folder { dir, shown }],
             packages: vec![package],
+            lines: vec![Vec::new()],
+            paths: vec![Vec::new()],
         };
         Ok((root, name.into_owned()))
     }
@@ -120,6 +127,57 @@ impl Root {
         match same.count() {
             1 => name.clone(),
             _ => format!("{name} ({})", self.home(package).display()),
+        }
+    }
+
+    /// What a package calls another one.
+    pub fn name_for(&self, package: usize, other: usize) -> String {
+        let mut names = self.packages[package].dependencies.iter();
+        match names.find(|(_, index)| *index == other) {
+            Some((name, _)) => name.clone(),
+            None => self.shown_name(other),
+        }
+    }
+
+    /// A name under which a package that does not list another one could do so.
+    fn new_name(&self, package: usize, other: usize) -> String {
+        let name = &self.packages[other].name;
+        let used = &self.packages[package].dependencies;
+        let dir = &self.folders[package].dir;
+        let is_free = |new: &String| {
+            let own = [format!("{new}.cns"), new.clone()];
+            used.iter().all(|(name, _)| name != new)
+                && !own.iter().any(|own| dir.join(own).exists())
+        };
+        let others = (2..).map(|n| format!("{name}{n}"));
+        let mut names = std::iter::once(name.clone()).chain(others);
+        names.find(is_free).expect("only some names are used")
+    }
+
+    /// Says what to write so that a package allows another one an effect.
+    pub fn how_to_allow(&self, package: usize, other: usize, effect: Effect) -> String {
+        let file = self.manifest_of(package);
+        let mut lines = self.lines[package].iter().zip(&self.paths[package]);
+        let known = lines.find(|(line, _)| line.package == other);
+        let (name, path, mut allow) = match known {
+            Some((line, path)) => {
+                let name = self.name_for(package, other);
+                (name, path.clone(), line.allow.clone())
+            }
+            None => {
+                let (from, to) = (&self.folders[package].dir, &self.folders[other].dir);
+                let path = path_between(from, to).display().to_string();
+                (self.new_name(package, other), path, Vec::new())
+            }
+        };
+        allow.push(effect);
+        allow.sort_unstable();
+        let allow: Vec<String> = allow.iter().map(|effect| format!("\"{effect}\"")).collect();
+        let allow = allow.join(", ");
+        let line = format!("{name} = {{ path = {path:?}, allow = [{allow}] }}");
+        match known {
+            Some(_) => format!("write `{line}` in {}", file.display()),
+            None => format!("add `{line}` to `[dependencies]` in {}", file.display()),
         }
     }
 
@@ -220,7 +278,7 @@ impl Root {
     }
 
     /// Where the `common.toml` of a package is.
-    fn manifest_of(&self, package: usize) -> PathBuf {
+    pub fn manifest_of(&self, package: usize) -> PathBuf {
         self.home(package).join(MANIFEST)
     }
 
@@ -237,6 +295,16 @@ fn above(path: &Path) -> PathBuf {
         Some(Component::CurDir) => PathBuf::from(".."),
         _ => path.join(".."),
     }
+}
+
+/// How to get from the folder of a package to that of another one, given where
+/// both have their modules, without links and `..`.
+fn path_between(from: &Path, to: &Path) -> PathBuf {
+    let (from, to) = (from.parent().unwrap_or(from), to.parent().unwrap_or(to));
+    let same = from.components().zip(to.components());
+    let same = same.take_while(|(a, b)| a == b).count();
+    let up = from.components().skip(same).map(|_| Component::ParentDir);
+    up.chain(to.components().skip(same)).collect()
 }
 
 /// The names of the source files in a folder, in alphabetical order.
@@ -274,10 +342,11 @@ struct Manifest {
     dependencies: Vec<Dependency>,
 }
 
-/// `name = { path = "../name" }`
+/// `name = { path = "../name", allow = ["fs"] }`
 struct Dependency {
     name: String,
     path: String,
+    allow: Vec<Effect>,
     name_span: Span,
     path_span: Span,
 }
@@ -295,18 +364,21 @@ fn manifest(file: &Path) -> Result<String, Problem> {
 
 /// Finds the package in the folder `dir`, and every package that it uses,
 /// directly or not. A folder that is used twice is still one package.
-fn packages(dir: &Path, shown: &Path) -> Result<(Vec<Folder>, Vec<Package>), Problem> {
+fn packages(dir: &Path, shown: &Path) -> Result<Root, Problem> {
     let mut sources = Sources::default();
     let mut diags = Vec::new();
     let mut known = HashMap::from([(dir.to_path_buf(), 0)]);
     let mut folders = vec![(dir.to_path_buf(), shown.to_path_buf())];
     let mut packages = vec![Package::default()];
+    let (mut lines, mut paths) = (Vec::new(), Vec::new());
     // Where each dependency is written.
     let mut spans: Vec<Vec<Span>> = Vec::new();
     // This loop makes the list longer.
     let mut next = 0;
     while let Some((dir, shown)) = folders.get(next).cloned() {
         spans.push(Vec::new());
+        lines.push(Vec::new());
+        paths.push(Vec::new());
         let file = shown.join(MANIFEST);
         let (name, text) = read_text(&dir.join(MANIFEST), &file).map_err(Problem::Other)?;
         let Some(start) = sources.add(name, text.clone()) else {
@@ -329,6 +401,7 @@ fn packages(dir: &Path, shown: &Path) -> Result<(Vec<Folder>, Vec<Package>), Pro
         for Dependency {
             name,
             path,
+            allow,
             name_span,
             path_span,
         } in dependencies
@@ -360,6 +433,11 @@ fn packages(dir: &Path, shown: &Path) -> Result<(Vec<Folder>, Vec<Package>), Pro
             });
             packages[next].dependencies.push((name, index));
             spans[next].push(path_span);
+            lines[next].push(Line {
+                package: index,
+                allow,
+            });
+            paths[next].push(path);
         }
         next += 1;
     }
@@ -371,7 +449,12 @@ fn packages(dir: &Path, shown: &Path) -> Result<(Vec<Folder>, Vec<Package>), Pro
         dir: dir.join("src"),
         shown: shown.join("src"),
     };
-    Ok((folders.into_iter().map(src).collect(), packages))
+    Ok(Root {
+        folders: folders.into_iter().map(src).collect(),
+        packages,
+        lines,
+        paths,
+    })
 }
 
 /// Reports packages that need themselves. `spans` has the place of every
@@ -447,9 +530,10 @@ fn check_manifest(text: &str, start: usize) -> Result<Manifest, Vec<Diagnostic>>
         if section_name == "dependencies" {
             for (key, value) in settings {
                 match dependency(key, value) {
-                    Ok(path) => dependencies.push(Dependency {
+                    Ok((path, allow)) => dependencies.push(Dependency {
                         name: key.get_ref().to_string(),
                         path: path.get_ref().to_string(),
+                        allow,
                         name_span: span(key.span()),
                         path_span: span(path.span()),
                     }),
@@ -507,11 +591,11 @@ fn check_manifest(text: &str, start: usize) -> Result<Manifest, Vec<Diagnostic>>
 /// Where a mistake is, what it is, a label and maybe some help.
 type Mistake = (Range<usize>, String, &'static str, Option<String>);
 
-/// Returns the path in `name = { path = "../name" }`.
+/// Returns what is in `name = { path = "../name", allow = ["fs"] }`.
 fn dependency<'v>(
     key: &Spanned<DeString>,
     value: &'v Spanned<DeValue>,
-) -> Result<Spanned<&'v str>, Mistake> {
+) -> Result<(Spanned<&'v str>, Vec<Effect>), Mistake> {
     let name = key.get_ref().as_ref();
     if name == "std" {
         let message = "a package cannot be called `std` here".to_string();
@@ -532,13 +616,20 @@ fn dependency<'v>(
         let label = "only packages from other folders are supported";
         return Err((value.span(), message, label, help()));
     };
-    if let Some((other, _)) = settings.iter().find(|(key, _)| key.get_ref() != "path") {
-        let message = format!("unknown setting `{}`", other.get_ref());
-        return Err((other.span(), message, "there is only `path`", help()));
+    let (mut path, mut allow) = (None, Vec::new());
+    for (key, value) in settings {
+        match key.get_ref().as_ref() {
+            "path" => path = Some(value),
+            "allow" => allow = allowed(name, value)?,
+            other => {
+                let message = format!("unknown setting `{other}`");
+                let label = "there are `path` and `allow`";
+                return Err((key.span(), message, label, help()));
+            }
+        }
     }
-    let path = settings.iter().next().map(|(_, path)| path);
     match path.map(|path| (path, path.get_ref().as_str())) {
-        Some((at, Some(path))) => Ok(Spanned::new(at.span(), path)),
+        Some((at, Some(path))) => Ok((Spanned::new(at.span(), path), allow)),
         Some((at, None)) => {
             let message = "this cannot be a path".to_string();
             Err((at.span(), message, "a text in quotes is needed", help()))
@@ -548,6 +639,34 @@ fn dependency<'v>(
             Err((value.span(), message, "`path` is missing", help()))
         }
     }
+}
+
+/// Returns the effects in `allow = ["fs"]`.
+fn allowed(name: &str, value: &Spanned<DeValue>) -> Result<Vec<Effect>, Mistake> {
+    let DeValue::Array(items) = value.get_ref() else {
+        let message = format!("this does not say what `{name}` may do");
+        let help = Some("write `allow = [\"fs\"]`".to_string());
+        return Err((value.span(), message, "a list of effects is needed", help));
+    };
+    let mut allow = Vec::new();
+    for item in items {
+        let given = item.get_ref().as_str().unwrap_or_default();
+        let Some(effect) = Effect::ALL.into_iter().find(|e| e.to_string() == given) else {
+            let later = ["net", "env", "run"];
+            let label = match later.contains(&given) {
+                true => "not supported yet",
+                false => "there is only \"fs\"",
+            };
+            let message = "unknown effect".to_string();
+            return Err((item.span(), message, label, None));
+        };
+        if allow.contains(&effect) {
+            let message = format!("`{effect}` is allowed twice");
+            return Err((item.span(), message, "leave this out", None));
+        }
+        allow.push(effect);
+    }
+    Ok(allow)
 }
 
 /// `mark` is allowed in it as well.

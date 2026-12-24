@@ -1,0 +1,14 @@
+import disk
+import jobs
+
+pub fn read(path: String) -> String {
+    return match disk.read(path) {              // expect-error: E0602
+        Ok(text) => text
+        Err(_) => ""
+    }
+}
+
+// Reported once for each package that is not allowed something.
+pub fn again(path: String) { let _ = disk.read(path) }
+
+pub fn nothing(path: String) -> disk.Page { return disk.Page { path: path } }

@@ -1,0 +1,13 @@
+import jobs
+
+pub struct Page: jobs.Job {
+    path: String
+
+    pub fn write(self, text: String) -> Bool {
+        return match File.write(self.path, text) { Ok(_) => true, Err(_) => false }
+    }
+
+    fn run(self) -> String {
+        return match File.read(self.path) { Ok(text) => text, Err(error) => "${error}" }
+    }
+}

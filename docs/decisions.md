@@ -271,6 +271,12 @@ through a trait counts for the code that chose the type. The [design](effects.md
 should mean that nothing in these files can use the disk, whatever the program calls next. That is also why a package of which
 nothing is imported is not `none`: nobody looked at it.
 
+**`cns effects` also works for a project that is not allowed something.** Whoever has to decide about `allow` wants to see first
+what the package does. The errors come after the table, and the exit code is 1.
+
+**The help for a missing `allow` is the whole line to write.** It keeps the path that is there. A package that is not listed yet
+gets a line with the path to it and a name that is still free. A test follows this advice until the project compiles.
+
 **A file that is too large is an error, not the end of the program.** With a String that a program makes itself, the size is its
 own doing. A file comes from outside, and there is a Result to say so.
 
@@ -282,8 +288,6 @@ crosses a 32-byte line is slow. Any change to the interpreter moves all jumps, w
 
 ## Next, in order
 
-1. Effects (`net`, `fs`), inferred per function and enforced per package. See the [design](effects.md).
-   `cns effects` shows them. What is missing is `allow` in `common.toml`, and the error without it.
-2. HTTP and databases, and with them making JSON from structs and back.
+1. HTTP and databases, and with them the effect `net` and making JSON from structs and back.
 
-A JIT comes after these, using Cranelift.
+A JIT comes after that, using Cranelift.

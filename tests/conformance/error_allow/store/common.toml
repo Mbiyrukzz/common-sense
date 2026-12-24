@@ -1,0 +1,6 @@
+[package]
+name = "store"
+
+[dependencies]
+disk = { path = "../disk" }
+jobs = { path = "../jobs" }

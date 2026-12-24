@@ -1,0 +1,5 @@
+import disk
+
+pub fn page(path: String) -> disk.Page { return disk.Page { path: path } }
+
+pub fn save(path: String, text: String) -> Bool { return page(path).write(text) }

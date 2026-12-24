@@ -1,0 +1,12 @@
+pub trait Job {
+    fn run(self) -> String
+}
+
+// It calls `run`, but what that does counts for whoever chose the type.
+pub fn all<T: Job>(jobs: List<T>) {
+    for job in jobs {
+        print(job.run())
+    }
+}
+
+pub fn show<T: Text>(value: T) -> String { return "<${value}>" }

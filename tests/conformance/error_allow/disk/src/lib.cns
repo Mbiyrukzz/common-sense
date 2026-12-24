@@ -1,0 +1,18 @@
+import jobs
+
+pub struct Page: jobs.Job {
+    path: String
+
+    fn run(self) -> String {
+        return match File.remove(self.path) { Ok(_) => "removed", Err(_) => "still there" }
+    }
+
+    fn to_string(self) -> String {
+        let _ = File.remove(self.path)
+        return "page"
+    }
+}
+
+pub fn read(path: String) -> Result<String, FileError> { return File.read(path) }
+
+pub fn lines(text: String) -> List<String> { return text.split("\n") }

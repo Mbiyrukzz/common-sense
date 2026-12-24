@@ -796,6 +796,7 @@ money = { path = "../money" }
   one of your packages uses, list it as well.
 - A package that is used in several places is still the same one, so its types match.
 - Packages cannot use each other in a circle.
+- A package cannot use files unless `allow = ["fs"]` is in its line. See [Effects](#allow).
 
 A project without `src/main.cns` is a library. `cns check` checks all of it, and there
 is nothing to run or build. In a project, `cns check` covers the project itself and what
@@ -842,6 +843,39 @@ pub fn retry<T: Job>(job: T, times: Int) -> Bool {
 
 `retry` has no effects, although it calls `run`. If `main` calls it with an `Export` whose `run` writes a file, it is
 `main` that has the effect. The same goes for the text form of an open type, as in `"${job}"`.
+
+### allow
+
+The project itself can do everything. A package has no effects, unless its line in `common.toml` allows them:
+
+```
+[dependencies]
+money = { path = "../money" }
+report = { path = "../report", allow = ["fs"] }
+```
+
+Without this `allow`, `cns run`, `cns check` and `cns build` report the first call that needs it:
+
+```
+[E0602] Error: `report` is not allowed to use files
+   ╭─[ src/main.cns:4:11 ]
+   │
+ 4 │     match report.save("orders.txt", ["tea: 2", "cake: 1"]) {
+   │           ────────────────────────┬───────────────────────
+   │                                   ╰───────────────────────── this leads to `File.write`
+```
+
+- Only what is called matters. If the project calls nothing of `report` that uses files, it needs no `allow`.
+- It does not matter how far away the file is used. If `report` leaves that to a package `disk`, both lines need `allow`:
+  that of `report` in this project, and that of `disk` in the `common.toml` of `report`.
+- A line is about the calls from its own project. Another package that uses `report` has a line of its own.
+- A method called through a trait counts for the code that chose the type, as above. `jobs` needs no `allow` to run an
+  `Export` of the project. If `Export` is from a package, that package needs it.
+- A value can have a type from a package that the project does not list. Its methods can use files if there is a way
+  to that package on which every line allows it. Once the project lists the package, only that line counts.
+- `allow` that is not needed is no error, but `cns effects` shows it.
+
+`cns effects` also works if something is not allowed. It shows the effects first, and then the errors.
 
 ## Limits of types
 

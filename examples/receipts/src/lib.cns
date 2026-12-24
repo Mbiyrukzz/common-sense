@@ -1,0 +1,9 @@
+// Keeps receipts in files. Who uses this has to allow it: see examples/shop/common.toml.
+
+pub fn save<T: Text>(path: String, what: T) -> Result<Int, FileError> {
+    return File.write(path, "${what}\n")
+}
+
+pub fn remove(path: String) -> Result<Bool, FileError> {
+    return File.remove(path)
+}

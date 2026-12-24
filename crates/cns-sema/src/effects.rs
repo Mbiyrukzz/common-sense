@@ -60,6 +60,18 @@ pub struct Way {
     pub to: Native,
 }
 
+/// A call that leads from one function to another.
+#[derive(Clone, Copy, Debug)]
+pub struct Call {
+    pub from: usize,
+    pub to: usize,
+    pub span: Span,
+    /// False if `from` only chose the type, and it is others who call this method
+    /// of it.
+    pub is_direct: bool,
+    site: usize,
+}
+
 /// Something that is true for a function.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Fact<'u> {
@@ -111,6 +123,12 @@ impl Way {
     pub fn target(&self) -> String {
         full_name(self.to).unwrap_or_else(|| self.to.to_string())
     }
+}
+
+/// A part of a way.
+enum Part {
+    Fact(usize),
+    Site(usize),
 }
 
 impl Effects {
@@ -188,16 +206,35 @@ impl Effects {
         Some(nearest.0.0)
     }
 
+    /// Every call, if the program has effects at all. Those where the way between
+    /// the two functions is short come first.
+    pub fn calls(&self) -> impl Iterator<Item = Call> + '_ {
+        let sites = self.sites.iter().enumerate();
+        sites.map(|(i, site)| Call {
+            from: site.from,
+            to: site.to,
+            span: site.span,
+            is_direct: site.through.is_none(),
+            site: i,
+        })
+    }
+
     /// The shortest way from a function to an effect that it has.
     pub fn way(&self, func: usize, effect: Effect) -> Option<Way> {
-        enum Part {
-            Fact(usize),
-            Site(usize),
-        }
-        let first = *self.has.get(&(func, effect))?;
-        let mut steps = Vec::with_capacity(self.facts[first].length);
+        let fact = *self.has.get(&(func, effect))?;
+        self.follow(vec![Part::Fact(fact)])
+    }
+
+    /// The same, starting with a call that leads to such a function.
+    pub fn way_from(&self, call: &Call, effect: Effect) -> Option<Way> {
+        let fact = *self.has.get(&(call.to, effect))?;
+        self.follow(vec![Part::Fact(fact), Part::Site(call.site)])
+    }
+
+    /// The way that consists of these parts, the last one first.
+    fn follow(&self, mut next: Vec<Part>) -> Option<Way> {
+        let mut steps = Vec::new();
         // Not recursive, because a way can be very long.
-        let mut next = vec![Part::Fact(first)];
         while let Some(part) = next.pop() {
             match part {
                 Part::Fact(fact) => {
@@ -237,8 +274,8 @@ struct Search<'s, 'u, 'p> {
     /// For each function, what is true for it.
     about: Vec<Vec<(Fact<'u>, usize)>>,
     settled: HashSet<(usize, Fact<'u>)>,
-    /// The calls that were found, without their positions.
-    called: HashSet<(usize, usize, Vec<Type>)>,
+    /// The calls that were found: from where to where, and with which types.
+    called: HashSet<(u32, usize, usize, Vec<Type>)>,
     offers: Vec<Option<Offer<'u>>>,
     /// The offers that were not looked at yet, with the length of the way. If that
     /// is the same, the call that comes first in the source is better.
@@ -277,7 +314,8 @@ impl<'u> Search<'_, 'u, '_> {
                     }
                 }
                 Some(Offer::Site(site)) => {
-                    let key = (site.from, site.to, site.types.clone());
+                    let start = site.span.start;
+                    let key = (start, site.from, site.to, site.types.clone());
                     if !self.called.insert(key) {
                         continue;
                     }

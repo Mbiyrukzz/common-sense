@@ -1,8 +1,9 @@
-//! Shows what each package does to the world outside of the program.
+//! What packages do to the world outside of the program, and what they may.
 
 use cns_bytecode::Effect;
+use cns_sema::allow::Allowed;
 use cns_sema::effects::Written;
-use cns_syntax::{ENTRY, Program};
+use cns_syntax::{Diagnostic, ENTRY, Program};
 
 use crate::{Compiled, TRACE_ENDS};
 
@@ -43,6 +44,53 @@ pub fn table(compiled: &Compiled) -> String {
         format!("{}\n", line.trim_end())
     });
     lines.collect()
+}
+
+/// Shows what the project allows its packages although it does not need that.
+pub fn unused(compiled: &Compiled) -> String {
+    let (root, effects) = (&compiled.root, &compiled.checked.effects);
+    let unused = Allowed::new(&root.lines).unused(effects, &compiled.source);
+    if unused.is_empty() {
+        return String::new();
+    }
+    let lines = unused.iter().map(|&(line, effect)| {
+        let (name, _) = &root.packages[0].dependencies[line];
+        format!("    `{name}` may {}\n", what_it_is(effect))
+    });
+    let lines: String = lines.collect();
+    let file = root.manifest_of(0);
+    format!("\nAllowed in {}, but not needed:\n{lines}", file.display())
+}
+
+/// An error for each package that has an effect without being allowed to.
+pub fn not_allowed(compiled: &Compiled) -> Vec<Diagnostic> {
+    let (root, program) = (&compiled.root, &compiled.source);
+    let effects = &compiled.checked.effects;
+    let missing = Allowed::new(&root.lines).missing(effects, program);
+    let diags = missing.into_iter().map(|missing| {
+        let (from, to, effect) = (missing.from, missing.to, missing.effect);
+        let name = root.name_for(from, to);
+        let message = format!("`{name}` is not allowed to {}", what_it_is(effect));
+        let mut label = format!("this leads to `{}`", missing.way.target());
+        if !missing.call.is_direct {
+            // The code here does not show that it is this function that matters.
+            let method = func_name(from, &effects.funcs[missing.call.to], program);
+            label += &format!(" by way of `{method}`");
+        }
+        let help = root.how_to_allow(from, to, effect);
+        let mut diag = Diagnostic::new("E0602", missing.call.span, message, label);
+        if let Some(&(_, span)) = missing.way.steps.last() {
+            diag = diag.note(span, "here");
+        }
+        diag.help(format!("if it should be, {help}"))
+    });
+    diags.collect()
+}
+
+fn what_it_is(effect: Effect) -> &'static str {
+    match effect {
+        Effect::Files => "use files",
+    }
 }
 
 /// `main (src/main.cns:4:11) > report.save (../report/src/lib.cns:6:12) > File.write`

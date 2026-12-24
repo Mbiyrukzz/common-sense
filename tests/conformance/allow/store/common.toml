@@ -1,0 +1,5 @@
+[package]
+name = "store"
+
+[dependencies]
+disk = { path = "../disk", allow = ["fs"] }

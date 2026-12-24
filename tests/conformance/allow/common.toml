@@ -1,0 +1,6 @@
+[package]
+name = "allow"
+
+[dependencies]
+jobs = { path = "jobs" }
+store = { path = "store", allow = ["fs"] }

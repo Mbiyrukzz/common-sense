@@ -1,0 +1,26 @@
+import disk
+import jobs
+import store
+
+struct Own: jobs.Job {
+    n: Int
+
+    fn run(self) -> String {
+        let _ = File.remove("cns-test-allow.txt")
+        return "own"
+    }
+}
+
+fn main() {
+    print(disk.lines("a").len())
+    jobs.all([Own { n: 1 }])
+    let page = store.nothing("cns-test-allow.txt")
+    print(jobs.show(page))                      // expect-error: E0602
+    jobs.all([page])
+}
+
+// It counts even if nobody calls it, like every other error.
+fn unused() {
+    print(store.read("cns-test-allow.txt"))     // expect-error: E0602
+    let _ = disk.read("cns-test-allow.txt")
+}

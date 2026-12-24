@@ -1,0 +1,32 @@
+// options: --now 2026-01-01T00:00:00Z
+// Packages may use files if every `common.toml` on the way allows it.
+import jobs
+import store
+
+// The project may do everything, and `jobs` needs nothing to call this.
+struct Own: jobs.Job {
+    path: String
+
+    fn run(self) -> String {
+        let _ = File.append(self.path, "+")
+        return "own"
+    }
+
+    fn to_string(self) -> String {
+        return match File.read(self.path) { Ok(text) => text, Err(_) => "nothing" }
+    }
+}
+
+fn main() {
+    print(store.save("cns-test-allow.txt", "one"))      // expect: true
+    let own = Own { path: "cns-test-allow.txt" }
+    jobs.all([copy(own), copy(own)])
+    // expect: own
+    // expect: own
+    print(jobs.show(own))                               // expect: <one++>
+
+    // The type is from `disk`. This project does not list that, but `store` does.
+    let page = store.page("cns-test-allow.txt")
+    print(page.write("two"))                            // expect: true
+    jobs.all([page])                                    // expect: two
+}

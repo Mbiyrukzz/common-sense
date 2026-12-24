@@ -1,67 +1,23 @@
 //! Checks which effects the compiler finds, against what the finished code does,
 //! and what `cns effects` shows.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+mod common;
+
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::{Duration, Instant};
 
-use cns_bytecode::{Effect, Instr, Module, Native};
+use cns_bytecode::{Effect, Native};
 use cns_sema::hir;
-use cns_syntax::{Diagnostic, Missing, Sources, Span};
+use cns_syntax::{Diagnostic, Span};
 
-/// A small deterministic random generator (xorshift), so failures reproduce.
-struct Random(u64);
-
-impl Random {
-    fn next(&mut self) -> u64 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        self.0
-    }
-
-    fn below(&mut self, n: usize) -> usize {
-        (self.next() % n as u64) as usize
-    }
-
-    fn percent(&mut self, n: usize) -> bool {
-        self.below(100) < n
-    }
-
-    fn pick<T: Clone>(&mut self, from: &[T]) -> T {
-        from[self.below(from.len())].clone()
-    }
-}
+use common::{Compiled, JOBS, REPORT, Random, SHOP, cns, finished, folder, follow, needs};
 
 /// The files of a program by their path as in an import. It starts at `main`.
 type Texts = BTreeMap<String, String>;
 
-struct Compiled {
-    tree: cns_syntax::Program,
-    checked: hir::Program,
-    module: Module,
-}
-
 fn compile(texts: &Texts) -> Result<Compiled, Vec<Diagnostic>> {
-    let named = |path: &str| Some((format!("{path}.cns"), texts.get(path)?.clone()));
-    let main = named("main").unwrap();
-    let (tree, diags) = cns_syntax::load("main", main, Vec::new(), &[], &mut |wanted| {
-        named(wanted.path).ok_or(Missing {
-            label: "no such file".to_string(),
-            help: None,
-        })
-    });
-    if !diags.is_empty() {
-        return Err(diags);
-    }
-    let checked = cns_sema::check(&tree)?;
-    let module = cns_ir::compile(&checked, &tree.sources)?;
-    Ok(Compiled {
-        tree,
-        checked,
-        module,
-    })
+    common::compile(&[], &|_, path| texts.get(path).cloned())
 }
 
 fn single(source: &str) -> Texts {
@@ -70,57 +26,6 @@ fn single(source: &str) -> Texts {
 
 fn compiled(source: &str) -> Compiled {
     compile(&single(source)).unwrap_or_else(|diags| panic!("{diags:?}\n{source}"))
-}
-
-type Position = (usize, usize);
-
-/// A function in the finished code.
-#[derive(Default)]
-struct Finished {
-    calls: Vec<(usize, Position)>,
-    files: Vec<(Native, Position)>,
-    /// How many functions there are on the shortest way to one that uses files.
-    length: Option<usize>,
-}
-
-fn finished(module: &Module) -> Vec<Finished> {
-    let mut all: Vec<Finished> = Vec::new();
-    for func in &module.funcs {
-        let mut found = Finished::default();
-        for (instr, pos) in func.code.iter().zip(&func.debug) {
-            let at = (pos.line as usize, pos.col as usize);
-            match instr {
-                Instr::Call { func, .. } | Instr::Spawn { func, .. } => {
-                    found.calls.push((usize::from(func.0), at));
-                }
-                Instr::Native { func, .. } if func.effect() == Some(Effect::Files) => {
-                    found.files.push((*func, at));
-                    found.length = Some(1);
-                }
-                _ => {}
-            }
-        }
-        all.push(found);
-    }
-    let mut callers = vec![Vec::new(); all.len()];
-    for (caller, func) in all.iter().enumerate() {
-        for &(callee, _) in &func.calls {
-            callers[callee].push(caller);
-        }
-    }
-    let mut next: VecDeque<usize> = (0..all.len())
-        .filter(|&i| all[i].length.is_some())
-        .collect();
-    while let Some(callee) = next.pop_front() {
-        let length = all[callee].length.unwrap();
-        for &caller in &callers[callee] {
-            if all[caller].length.is_none() {
-                all[caller].length = Some(length + 1);
-                next.push_back(caller);
-            }
-        }
-    }
-    all
 }
 
 /// What was compared, so that a test can tell whether that was enough.
@@ -133,36 +38,11 @@ struct Seen {
     longest: usize,
 }
 
-/// Where the finished code makes a call that is written here. It starts a task
-/// where the `spawn` in front of the call is.
-fn position(sources: &Sources, span: Span) -> Position {
-    let source = &sources.files()[sources.index(span)];
-    let before = &source.text[..(span.start - source.start) as usize];
-    let start = match before.trim_end().strip_suffix("spawn") {
-        Some(before) => source.start as usize + before.len(),
-        None => span.start as usize,
-    };
-    source.position(Span::new(start, span.end as usize))
-}
-
 /// Compares the effects of functions as they are written with the finished code.
 fn compare(compiled: &Compiled, seen: &mut Seen) -> Result<(), String> {
-    let (effects, finished) = (&compiled.checked.effects, finished(&compiled.module));
-    let written = effects.funcs.iter().enumerate();
-    let written: HashMap<u32, usize> = written.map(|(i, f)| (f.span.start, i)).collect();
-    // For each function as written, all versions of it.
-    let mut versions = vec![Vec::new(); effects.funcs.len()];
-    let origins: Vec<usize> = compiled
-        .checked
-        .funcs
-        .iter()
-        .map(|func| written[&func.name_span.start])
-        .collect();
-    for (i, &origin) in origins.iter().enumerate() {
-        versions[origin].push(i);
-    }
+    let (effects, finished) = (&compiled.checked.effects, finished(compiled));
     for (i, func) in compiled.checked.funcs.iter().enumerate() {
-        let origin = origins[i];
+        let origin = finished[i].origin;
         let found = effects.of(origin).any(|effect| effect == Effect::Files);
         let name = &func.name;
         if func.is_instance {
@@ -186,27 +66,7 @@ fn compare(compiled: &Compiled, seen: &mut Seen) -> Result<(), String> {
         if Some(way.steps.len()) != finished[i].length {
             return Err(format!("there is a shorter way from `{name}`"));
         }
-        // Follows the way in the finished code, where a generic function on it can
-        // be any version that is called there.
-        let mut now = vec![i];
-        for (at, &(func, span)) in way.steps.iter().enumerate() {
-            now.retain(|&i| origins[i] == func);
-            if now.is_empty() {
-                return Err(format!("the way from `{name}` is broken at {at}: {way:?}"));
-            }
-            let position = position(&compiled.tree.sources, span);
-            if at + 1 == way.steps.len() {
-                let files = |&i: &usize| finished[i].files.contains(&(way.to, position));
-                if !now.iter().any(files) {
-                    return Err(format!("the way from `{name}` leads nowhere: {way:?}"));
-                }
-            }
-            let calls = now.iter().flat_map(|&i| &finished[i].calls);
-            let calls = calls.filter(|(_, at)| *at == position);
-            now = calls.map(|&(callee, _)| callee).collect();
-            now.sort_unstable();
-            now.dedup();
-        }
+        follow(compiled, &finished, vec![i], &way).map_err(|e| format!("from `{name}`: {e}"))?;
     }
     Ok(())
 }
@@ -747,79 +607,12 @@ fn main() { }
     assert_eq!(found.len(), 5);
 }
 
-/// A folder of its own for a test, with these files in it.
-fn folder(name: &str, files: &[(&str, &str)]) -> PathBuf {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join("effects")
-        .join(name);
-    // Left over from the last time.
-    let _ = std::fs::remove_dir_all(&dir);
-    for (path, text) in files {
-        let path = dir.join(path);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, text).unwrap();
-    }
-    dir
-}
-
-/// The exit code, stdout and stderr of `cns` in `dir`.
-fn cns(dir: &Path, args: &[&str]) -> (i32, String, String) {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_cns"));
-    let output = command.args(args).current_dir(dir).output().unwrap();
-    let text = |bytes| String::from_utf8(bytes).unwrap();
-    let (out, err) = (text(output.stdout), text(output.stderr));
-    (output.status.code().unwrap(), out, err)
-}
-
 /// What `cns effects` shows, which has to work.
 fn shown(dir: &Path, args: &[&str]) -> String {
     let (code, out, err) = cns(dir, &[&["effects"], args].concat());
     assert_eq!((code, err.as_str()), (0, ""), "{out}");
     out
 }
-
-/// A `common.toml`, with a dependency for each of these pairs of name and folder.
-fn needs(name: &str, dependencies: &[(&str, &str)]) -> String {
-    let lines = dependencies.iter();
-    let lines = lines.map(|(name, folder)| format!("{name} = {{ path = \"../{folder}\" }}\n"));
-    let lines: String = lines.collect();
-    format!("[package]\nname = \"{name}\"\n\n[dependencies]\n{lines}")
-}
-
-const REPORT: &str = r#"pub fn table(rows: List<String>) -> String {
-    return rows.join("\n")
-}
-
-pub fn save(path: String, rows: List<String>) -> Result<Int, FileError> {
-    return File.write(path, table(rows))
-}
-"#;
-
-const SHOP: &str = r#"import report
-
-fn main() {
-    match report.save("orders.txt", ["tea: 2", "cake: 1"]) {
-        Ok(size) => print("wrote ${size} bytes")
-        Err(error) => print("cannot write orders.txt: ${error}")
-    }
-}
-"#;
-
-const JOBS: &str = r#"pub trait Job {
-    fn run(self) -> Bool
-
-    fn twice(self) -> Bool {
-        return self.run() && self.run()
-    }
-}
-
-pub fn retry<T: Job>(job: T, times: Int) -> Bool {
-    for _ in 0..times {
-        if job.twice() { return true }
-    }
-    return false
-}
-"#;
 
 const EXPORT: &str = r#"import jobs
 import tools/disk
@@ -847,10 +640,7 @@ const DISK: &str = r#"pub fn write(path: String) -> Bool {
 
 #[test]
 fn each_package_is_shown() {
-    let shop = needs(
-        "shop",
-        &[("money", "money"), ("report", "report"), ("spare", "jobs")],
-    );
+    let shop = needs("shop", &["money", "report!", "spare: jobs"]);
     let other = "import money\npub fn f() -> Int { return money.f() }";
     let dir = folder(
         "packages",
@@ -867,10 +657,7 @@ fn each_package_is_shown() {
             ("jobs/src/lib.cns", JOBS),
             ("tools/common.toml", &needs("tools", &[])),
             ("tools/src/disk.cns", DISK),
-            (
-                "export/common.toml",
-                &needs("export", &[("jobs", "jobs"), ("tools", "tools")]),
-            ),
+            ("export/common.toml", &needs("export", &["jobs", "tools!"])),
             ("export/src/main.cns", EXPORT),
         ],
     );
@@ -936,14 +723,11 @@ pub struct Clean: jobs.Job {
     let dir = folder(
         "chosen",
         &[
-            (
-                "app/common.toml",
-                &needs("app", &[("jobs", "jobs"), ("tools", "tools")]),
-            ),
+            ("app/common.toml", &needs("app", &["jobs", "tools!"])),
             ("app/src/main.cns", main),
             ("jobs/common.toml", &needs("jobs", &[])),
             ("jobs/src/lib.cns", JOBS),
-            ("tools/common.toml", &needs("tools", &[("jobs", "jobs")])),
+            ("tools/common.toml", &needs("tools", &["jobs"])),
             ("tools/src/lib.cns", tools),
         ],
     );
@@ -964,14 +748,14 @@ fn packages_with_the_same_name_are_told_apart() {
     let dir = folder(
         "same",
         &[
-            ("app/common.toml", &needs("app", &[("a", "a"), ("b", "b")])),
+            ("app/common.toml", &needs("app", &["a", "b!"])),
             (
                 "app/src/main.cns",
                 "import a\nimport b\nfn main() { a.f()\nb.f() }",
             ),
-            ("a/common.toml", &needs("a", &[("util", "one")])),
+            ("a/common.toml", &needs("a", &["util: one"])),
             ("a/src/lib.cns", uses),
-            ("b/common.toml", &needs("b", &[("util", "two")])),
+            ("b/common.toml", &needs("b", &["util: two!"])),
             ("b/src/lib.cns", uses),
             ("one/common.toml", &needs("one", &[])),
             ("one/src/lib.cns", "pub fn f() { }"),
@@ -1036,7 +820,7 @@ fn long_ways_are_shortened() {
     let dir = folder(
         "long",
         &[
-            ("app/common.toml", &needs("app", &[("long", "long")])),
+            ("app/common.toml", &needs("app", &["long!"])),
             ("app/src/main.cns", "import long\nfn main() { long.f99() }"),
             ("long/common.toml", &needs("long", &[])),
             ("long/src/lib.cns", &long),

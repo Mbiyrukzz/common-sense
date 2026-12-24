@@ -1,5 +1,6 @@
 import cart
 import data/products
+import receipts
 
 fn main() {
     let stock = products.all()
@@ -12,4 +13,12 @@ fn main() {
         }
     }
     print(mine)
+
+    let path = "receipt-example.txt"
+    match receipts.save(path, mine) {
+        Ok(size) => print("wrote ${size} bytes to ${path}")
+        Err(error) => print("cannot write ${path}: ${error}")
+    }
+    // So that the example leaves nothing behind.
+    let _ = receipts.remove(path)
 }
