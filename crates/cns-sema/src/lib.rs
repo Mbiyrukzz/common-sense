@@ -7,7 +7,7 @@ mod generics;
 pub mod hir;
 mod methods;
 pub mod names;
-mod text;
+mod natives;
 mod types;
 
 pub use check::check;

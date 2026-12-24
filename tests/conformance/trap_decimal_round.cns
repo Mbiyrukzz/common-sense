@@ -1,0 +1,4 @@
+fn main() {
+    let places = -1
+    print(15d.round(places))  // expect-trap: R0014
+}

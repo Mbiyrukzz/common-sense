@@ -556,8 +556,8 @@ fn cannot_add(wanted: &TypeExpr, constraint: Constraint) -> Diagnostic {
         Constraint::Text => {
             format!("leave this out, and write a method `fn {TO_STRING}(self) -> String`")
         }
-        Constraint::Number => "only Int and Float are numbers".to_string(),
-        Constraint::Sortable => "only Int, Float and String have it".to_string(),
+        Constraint::Number => "only Int, Float and Decimal are numbers".to_string(),
+        Constraint::Sortable => "only numbers and String have it".to_string(),
         Constraint::Equal | Constraint::Key => {
             "leave this out: enums without values have it, and no other declared type".to_string()
         }

@@ -1,0 +1,92 @@
+struct Line { name: String, price: Decimal, count: Int }
+
+enum Discount { None_, Percent(Decimal), Fixed(Decimal, String) }
+
+fn sum<T: Number>(items: List<T>, start: T) -> T {
+    var total = start
+    for item in items { total += item }
+    return total
+}
+
+fn show(text: String) -> String {
+    return match text.parse_decimal() {
+        Some(value) => "${value}"
+        None => "no Decimal"
+    }
+}
+
+fn reduce(price: Decimal, by: Discount) -> Decimal {
+    return match by {
+        None_ => price
+        Percent(rate) => (price * (100d - rate) / 100d).round(2)
+        Fixed(amount, _) => price - amount
+    }
+}
+
+fn double(value: mut Decimal) { value *= 2d }
+
+fn main() {
+    print(0.1d + 0.2d)                         // expect: 0.3
+    print(0.1d + 0.2d == 0.3d)                 // expect: true
+    print("${19.90d} ${5d} ${-0.5d} ${1_000.50d} ${007d}")  // expect: 19.90 5 -0.5 1000.50 7
+    print("${1.50d + 1.5d} ${1.5d * 1.50d} ${2d - 3.25d}")  // expect: 3.00 2.250 -1.25
+    print("${10d / 4d} ${10.00d / 4d} ${1d / 3d}")          // expect: 2.5 2.50 0.3333333333333333333333333333333333
+    print("${2d / 3d} ${100d / 0.5d}")                      // expect: 0.6666666666666666666666666666666667 200
+    print("${7.5d % 2d} ${-7.5d % 2d}")                     // expect: 1.5 -1.5
+    print(9_999_999_999_999_999_999_999_999_999_999_999d)   // expect: 9999999999999999999999999999999999
+    print(-0.0000000000000000000000000000000001d)           // expect: -0.0000000000000000000000000000000001
+
+    // Zeros at the end show, but make no difference.
+    print("${1.0d == 1.00d} ${1.0d != 1.00d} ${1.1d != 1.10d}")  // expect: true false false
+    print("${1.5d < 1.50d} ${1.5d <= 1.50d} ${2d > 1.99d} ${-1d >= 0d}")  // expect: false true true false
+    if 0.10d != 0.1d { print("wrong") } else { print("same") }    // expect: same
+
+    print("${2.5d.round(0)} ${-2.5d.round(0)} ${0.125d.round(2)}")            // expect: 3 -3 0.13
+    print("${2.5d.round_even(0)} ${3.5d.round_even(0)} ${0.125d.round_even(2)}")  // expect: 2 4 0.12
+    print("${2.99d.round_down(1)} ${-2.99d.round_down(0)}")  // expect: 2.9 -2
+    print("${5d.round(2)} ${9.999d.round(2)}")  // expect: 5.00 10.00
+
+    print("${to_decimal(-7)} ${to_int(-7.9d)} ${to_float(0.1d)}")  // expect: -7 -7 0.1
+    print(to_string(1.20d) + "!")              // expect: 1.20!
+    print("${show("12.50")} ${show("-3")}, ${show("1e3")}, ${show(".5")}, ${show("")}")  // expect: 12.50 -3, no Decimal, no Decimal, no Decimal
+
+    // In structs, enums, lists, maps and generic functions.
+    let lines = [
+        Line { name: "tea", price: 3.49d, count: 3 },
+        Line { name: "cup", price: 12.00d, count: 1 },
+    ]
+    var total = 0d
+    for line in lines { total += line.price * to_decimal(line.count) }
+    print(total)                               // expect: 22.47
+    print(reduce(total, Discount.Percent(12.5d)))      // expect: 19.66
+    print(reduce(total, Discount.Fixed(0.47d, "x")))   // expect: 22.00
+    print(reduce(total, Discount.None_))       // expect: 22.47
+    print(sum([0.1d, 0.2d, 0.30d], 0d))        // expect: 0.60
+    print(sum([1, 2], 0))                      // expect: 3
+
+    var prices = [2.5d, -1d, 2.50d, 0.99d]
+    prices.sort()
+    var texts: List<String> = []
+    for price in prices { texts.push(to_string(price)) }
+    print(texts.join(" "))                     // expect: -1 0.99 2.5 2.50
+    prices[0] = 7d
+    prices[0] += 0.5d
+    prices.push(prices[0] / 3d)
+    double(mut prices[1])
+    print("${prices[0]} ${prices[1]} ${prices[4]}")  // expect: 7.5 1.98 2.5
+    var rates = ["std": 0.20d]
+    rates["std"] -= 0.05d
+    rates["low"] = 0.05d
+    print(rates["std"] * rates["low"])         // expect: 0.0075
+    match prices.get(9) {
+        Some(price) => print(price)
+        None => print("none")                  // expect: none
+    }
+
+    // The old value is still there while the new one is computed.
+    var a = 1.5d
+    a = a * a - a
+    print(a)                                   // expect: 0.75
+    a = -a
+    print(-a)                                  // expect: 0.75
+}

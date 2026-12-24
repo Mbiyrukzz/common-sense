@@ -226,10 +226,23 @@ pub struct Expr {
     pub height: u32,
 }
 
+/// `coefficient` / 10^`scale`
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Decimal {
+    pub coefficient: u128,
+    pub scale: u32,
+}
+
+impl Decimal {
+    /// The most digits one can have, and also the most behind the point.
+    pub const DIGITS: u32 = 34;
+}
+
 #[derive(Debug)]
 pub enum ExprKind {
     Int(i64),
     Float(f64),
+    Decimal(Decimal),
     Bool(bool),
     /// A string literal; more than one part means it has `${...}` holes.
     Str(Vec<StrPart>),

@@ -16,9 +16,10 @@ use crate::names::closest;
 pub mod traits;
 use traits::{Has, Requires, builtin_constraint};
 
-const PRIMITIVES: [(&str, Type); 4] = [
+const PRIMITIVES: [(&str, Type); 5] = [
     ("Int", Type::Int),
     ("Float", Type::Float),
+    ("Decimal", Type::Decimal),
     ("Bool", Type::Bool),
     ("String", Type::String),
 ];
@@ -825,7 +826,7 @@ impl<'a> Types<'a> {
                 let help = match closest(name, names.chain(self.declared_names())) {
                     Some(similar) => format!("did you mean `{similar}`?"),
                     None => "define it with `struct` or `enum`; the built-in types are \
-                             Int, Float, Bool, String, Option, Result, List and Map"
+                             Int, Float, Decimal, Bool, String, Option, Result, List and Map"
                         .to_string(),
                 };
                 diags.push(
@@ -1165,7 +1166,7 @@ impl<'a> Types<'a> {
             Type::Error => true,
             Type::Param(id) => self.params[id].allows(constraint),
             Type::Int => true,
-            Type::Float => constraint != Key,
+            Type::Float | Type::Decimal => constraint != Key,
             Type::Bool => !matches!(constraint, Sortable | Number),
             Type::String => constraint != Number,
             Type::Struct(_) | Type::Enum(_) if constraint == Text => {
@@ -1257,11 +1258,11 @@ impl<'a> Types<'a> {
                 "Key",
                 "that takes Int, Bool, String, or an enum without values",
             ),
-            Constraint::Sortable => ("Sortable", "that takes Int, Float or String"),
-            Constraint::Number => ("Number", "that takes Int or Float"),
+            Constraint::Sortable => ("Sortable", "that takes a number or a String"),
+            Constraint::Number => ("Number", "that takes Int, Float or Decimal"),
             Constraint::Text => (
                 "Text",
-                "that takes Int, Float, Bool, String, or a type with a `to_string` method",
+                "that takes a number, Bool, String, or a type with a `to_string` method",
             ),
         };
         let (name, param) = (self.name(ty), &self.params[param].name);
@@ -1286,6 +1287,7 @@ impl<'a> Types<'a> {
         match ty {
             Type::Int => "Int".to_string(),
             Type::Float => "Float".to_string(),
+            Type::Decimal => "Decimal".to_string(),
             Type::Bool => "Bool".to_string(),
             Type::String => "String".to_string(),
             Type::Param(id) => self.params[id].name.clone(),

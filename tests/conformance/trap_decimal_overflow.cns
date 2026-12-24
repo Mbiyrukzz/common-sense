@@ -1,0 +1,6 @@
+fn main() {
+    var n = 10d
+    for i in 0..5 { n *= n }
+    print(n)          // expect: 100000000000000000000000000000000
+    print(n * 100d)   // expect-trap: R0013
+}

@@ -9,3 +9,5 @@ workspace = true
 
 [dependencies]
 cns-syntax.workspace = true
+# Only for the names of the functions in the VM.
+cns-bytecode.workspace = true

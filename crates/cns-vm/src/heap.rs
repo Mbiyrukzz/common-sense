@@ -8,9 +8,10 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use cns_bytecode::{Files, Reg, Ty};
+use cns_bytecode::{Decimal, Files, Reg, Ty};
 
 use crate::TrapKind;
+use crate::decimal::compare;
 use crate::word::Word;
 
 type Result<T> = std::result::Result<T, TrapKind>;
@@ -296,17 +297,23 @@ impl List {
         Ok(())
     }
 
-    /// Puts elements that are one Int, Float or String in order. None of these
-    /// can be told apart from its equals, so it does not matter which goes first.
-    pub fn sort(&mut self, ty: Ty) {
+    /// Puts elements in order that are one Int, Float, String or Decimal. The
+    /// types are those of the values that make up an element. Only equal Decimals
+    /// can be told apart, like 1.0 and 1.00, and those keep their order.
+    pub fn sort(&mut self, types: &Files<Vec<Ty>>) {
         let Parts { words, objects, .. } = &mut self.parts;
-        match ty {
-            Ty::Int => words.sort_unstable_by_key(|word| word.int()),
-            Ty::Float => words.sort_unstable_by(|a, b| {
+        match types.words[..] {
+            [] => objects.sort_unstable_by(|a, b| object(a).str().cmp(object(b).str())),
+            [Ty::Float] => words.sort_unstable_by(|a, b| {
                 let (a, b) = (a.float(), b.float());
                 a.is_nan().cmp(&b.is_nan()).then(a.total_cmp(&b))
             }),
-            _ => objects.sort_unstable_by(|a, b| object(a).str().cmp(object(b).str())),
+            [_] => words.sort_unstable_by_key(|word| word.int()),
+            _ => {
+                let decimal = |pair: &[Word; 2]| Decimal::from_words(pair.map(Word::int));
+                let (pairs, _) = words.as_chunks_mut::<2>();
+                pairs.sort_by(|a, b| compare(decimal(a), decimal(b)));
+            }
         }
     }
 

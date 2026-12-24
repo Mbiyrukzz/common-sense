@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use cns_bytecode::Ty;
+use cns_bytecode::{Decimal, Native, Ty};
 use cns_sema::hir::{
     self, AliasId, Arg, ArmBody, BinOp, Binding, Effect, Expr, ExprKind, LocalId, Method, Mode,
     Place, Type, UnOp,
@@ -10,6 +10,9 @@ use cns_syntax::Span;
 use crate::collections::{Opened, Target, steps};
 use crate::layout::Layouts;
 use crate::mir::*;
+
+// The lexer has made sure that literals fit.
+const _: () = assert!(hir::Decimal::DIGITS == Decimal::DIGITS);
 
 pub fn lower(program: &hir::Program, layouts: &Layouts, func: &hir::Func) -> Body {
     let mut lower = Lower {
@@ -433,7 +436,7 @@ impl Lower<'_> {
                 self.current = second;
                 self.branch(b, yes, no);
             }
-            ExprKind::Binary(BinOp::Ne, a, b) => {
+            ExprKind::Binary(BinOp::Ne, a, b) if a.ty != Type::Decimal => {
                 let (a, b) = self.pair(a, b);
                 let equal = self.temp(Type::Bool).first;
                 self.assign(equal, Rvalue::Binary(BinOp::Eq, a, b), cond.span);
@@ -527,11 +530,58 @@ impl Lower<'_> {
             .collect()
     }
 
-    /// Evaluates two expressions that `==` or arithmetic works on. For enums
-    /// without values that leaves only the Int that tells the variant.
+    /// Evaluates two expressions that `==` or arithmetic works on, except for
+    /// Decimals. For enums without values that leaves only the Int that tells the
+    /// variant.
     fn pair(&mut self, a: &Expr, b: &Expr) -> (LocalId, LocalId) {
         let slots = self.operands(&[a, b]);
         (slots[0].first, slots[1].first)
+    }
+
+    /// Arithmetic with and comparisons of Decimals.
+    fn decimals(&mut self, op: BinOp, a: &Expr, b: &Expr, dst: LocalId, span: Span) {
+        let mut args = self.operands(&[a, b]);
+        if let BinOp::Gt | BinOp::Ge = op {
+            args.reverse();
+        }
+        let (func, result) = match op {
+            BinOp::Add => (Native::DecimalAdd, Type::Decimal),
+            BinOp::Sub => (Native::DecimalSub, Type::Decimal),
+            BinOp::Mul => (Native::DecimalMul, Type::Decimal),
+            BinOp::Div => (Native::DecimalDiv, Type::Decimal),
+            BinOp::Rem => (Native::DecimalRem, Type::Decimal),
+            BinOp::Eq | BinOp::Ne => (Native::DecimalEq, Type::Bool),
+            BinOp::Lt | BinOp::Gt => (Native::DecimalLt, Type::Bool),
+            BinOp::Le | BinOp::Ge => (Native::DecimalLe, Type::Bool),
+            BinOp::And | BinOp::Or => unreachable!("only on Bools"),
+        };
+        self.native(func, &args, result, dst, span);
+        if op == BinOp::Ne {
+            self.assign(dst, Rvalue::Unary(UnOp::Not, dst), span);
+        }
+    }
+
+    /// The slot with a value that has a text form, as `Format` and `Print` can
+    /// use it.
+    fn shown(&mut self, value: Slots, ty: Type, span: Span) -> LocalId {
+        if ty != Type::Decimal {
+            return value.first;
+        }
+        let text = self.temp(Type::String).first;
+        self.native(Native::DecimalToString, &[value], Type::String, text, span);
+        text
+    }
+
+    /// Calls a function of the VM. Its result ends up in the slots from `dst` on,
+    /// which are written after all arguments are read.
+    pub fn native(&mut self, func: Native, args: &[Slots], result: Type, dst: LocalId, span: Span) {
+        let count = self.layouts.slots(result).len();
+        let kind = StmtKind::Native {
+            func,
+            args: args.iter().copied().flat_map(Slots::iter).collect(),
+            results: (dst..dst + count).collect(),
+        };
+        self.emit(kind, span);
     }
 
     fn call(&mut self, func: hir::FuncId, args: &[Arg], dst: Slots, span: Span) {
@@ -746,6 +796,15 @@ impl Lower<'_> {
         let value = match &expr.kind {
             ExprKind::Int(n) => Rvalue::Int(*n),
             ExprKind::Float(f) => Rvalue::Float(*f),
+            ExprKind::Decimal(d) => {
+                let decimal = i128::try_from(d.coefficient).ok();
+                let decimal = decimal.and_then(|n| Decimal::new(n, d.scale));
+                let words = decimal.expect("the lexer checks this").words();
+                for (i, word) in words.into_iter().enumerate() {
+                    self.assign(dst + i, Rvalue::Int(word), span);
+                }
+                return;
+            }
             ExprKind::Bool(b) => Rvalue::Bool(*b),
             ExprKind::Str(s) => Rvalue::Str(s.clone()),
             ExprKind::Place(_) | ExprKind::Move(_) | ExprKind::Field(..) | ExprKind::Try(_) => {
@@ -787,6 +846,11 @@ impl Lower<'_> {
                 self.method(*on, base, args, expr.ty, dst, span);
                 return self.reuse_temps(outer_temps, span);
             }
+            ExprKind::Unary(UnOp::Neg, operand) if operand.ty == Type::Decimal => {
+                let operand = self.operand(operand);
+                self.native(Native::DecimalNeg, &[operand], expr.ty, dst, span);
+                return self.reuse_temps(outer_temps, span);
+            }
             ExprKind::Unary(op, operand) => Rvalue::Unary(*op, self.operand(operand).first),
             ExprKind::Binary(BinOp::And | BinOp::Or, ..) => {
                 let (yes, no, done) = (self.new_block(), self.new_block(), self.new_block());
@@ -798,6 +862,10 @@ impl Lower<'_> {
                 }
                 self.current = done;
                 return;
+            }
+            ExprKind::Binary(op, a, b) if a.ty == Type::Decimal => {
+                self.decimals(*op, a, b, dst, span);
+                return self.reuse_temps(outer_temps, span);
             }
             ExprKind::Binary(op, a, b) => {
                 let (a, b) = self.pair(a, b);
@@ -822,15 +890,32 @@ impl Lower<'_> {
                 return self.reuse_temps(outer_temps, span);
             }
             ExprKind::Print(value) => {
-                let value = self.operand(value).first;
-                self.emit(StmtKind::Print(value), span);
+                let slots = self.operand(value);
+                let text = self.shown(slots, value.ty, span);
+                self.emit(StmtKind::Print(text), span);
+                return self.reuse_temps(outer_temps, span);
+            }
+            ExprKind::ToInt(value) | ExprKind::ToFloat(value) if value.ty == Type::Decimal => {
+                let func = match expr.ty {
+                    Type::Int => Native::DecimalToInt,
+                    _ => Native::DecimalToFloat,
+                };
+                let value = self.operand(value);
+                self.native(func, &[value], expr.ty, dst, span);
+                return self.reuse_temps(outer_temps, span);
+            }
+            ExprKind::ToDecimal(value) => {
+                let value = self.operand(value);
+                self.native(Native::IntToDecimal, &[value], expr.ty, dst, span);
                 return self.reuse_temps(outer_temps, span);
             }
             ExprKind::ToInt(value) => Rvalue::FloatToInt(self.operand(value).first),
             ExprKind::ToFloat(value) => Rvalue::IntToFloat(self.operand(value).first),
             ExprKind::Format(parts) => {
-                let parts = self.operands(&parts.iter().collect::<Vec<_>>());
-                Rvalue::Format(parts.iter().map(|part| part.first).collect())
+                let slots = self.operands(&parts.iter().collect::<Vec<_>>());
+                let slots = slots.into_iter().zip(parts);
+                let texts = slots.map(|(slots, part)| self.shown(slots, part.ty, part.span));
+                Rvalue::Format(texts.collect())
             }
         };
         self.assign(dst, value, span);

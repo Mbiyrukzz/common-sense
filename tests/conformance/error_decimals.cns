@@ -1,0 +1,30 @@
+struct Decimal { x: Int }                      // expect-error: E0301
+
+fn pay(amount: Decimal) { }
+fn add<T: Number>(a: T, b: T) -> T { return a + b }
+
+fn main() {
+    let price = 19.90d
+    let count = 3
+    let rate = 0.2
+    print(price * count)                       // expect-error: E0313
+    print(price * 3)                           // expect-error: E0313
+    print(1.5 * price)                         // expect-error: E0313
+    print(price * rate)                        // expect-error: E0313
+    print(price == 19.9)                       // expect-error: E0313
+    pay(5)                                     // expect-error: E0310
+    pay(5.5)                                   // expect-error: E0310
+    pay(count)                                 // expect-error: E0310
+    pay("5")                                   // expect-error: E0310
+    let whole: Int = price                     // expect-error: E0310
+    let near: Float = price                    // expect-error: E0310
+    let text: String = price                   // expect-error: E0310
+    print(to_decimal(rate))                    // expect-error: E0310
+    print(to_decimal("1.5"))                   // expect-error: E0310
+    print(price.round())                       // expect-error: E0315
+    print(price.round(1d))                     // expect-error: E0310
+    print(price.floor())                       // expect-error: E0316
+    price.round(1)                             // expect-error: E0307
+    let prices: Map<Decimal, Int> = [:]        // expect-error: E0333
+    add(1d, 1.0)                               // expect-error: E0310
+}

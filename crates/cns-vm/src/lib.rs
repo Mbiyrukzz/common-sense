@@ -4,7 +4,9 @@
 //! objects to be of the right kind, but verification guarantees that this never
 //! fails. What a word is does not even get checked, see [`Word`].
 
+mod decimal;
 mod heap;
+mod native;
 mod text;
 mod word;
 
@@ -14,11 +16,12 @@ use std::io::{self, Write};
 use std::rc::Rc;
 
 use cns_bytecode::{
-    ArgsIdx, Collection, Const, Files, Function, Instr, Module, Pos, Reg, Ty, VerifiedModule,
+    ArgsIdx, Collection, Const, Decimal, Files, Function, Instr, Module, Pos, Reg, Ty,
+    VerifiedModule,
 };
 
 use heap::{Given, Key, List, Map, Meter, Object, Slot, Text, give, object};
-use text::Room;
+use native::Room;
 use word::Word;
 
 /// Bounds on what a program may use.
@@ -58,7 +61,7 @@ pub enum TrapKind {
     IntegerOverflow,
     DivideByZero,
     StackOverflow,
-    FloatNotAnInt,
+    NotAnInt,
     StringTooLong,
     BudgetSpent,
     Output(io::Error),
@@ -67,6 +70,8 @@ pub enum TrapKind {
     OutOfMemory,
     NoSuchSlice { start: i64, end: i64, len: usize },
     EmptyPattern,
+    DecimalOverflow,
+    NoSuchPlaces { places: i64 },
 }
 
 impl TrapKind {
@@ -75,7 +80,7 @@ impl TrapKind {
             TrapKind::IntegerOverflow => "R0001",
             TrapKind::DivideByZero => "R0002",
             TrapKind::StackOverflow => "R0003",
-            TrapKind::FloatNotAnInt => "R0004",
+            TrapKind::NotAnInt => "R0004",
             TrapKind::StringTooLong => "R0005",
             TrapKind::BudgetSpent => "R0006",
             TrapKind::Output(_) => "R0007",
@@ -84,6 +89,8 @@ impl TrapKind {
             TrapKind::OutOfMemory => "R0010",
             TrapKind::NoSuchSlice { .. } => "R0011",
             TrapKind::EmptyPattern => "R0012",
+            TrapKind::DecimalOverflow => "R0013",
+            TrapKind::NoSuchPlaces { .. } => "R0014",
         }
     }
 }
@@ -94,7 +101,7 @@ impl fmt::Display for TrapKind {
             TrapKind::IntegerOverflow => "the result does not fit in an Int",
             TrapKind::DivideByZero => "division by zero",
             TrapKind::StackOverflow => "too many nested calls",
-            TrapKind::FloatNotAnInt => "this Float does not fit in an Int",
+            TrapKind::NotAnInt => "this number does not fit in an Int",
             TrapKind::StringTooLong => "string is too long",
             TrapKind::BudgetSpent => "execution budget is spent",
             TrapKind::Output(error) => return write!(f, "cannot write output: {error}"),
@@ -112,6 +119,14 @@ impl fmt::Display for TrapKind {
                 );
             }
             TrapKind::EmptyPattern => "the String to look for is empty",
+            TrapKind::DecimalOverflow => "the result has too many digits for a Decimal",
+            TrapKind::NoSuchPlaces { places } => {
+                let most = Decimal::DIGITS;
+                return write!(
+                    f,
+                    "cannot round to {places} decimals, only to 0 up to {most}"
+                );
+            }
         })
     }
 }
@@ -372,7 +387,7 @@ impl<'m> Vm<'m, '_> {
                     let value = regs[src.w()].float().trunc();
                     // Both bounds are exact powers of two, and NaN fails both.
                     if !(value >= i64::MIN as f64 && value < -(i64::MIN as f64)) {
-                        trap!(TrapKind::FloatNotAnInt);
+                        trap!(TrapKind::NotAnInt);
                     }
                     regs[dst.w()] = (value as i64).into();
                 }
@@ -485,7 +500,7 @@ impl<'m> Vm<'m, '_> {
                 }
 
                 Instr::Native {
-                    func: native,
+                    func: function,
                     args,
                     results,
                 } => {
@@ -493,7 +508,9 @@ impl<'m> Vm<'m, '_> {
                         meter: &self.meter,
                         max: self.limits.max_string,
                     };
-                    attempt!(text::call(native, args, results, func, regs, objs, room));
+                    attempt!(native::call(
+                        function, args, results, func, regs, objs, room
+                    ));
                 }
                 Instr::Sort { list } => {
                     // About how many comparisons it takes.
@@ -569,9 +586,7 @@ fn sort(
     let Ty::Collection(idx) = func.regs.objects[list.o()] else {
         unreachable!("verified to be a collection");
     };
-    let mut parts = collections[idx.idx()].parts().iter();
-    let item = parts.next().expect("verified to have one part");
-    heap::list_mut(&mut objs[list.o()])?.sort(item);
+    heap::list_mut(&mut objs[list.o()])?.sort(collections[idx.idx()].parts());
     Ok(())
 }
 

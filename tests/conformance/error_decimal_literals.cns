@@ -1,0 +1,8 @@
+fn main() {
+    let a = 12345678901234567890123456789012345d     // expect-error: E0103
+    let b = 0.12345678901234567890123456789012345d   // expect-error: E0103
+    let c = 1e3d                                     // expect-error: E0103
+    let d = 1.5dx                                    // expect-error: E0103
+    let e = 0x1d
+    let f = 000000000000000000000000000000000000001d
+}

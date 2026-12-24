@@ -377,9 +377,11 @@ impl<'m> Checker<'m> {
                 self.expect_same(dst, self.expect_list_type(dst)?, value)
             }
             Sort { list } => {
-                let mut parts = self.expect_list_type(list)?.iter();
-                match (parts.next(), parts.next()) {
-                    (Some(Ty::Int | Ty::Float | Ty::Str), None) => Ok(()),
+                let parts = self.expect_list_type(list)?;
+                match (&parts.words[..], &parts.objects[..]) {
+                    // Two Ints are a Decimal.
+                    ([Ty::Int | Ty::Float] | [Ty::Int, Ty::Int], []) => Ok(()),
+                    ([], [Ty::Str]) => Ok(()),
                     _ => Err(format!("{list} is a List that has no order")),
                 }
             }
@@ -1140,10 +1142,15 @@ mod tests {
             module.collections.push(Collection::List(parts));
             module
         };
-        for ty in [Ty::Int, Ty::Float, Ty::Str] {
-            assert!(verify(sort(&[ty])).is_ok());
+        for parts in [
+            &[Ty::Int][..],
+            &[Ty::Float],
+            &[Ty::Str],
+            &[Ty::Int, Ty::Int],
+        ] {
+            assert!(verify(sort(parts)).is_ok());
         }
-        for parts in [&[Ty::Bool][..], &[TREE], &[Ty::Int, Ty::Int]] {
+        for parts in [&[Ty::Bool][..], &[TREE], &[Ty::Int, Ty::Float]] {
             rejects(sort(parts), "has no order");
         }
         let map = Ty::Collection(CollectionIdx(1));

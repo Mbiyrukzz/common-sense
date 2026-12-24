@@ -67,7 +67,7 @@ macro_rules! natives {
 }
 
 // Positions and lengths count characters. A result that may be missing is an
-// Option: 0 and the value, or 1 and a zero.
+// Option: 0 and the value, or 1 and a zero. A Decimal is two Ints, see `Decimal`.
 natives! {
     0x01 Length(Str) -> (Int)
     /// Whether the first String has the second one in it.
@@ -95,6 +95,29 @@ natives! {
     /// The number that a String consists of, if it does and it fits.
     0x0e ParseInt(Str) -> (Int, Int)
     0x0f ParseFloat(Str) -> (Int, Float)
+    0x10 ParseDecimal(Str) -> (Int, Int, Int)
+
+    // These stop the program if the result has too many digits before the point,
+    // and when dividing by 0.
+    0x20 DecimalAdd(Int, Int, Int, Int) -> (Int, Int)
+    0x21 DecimalSub(Int, Int, Int, Int) -> (Int, Int)
+    0x22 DecimalMul(Int, Int, Int, Int) -> (Int, Int)
+    0x23 DecimalDiv(Int, Int, Int, Int) -> (Int, Int)
+    0x24 DecimalRem(Int, Int, Int, Int) -> (Int, Int)
+    0x25 DecimalNeg(Int, Int) -> (Int, Int)
+    0x26 DecimalEq(Int, Int, Int, Int) -> (Bool)
+    0x27 DecimalLt(Int, Int, Int, Int) -> (Bool)
+    0x28 DecimalLe(Int, Int, Int, Int) -> (Bool)
+    0x29 DecimalToString(Int, Int) -> (Str)
+    /// Drops the fraction. Stops the program if the rest does not fit.
+    0x2a DecimalToInt(Int, Int) -> (Int)
+    0x2b DecimalToFloat(Int, Int) -> (Float)
+    0x2c IntToDecimal(Int) -> (Int, Int)
+    /// The last argument says how many digits to keep behind the point. The
+    /// program stops if a Decimal cannot have that many.
+    0x2d DecimalRound(Int, Int, Int) -> (Int, Int)
+    0x2e DecimalRoundEven(Int, Int, Int) -> (Int, Int)
+    0x2f DecimalRoundDown(Int, Int, Int) -> (Int, Int)
 }
 
 impl fmt::Display for Native {

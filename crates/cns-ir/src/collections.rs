@@ -7,10 +7,8 @@
 
 use std::collections::HashSet;
 
-use cns_bytecode::{Native, Ty};
-use cns_sema::hir::{
-    self, BinOp, Element, Expr, ExprKind, LocalId, Method, Place, TextMethod, Type,
-};
+use cns_bytecode::Ty;
+use cns_sema::hir::{self, BinOp, Element, Expr, ExprKind, LocalId, Method, Place, Type};
 use cns_syntax::Span;
 
 use crate::lower::{Lower, Slots, in_place};
@@ -56,26 +54,6 @@ pub fn steps(target: &Expr) -> Vec<&Element> {
     }
     steps.reverse();
     steps
-}
-
-fn native(on: TextMethod) -> Native {
-    match on {
-        TextMethod::Len => Native::Length,
-        TextMethod::Contains => Native::Contains,
-        TextMethod::StartsWith => Native::StartsWith,
-        TextMethod::EndsWith => Native::EndsWith,
-        TextMethod::Find => Native::Find,
-        TextMethod::Slice => Native::Slice,
-        TextMethod::Split => Native::Split,
-        TextMethod::Chars => Native::Chars,
-        TextMethod::Join => Native::Join,
-        TextMethod::Trim => Native::Trim,
-        TextMethod::ToUpper => Native::ToUpper,
-        TextMethod::ToLower => Native::ToLower,
-        TextMethod::Replace => Native::Replace,
-        TextMethod::ParseInt => Native::ParseInt,
-        TextMethod::ParseFloat => Native::ParseFloat,
-    }
 }
 
 impl Lower<'_> {
@@ -350,18 +328,7 @@ impl Lower<'_> {
             let operands = self.operands(&exprs);
             let from = operands[0].first;
             match on {
-                Method::Text(on) => {
-                    let results = Slots {
-                        first: dst,
-                        ..self.layouts_slots(result)
-                    };
-                    let kind = StmtKind::Native {
-                        func: native(on),
-                        args: operands.iter().map(|slots| slots.first).collect(),
-                        results: results.iter().collect(),
-                    };
-                    self.emit(kind, span);
-                }
+                Method::Native(func) => self.native(func, &operands, result, dst, span),
                 Method::Len => self.assign(dst, Rvalue::Len(from), span),
                 Method::Keys => self.assign(dst, Rvalue::Keys(from), span),
                 Method::Values => self.assign(dst, Rvalue::Values(from), span),

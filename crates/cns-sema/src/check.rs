@@ -9,7 +9,14 @@ use crate::methods::{TO_STRING, check_traits, declare_traits};
 use crate::names::closest;
 use crate::types::{Found, Types, name_taken, private, twice};
 
-const BUILTINS: &[&str] = &["print", "to_string", "to_int", "to_float", "copy"];
+const BUILTINS: &[&str] = &[
+    "print",
+    "to_string",
+    "to_int",
+    "to_float",
+    "to_decimal",
+    "copy",
+];
 /// Variants of the built-in enums, which are written without the enum's name.
 pub const BUILTIN_VARIANTS: &[&str] = &["Some", "None", "Ok", "Err"];
 
@@ -972,6 +979,7 @@ impl<'a> Checker<'a, '_> {
         let (kind, ty) = match &expr.kind {
             ast::ExprKind::Int(n) => (ExprKind::Int(*n), Type::Int),
             ast::ExprKind::Float(f) => (ExprKind::Float(*f), Type::Float),
+            ast::ExprKind::Decimal(d) => (ExprKind::Decimal(*d), Type::Decimal),
             ast::ExprKind::Bool(b) => (ExprKind::Bool(*b), Type::Bool),
             ast::ExprKind::Str(parts) => (self.string(parts, span), Type::String),
             ast::ExprKind::Name(name) => {
@@ -1147,10 +1155,13 @@ impl<'a> Checker<'a, '_> {
             } else if matches!(ty, Type::List(_) | Type::Map(_)) && ty == right.ty {
                 Some("lists and maps have no operators; use a loop".to_string())
             } else {
-                // Only Int to Float is suggested: the other way loses digits.
-                conversion_help(&left, right.ty)
-                    .filter(|_| right.ty == Type::Float)
-                    .or_else(|| conversion_help(&right, left.ty).filter(|_| left.ty == Type::Float))
+                // Never one that loses digits: from Int, then towards Decimal.
+                let help = |from: &Expr, to: &Expr| {
+                    let exact = to.ty == Type::Decimal || to.ty == Type::Float;
+                    let exact = exact && from.ty != Type::Decimal;
+                    exact.then(|| conversion_help(from, to.ty)).flatten()
+                };
+                help(&left, &right).or_else(|| help(&right, &left))
             };
             if let Some(help) = help {
                 diag = diag.help(help);
@@ -1639,12 +1650,26 @@ impl<'a> Checker<'a, '_> {
                 (ExprKind::Format(vec![arg]), Type::String)
             }
             "to_int" => {
-                self.expect_type(&arg, Type::Float, |d| d);
+                if arg.ty != Type::Decimal {
+                    self.expect_type(&arg, Type::Float, |d| d);
+                }
                 (ExprKind::ToInt(Box::new(arg)), Type::Int)
             }
             "to_float" => {
-                self.expect_type(&arg, Type::Int, |d| d);
+                if arg.ty != Type::Decimal {
+                    self.expect_type(&arg, Type::Int, |d| d);
+                }
                 (ExprKind::ToFloat(Box::new(arg)), Type::Float)
+            }
+            "to_decimal" => {
+                if let (Type::Float | Type::String, Some(help)) =
+                    (arg.ty, conversion_help(&arg, Type::Decimal))
+                {
+                    self.expect_type(&arg, Type::Int, |d| d.help(help));
+                } else {
+                    self.expect_type(&arg, Type::Int, |d| d);
+                }
+                (ExprKind::ToDecimal(Box::new(arg)), Type::Decimal)
             }
             "copy" => {
                 let ty = arg.ty;
@@ -1800,10 +1825,23 @@ fn conversion_help(expr: &Expr, want: Type) -> Option<String> {
     Some(match (expr.ty, want, &expr.kind) {
         (Type::Int, Type::Float, ExprKind::Int(n)) => format!("write `{n}.0`"),
         (Type::Int, Type::Float, _) => "convert it with `to_float(...)`".to_string(),
-        (Type::Float, Type::Int, _) => {
+        (Type::Int, Type::Decimal, ExprKind::Int(n)) => format!("write `{n}d`"),
+        (Type::Int, Type::Decimal, _) => "convert it with `to_decimal(...)`".to_string(),
+        (Type::Float, Type::Decimal, ExprKind::Float(f)) if (1e-5..1e16).contains(f) => {
+            format!("write `{f:?}d`")
+        }
+        (Type::Float, Type::Decimal, _) => {
+            "a Float is not exact, so it is better to use Decimal from the start; \
+             `to_string(...).parse_decimal()` takes the digits that `print` shows"
+                .to_string()
+        }
+        (Type::Decimal, Type::Float, _) => {
+            "`to_float(...)` gives the nearest Float, which is not exact".to_string()
+        }
+        (Type::Float | Type::Decimal, Type::Int, _) => {
             "`to_int(...)` converts it, dropping the fraction".to_string()
         }
-        (Type::Int | Type::Float | Type::Bool, Type::String, _) => {
+        (Type::Int | Type::Float | Type::Decimal | Type::Bool, Type::String, _) => {
             "convert it with `to_string(...)`".to_string()
         }
         (Type::String, Type::Int, _) => {
@@ -1811,6 +1849,9 @@ fn conversion_help(expr: &Expr, want: Type) -> Option<String> {
         }
         (Type::String, Type::Float, _) => {
             "`.parse_float()` reads a number, and gives an Option".to_string()
+        }
+        (Type::String, Type::Decimal, _) => {
+            "`.parse_decimal()` reads a number, and gives an Option".to_string()
         }
         _ => return None,
     })

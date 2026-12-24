@@ -29,6 +29,18 @@ Security Policy.
 
 **No implicit conversions.** Mixing Int and Float is an error with a suggested fix.
 
+**Decimals are a type of their own, with literals.** Money in Floats is wrong in ways that show up
+late, and money in cents needs care in every place. `19.90d` is as easy to write as the
+wrong thing. A `d` is needed, because what a number means should not depend on what is around it.
+
+**Decimals have 34 digits.** That is what IEEE 754 and several databases use, and more than
+any currency needs. A limit keeps a Decimal in two registers, so that arithmetic allocates nothing,
+and the cost of an operation does not grow with the number. Digits that do not fit
+are rounded and not an error, or `1d / 3d` and compound interest would be impossible.
+
+**`round` goes up in the middle.** That is what people learn at school and what most invoices need.
+Bankers' rounding has a name of its own, `round_even`, since those who need it know.
+
 **All bytecode is verified, including our own.** A compiler bug then shows up as
 a rejected module instead of undefined behaviour.
 
@@ -177,7 +189,7 @@ verifier can go unnoticed for numbers, which is why the tests run with tags.
 
 ## Next, in order
 
-1. The rest of the basics: exact decimals, dates and JSON.
+1. The rest of the basics: dates and JSON.
 2. Tasks: `scope`, `spawn`, channels, deadlines. The scheduler takes a seed, the
    clock and network can be simulated, and any failure can be replayed.
 3. Effects (`net`, `fs`), inferred per function and enforced per package.

@@ -946,6 +946,7 @@ impl<'t> Parser<'t, '_> {
                 ExprKind::Int(n)
             }
             &Tok::Float(f) => ExprKind::Float(f),
+            &Tok::Decimal(d) => ExprKind::Decimal(d),
             Tok::True => ExprKind::Bool(true),
             Tok::False => ExprKind::Bool(false),
             Tok::This => ExprKind::Name("self".to_string()),
@@ -1255,7 +1256,7 @@ fn word_help(word: &str) -> Option<String> {
 fn describe(tok: &Tok) -> String {
     let text = match tok {
         Tok::Ident(name) => return format!("`{name}`"),
-        Tok::Int(_) | Tok::Float(_) => "a number",
+        Tok::Int(_) | Tok::Float(_) | Tok::Decimal(_) => "a number",
         Tok::Str(_) => "a string",
         Tok::Eof => "the end of the code",
         Tok::Fn => "`fn`",

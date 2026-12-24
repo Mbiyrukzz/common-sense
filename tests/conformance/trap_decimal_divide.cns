@@ -1,0 +1,4 @@
+fn main() {
+    let zero = 0.00d
+    print(1d / zero)  // expect-trap: R0002
+}

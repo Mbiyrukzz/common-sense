@@ -14,11 +14,44 @@ be spread over several [modules](#modules).
 |---|---|
 | `Int` | 64-bit signed integers |
 | `Float` | 64-bit IEEE 754 numbers |
+| `Decimal` | exact decimal numbers, see [Decimals](#decimals) |
 | `Bool` | `true`, `false` |
 | `String` | Immutable UTF-8 text, see [Strings](#strings) |
 
 Types are never converted implicitly. Use `to_float`, `to_int` (drops the
-fraction) and `to_string`.
+fraction), `to_decimal` and `to_string`.
+
+## Decimals
+
+For money, and anything else where `0.1 + 0.2` has to be `0.3`:
+
+```
+let price = 19.90d
+let total = price * to_decimal(3)        // 59.70
+let tax = (total * 0.16d).round(2)       // 9.55
+print(total + tax)                       // 69.25
+```
+
+A literal ends with `d`. A Decimal has up to 34 digits, and all of them can be behind the point.
+
+- `+`, `-` and `*` are exact as long as the result has at most 34 digits, and so is `/` if
+  there is an exact result, as for `10d / 4d`. Otherwise the result is rounded to
+  the digits that fit, like `1d / 3d`. If even those before the point do not fit, the
+  program stops.
+- Zeros at the end are kept: `19.90d` prints as `19.90`, and `1.5d + 1.50d` as `3.00`. They make no
+  difference to `==`, `<` and the like.
+- A Decimal cannot be the key of a Map.
+
+| Method | Gives |
+|---|---|
+| `round(places)` | the nearest number with this many digits behind the point; `0.125d.round(2)` is `0.13` |
+| `round_even(places)` | the same, but in the middle the one that ends with an even digit: `0.12` |
+| `round_down(places)` | what is left if the other digits are cut off |
+
+The result always has exactly that many digits, so `5d.round(2)` is `5.00`.
+
+There is no conversion from Float, as its digits are not exact to begin with. If need be,
+`to_string(x).parse_decimal()` takes the digits that `print` shows.
 
 ## Strings
 
@@ -44,7 +77,7 @@ match parts[1].trim().parse_int() {
 | `trim()` | the text without white space at both ends |
 | `to_upper()` `to_lower()` | the text in capitals, or without them |
 | `replace(part, other)` | the text with `other` in place of every `part` |
-| `parse_int()` `parse_float()` | `Some(number)`, or `None` if the text is anything else |
+| `parse_int()` `parse_float()` `parse_decimal()` | `Some(number)`, or `None` if the text is anything else |
 
 A String never changes, so these all give a new value. To put many Strings together, collect
 them in a List and use [`join`](#lists).
@@ -54,9 +87,9 @@ them in a List and use [`join`](#lists).
 - `slice` stops the program if there are no such positions, or if `end` comes before `start`.
 - Every String contains the empty one, but `split` and `replace` stop the program if
   asked to look for it.
-- `parse_int` takes digits, with a `-` in front if needed. `parse_float` also takes a
-  fraction and an exponent, as in `-1.5e3`. Neither takes white space, so `trim` first. A number
-  that does not fit gives `None`.
+- `parse_int` takes digits, with a `-` in front if needed. `parse_decimal` also takes a fraction,
+  and `parse_float` an exponent as well, as in `-1.5e3`. None of them takes white space, so
+  `trim` first. A number that does not fit gives `None`.
 - `<`, `<=`, `>` and `>=` compare the first character that differs, by its Unicode number. So
   `"Z" < "a"`, and `"10" < "9"`.
 
@@ -170,7 +203,7 @@ Positions count from 0. `list[i]` stops the program if there is no such element;
 | `sort()` | puts the elements in order, lowest first |
 | `join(separator)` | one String with all elements, and the separator between them |
 
-`sort` works on Int, Float and String. NaN goes last. `join` works on String.
+`sort` works on numbers and String. NaN goes last. `join` works on String.
 
 ## Maps
 
@@ -317,11 +350,11 @@ has to be able to do:
 
 | Constraint | Allows | Types |
 |---|---|---|
-| `T: Equal` | `==` `!=` | Int, Float, Bool, String, enums without values |
+| `T: Equal` | `==` `!=` | numbers, Bool, String, enums without values |
 | `T: Key` | keys of a Map, `==` `!=` | Int, Bool, String, enums without values |
-| `T: Sortable` | `<` `<=` `>` `>=`, `sort` on a List, `==` `!=` | Int, Float, String |
-| `T: Number` | arithmetic, all of `Sortable`, text | Int, Float |
-| `T: Text` | `print`, `to_string`, `"${...}"` | Int, Float, Bool, String, types with a [text form](#text-forms) |
+| `T: Sortable` | `<` `<=` `>` `>=`, `sort` on a List, `==` `!=` | numbers, String |
+| `T: Number` | arithmetic, all of `Sortable`, text | Int, Float, Decimal |
+| `T: Text` | `print`, `to_string`, `"${...}"` | numbers, Bool, String, types with a [text form](#text-forms) |
 
 ```
 fn largest<T: Number>(items: List<T>, start: T) -> T {
@@ -658,6 +691,7 @@ value out first with `var mine = user`.
 
 - Int: `42`, `1_000`, `0xff`
 - Float: `1.5`, `2.0e-3`
+- Decimal: `1.50d`, `3d`
 - String: `"text"`, on one line. Escapes: `\n \t \r \0 \" \\ \$`.
 - `"${expression}"` inserts the text form of a value.
 
@@ -728,9 +762,9 @@ From tightest to loosest:
 |---|---|
 | `value.field` `value[key]` `value?` | structs; List and Map; Option and Result |
 | `-x` `!x` | numbers; `Bool` |
-| `*` `/` `%` | two Ints or two Floats |
+| `*` `/` `%` | two numbers of the same type |
 | `+` `-` | the same; `+` also joins Strings |
-| `<` `<=` `>` `>=` | two Ints, two Floats or two Strings |
+| `<` `<=` `>` `>=` | two numbers of the same type, or two Strings |
 | `==` `!=` | two values of one type, except structs, enums with values, lists and maps |
 | `&&` | Bool; the right side runs only if needed |
 | <code>&#124;&#124;</code> | Bool; the right side runs only if needed |
@@ -740,8 +774,8 @@ the sign of the left side.
 
 ## Built-in functions
 
-`print(value)`, `to_string(value)`, `to_int(Float)`, `to_float(Int)`,
-`copy(value)`
+`print(value)`, `to_string(value)`, `to_int(Float or Decimal)`,
+`to_float(Int or Decimal)`, `to_decimal(Int)`, `copy(value)`
 
 ## Stopping
 
@@ -750,9 +784,9 @@ These stop the program and show the active calls:
 | Code | Cause |
 |---|---|
 | R0001 | Int result out of range |
-| R0002 | Int division by zero |
+| R0002 | Int or Decimal division by zero |
 | R0003 | Too many nested calls |
-| R0004 | `to_int` of a Float that does not fit |
+| R0004 | `to_int` of a number that does not fit |
 | R0005 | String longer than 64 MiB |
 | R0006 | Budget from `--budget` spent |
 | R0007 | Output could not be written |
@@ -761,6 +795,8 @@ These stop the program and show the active calls:
 | R0010 | Strings, lists and maps need more memory than allowed: 1 GiB, or what `--memory` says |
 | R0011 | No such positions in a String for `slice` |
 | R0012 | `split` or `replace` looking for an empty String |
+| R0013 | Decimal result with too many digits |
+| R0014 | Rounding to a number of digits that a Decimal cannot have |
 
 ## Reserved words
 

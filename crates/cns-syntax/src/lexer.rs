@@ -1,3 +1,4 @@
+use crate::ast::Decimal;
 use crate::{Diagnostic, Span};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -5,6 +6,7 @@ pub enum Tok {
     Ident(String),
     Int(u64),
     Float(f64),
+    Decimal(Decimal),
     Str(Vec<StrTok>),
     Fn,
     Struct,
@@ -273,6 +275,7 @@ impl Lexer<'_, '_> {
         let digit = |c: char| c.is_ascii_digit() || c == '_';
         let hex = self.byte(0) == b'0' && self.byte(1) == b'x';
         let mut float = false;
+        let mut exponent = false;
         if hex {
             self.pos += 2;
         } else {
@@ -286,17 +289,20 @@ impl Lexer<'_, '_> {
             }
             let sign = usize::from(matches!(self.byte(1), b'+' | b'-'));
             if matches!(self.byte(0), b'e' | b'E') && self.byte(1 + sign).is_ascii_digit() {
-                float = true;
+                (float, exponent) = (true, true);
                 self.pos += 1 + sign;
                 self.take_while(digit);
             }
         }
         // Swallow anything glued on, so `12abc` is one error and not two tokens.
-        self.take_while(|c| c.is_alphanumeric() || c == '_');
+        let suffix = self.take_while(|c| c.is_alphanumeric() || c == '_');
+        let exact = suffix == "d" && !hex;
 
         let text = self.src[start..self.pos].replace('_', "");
         let parsed = if hex {
             u64::from_str_radix(&text[2..], 16).ok().map(Tok::Int)
+        } else if exact && !exponent {
+            decimal(text.trim_end_matches('d')).map(Tok::Decimal)
         } else if float {
             text.parse()
                 .ok()
@@ -306,12 +312,19 @@ impl Lexer<'_, '_> {
             text.parse().ok().map(Tok::Int)
         };
         if parsed.is_none() {
-            self.diags.push(Diagnostic::new(
+            let mut diag = Diagnostic::new(
                 "E0103",
                 self.span(start, self.pos),
                 "invalid number",
                 "malformed or too large",
-            ));
+            );
+            if exact {
+                diag = diag.help(match exponent {
+                    true => "write all digits of a Decimal, as in `1000d`".to_string(),
+                    false => format!("a Decimal has at most {} digits", Decimal::DIGITS),
+                });
+            }
+            self.diags.push(diag);
         }
         // Still yield a number, so the parser does not report a second error.
         Some(parsed.unwrap_or(Tok::Int(0)))
@@ -392,6 +405,22 @@ impl Lexer<'_, '_> {
         }
         Tok::Str(parts)
     }
+}
+
+/// Reads digits that may have a point between them. `None` if there are too many.
+fn decimal(text: &str) -> Option<Decimal> {
+    let (whole, fraction) = text.split_once('.').unwrap_or((text, ""));
+    let scale = u32::try_from(fraction.len()).ok()?;
+    let digits = format!("{whole}{fraction}");
+    let significant = digits.trim_start_matches('0');
+    if scale > Decimal::DIGITS || significant.len() > Decimal::DIGITS as usize {
+        return None;
+    }
+    let coefficient = match significant {
+        "" => 0,
+        _ => significant.parse().ok()?,
+    };
+    Some(Decimal { coefficient, scale })
 }
 
 fn keyword(word: &str) -> Option<Tok> {

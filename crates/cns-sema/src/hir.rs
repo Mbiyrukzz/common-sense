@@ -1,8 +1,9 @@
 //! The checked program: names are resolved to ids and every expression has a
 //! type. Producing one means the program is well typed.
 
+pub use cns_bytecode::Native;
 use cns_syntax::Span;
-pub use cns_syntax::ast::{BinOp, Mode, UnOp};
+pub use cns_syntax::ast::{BinOp, Decimal, Mode, UnOp};
 
 /// Index into `Program::structs`.
 pub type StructId = usize;
@@ -21,6 +22,7 @@ pub type TraitId = usize;
 pub enum Type {
     Int,
     Float,
+    Decimal,
     Bool,
     String,
     Struct(StructId),
@@ -328,6 +330,7 @@ pub struct Expr {
 pub enum ExprKind {
     Int(i64),
     Float(f64),
+    Decimal(Decimal),
     Bool(bool),
     Str(String),
     /// Reads a place and leaves it as it is.
@@ -364,8 +367,12 @@ pub enum ExprKind {
     Binary(BinOp, Box<Expr>, Box<Expr>),
     Call(FuncId, Vec<Arg>),
     Print(Box<Expr>),
+    /// From a Float or Decimal.
     ToInt(Box<Expr>),
+    /// From an Int or Decimal.
     ToFloat(Box<Expr>),
+    /// From an Int.
+    ToDecimal(Box<Expr>),
     /// Joins the text form of each part. Covers `"${...}"`, `to_string` and
     /// `+` on strings.
     Format(Vec<Expr>),
@@ -398,29 +405,9 @@ pub enum Method {
     Values,
     /// On a List of something `Sortable`.
     Sort,
-    /// On a String, except for `Join`.
-    Text(TextMethod),
-}
-
-/// What only reads Strings, and gives something new.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TextMethod {
-    Len,
-    Contains,
-    StartsWith,
-    EndsWith,
-    Find,
-    Slice,
-    Split,
-    Chars,
-    /// On a List of Strings.
-    Join,
-    Trim,
-    ToUpper,
-    ToLower,
-    Replace,
-    ParseInt,
-    ParseFloat,
+    /// A function of the VM. It reads its base and arguments, and gives
+    /// something new.
+    Native(Native),
 }
 
 impl Method {
@@ -429,7 +416,7 @@ impl Method {
         use Method::*;
         match self {
             Push | Insert | Pop | RemoveAt | RemoveKey | Sort => true,
-            Len | Get | Has | Keys | Values | Text(_) => false,
+            Len | Get | Has | Keys | Values | Native(_) => false,
         }
     }
 }
@@ -528,6 +515,7 @@ impl Expr {
         match &self.kind {
             ExprKind::Int(_)
             | ExprKind::Float(_)
+            | ExprKind::Decimal(_)
             | ExprKind::Bool(_)
             | ExprKind::Str(_)
             | ExprKind::Old => {}
@@ -557,7 +545,8 @@ impl Expr {
             | ExprKind::Unary(_, inner)
             | ExprKind::Print(inner)
             | ExprKind::ToInt(inner)
-            | ExprKind::ToFloat(inner) => inner.effects(visit),
+            | ExprKind::ToFloat(inner)
+            | ExprKind::ToDecimal(inner) => inner.effects(visit),
             ExprKind::Binary(_, a, b) => {
                 a.effects(visit);
                 b.effects(visit);

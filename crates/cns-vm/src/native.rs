@@ -1,0 +1,224 @@
+//! Calls to the functions that are part of the VM.
+//!
+//! What a function gives is measured before it is made, so that a program
+//! cannot use more memory than it may, not even for a moment.
+
+use std::rc::Rc;
+
+use cns_bytecode::{ArgsIdx, Decimal, Files, Function, Native, Reg};
+
+use crate::TrapKind;
+use crate::decimal::{self, Rounding};
+use crate::heap::{List, Meter, Object, Slot, Text, object};
+use crate::text;
+use crate::word::Word;
+
+type Result<T> = std::result::Result<T, TrapKind>;
+
+/// What new strings have to stay within.
+pub struct Room<'a> {
+    pub meter: &'a Rc<Meter>,
+    /// The longest string, in bytes.
+    pub max: usize,
+}
+
+impl Room<'_> {
+    /// A new string of `size` bytes, which `make` returns.
+    pub fn text(&self, size: usize, make: impl FnOnce() -> String) -> Result<Slot> {
+        if size > self.max {
+            return Err(TrapKind::StringTooLong);
+        }
+        self.meter.check(size)?;
+        let text = make();
+        debug_assert_eq!(text.len(), size);
+        Ok(Object::Text(Text::new(text, self.meter)?).into())
+    }
+
+    pub fn copy(&self, text: &str) -> Result<Slot> {
+        self.text(text.len(), || text.to_string())
+    }
+
+    pub fn list<'t>(&self, texts: impl Iterator<Item = &'t str>) -> Result<Slot> {
+        let width = Files {
+            words: 0,
+            objects: 1,
+        };
+        let mut list = List::new(width, self.meter)?;
+        for text in texts {
+            list.push_object(self.copy(text)?)?;
+        }
+        Ok(Object::List(list).into())
+    }
+}
+
+/// The arguments, by their position in the signature, and where the results go.
+struct Registers<'a> {
+    args: &'a [Reg],
+    results: &'a [Reg],
+    words: &'a mut [Word],
+    objects: &'a mut [Slot],
+}
+
+impl Registers<'_> {
+    fn int(&self, i: usize) -> i64 {
+        self.words[self.args[i].w()].int()
+    }
+
+    fn decimal(&self, i: usize) -> Decimal {
+        Decimal::from_words([self.int(i), self.int(i + 1)])
+    }
+
+    fn slot(&self, i: usize) -> &Slot {
+        &self.objects[self.args[i].o()]
+    }
+
+    fn text(&self, i: usize) -> &Text {
+        object(self.slot(i)).text()
+    }
+
+    fn str(&self, i: usize) -> &str {
+        self.text(i).str()
+    }
+
+    /// `part` of the string in an argument. If that is all of it, they share it.
+    fn part(&self, i: usize, part: &str, room: &Room) -> Result<Slot> {
+        match part.len() == self.str(i).len() {
+            true => Ok(self.slot(i).clone()),
+            false => room.copy(part),
+        }
+    }
+
+    fn give(&mut self, word: impl Into<Word>) -> Result<()> {
+        self.words[self.results[0].w()] = word.into();
+        Ok(())
+    }
+
+    fn give_object(&mut self, object: Slot) -> Result<()> {
+        self.objects[self.results[0].o()] = object;
+        Ok(())
+    }
+
+    /// `None` if there are too many digits.
+    fn give_decimal(&mut self, value: Option<Decimal>) -> Result<()> {
+        let words = value.ok_or(TrapKind::DecimalOverflow)?.words();
+        for (reg, word) in self.results.iter().zip(words) {
+            self.words[reg.w()] = word.into();
+        }
+        Ok(())
+    }
+
+    /// Writes an Option. `zero` fills the place of a value that is missing.
+    fn give_option<const N: usize>(
+        &mut self,
+        value: Option<[impl Into<Word>; N]>,
+        zero: impl Into<Word> + Copy,
+    ) -> Result<()> {
+        self.words[self.results[0].w()] = i64::from(value.is_none()).into();
+        let words = match value {
+            Some(words) => words.map(Into::into),
+            None => [zero.into(); N],
+        };
+        for (reg, word) in self.results[1..].iter().zip(words) {
+            self.words[reg.w()] = word;
+        }
+        Ok(())
+    }
+}
+
+/// Calls a native function: takes the arguments from the registers that `args`
+/// lists, and puts what it gives in those of `results`. `caller` has the lists.
+#[inline(never)]
+pub fn call(
+    func: Native,
+    args: ArgsIdx,
+    results: ArgsIdx,
+    caller: &Function,
+    words: &mut [Word],
+    objects: &mut [Slot],
+    room: Room,
+) -> Result<()> {
+    let mut regs = Registers {
+        args: &caller.args[args.idx()..][..func.params().len()],
+        results: &caller.args[results.idx()..][..func.results().len()],
+        words,
+        objects,
+    };
+    let room = &room;
+    let decimals = |regs: &Registers| (regs.decimal(0), regs.decimal(2));
+    let order = |regs: &Registers| decimal::compare(regs.decimal(0), regs.decimal(2));
+    match func {
+        Native::Length => regs.give(regs.text(0).len() as i64),
+        Native::Contains => regs.give(regs.str(0).contains(regs.str(1))),
+        Native::StartsWith => regs.give(regs.str(0).starts_with(regs.str(1))),
+        Native::EndsWith => regs.give(regs.str(0).ends_with(regs.str(1))),
+        Native::Find => {
+            let all = regs.text(0);
+            let at = all.str().find(regs.str(1));
+            regs.give_option(at.map(|at| [all.position(at) as i64]), 0)
+        }
+        Native::Slice => {
+            let part = text::slice(regs.text(2), regs.int(0), regs.int(1))?;
+            regs.give_object(regs.part(2, part, room)?)
+        }
+        Native::Trim => regs.give_object(regs.part(0, regs.str(0).trim(), room)?),
+        Native::ToUpper => regs.give_object(text::upper(regs.text(0), room)?),
+        Native::ToLower => regs.give_object(text::lower(regs.text(0), room)?),
+        Native::Replace => {
+            let new = text::replace(regs.str(0), regs.str(1), regs.str(2), room)?;
+            regs.give_object(new.unwrap_or_else(|| regs.slot(0).clone()))
+        }
+        Native::Split => regs.give_object(text::split(regs.str(0), regs.str(1), room)?),
+        Native::Chars => regs.give_object(text::chars(regs.str(0), room)?),
+        Native::Join => regs.give_object(text::join(object(regs.slot(0)), regs.str(1), room)?),
+        Native::ParseInt => regs.give_option(text::parse_int(regs.str(0)).map(|n| [n]), 0),
+        Native::ParseFloat => regs.give_option(text::parse_float(regs.str(0)).map(|x| [x]), 0.0),
+        Native::ParseDecimal => {
+            regs.give_option(decimal::parse(regs.str(0)).map(Decimal::words), 0)
+        }
+
+        Native::DecimalAdd => {
+            let (a, b) = decimals(&regs);
+            regs.give_decimal(decimal::add(a, b))
+        }
+        Native::DecimalSub => {
+            let (a, b) = decimals(&regs);
+            regs.give_decimal(decimal::sub(a, b))
+        }
+        Native::DecimalMul => {
+            let (a, b) = decimals(&regs);
+            regs.give_decimal(decimal::mul(a, b))
+        }
+        Native::DecimalDiv | Native::DecimalRem => {
+            let (a, b) = decimals(&regs);
+            if b.coefficient() == 0 {
+                return Err(TrapKind::DivideByZero);
+            }
+            regs.give_decimal(match func {
+                Native::DecimalDiv => decimal::div(a, b),
+                _ => decimal::rem(a, b),
+            })
+        }
+        Native::DecimalNeg => regs.give_decimal(Some(decimal::neg(regs.decimal(0)))),
+        Native::DecimalEq => regs.give(order(&regs).is_eq()),
+        Native::DecimalLt => regs.give(order(&regs).is_lt()),
+        Native::DecimalLe => regs.give(order(&regs).is_le()),
+        Native::DecimalToString => regs.give_object(room.copy(&regs.decimal(0).to_string())?),
+        Native::DecimalToInt => {
+            let whole = decimal::to_int(regs.decimal(0));
+            regs.give(whole.ok_or(TrapKind::NotAnInt)?)
+        }
+        Native::DecimalToFloat => regs.give(decimal::to_float(regs.decimal(0))),
+        Native::IntToDecimal => regs.give_decimal(Some(regs.int(0).into())),
+        Native::DecimalRound | Native::DecimalRoundEven | Native::DecimalRoundDown => {
+            let places = regs.int(2);
+            let known = u32::try_from(places).ok().filter(|&n| n <= Decimal::DIGITS);
+            let known = known.ok_or(TrapKind::NoSuchPlaces { places })?;
+            let how = match func {
+                Native::DecimalRound => Rounding::Nearest,
+                Native::DecimalRoundEven => Rounding::Even,
+                _ => Rounding::Down,
+            };
+            regs.give_decimal(decimal::round(regs.decimal(0), known, how))
+        }
+    }
+}

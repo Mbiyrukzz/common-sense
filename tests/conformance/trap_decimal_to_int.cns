@@ -1,0 +1,4 @@
+fn main() {
+    print(to_int(9223372036854775807.9d))  // expect: 9223372036854775807
+    print(to_int(9223372036854775808d))    // expect-trap: R0004
+}

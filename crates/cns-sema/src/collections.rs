@@ -18,7 +18,7 @@ const LIST_METHODS: &[(&str, Method)] = &[
     ("pop", Method::Pop),
     ("remove", Method::RemoveAt),
     ("sort", Method::Sort),
-    ("join", Method::Text(TextMethod::Join)),
+    ("join", Method::Native(Native::Join)),
 ];
 const MAP_METHODS: &[(&str, Method)] = &[
     ("len", Method::Len),
@@ -203,9 +203,10 @@ impl Checker<'_, '_> {
         if let Type::Param(id) = base.ty {
             return self.param_method(base, id, name, args, want, span);
         }
-        if base.ty == Type::String {
-            return self.text_method(base, name, args, span);
-        }
+        let base = match self.native_method(base, name, args, span) {
+            Ok(result) => return result,
+            Err(base) => base,
+        };
         let methods = match base.ty {
             Type::List(_) => LIST_METHODS,
             Type::Map(_) => MAP_METHODS,
@@ -239,7 +240,7 @@ impl Checker<'_, '_> {
             Method::Get | Method::Has | Method::RemoveAt | Method::RemoveKey => &[key],
             Method::Push => &[item],
             Method::Insert => &[key, item],
-            Method::Text(_) => &[Type::String],
+            Method::Native(_) => &[Type::String],
         };
         let values = self.method_args(name, args, params);
         if on.changes() {
@@ -253,7 +254,7 @@ impl Checker<'_, '_> {
             Method::Len => Type::Int,
             Method::Has => Type::Bool,
             Method::Push | Method::Insert | Method::Sort => Type::Unit,
-            Method::Text(_) => Type::String,
+            Method::Native(_) => Type::String,
             Method::RemoveAt => item,
             Method::Get | Method::Pop | Method::RemoveKey => {
                 self.types.option(item, span, self.diags)
@@ -270,6 +271,32 @@ impl Checker<'_, '_> {
             ty,
             span,
         }
+    }
+
+    /// Checks that the elements of a List can do what one of its methods needs.
+    fn check_items(&mut self, on: Method, item: Type, name: &Ident) {
+        let (fits, message, help) = match on {
+            Method::Sort => (
+                self.types.allows(item, Constraint::Sortable),
+                format!("a List of {} has no order", self.types.name(item)),
+                "`sort` works on numbers and String",
+            ),
+            Method::Native(Native::Join) => (
+                matches!(item, Type::String | Type::Error),
+                format!("a List of {} cannot be joined", self.types.name(item)),
+                "`join` works on a List of String; add the text form of each element to one",
+            ),
+            _ => return,
+        };
+        if fits {
+            return;
+        }
+        let known = self.types.constraint_help(item, Constraint::Sortable);
+        let known = known.filter(|_| on == Method::Sort);
+        self.diags.push(
+            Diagnostic::new("E0345", name.span, message, "not for these elements")
+                .help(known.unwrap_or(help.to_string())),
+        );
     }
 
     /// Finds a built-in method, or reports that `ty` has no such method.

@@ -1,0 +1,44 @@
+// Adds up an invoice. Every amount is a Decimal, so no cent gets lost.
+
+struct Line {
+    name: String
+    count: Int
+    price: Decimal
+
+    fn total(self) -> Decimal { return self.price * to_decimal(self.count) }
+}
+
+// Splits an amount into equal parts. The first ones get the cents that are left.
+fn split(amount: Decimal, parts: Int) -> List<Decimal> {
+    let each = (amount / to_decimal(parts)).round_down(2)
+    var left = amount - each * to_decimal(parts)
+    var shares: List<Decimal> = []
+    for i in 0..parts {
+        if left > 0d {
+            shares.push(each + 0.01d)
+            left -= 0.01d
+        } else {
+            shares.push(each)
+        }
+    }
+    return shares
+}
+
+fn main() {
+    let lines = [
+        Line { name: "Coffee", count: 3, price: 4.35d },
+        Line { name: "Grinder", count: 1, price: 89.90d },
+    ]
+    var net = 0d
+    for line in lines {
+        print("${line.count} x ${line.name}: ${line.total()}")
+        net += line.total()
+    }
+    let tax = (net * 0.16d).round(2)
+    print("Tax: ${tax}")
+    print("Total: ${net + tax}")
+
+    for i, share in split(net + tax, 3) {
+        print("Payment ${i + 1}: ${share}")
+    }
+}

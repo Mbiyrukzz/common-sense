@@ -278,8 +278,8 @@ instructions! {
     0x7d Keys { dst: Reg, map: Reg }
     /// The values of a Map as a List, in the same order.
     0x7e Values { dst: Reg, map: Reg }
-    /// Puts a List of Ints, Floats or Strings in order, the lowest first. NaN
-    /// goes last.
+    /// Puts a List of Ints, Floats, Strings or Decimals in order, the lowest
+    /// first. NaN goes last.
     0x7f Sort { list: Reg }
 }
 

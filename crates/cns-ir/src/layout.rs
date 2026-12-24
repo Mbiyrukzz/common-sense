@@ -7,6 +7,7 @@ use cns_sema::hir::{Place, Program, Step, Type};
 /// - A struct is its fields in order.
 /// - An enum is an Int telling which variant it is, then room for the values of
 ///   any variant. Variants share slots where the types allow it.
+/// - A Decimal is two Ints.
 /// - A List or Map is one slot. Its elements are laid out in the same way, but
 ///   in the collection itself.
 pub struct Layouts {
@@ -123,6 +124,8 @@ impl Layouts {
         match ty {
             Type::Int => &[Ty::Int],
             Type::Float => &[Ty::Float],
+            // See `cns_bytecode::Decimal`.
+            Type::Decimal => &[Ty::Int, Ty::Int],
             Type::Bool => &[Ty::Bool],
             Type::String => &[Ty::Str],
             Type::Struct(id) => &self.structs[id].as_ref().expect("laid out").slots,

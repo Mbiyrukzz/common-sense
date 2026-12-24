@@ -42,6 +42,7 @@ dependencies = [
 name = "cns-sema"
 version = "0.1.0"
 dependencies = [
+ "cns-bytecode",
  "cns-syntax",
 ]
 
