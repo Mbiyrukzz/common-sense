@@ -72,6 +72,7 @@ packages use files only where `common.toml` allows it.
 - [Design decisions and next steps](docs/decisions.md)
 - [Design for tasks](docs/tasks.md)
 - [Design for effects](docs/effects.md)
+- [Design for HTTP](docs/http.md)
 # common-sense
 # common-sense
 # common-sense

@@ -288,6 +288,7 @@ crosses a 32-byte line is slow. Any change to the interpreter moves all jumps, w
 
 ## Next, in order
 
-1. HTTP and databases, and with them the effect `net` and making JSON from structs and back.
+1. HTTP and the effect `net`. See the [design](http.md).
+2. Databases, and making JSON from structs and back.
 
-A JIT comes after that, using Cranelift.
+A JIT comes after these, using Cranelift.
