@@ -1,0 +1,137 @@
+// Many random changes of large maps. A list next to each one says what should be in it.
+
+struct Pair { key: String, value: List<Int> }
+
+struct Place { x: Int, y: Int }
+
+fn next(seed: mut Int) -> Int {
+    seed = (seed * 1103515245 + 12345) % 2147483648
+    return seed / 65536
+}
+
+// Adds, changes and removes entries with numbers as keys.
+fn numbers(seed: mut Int, count: Int, keys: Int) {
+    var map: Map<Int, Int> = [:]
+    // The value for each key, or -1.
+    var wanted: List<Int> = []
+    for _ in 0..keys { wanted.push(-1) }
+    var size = 0
+    for i in 0..count {
+        let at = next(mut seed) % keys
+        // These are far from each other, and some are below zero.
+        let key = (at - keys / 2) * 1_000_003
+        // First there are more and more, and then fewer.
+        let limit = if_less(i, count / 2, 70, 30)
+        if next(mut seed) % 100 < limit {
+            if !map.has(key) { size += 1 }
+            map[key] = i
+            wanted[at] = i
+        } else {
+            match map.remove(key) {
+                Some(value) => {
+                    assert(value == wanted[at])
+                    size -= 1
+                }
+                None => assert(wanted[at] == -1)
+            }
+            wanted[at] = -1
+        }
+        assert(map.len() == size)
+    }
+    var sum = 0
+    for at, value in wanted {
+        let found = match map.get((at - keys / 2) * 1_000_003) { Some(found) => found, None => -1 }
+        assert(found == value)
+    }
+    for key, value in map { sum = (sum * 31 + key % 1_000 + value) % 1_000_007 }
+    print("${map.len()} ${sum}")
+}
+
+fn if_less(a: Int, b: Int, yes: Int, no: Int) -> Int {
+    if a < b { return yes }
+    return no
+}
+
+// The same with Strings, and Lists as values. A copy must not change.
+fn texts(seed: mut Int, count: Int) -> String {
+    var map: Map<String, List<Int>> = [:]
+    var copies: List<Map<String, List<Int>>> = []
+    var sums: List<Int> = []
+    for i in 0..count {
+        let key = "key ${next(mut seed) % 300}"
+        let what = next(mut seed) % 10
+        if what < 5 {
+            if map.has(key) { map[key].push(i) } else { map[key] = [i] }
+        } else if what < 8 {
+            let _ = map.remove(key)
+        } else if what == 8 && map.has(key) {
+            let _ = map[key].pop()
+        }
+        if i % 500 == 0 {
+            copies.push(copy(map))
+            sums.push(sum(map))
+        }
+    }
+    for i, old in copies { assert(sum(old) == sums[i]) }
+    return "${map.len()} ${sum(map)} ${copies.len()} ${map.keys().join(" ").len()}"
+}
+
+fn sum(map: Map<String, List<Int>>) -> Int {
+    var sum = 0
+    for key, values in map {
+        sum = (sum * 31 + key.len()) % 1_000_007
+        for value in values { sum = (sum * 31 + value) % 1_000_007 }
+    }
+    return sum
+}
+
+fn main() {
+    var seed = 1
+    numbers(mut seed, 20_000, 3_000) // expect: 967 658687
+    numbers(mut seed, 3_000, 10) // expect: 4 43260
+    numbers(mut seed, 3_000, 40) // expect: 20 912840
+    print(texts(mut seed, 10_000)) // expect: 195 276191 20 1486
+
+    // One that is only added to at the end and taken from at the start, and so has many gaps.
+    var queue: Map<Int, Pair> = [:]
+    for i in 0..5_000 {
+        queue[i] = Pair { key: "k${i}", value: [i, i] }
+        if i >= 20 {
+            match queue.remove(i - 20) {
+                Some(pair) => assert(pair.key == "k${i - 20}" && pair.value.len() == 2)
+                None => assert(false)
+            }
+        }
+    }
+    print("${queue.len()} ${queue.keys()[0]} ${queue.values()[19].key}") // expect: 20 4980 k4999
+
+    // Emptied and used again.
+    for i in 4_980..5_000 { let _ = queue.remove(i) }
+    print(queue.len()) // expect: 0
+    queue[7] = Pair { key: "seven", value: [] }
+    print("${queue.len()} ${queue[7].key}") // expect: 1 seven
+
+    // Maps in maps, changed inside of each other.
+    var nested: Map<String, Map<Bool, Map<Int, String>>> = [:]
+    for i in 0..200 {
+        let name = "n${i % 7}"
+        if !nested.has(name) { nested[name] = [true: [:], false: [:]] }
+        nested[name][i % 2 == 0][i % 5] = "${i}"
+    }
+    let before = copy(nested)
+    nested["n3"][true] = [9: "nine"]
+    var all = ""
+    for name, by in nested { for is_even, last in by { for i, text in last { all += "${name}${is_even}${i}${text} " } } }
+    print(all.len()) // expect: 762
+    print("${before["n3"][true].len()} ${nested["n3"][true].len()}") // expect: 5 1
+
+    // Changes of one part of a value do not show in a copy either.
+    var places = ["a": Place { x: 1, y: 2 }, "b": Place { x: 3, y: 4 }]
+    let old_places = copy(places)
+    places["b"].y += 10
+    print("${places["b"].x} ${places["b"].y} ${old_places["b"].x} ${old_places["b"].y}") // expect: 3 14 3 4
+    var counts = [1: 1, 2: 2]
+    let old_counts = copy(counts)
+    counts[2] += 5
+    print("${counts[2]} ${old_counts[2]}") // expect: 7 2
+}

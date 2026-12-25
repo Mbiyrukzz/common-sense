@@ -154,7 +154,6 @@ fn not_yet(stmt: &Stmt, body: &Body, collections: &[Contents]) -> Option<&'stati
         StmtKind::Send { .. } | StmtKind::Receive { .. } | StmtKind::Close(_) => {
             return Some("channels");
         }
-        StmtKind::Put { .. } => return Some("maps"),
         // Ints, Floats and Strings are one value, and Decimals are two.
         StmtKind::Sort(list) => {
             let Ty::Collection(idx) = body.locals[*list] else {
@@ -166,7 +165,6 @@ fn not_yet(stmt: &Stmt, body: &Body, collections: &[Contents]) -> Option<&'stati
     };
     match value {
         Rvalue::Channel(_) => Some("channels"),
-        Rvalue::Locate(..) | Rvalue::Keys(_) | Rvalue::Values(_) => Some("maps"),
         // Every other collection starts as an empty one somewhere.
         Rvalue::New => {
             let mut seen = BTreeSet::new();
@@ -186,11 +184,10 @@ fn in_type(ty: Ty, collections: &[Contents], seen: &mut BTreeSet<usize>) -> Opti
     }
     let contents = &collections[idx.idx()];
     match contents.kind {
-        Kind::List => {
+        Kind::List | Kind::Map(_) => {
             let mut parts = contents.parts.iter();
             parts.find_map(|&part| in_type(part, collections, seen))
         }
-        Kind::Map(_) => Some("maps"),
         Kind::Task => Some("tasks"),
         Kind::Channel => Some("channels"),
         Kind::Link => Some("databases"),
@@ -341,7 +338,7 @@ impl Program<'_> {
         format!("static {}{name}({params})", self.result(func))
     }
 
-    /// Defines the Lists that these functions use.
+    /// Defines the Lists and Maps that these functions use.
     fn lists(&self, used: &[FuncId], out: &mut String) {
         let mut found = BTreeSet::new();
         let locals = used.iter().flat_map(|&func| &self.bodies[func].locals);
@@ -354,24 +351,49 @@ impl Program<'_> {
         }
         for &id in &found {
             let parts = self.collections[id].parts;
+            let key = match self.collections[id].kind {
+                Kind::Map(key) => Some(key),
+                _ => None,
+            };
             line!(out, "\ntypedef struct {{");
+            if key.is_some() {
+                line!(out, "    cns_entry entry;");
+            }
             for (i, ty) in parts.iter().enumerate() {
                 line!(out, "    {}p{i};", self.ty(*ty));
             }
             line!(out, "}} E{id};");
             line!(out, "struct L{id} {{");
-            line!(out, "    cns_list head;");
+            match key {
+                Some(_) => line!(out, "    union {{ cns_list head; cns_map map; }};"),
+                None => line!(out, "    cns_list head;"),
+            }
             line!(out, "    E{id} items[];");
             line!(out, "}};");
             let objects = parts.iter().enumerate().filter(|(_, ty)| ty.is_object());
             let objects: Vec<(usize, Ty)> = objects.map(|(i, ty)| (i, *ty)).collect();
+            let has_objects = !objects.is_empty() || key == Some(Ty::Str);
             for verb in ["share", "drop"] {
-                if objects.is_empty() {
+                if !has_objects {
                     continue;
                 }
                 line!(out, "static void {verb}{id}(cns_list *head) {{");
                 line!(out, "    L{id} *list = (L{id} *)head;");
-                line!(out, "    for (int64_t i = 0; i < head->size; i++) {{");
+                let count = if key.is_some() {
+                    "list->map.used"
+                } else {
+                    "head->size"
+                };
+                line!(out, "    for (int64_t i = 0; i < {count}; i++) {{");
+                if let Some(key) = key {
+                    line!(out, "        if (!list->items[i].entry.there) continue;");
+                    if key == Ty::Str {
+                        line!(
+                            out,
+                            "        cns_{verb}_text(list->items[i].entry.key.text);"
+                        );
+                    }
+                }
                 for &(i, ty) in &objects {
                     let kind = if ty == Ty::Str { "_text" } else { "" };
                     line!(out, "        cns_{verb}{kind}(list->items[i].p{i});");
@@ -379,19 +401,20 @@ impl Program<'_> {
                 line!(out, "    }}");
                 line!(out, "}}");
             }
-            let functions = match objects.is_empty() {
-                true => "0, 0".to_string(),
-                false => format!("share{id}, drop{id}"),
+            let functions = match has_objects {
+                true => format!("share{id}, drop{id}"),
+                false => "0, 0".to_string(),
             };
             let nests = objects.iter().any(|(_, ty)| *ty != Ty::Str);
+            let is_map = key.is_some();
             line!(
                 out,
-                "static const cns_kind kind{id} = {{sizeof(E{id}), {functions}, {nests}}};"
+                "static const cns_kind kind{id} = {{sizeof(E{id}), {functions}, {nests}, {is_map}}};"
             );
-            // All empty Lists are this one, until something is added.
+            // All empty ones are this one, until something is added.
             line!(
                 out,
-                "static L{id} empty{id} = {{{{.refs = 1, .kind = &kind{id}}}}};"
+                "static L{id} empty{id} = {{.head = {{.refs = 1, .kind = &kind{id}}}}};"
             );
         }
     }
@@ -488,6 +511,24 @@ impl Emitter<'_, '_> {
         (id, self.program.collections[id].parts.to_vec())
     }
 
+    /// The type of the keys, if this is a Map.
+    fn key_type(&self, local: LocalId) -> Option<Ty> {
+        match self.program.collections[self.list(local)?.idx()].kind {
+            Kind::Map(key) => Some(key),
+            _ => None,
+        }
+    }
+
+    /// The hash of a key, and the position of its entry in a Map, or -1.
+    fn search(&self, map: LocalId, key: LocalId) -> (String, String) {
+        let form = match self.body.locals[key] {
+            Ty::Str => "text",
+            _ => "number",
+        };
+        let hash = format!("cns_hash_{form}(v{key})");
+        (hash, format!("cns_find_{form}(&v{map}->map, v{key}, "))
+    }
+
     /// What to store somewhere else. A List is moved there, and a String is shared.
     /// `moved` gets the C that has to come afterwards.
     fn give(&self, local: LocalId, moved: &mut String) -> String {
@@ -576,8 +617,11 @@ impl Emitter<'_, '_> {
         line!(self.out, "    goto leave;");
     }
 
-    /// Fails unless there is an element at this position.
+    /// Fails unless there is an element at this position. In a Map, that was looked up before.
     fn check(&mut self, list: LocalId, at: LocalId, span: Span) {
+        if self.key_type(list).is_some() {
+            return;
+        }
         let place = self.place(span);
         line!(
             self.out,
@@ -586,10 +630,15 @@ impl Emitter<'_, '_> {
         );
     }
 
-    /// Makes sure that a change of this List does not show elsewhere.
+    /// Makes sure that a change of this List or Map does not show elsewhere.
     fn own(&mut self, list: LocalId, span: Span) {
         let place = self.place(span);
-        line!(self.out, "    cns_own(v{list}, {place});");
+        let form = if self.key_type(list).is_some() {
+            "_map"
+        } else {
+            ""
+        };
+        line!(self.out, "    cns_own{form}(v{list}, {place});");
     }
 
     /// The same, before an element is added.
@@ -624,22 +673,36 @@ impl Emitter<'_, '_> {
             } => self.call(*func, args, results, span),
             StmtKind::SetPart { to, at, part, src } => {
                 self.check(*to, *at, span);
-                let mut moved = String::new();
-                let value = self.give(*src, &mut moved);
-                let ty = self.body.locals[*src];
                 self.own(*to, span);
-                let place = format!("v{to}->items[v{at}].p{part}");
-                match ty.is_object() {
-                    true => {
-                        let drop = drop(ty, "old");
-                        let ty = self.program.ty(ty);
-                        line!(
-                            self.out,
-                            "    {{ {ty}old = {place}; {place} = {value};{moved} {drop} }}"
-                        );
+                self.replace(&format!("v{to}->items[v{at}].p{part}"), *src);
+            }
+            StmtKind::Put { map, key, values } => {
+                self.at(span);
+                let (hash, search) = self.search(*map, *key);
+                line!(self.out, "    {{ uint32_t hash = {hash};");
+                line!(self.out, "    int64_t at = {search}hash);");
+                line!(self.out, "    if (at < 0) {{");
+                let key = match self.body.locals[*key] {
+                    Ty::Str => format!(".text = cns_share_text(v{key})"),
+                    _ => format!(".number = v{key}"),
+                };
+                line!(
+                    self.out,
+                    "    v{map} = (void *)cns_add_entry(&v{map}->map, (cns_key){{{key}}}, hash);"
+                );
+                line!(self.out, "    at = v{map}->map.used - 1;");
+                // Nothing is there yet that would have to be freed.
+                for (i, &value) in values.iter().enumerate() {
+                    if self.body.locals[value].is_object() {
+                        line!(self.out, "    v{map}->items[at].p{i} = 0;");
                     }
-                    false => line!(self.out, "    {place} = {value};"),
                 }
+                line!(self.out, "    }}");
+                self.own(*map, span);
+                for (i, &value) in values.iter().enumerate() {
+                    self.replace(&format!("v{map}->items[at].p{i}"), value);
+                }
+                line!(self.out, "    }}");
             }
             StmtKind::Push { list, values } => {
                 self.make_room(*list, span);
@@ -669,7 +732,19 @@ impl Emitter<'_, '_> {
                         line!(self.out, "    {drop}");
                     }
                 }
-                line!(self.out, "    cns_shift(v{from}, v{at} + 1, -1);");
+                let Some(key) = self.key_type(*from) else {
+                    line!(self.out, "    cns_shift(v{from}, v{at} + 1, -1);");
+                    return;
+                };
+                if key == Ty::Str {
+                    let key = format!("v{from}->items[v{at}].entry.key.text");
+                    line!(self.out, "    {}", drop(Ty::Str, &key));
+                }
+                self.at(span);
+                line!(
+                    self.out,
+                    "    v{from} = (void *)cns_remove_entry(&v{from}->map, v{at});"
+                );
             }
             StmtKind::Sort(list) => {
                 let (_, parts) = self.parts(*list);
@@ -700,9 +775,61 @@ impl Emitter<'_, '_> {
             | StmtKind::Sleep(_)
             | StmtKind::Send { .. }
             | StmtKind::Receive { .. }
-            | StmtKind::Close(_)
-            | StmtKind::Put { .. } => unreachable!("`used` looked for these"),
+            | StmtKind::Close(_) => unreachable!("`used` looked for these"),
         }
+    }
+
+    /// Puts a value in the place of another one, and frees that.
+    fn replace(&mut self, place: &str, src: LocalId) {
+        let mut moved = String::new();
+        let value = self.give(src, &mut moved);
+        let ty = self.body.locals[src];
+        match ty.is_object() {
+            true => {
+                let drop = drop(ty, "old");
+                let ty = self.program.ty(ty);
+                line!(
+                    self.out,
+                    "    {{ {ty}old = {place}; {place} = {value};{moved} {drop} }}"
+                );
+            }
+            false => line!(self.out, "    {place} = {value};"),
+        }
+    }
+
+    /// Makes a List of the keys of a Map, or of its values.
+    fn entries(&mut self, dst: LocalId, map: LocalId, are_keys: bool, span: Span) {
+        self.at(span);
+        let (id, parts) = self.parts(dst);
+        line!(
+            self.out,
+            "    {{ L{id} *list = (void *)cns_list_for(&kind{id}, v{map}->head.size);"
+        );
+        line!(
+            self.out,
+            "    for (int64_t from = 0, to = 0; from < v{map}->map.used; from++) {{"
+        );
+        line!(
+            self.out,
+            "    if (!v{map}->items[from].entry.there) continue;"
+        );
+        for (i, ty) in parts.into_iter().enumerate() {
+            let place = match (are_keys, ty) {
+                (true, Ty::Str) => "entry.key.text".to_string(),
+                (true, _) => "entry.key.number".to_string(),
+                (false, _) => format!("p{i}"),
+            };
+            let value = format!("v{map}->items[from].{place}");
+            let value = match ty {
+                Ty::Str => format!("cns_share_text({value})"),
+                Ty::Collection(_) => format!("cns_share({value})"),
+                _ => value,
+            };
+            line!(self.out, "    list->items[to].p{i} = {value};");
+        }
+        line!(self.out, "    to++; }}");
+        self.set(dst, "list");
+        line!(self.out, "    }}");
     }
 
     /// Writes all parts of a new element.
@@ -817,10 +944,26 @@ impl Emitter<'_, '_> {
                 format!("cns_share(&empty{id})")
             }
             Rvalue::Len(src) => format!("v{src}->head.size"),
+            Rvalue::Find(from, key) if self.key_type(*from).is_some() => {
+                let (hash, search) = self.search(*from, *key);
+                format!("{search}{hash})")
+            }
             // The key of a List is the position itself.
             Rvalue::Find(from, key) => {
                 format!("(uint64_t)v{key} < (uint64_t)v{from}->head.size ? v{key} : -1")
             }
+            Rvalue::Locate(map, key) => {
+                let place = self.place(span);
+                let (hash, search) = self.search(*map, *key);
+                line!(self.out, "    v{dst} = {search}{hash});");
+                line!(
+                    self.out,
+                    "    if (cns_rare(v{dst} < 0)) cns_stop({place}, cns_no_key());"
+                );
+                return;
+            }
+            Rvalue::Keys(map) => return self.entries(dst, *map, true, span),
+            Rvalue::Values(map) => return self.entries(dst, *map, false, span),
             Rvalue::Part {
                 from,
                 at,
@@ -871,9 +1014,7 @@ impl Emitter<'_, '_> {
                     parts.join(", ")
                 )
             }
-            Rvalue::Channel(_) | Rvalue::Locate(..) | Rvalue::Keys(_) | Rvalue::Values(_) => {
-                unreachable!("`used` looked for these")
-            }
+            Rvalue::Channel(_) => unreachable!("`used` looked for these"),
         };
         self.set(dst, &value);
     }

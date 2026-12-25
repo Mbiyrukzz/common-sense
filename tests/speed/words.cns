@@ -1,0 +1,22 @@
+// Counts words in a long text, and sorts them.
+fn main() {
+    var seed = 7
+    var words: List<String> = []
+    for i in 0..200_000 {
+        seed = (seed * 1103515245 + 12345) % 2147483648
+        words.push("w${seed / 65536 % 5_000}")
+    }
+    let text = words.join(" ")
+    var counts: Map<String, Int> = [:]
+    for word in text.split(" ") {
+        match counts.get(word) {
+            Some(count) => counts[word] = count + 1
+            None => counts[word] = 1
+        }
+    }
+    var names = counts.keys()
+    names.sort()
+    var line = ""
+    for name in names { if counts[name] > 60 { line += "${name.to_upper()}: ${counts[name]} " } }
+    print("${text.len()} ${names.len()} ${line.len()}")
+}

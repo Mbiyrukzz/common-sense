@@ -1,0 +1,25 @@
+// options: --memory 1
+// A map only needs memory for what is in it, and not for everything that ever was.
+
+fn main() {
+    var waiting: Map<Int, String> = [:]
+    var sum = 0
+    for i in 0..200_000 {
+        waiting[i] = "job ${i}"
+        if i >= 100 {
+            match waiting.remove(i - 100) {
+                Some(job) => sum += job.len()
+                None => assert(false)
+            }
+        }
+    }
+    print("${waiting.len()} ${sum}") // expect: 100 1887890
+
+    // Also if it was large before.
+    for round in 0..5 {
+        for i in 0..3_000 { waiting[i] = "job" }
+        for i in 0..3_000 { let _ = waiting.remove(i) }
+        assert(waiting.len() == 100)
+    }
+    print(waiting.keys()[0]) // expect: 199900
+}

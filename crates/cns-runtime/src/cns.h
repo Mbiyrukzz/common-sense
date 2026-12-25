@@ -1,9 +1,9 @@
-/* What every native program starts with: Strings, Lists, the active calls, and the functions
-   that are in Rust. `lib.rs` has the other side of it.
+/* What every native program starts with: Strings, Lists, Maps, the active calls, and the
+   functions that are in Rust. `lib.rs` has the other side of it.
 
-   A String or List counts how many places refer to it, and is freed with the last one. Whoever
-   changes a List makes a copy first if there are others. So programs cannot tell that it is
-   shared, as in the VM. */
+   A String, List or Map counts how many places refer to it, and is freed with the last one.
+   Whoever changes a List or Map makes a copy first if there are others. So programs cannot tell
+   that it is shared, as in the VM. */
 
 #ifndef CNS_H
 #define CNS_H
@@ -85,6 +85,7 @@ _Noreturn void cns_too_deep(void);
 _Noreturn void cns_not_an_int(void);
 _Noreturn void cns_no_memory(void);
 _Noreturn void cns_no_position(int64_t at, int64_t size);
+_Noreturn void cns_no_key(void);
 _Noreturn void cns_not_true(const cns_text *condition);
 
 void cns_print_int(int64_t value);
@@ -92,6 +93,7 @@ void cns_print_float(double value);
 void cns_print_bool(bool value);
 void cns_print_text(const cns_text *value);
 cns_text *cns_format(const cns_part *parts, size_t count);
+uint32_t cns_hash_text(const cns_text *text);
 
 void cns_sort_ints(int64_t *items, size_t count);
 void cns_sort_floats(double *items, size_t count);
@@ -231,16 +233,19 @@ typedef struct cns_list {
     const struct cns_kind *kind;
 } cns_list;
 
-/* What is the same for all Lists of a type. */
+/* What is the same for all Lists or Maps of a type. */
 typedef struct cns_kind {
     /* The size of an element. */
     size_t item;
-    /* Count all Strings and Lists in the elements up or down. Missing if there are none. */
+    /* Count all objects in the elements up or down. Missing if there are none. */
     void (*share)(cns_list *);
     void (*drop)(cns_list *);
-    /* Whether there are other Lists in it. */
+    /* Whether there are other Lists or Maps in it. */
     bool nests;
+    bool is_map;
 } cns_kind;
+
+static void cns_free_map(cns_list *map);
 
 static inline void *cns_share(void *list) {
     ((cns_list *)list)->refs++;
@@ -255,13 +260,19 @@ static size_t cns_list_size(const cns_kind *kind, int64_t room) {
     return sizeof(cns_list) + items;
 }
 
+/* Frees the memory of a List or Map, but not what it refers to. */
+static void cns_free_memory(cns_list *list) {
+    if (list->kind->is_map) cns_free_map(list);
+    else cns_free(list, cns_list_size(list->kind, list->room));
+}
+
 /* Frees without recursion, as Lists can be nested deeper than the stack can go. */
 static __attribute__((noinline, unused)) void cns_free_list(cns_list *list) {
     static cns_list *waiting;
     static bool busy;
     if (!list->kind->nests) {
         if (list->kind->drop) list->kind->drop(list);
-        cns_free(list, cns_list_size(list->kind, list->room));
+        cns_free_memory(list);
         return;
     }
     list->next = waiting;
@@ -271,7 +282,7 @@ static __attribute__((noinline, unused)) void cns_free_list(cns_list *list) {
     while ((list = waiting)) {
         waiting = list->next;
         list->kind->drop(list);
-        cns_free(list, cns_list_size(list->kind, list->room));
+        cns_free_memory(list);
     }
     busy = false;
 }
@@ -339,6 +350,194 @@ static inline void cns_shift(void *list, int64_t from, int64_t by) {
     char *start = (char *)(moved + 1) + from * item;
     memmove(start + by * (ptrdiff_t)item, start, (moved->size - from) * item);
     moved->size += by;
+}
+
+/* Maps. All start with this, and then come the entries, in the order in which they were added.
+   A removed one leaves a gap, so that no other one changes its position. */
+
+typedef union {
+    /* An Int, or anything else that is one here, or a Bool. */
+    int64_t number;
+    cns_text *text;
+} cns_key;
+
+/* The values come right after it. */
+typedef struct {
+    uint32_t hash;
+    /* False in a gap. */
+    bool there;
+    cns_key key;
+} cns_entry;
+
+typedef struct {
+    /* `size` counts the entries without the gaps, and `room` those there is memory for. */
+    cns_list head;
+    /* How many there are with the gaps. */
+    int64_t used;
+    /* Where the entry of a key is: its hash in the upper half, and its position + 1 in the
+       lower one, or 0 if nothing is there. The search starts at the lower bits of the hash. There
+       are twice as many places as entries, so it always finds a free one. Missing in small
+       Maps, where looking at each entry is as fast. */
+    uint64_t *index;
+} cns_map;
+
+enum { CNS_SMALL_MAP = 8 };
+
+/* What makes the hashes different in each run. Otherwise, somebody could choose keys that all have
+   the same one, which makes a Map slow. */
+uint64_t cns_secret[2];
+
+static inline uint32_t cns_hash_number(int64_t key) {
+    unsigned __int128 all = (unsigned __int128)((uint64_t)key ^ cns_secret[0]) * cns_secret[1];
+    return (uint32_t)(all >> 64) ^ (uint32_t)all;
+}
+
+static inline size_t cns_map_size(const cns_kind *kind, int64_t room) {
+    /* The positions in the index have 32 bits. That many need more than any computer has. */
+    size_t items;
+    if (room > INT32_MAX || __builtin_mul_overflow((size_t)room, kind->item, &items)) cns_no_memory();
+    return sizeof(cns_map) + items;
+}
+
+static inline size_t cns_index_size(int64_t room) {
+    return room > CNS_SMALL_MAP ? 2 * room * sizeof(uint64_t) : 0;
+}
+
+static inline cns_entry *cns_entry_at(const cns_map *map, int64_t at) {
+    return (cns_entry *)((char *)(map + 1) + at * map->head.kind->item);
+}
+
+/* The position of a key, or -1. */
+static inline __attribute__((always_inline)) int64_t cns_search(const cns_map *map, cns_key key,
+                                                                uint32_t hash, bool is_text) {
+#define CNS_IS_KEY(entry)                                                         \
+    ((entry)->there && (is_text ? cns_same_text((entry)->key.text, key.text)      \
+                                : (entry)->key.number == key.number))
+    if (!map->index) {
+        for (int64_t at = 0; at < map->used; at++) {
+            const cns_entry *entry = cns_entry_at(map, at);
+            if (entry->hash == hash && CNS_IS_KEY(entry)) return at;
+        }
+        return -1;
+    }
+    uint32_t mask = 2 * map->head.room - 1;
+    for (uint32_t i = hash & mask;; i = (i + 1) & mask) {
+        uint64_t found = map->index[i];
+        if (!found) return -1;
+        if (found >> 32 != hash) continue;
+        int64_t at = (int64_t)(uint32_t)found - 1;
+        if (CNS_IS_KEY(cns_entry_at(map, at))) return at;
+    }
+#undef CNS_IS_KEY
+}
+
+static __attribute__((noinline, unused)) int64_t cns_find_number(const cns_map *map, int64_t key,
+                                                                 uint32_t hash) {
+    return cns_search(map, (cns_key){.number = key}, hash, false);
+}
+
+static __attribute__((noinline, unused)) int64_t cns_find_text(const cns_map *map, cns_text *key,
+                                                               uint32_t hash) {
+    return cns_search(map, (cns_key){.text = key}, hash, true);
+}
+
+static void cns_note_position(cns_map *map, uint32_t hash, int64_t at) {
+    uint32_t mask = 2 * map->head.room - 1;
+    uint32_t i = hash & mask;
+    while (map->index[i]) i = (i + 1) & mask;
+    map->index[i] = (uint64_t)hash << 32 | (uint32_t)(at + 1);
+}
+
+/* Makes the index, for the memory that there is now. */
+static void cns_make_index(cns_map *map) {
+    size_t size = cns_index_size(map->head.room);
+    map->index = 0;
+    if (!size) return;
+    map->index = cns_allocate(size);
+    memset(map->index, 0, size);
+    for (int64_t at = 0; at < map->used; at++) {
+        const cns_entry *entry = cns_entry_at(map, at);
+        if (entry->there) cns_note_position(map, entry->hash, at);
+    }
+}
+
+static void cns_free_map(cns_list *list) {
+    cns_map *map = (cns_map *)list;
+    if (map->index) cns_free(map->index, cns_index_size(map->head.room));
+    cns_free(map, cns_map_size(map->head.kind, map->head.room));
+}
+
+/* A new Map with these entries, and memory for `room`. All positions stay the same. */
+static cns_map *cns_copy_map(cns_map *map, int64_t room) {
+    const cns_kind *kind = map->head.kind;
+    cns_map *copy = cns_allocate(cns_map_size(kind, room));
+    memcpy(copy, map, sizeof(cns_map) + map->used * kind->item);
+    copy->head.refs = 1;
+    copy->head.room = room;
+    cns_make_index(copy);
+    if (kind->share) kind->share(&copy->head);
+    /* There are others, so this is not the last one. */
+    map->head.refs--;
+    return copy;
+}
+
+#define cns_own_map(owned, place)                                          \
+    do {                                                                   \
+        if (cns_rare(owned->head.refs > 1)) {                              \
+            frame.at = place;                                              \
+            owned = (void *)cns_copy_map(&owned->map, owned->head.room);   \
+        }                                                                  \
+    } while (0)
+
+/* Adds an entry for a key that is not there yet. It gets the Map with memory for its values. */
+static __attribute__((noinline, unused)) cns_map *cns_add_entry(cns_map *map, cns_key key,
+                                                                uint32_t hash) {
+    int64_t room = map->head.room;
+    if (map->used == room) room = room ? 2 * room : 4;
+    if (map->head.refs > 1) {
+        map = cns_copy_map(map, room);
+    } else if (room > map->head.room) {
+        const cns_kind *kind = map->head.kind;
+        if (map->index) cns_free(map->index, cns_index_size(map->head.room));
+        map->index = 0;
+        map = cns_resize(map, cns_map_size(kind, map->head.room), cns_map_size(kind, room));
+        map->head.room = room;
+        cns_make_index(map);
+    }
+    int64_t at = map->used++;
+    map->head.size++;
+    if (map->index) cns_note_position(map, hash, at);
+    *cns_entry_at(map, at) = (cns_entry){hash, true, key};
+    return map;
+}
+
+/* Makes a gap of an entry whose key and values are gone. Closing it at once would take long for
+   a large Map. Waiting until half of it is gaps keeps the average cost of removing low. */
+static __attribute__((noinline, unused)) cns_map *cns_remove_entry(cns_map *map, int64_t at) {
+    cns_entry_at(map, at)->there = false;
+    map->head.size--;
+    if (map->used <= 2 * map->head.size + 16) return map;
+    const cns_kind *kind = map->head.kind;
+    int64_t room = 4;
+    while (room < map->head.size) room *= 2;
+    cns_map *closed = cns_allocate(cns_map_size(kind, room));
+    *closed = *map;
+    closed->used = 0;
+    closed->head.room = room;
+    for (int64_t from = 0; from < map->used; from++) {
+        const cns_entry *entry = cns_entry_at(map, from);
+        if (entry->there) memcpy(cns_entry_at(closed, closed->used++), entry, kind->item);
+    }
+    cns_make_index(closed);
+    cns_free_map(&map->head);
+    return closed;
+}
+
+/* A List with memory for as many elements as a Map has. */
+static __attribute__((noinline, unused)) cns_list *cns_list_for(const cns_kind *kind, int64_t size) {
+    cns_list *list = cns_allocate(cns_list_size(kind, size));
+    *list = (cns_list){.refs = 1, .size = size, .room = size, .kind = kind};
+    return list;
 }
 
 /* Numbers. */

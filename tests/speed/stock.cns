@@ -1,0 +1,14 @@
+// Looks up numbers in a large map, and changes them.
+fn main() {
+    var stock: Map<Int, Int> = [:]
+    for i in 0..100_000 { stock[i * 7] = i }
+    var seed = 7
+    var sum = 0
+    for i in 0..1_000_000 {
+        seed = (seed * 1103515245 + 12345) % 2147483648
+        let key = seed / 65536 % 32_768 * 7
+        stock[key] += 1
+        sum += stock[key] % 10
+    }
+    print("${stock.len()} ${sum}")
+}

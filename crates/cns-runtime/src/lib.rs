@@ -11,8 +11,10 @@ mod text;
 use std::cell::RefCell;
 use std::ffi::{CStr, c_char, c_int};
 use std::fmt::Display;
+use std::hash::{BuildHasher, RandomState};
 use std::io::{self, ErrorKind, Write};
 use std::process::exit;
+use std::sync::LazyLock;
 
 use cns_vm::text::MakeText;
 use cns_vm::{Pos, TrapKind, append_float, call_lines, float_order, place};
@@ -79,7 +81,12 @@ pub struct Part {
 unsafe extern "C" {
     static cns_top: *const Frame;
     static mut cns_limit: *mut c_char;
+    static mut cns_secret: [u64; 2];
 }
+
+/// What the hashes of Strings depend on, which is different in each run. So nobody can choose
+/// Strings that all have the same one.
+static HASHES: LazyLock<RandomState> = LazyLock::new(RandomState::new);
 
 /// The active calls as lines of a report, innermost first.
 fn trace() -> Vec<String> {
@@ -119,8 +126,12 @@ pub extern "C" fn cns_start(program: extern "C" fn()) -> c_int {
     let run = move || {
         let here = 0u8;
         let top = (&raw const here).cast_mut().cast::<c_char>();
-        // SAFETY: the program has not started yet, so nobody else uses this.
-        unsafe { cns_limit = top.wrapping_sub(STACK - RESERVE) };
+        // SAFETY: the program has not started yet, so nobody else uses these.
+        unsafe {
+            cns_limit = top.wrapping_sub(STACK - RESERVE);
+            // Every multiple of 2 would lose a bit.
+            cns_secret = [HASHES.hash_one(1), HASHES.hash_one(2) | 1];
+        }
         program();
     };
     let thread = std::thread::Builder::new().stack_size(STACK).spawn(run);
@@ -163,6 +174,11 @@ pub extern "C" fn cns_no_memory() -> ! {
 pub extern "C" fn cns_no_position(at: i64, size: i64) -> ! {
     let len = size as usize;
     stop(TrapKind::NoSuchPosition { at, len })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn cns_no_key() -> ! {
+    stop(TrapKind::NoSuchKey)
 }
 
 /// # Safety
@@ -238,6 +254,14 @@ pub unsafe extern "C" fn cns_format(parts: *const Part, count: usize) -> *mut Te
         }
         or_stop(New.copy(text))
     })
+}
+
+/// # Safety
+/// `text` has to be a String.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cns_hash_text(text: *const Text) -> u32 {
+    // SAFETY: the caller promises this.
+    HASHES.hash_one(unsafe { Str::new(text) }.str()) as u32
 }
 
 /// The elements of a List.

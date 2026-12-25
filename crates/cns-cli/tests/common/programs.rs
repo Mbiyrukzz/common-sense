@@ -1,5 +1,5 @@
 //! Random programs with what native programs can do: numbers, Strings and their methods,
-//! structs, enums, generic types, lists and functions.
+//! structs, enums, generic types, lists, maps and functions.
 //!
 //! The rules for moving are only known roughly here, so some of the programs have errors.
 
@@ -15,6 +15,8 @@ enum Ty {
     Enum(usize),
     List(Box<Ty>),
     Option(Box<Ty>),
+    /// With the type of the keys: Int, Bool or Text.
+    Map(Box<Ty>, Box<Ty>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -160,7 +162,7 @@ impl Writer {
     }
 
     fn ty(&mut self, depth: usize) -> Ty {
-        let pick = self.random.below(if depth == 0 { 5 } else { 12 });
+        let pick = self.random.below(if depth == 0 { 5 } else { 14 });
         match pick {
             0 | 1 => Ty::Int,
             2 => Ty::Float,
@@ -169,12 +171,28 @@ impl Writer {
             5 | 6 if !self.structs.is_empty() => Ty::Struct(self.random.below(self.structs.len())),
             7 if !self.enums.is_empty() => Ty::Enum(self.random.below(self.enums.len())),
             8 => Ty::Option(Box::new(self.ty(depth - 1))),
+            12 | 13 => self.map(depth - 1),
             _ => Ty::List(Box::new(self.ty(depth - 1))),
+        }
+    }
+
+    fn map(&mut self, depth: usize) -> Ty {
+        let key = self.random.pick(&[Ty::Int, Ty::Bool, Ty::Text, Ty::Text]);
+        Ty::Map(Box::new(key), Box::new(self.ty(depth)))
+    }
+
+    /// A key that is often in a map already.
+    fn key(&mut self, ty: &Ty) -> String {
+        match ty {
+            Ty::Int => self.random.below(5).to_string(),
+            Ty::Text => format!("\"{}\"", self.random.pick(&TEXTS[..5])),
+            _ => self.random.pick(&["true", "false"]).to_string(),
         }
     }
 
     fn moves(&self, ty: &Ty) -> bool {
         match ty {
+            Ty::Map(..) => true,
             Ty::Int | Ty::Float | Ty::Bool | Ty::Text => false,
             Ty::Struct(_) | Ty::List(_) => true,
             Ty::Enum(id) => self.enums[*id].iter().flatten().any(|ty| self.moves(ty)),
@@ -352,7 +370,8 @@ impl Writer {
                     self.guarded(&format!("{place} {sign} {value}"));
                 }
             }
-            30..46 => self.change_list(),
+            30..41 => self.change_list(),
+            41..46 => self.change_map(),
             46..50 => {
                 let ty = self.ty(2);
                 let value = self.value(&ty, 2);
@@ -410,7 +429,14 @@ impl Writer {
             }
             78..86 => {
                 let item = self.ty(1);
-                let list = Ty::List(Box::new(item.clone()));
+                let (list, key) = match self.random.percent(35) {
+                    true => {
+                        let key = self.random.pick(&[Ty::Int, Ty::Bool, Ty::Text]);
+                        let map = Ty::Map(Box::new(key.clone()), Box::new(item.clone()));
+                        (map, key)
+                    }
+                    false => (Ty::List(Box::new(item.clone())), Ty::Int),
+                };
                 let place = match self.random.percent(25) {
                     true => {
                         let value = self.value(&list, 1);
@@ -429,7 +455,7 @@ impl Writer {
                 };
                 self.line(&format!("{start}for {at}, {name} in {place} {{"));
                 self.loops += 1;
-                let vars = vec![looked_at(at, Ty::Int), looked_at(name, item)];
+                let vars = vec![looked_at(at, key), looked_at(name, item)];
                 self.block(vars, depth - 1);
                 self.loops -= 1;
                 self.line(if guards.is_empty() { "}" } else { "} }" });
@@ -484,6 +510,27 @@ impl Writer {
                 self.guarded(&format!("{place}.sort()"));
             }
             _ => self.guards.clear(),
+        }
+    }
+
+    fn change_map(&mut self) {
+        let map = self.map(1);
+        let Some(place) = self.place(&map, true) else {
+            return;
+        };
+        let Ty::Map(key, item) = map else {
+            unreachable!("made above");
+        };
+        let key = self.key(&key);
+        match self.random.below(3) {
+            0 => {
+                let form = self.form(&Ty::Option(item), &format!("{place}.remove({key})"));
+                self.guarded(&format!("print({form})"));
+            }
+            _ => {
+                let value = self.value(&item, 2);
+                self.guarded(&format!("{place}[{key}] = {value}"));
+            }
         }
     }
 
@@ -600,7 +647,38 @@ impl Writer {
                 let path = format!("{path}[{at}]");
                 self.places(&path, item, wanted, guards, depth - 1, found);
             }
+            Ty::Map(key, item) => {
+                let key = self.key(key);
+                let mut guards = guards;
+                guards.push(format!("{path}.has({key})"));
+                let path = format!("{path}[{key}]");
+                self.places(&path, item, wanted, guards, depth - 1, found);
+            }
             _ => {}
+        }
+    }
+
+    /// Entries for a map, with a different key each.
+    fn entries(
+        &mut self,
+        key: &Ty,
+        count: usize,
+        mut value: impl FnMut(&mut Self) -> String,
+    ) -> String {
+        let mut keys: Vec<String> = Vec::new();
+        for _ in 0..count {
+            let key = self.key(key);
+            if !keys.contains(&key) {
+                keys.push(key);
+            }
+        }
+        let entries = keys
+            .into_iter()
+            .map(|key| format!("{key}: {}", value(self)));
+        let entries: Vec<String> = entries.collect();
+        match entries.is_empty() {
+            true => "[:]".to_string(),
+            false => format!("[{}]", entries.join(", ")),
         }
     }
 
@@ -658,12 +736,40 @@ impl Writer {
                     false => format!("{text}.split({})", self.pattern_text()),
                 }
             }
+            Ty::Map(key, item) => {
+                let count = self.random.below(4);
+                self.entries(key, count, |writer| writer.value(item, less))
+            }
+            Ty::List(item) if self.random.percent(20) => {
+                let other = self.ty(0);
+                let key = self.random.pick(&[Ty::Int, Ty::Bool, Ty::Text]);
+                let (map, method) = match self.random.percent(50) && **item == key {
+                    true => (Ty::Map(item.clone(), Box::new(other)), "keys"),
+                    false => (Ty::Map(Box::new(key), item.clone()), "values"),
+                };
+                match self.place(&map, false) {
+                    Some(place) => format!("{place}.{method}()"),
+                    None => typed(&map, &self.value(&map, less)) + "." + method + "()",
+                }
+            }
             Ty::List(item) => {
                 let count = self.random.below(4);
                 let items: Vec<String> = (0..count).map(|_| self.value(item, less)).collect();
                 format!("[{}]", items.join(", "))
             }
             Ty::Option(item) => {
+                let key = self.random.pick(&[Ty::Int, Ty::Bool, Ty::Text]);
+                let map = Ty::Map(Box::new(key.clone()), item.clone());
+                let changes = self.random.percent(50);
+                if self.random.percent(30)
+                    && let Some(place) = self.place(&map, changes)
+                {
+                    let found = format!("{place}.get({})", self.key(&key));
+                    return match self.moves(item) {
+                        true => format!("copy({found})"),
+                        false => found,
+                    };
+                }
                 let list = Ty::List(item.clone());
                 if self.random.percent(40)
                     && let Some(place) = self.place(&list, false)
@@ -852,7 +958,10 @@ impl Writer {
             12 => format!("{}.len()", self.operand(&Ty::Text, depth)),
             2 => {
                 let item = self.ty(1);
-                let list = Ty::List(Box::new(item));
+                let list = match self.random.percent(40) {
+                    true => self.map(1),
+                    false => Ty::List(Box::new(item)),
+                };
                 match self.place(&list, false) {
                     Some(place) => format!("{place}.len()"),
                     None => "0".to_string(),
@@ -903,8 +1012,19 @@ impl Writer {
     }
 
     fn bool(&mut self, depth: usize) -> String {
-        match self.random.below(9) {
+        match self.random.below(10) {
             0 => self.simple(&Ty::Bool),
+            9 => {
+                let map = self.map(1);
+                let Ty::Map(key, _) = &map else {
+                    unreachable!("made above");
+                };
+                let key = self.key(key);
+                match self.place(&map, false) {
+                    Some(place) => format!("{place}.has({key})"),
+                    None => format!("{}.has({key})", typed(&map, &self.simple(&map))),
+                }
+            }
             8 => {
                 let (text, part) = (self.operand(&Ty::Text, depth), self.value(&Ty::Text, 0));
                 let method = self.random.pick(&["contains", "starts_with", "ends_with"]);
@@ -1001,6 +1121,10 @@ impl Writer {
                     false => format!("E{id}.V0({})", values.join(", ")),
                 }
             }
+            Ty::Map(key, item) => {
+                let count = self.random.below(3);
+                self.entries(key, count, |writer| writer.simple(item))
+            }
             Ty::List(item) => {
                 let count = [0, 0, 1, 2][self.random.below(4)];
                 let items: Vec<String> = (0..count).map(|_| self.simple(item)).collect();
@@ -1083,6 +1207,15 @@ impl Writer {
                     self.line("    return text + \"]\"");
                     all.push((**item).clone());
                 }
+                Ty::Map(_, item) => {
+                    let form = self.form(item, "y");
+                    self.line("    var text = \"[\"");
+                    self.line(&format!(
+                        "    for k, y in x {{ text = \"${{text}}${{k}}: ${{{form}}},\" }}"
+                    ));
+                    self.line("    return text + \"]\"");
+                    all.push((**item).clone());
+                }
                 Ty::Option(item) => {
                     let form = self.form(item, "y");
                     let arms = format!("Some(y) => \"some ${{{form}}}\", None => \"none\"");
@@ -1107,7 +1240,11 @@ fn all_types(wanted: &[Ty], depth: usize) -> Vec<Ty> {
     for _ in 0..depth {
         let lists = last.iter().map(|ty| Ty::List(Box::new(ty.clone())));
         let options = last.iter().map(|ty| Ty::Option(Box::new(ty.clone())));
-        let next: Vec<Ty> = lists.chain(options).collect();
+        let maps = last.iter().flat_map(|ty| {
+            let keys = [Ty::Int, Ty::Bool, Ty::Text].into_iter();
+            keys.map(|key| Ty::Map(Box::new(key), Box::new(ty.clone())))
+        });
+        let next: Vec<Ty> = lists.chain(options).chain(maps).collect();
         all.extend(next.iter().cloned());
         last = next;
     }
@@ -1137,6 +1274,7 @@ fn show(ty: &Ty) -> String {
         Ty::Enum(id) => format!("E{id}"),
         Ty::List(item) => format!("List<{}>", show(item)),
         Ty::Option(item) => format!("Option<{}>", show(item)),
+        Ty::Map(key, item) => format!("Map<{}, {}>", show(key), show(item)),
     }
 }
 
@@ -1150,6 +1288,7 @@ fn ident(ty: &Ty) -> String {
     match ty {
         Ty::List(item) => format!("list_{}", ident(item)),
         Ty::Option(item) => format!("option_{}", ident(item)),
+        Ty::Map(key, item) => format!("map_{}_{}", ident(key), ident(item)),
         _ => show(ty).to_lowercase(),
     }
 }

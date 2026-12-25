@@ -209,7 +209,7 @@ fn every_program_does_the_same() {
     let (same, not_yet) = (same.into_inner(), not_yet.into_inner());
     println!("{same} programs do the same, {not_yet} need what is missing");
     // With more in native programs, this can only go up.
-    assert!(same >= 46, "only {same} programs");
+    assert!(same >= 78, "only {same} programs");
 }
 
 /// `CNS_PROGRAMS` says how many, and `CNS_FIRST` which is the first.
@@ -384,13 +384,14 @@ fn where_a_program_goes() {
 
 #[test]
 fn what_can_go_wrong_when_building() {
-    let map = "import std/http\n\nfn main() {\n    let ages = [\"Ann\": 30]\n    \
-               print(ages.len())\n    let bo = [\"Bo\": 1]\n}\n";
+    let tasks = "import std/http\n\nfn main() {\n    scope {\n        let one = spawn two()\n        \
+                 let other = spawn two()\n        print(one.wait() + other.wait())\n    }\n}\n\n\
+                 fn two() -> Int { return 2 }\n";
     let dir = common::folder(
         "native_errors",
         &[
             ("hello.cns", "fn main() { print(1) }"),
-            ("map.cns", map),
+            ("tasks.cns", tasks),
             ("wrong.cns", "fn main() { print(x) }"),
             ("folder/notes.txt", ""),
             ("hello.cns.d/notes.txt", ""),
@@ -430,9 +431,9 @@ fn what_can_go_wrong_when_building() {
     assert!(!wrong.contains("E0701"));
 
     // Each thing that is missing is reported once, at the first place that needs it.
-    let missing = fails(&["--native", "map.cns"], None, 1, "[E0701]");
-    assert!(missing.contains("native programs cannot use maps yet"));
-    assert!(missing.contains("map.cns:4:16"));
+    let missing = fails(&["--native", "tasks.cns"], None, 1, "[E0701]");
+    assert!(missing.contains("native programs cannot use tasks yet"));
+    assert!(missing.contains("tasks.cns:4:5"));
     assert!(missing.contains("1 error\n"));
 
     assert_eq!(build(&dir, &["hello.cns"], None).0, 0);
