@@ -17,15 +17,16 @@ use cns_vm::Request;
 #[allow(dead_code)]
 #[path = "common/requests.rs"]
 mod requests;
+#[allow(dead_code)]
+#[path = "common/start.rs"]
+mod start;
 
 use cns_system::http1::{Reader, Step};
 use requests::{MAX_BODY, Random, STATUSES, broken, pieces, request, written};
 
 /// A folder with a program in it.
 fn folder(name: &str, source: &str) -> PathBuf {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join("server")
-        .join(name);
+    let dir = start::place().join(name);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("main.cns"), source).unwrap();
     dir
@@ -68,9 +69,11 @@ impl Server {
     fn start_with(name: &str, source: &str, before: &str) -> Server {
         let port = free_port();
         let dir = folder(name, &source.replace("PORT", &port.to_string()));
+        let program = start::cns(&dir, &["run", "main.cns"]);
         let mut child = Command::new("sh")
-            .args(["-c", &format!("{before}\nexec \"$0\" run main.cns")])
-            .arg(env!("CARGO_BIN_EXE_cns"))
+            .args(["-c", &format!("{before}\nexec \"$0\" \"$@\"")])
+            .arg(program.get_program())
+            .args(program.get_args())
             .current_dir(dir)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -388,13 +391,8 @@ fn sent(requests: &[Request], flags: &[&str], port: u16) -> Vec<String> {
     let source = echo(SEND).replace("PORT", &port.to_string());
     let dir = folder(&format!("sent{port}"), &source);
     std::fs::write(dir.join("requests.json"), format!("[{requests}]")).unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_cns"))
-        .arg("run")
-        .args(flags)
-        .arg("main.cns")
-        .current_dir(dir)
-        .output()
-        .unwrap();
+    let args = [&["run"], flags, &["main.cns"]].concat();
+    let output = start::cns(&dir, &args).output().unwrap();
     let err = String::from_utf8(output.stderr).unwrap();
     let listens = format!("Listening on http://127.0.0.1:{port}\n");
     let wanted = if flags.is_empty() { &listens } else { "" };
@@ -1067,16 +1065,18 @@ fn what_arrived_before_the_signal_is_answered() {
 fn a_signal_right_after_the_start_is_noticed() {
     // The shell sends it faster than another program would.
     let command = r#"exec 3>&1
-        { "$0" run main.cns 2>&1 >&3 & echo $!; wait $!; echo "ended $?"; } |
+        { "$0" "$@" 2>&1 >&3 & echo $!; wait $!; echo "ended $?"; } |
         { read id; read line; kill -TERM $id; cat; }"#;
     let try_often = |thread: usize| {
         let port = free_port().to_string();
         let source = shop(30_000).replace("PORT", &port);
         let dir = folder(&format!("at_once_{thread}"), &source);
+        let program = start::cns(&dir, &["run", "main.cns"]);
         for _ in 0..25 {
             let mut shell = Command::new("sh");
-            let shell = shell.args(["-c", command, env!("CARGO_BIN_EXE_cns")]);
-            let output = shell.current_dir(&dir).output().unwrap();
+            shell.args(["-c", command]).arg(program.get_program());
+            let shell = shell.args(program.get_args()).current_dir(&dir);
+            let output = shell.output().unwrap();
             let out = String::from_utf8(output.stdout).unwrap();
             let mut lines: Vec<&str> = out.lines().collect();
             lines.sort_unstable();
@@ -1170,11 +1170,8 @@ fn the_example_works() {
     let buying = example("buying.cns").replace("8080", &server.port.to_string());
     std::fs::write(customer.join("buying.cns"), buying).unwrap();
     std::fs::write(customer.join("shop.cns"), example("shop.cns")).unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_cns"))
-        .args(["run", "main.cns"])
-        .current_dir(customer)
-        .output()
-        .unwrap();
+    let mut customer = start::cns(&customer, &["run", "main.cns"]);
+    let output = customer.output().unwrap();
     let out = String::from_utf8(output.stdout).unwrap();
     let wanted = "ordered\nordered\nnot ordered, there is not enough left\n";
     assert_eq!(out, wanted);
@@ -1188,11 +1185,9 @@ fn the_example_works() {
     assert_eq!(get(&server, "/stock/tea").body, "2");
     assert_eq!(server.stop().out, "answered 1 requests\n");
 
-    let output = Command::new(env!("CARGO_BIN_EXE_cns"))
-        .args(["run", "--seeds", "50", "test.cns"])
-        .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/stock/src"))
-        .output()
-        .unwrap();
+    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/stock/src");
+    let mut test = start::cns(&example, &["run", "--seeds", "50", "test.cns"]);
+    let output = test.output().unwrap();
     let out = String::from_utf8(output.stdout).unwrap();
     assert_eq!(out, "no seed from 1 to 50 stops the program\n");
 }
@@ -1364,11 +1359,8 @@ fn why_a_server_cannot_start() {
                 }}
             }}"
         );
-        let output = Command::new(env!("CARGO_BIN_EXE_cns"))
-            .args(["run", "main.cns"])
-            .current_dir(folder("start", &source))
-            .output()
-            .unwrap();
+        let dir = folder("start", &source);
+        let output = start::cns(&dir, &["run", "main.cns"]).output().unwrap();
         assert_eq!(output.status.code(), Some(0));
         let out = String::from_utf8(output.stdout).unwrap();
         out.trim_end().to_string()

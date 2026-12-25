@@ -196,7 +196,7 @@ pub fn follow(
 /// A folder of its own for a test, with these files in it.
 pub fn folder(name: &str, files: &[(&str, &str)]) -> PathBuf {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join("effects")
+        .join(env!("CARGO_CRATE_NAME"))
         .join(name);
     // Left over from the last time.
     let _ = std::fs::remove_dir_all(&dir);

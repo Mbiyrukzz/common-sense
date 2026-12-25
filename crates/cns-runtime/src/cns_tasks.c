@@ -16,17 +16,23 @@
    one has to get its turn then. */
 
 void cns_first_task(cns_task *main, int64_t most);
-/* The task that has its turn now, and how long that is. */
-cns_task *cns_next_task(int64_t *turn);
 /* The current task goes on after the others. */
 void cns_put_off(int64_t needs);
-bool cns_must_wait_for_room(void);
+/* Whether there is no room for another task, which needs this much memory. */
+bool cns_must_wait_for_room(size_t needs);
 void cns_add_task(cns_task *task, int64_t *turn);
+/* Calls what the task has to run. Gives true if there was an error, which ends only its request. */
+bool cns_fails(void (*run)(cns_task *), cns_task *task);
 void cns_end_task(void);
 bool cns_must_join(void);
 /* These call `stopped` for each task that is stopped, in the order in which that happens. */
 void cns_close_scope(void (*stopped)(cns_task *));
 void cns_stop_task(const cns_task *task, void (*stopped)(cns_task *));
+/* Stops all tasks that work for the same request as the current one, which is one of them. */
+void cns_give_up(void (*stopped)(cns_task *));
+/* The task that has its turn now, and how long that is. Gives 0 if some were stopped because a request
+   took too long. They have to be cleaned up before asking again. */
+cns_task *cns_next_task(int64_t *turn, void (*stopped)(cns_task *));
 void cns_wait_for_task(const cns_task *task);
 bool cns_must_wait_for_time(int64_t duration);
 bool cns_must_wait_for_task(const cns_task *task, int64_t duration);
@@ -48,9 +54,14 @@ static cns_task *cns_current = &cns_main;
    there is enough left, so nothing has to be between them. */
 
 enum {
+#ifdef CNS_WATCH
+    /* Simulated databases are on the stack of whoever uses them. The real ones have their own. */
+    CNS_STACK = 4 << 20,
+#else
     CNS_STACK = 1 << 20,
+#endif
     /* What the functions of the library and of the system may need. */
-    CNS_RESERVE = 256 << 10,
+    CNS_RESERVE = CNS_STACK / 4,
     /* How many to get from the system at once. */
     CNS_STACKS = 64,
     /* How many of those that nobody uses keep their memory, and how much of it. Most tasks need less.
@@ -202,31 +213,13 @@ static void cns_change_to(cns_task *next) {
     cns_arrived();
 }
 
-/* Lets others have their turns until the current task gets another one. */
-static bool cns_go_on(void) {
-    /* For the report, if all of them wait. */
-    cns_current->top = cns_top;
-    cns_change_to(cns_next_task(&cns_turn));
-    return cns_stopping;
-}
-
-bool cns_end_turn(int64_t needs) {
-    cns_put_off(needs);
-    /* Then the turn is still that of the task that stops this one. */
-    if (cns_go_on()) return true;
-    cns_turn -= needs;
-    return false;
-}
-
-void cns_start_tasks(int64_t most) {
-    cns_first_task(&cns_main, most);
-}
-
 /* Stopping. */
 
 /* Who stops others at the moment, and who has to be stopped. */
 static cns_task *cns_stopper;
 static cns_task *cns_to_stop, **cns_last_to_stop = &cns_to_stop;
+/* Whether the current task was stopped, or has ended. Then nobody can change back to it. */
+static bool cns_is_over;
 
 static void cns_leave_channel(cns_task *task) {
     cns_channel *channel = task->channel;
@@ -240,6 +233,10 @@ static void cns_stopped(cns_task *task) {
     if (task->handle) task->handle->task = 0;
     task->handle = 0;
     if (task->channel) cns_leave_channel(task);
+    if (task == cns_current) {
+        cns_is_over = true;
+        return;
+    }
     task->after = 0;
     *cns_last_to_stop = task;
     cns_last_to_stop = &task->after;
@@ -259,21 +256,64 @@ static void cns_clean_up(void) {
         cns_free_task(task);
         task = next;
     }
+    cns_stopper = 0;
+}
+
+/* The task that has its turn now. Gives 0 if the current one was stopped meanwhile. */
+static cns_task *cns_find_next(void) {
+    cns_task *next;
+    while (!(next = cns_next_task(&cns_turn, cns_stopped))) {
+        cns_clean_up();
+        if (cns_is_over) return 0;
+    }
+    return next;
+}
+
+bool cns_go_on(void) {
+    /* For the report, if all of them wait. */
+    cns_current->top = cns_top;
+    cns_task *next = cns_find_next();
+    if (next) {
+        cns_change_to(next);
+    } else {
+        cns_stopping = true;
+    }
+    return cns_stopping;
+}
+
+bool cns_end_turn(int64_t needs) {
+    cns_put_off(needs);
+    /* Then the turn is still that of the task that stops this one. */
+    if (cns_go_on()) return true;
+    cns_turn -= needs;
+    return false;
+}
+
+void cns_start_tasks(int64_t most) {
+    cns_first_task(&cns_main, most);
 }
 
 /* What a task does, on its own stack. */
 static void cns_run_task(void) {
     cns_arrived();
     cns_task *me = cns_current;
-    me->run(me);
-    if (cns_stopping) {
-        cns_change_to(cns_stopper);
-    } else {
+    if (cns_fails(me->run, me)) {
+        /* Its calls are gone, but nobody else knows yet. */
+        cns_top = &me->origin;
+        cns_give_up(cns_stopped);
+        cns_clean_up();
+    } else if (!cns_stopping) {
         if (me->handle) me->handle->task = 0;
         cns_end_task();
-        cns_ended = me;
-        cns_change_to(cns_next_task(&cns_turn));
+    } else if (cns_stopper) {
+        cns_change_to(cns_stopper);
     }
+    /* It has ended, so it can no longer be stopped. */
+    cns_stopping = false;
+    cns_is_over = false;
+    cns_task *next = cns_find_next();
+    cns_ended = me;
+    cns_change_to(next);
     abort();
 }
 
@@ -301,14 +341,15 @@ void cns_cancel(cns_handle *handle) {
 /* Starting. */
 
 cns_task *cns_spawn(const cns_kind *kind, size_t args, void (*run)(cns_task *)) {
-    do {
-        if (cns_steps(1)) return 0;
-    } while (cns_must_wait_for_room() && !cns_go_on());
-    if (cns_stopping) return 0;
     /* They are on the stack too, and the function needs a copy of them. */
     if (args > (CNS_STACK - CNS_RESERVE) / 4) cns_too_deep();
-    cns_handle *handle = cns_allocate(sizeof(cns_handle) + kind->item);
+    size_t size = sizeof(cns_handle) + kind->item;
+    do {
+        if (cns_steps(1)) return 0;
+    } while (cns_must_wait_for_room(size + CNS_OBJECT) && !cns_go_on());
+    if (cns_stopping) return 0;
     char *stack = cns_take_stack();
+    cns_handle *handle = cns_allocate(size);
     cns_task *task = (cns_task *)(stack + CNS_STACK) - 1;
     *handle = (cns_handle){.head = {.refs = 1, .room = 1, .kind = kind}, .task = task};
     char *start = (char *)((uintptr_t)((char *)task - args) & ~(uintptr_t)15);

@@ -5,6 +5,8 @@
 
 #[allow(dead_code)]
 mod common;
+#[path = "common/start.rs"]
+mod start;
 
 use std::collections::BTreeSet;
 use std::io::{BufRead, BufReader, Read};
@@ -30,11 +32,8 @@ fn run(dir: &Path, args: &[&str]) -> (i32, String, String) {
     let temporary = dir.with_extension("temporary");
     let _ = std::fs::remove_dir_all(&temporary);
     std::fs::create_dir_all(&temporary).unwrap();
-    let mut command = Command::new(env!("CARGO_BIN_EXE_cns"));
-    command
-        .args(args)
-        .current_dir(dir)
-        .env("TMPDIR", &temporary);
+    let mut command = start::cns(dir, args);
+    command.env("TMPDIR", &temporary);
     let mut running = Running::from(command.stderr(Stdio::piped()));
     let mut err = running.child.stderr.take().unwrap();
     let err = std::thread::spawn(move || {
@@ -72,8 +71,7 @@ impl Drop for Running {
 
 impl Running {
     fn start(dir: &Path) -> Self {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_cns"));
-        Running::from(command.args(["run", "main.cns"]).current_dir(dir))
+        Running::from(&mut start::cns(dir, &["run", "main.cns"]))
     }
 
     fn from(command: &mut Command) -> Self {
@@ -593,6 +591,7 @@ fn main() {
 }
 "#;
     let dir = folder("sql-long", &[("main.cns", SOURCE)]);
+    start::prepare(&dir);
     let start = Instant::now();
     let (code, out, err) = run(&dir, &["run", "main.cns"]);
     assert_eq!((code, out.as_str()), (3, "22\n0\n"), "{err}");

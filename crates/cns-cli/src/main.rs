@@ -38,8 +38,7 @@ Commands:
 
 Options for build:
   --native                Make a program that runs without cns, and is much
-                          faster. This needs a C compiler. It cannot do
-                          everything yet, and says so
+                          faster. This needs a C compiler
   --c <folder>            Only write the C for that, and what it needs
   --memory <mb>, --tasks <n>
                           As for run, for a program of its own

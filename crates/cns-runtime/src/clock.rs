@@ -13,6 +13,8 @@ struct Simulated {
     /// How far it also moves each time somebody looks.
     step: i64,
     seed: Option<u64>,
+    /// Whether an error in a request ends only that one, as in a real run.
+    goes_on: bool,
 }
 
 static SIMULATED: OnceLock<Simulated> = OnceLock::new();
@@ -24,6 +26,17 @@ fn simulated() -> Simulated {
 /// The order in which tasks take turns, if a test wants a random one.
 pub fn seed() -> Option<u64> {
     simulated().seed
+}
+
+/// Whether this run is one that does not use the real clock, network, files and databases.
+pub fn is_simulated() -> bool {
+    simulated().now.is_some()
+}
+
+/// Whether an error in a request ends only that one. In a simulated run, somebody looks for such
+/// errors.
+pub fn goes_on() -> bool {
+    !is_simulated() || simulated().goes_on
 }
 
 fn new_clock() -> Box<dyn Clock> {
@@ -43,12 +56,13 @@ pub fn with_clock<T>(look: impl FnOnce(&dyn Clock) -> T) -> T {
 
 /// Only programs that watch themselves call this, so nobody can change another one like that.
 #[unsafe(no_mangle)]
-pub extern "C" fn cns_simulate() {
+pub extern "C-unwind" fn cns_simulate() {
     let number = |name: &str| std::env::var(name).ok()?.parse::<i64>().ok();
     let simulated = Simulated {
         now: number("CNS_NOW"),
         step: number("CNS_STEP").unwrap_or(0),
         seed: number("CNS_SEED").map(i64::cast_unsigned),
+        goes_on: number("CNS_GOES_ON") == Some(1),
     };
     let _ = SIMULATED.set(simulated);
 }

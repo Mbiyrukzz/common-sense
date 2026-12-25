@@ -1,11 +1,12 @@
 //! From MIR to C, for native programs. `cns.h` in `cns-runtime` has what the C here uses.
 //!
 //! A local becomes a variable of C, so the C compiler finds registers for them. An object is
-//! a pointer, and is 0 once it was moved or cleared. Every function has one way out, which
-//! frees what it still holds.
+//! a pointer, and is 0 once it was moved or cleared. The variable frees it when the function is
+//! over, however that happens.
 //!
-//! A task can be stopped wherever others can have their turn. Then a function goes there early,
-//! and so does the one that called it.
+//! A task can be stopped wherever others can have their turn. Then a function returns early, and so
+//! does the one that called it. An error in a request instead unwinds the stack of its task. So
+//! between two statements of C, each object always belongs to a variable or to another object.
 //!
 //! Each file of the source becomes a file of C. Nothing in it says anything about the others,
 //! apart from the functions that it calls, and whether the program starts tasks. So it only
@@ -57,12 +58,11 @@ pub fn generate(
     sources: &Sources,
     limits: NativeLimits,
 ) -> Result<Vec<CFile>, Vec<Diagnostic>> {
-    let used = used(bodies, collections, main, sources)?;
+    let used = used(bodies, main, sources)?;
     let all = All::new(bodies, collections, main, sources, &used);
-    let uses_tasks = used.iter().any(|&func| uses_tasks(&bodies[func]));
     let mut files = vec![CFile {
         name: START.to_string(),
-        code: start(&all.names[&main], limits, uses_tasks),
+        code: start(&all.names[&main], limits, &Uses::of(bodies, &used)),
         is_own: false,
     }];
     for (&source, functions) in &all.functions {
@@ -85,18 +85,63 @@ const HAS_TASKS: bool = cfg!(target_arch = "x86_64");
 
 const HEAD: &str = "/* Made by cns. */\n\n#include \"cns.h\"\n";
 
+/// What a program needs besides what all of them have.
+struct Uses {
+    /// Whether this needs `cns_tasks.c`.
+    tasks: bool,
+    effects: BTreeSet<Effect>,
+}
+
+impl Uses {
+    fn of(bodies: &[Body], used: &[FuncId]) -> Self {
+        let statements = || used.iter().flat_map(|&func| statements(&bodies[func]));
+        let effects = statements().flat_map(|stmt| match stmt.kind {
+            StmtKind::Native { func, .. } => func.effects(),
+            _ => &[],
+        });
+        Uses {
+            tasks: statements().any(|stmt| is_for_tasks(&stmt.kind)),
+            effects: effects.copied().collect(),
+        }
+    }
+}
+
 /// The C that starts a program, and has what is different for each of them.
-fn start(main: &str, limits: NativeLimits, uses_tasks: bool) -> String {
+fn start(main: &str, limits: NativeLimits, uses: &Uses) -> String {
     let NativeLimits { memory, tasks } = limits;
     let mut out = String::from(HEAD);
     line!(out, "\nsize_t cns_left = (size_t){memory};");
     line!(out, "\nvoid {main}(void);");
     line!(out, "\nstatic void cns_program(void) {{");
-    if uses_tasks {
+    if uses.tasks {
         let tasks = i64::try_from(tasks).unwrap_or(i64::MAX);
         line!(out, "    cns_start_tasks({tasks});");
     }
+    // The network first, as databases tell it that they are done.
+    let outside = [
+        (Effect::Network, "network"),
+        (Effect::Databases, "databases"),
+    ];
+    let used = outside
+        .iter()
+        .filter(|(effect, _)| uses.effects.contains(effect));
+    let used: Vec<&str> = used.map(|(_, name)| *name).collect();
+    line!(out, "#ifdef CNS_WATCH");
+    if uses.effects.contains(&Effect::Files) {
+        line!(out, "    cns_simulate_files();");
+    }
+    for name in &used {
+        line!(out, "    cns_simulate_{name}();");
+    }
+    line!(out, "#else");
+    for name in &used {
+        line!(out, "    cns_use_{name}();");
+    }
+    line!(out, "#endif");
     line!(out, "    {main}();");
+    if uses.tasks {
+        line!(out, "    cns_end_tasks();");
+    }
     // Only what the program still holds can be left now, and it holds nothing any more.
     line!(out, "#ifdef CNS_WATCH");
     line!(out, "    size_t used = (size_t){memory} - cns_left;");
@@ -251,12 +296,17 @@ fn spawns(body: &Body) -> bool {
     statements(body).any(|stmt| matches!(stmt.kind, StmtKind::Spawn { .. }))
 }
 
-/// Whether this needs `cns_tasks.c`.
-fn uses_tasks(body: &Body) -> bool {
-    statements(body).any(|stmt| is_for_tasks(&stmt.kind))
+/// Whether a function of the library uses the network or a database. Tasks can have to wait for
+/// both.
+fn is_outside(func: Native) -> bool {
+    let mut effects = func.effects().iter();
+    effects.any(|effect| matches!(effect, Effect::Network | Effect::Databases))
 }
 
 fn is_for_tasks(stmt: &StmtKind) -> bool {
+    if let StmtKind::Native { func, .. } = stmt {
+        return is_outside(*func);
+    }
     matches!(
         stmt,
         StmtKind::OpenScope { .. }
@@ -312,30 +362,24 @@ fn new_name(name: &str, taken: &mut HashSet<String>) -> String {
     new
 }
 
-/// The functions that `main` leads to, or errors if one of them needs something that native
-/// programs do not have yet.
-fn used(
-    bodies: &[Body],
-    collections: &[Contents],
-    main: FuncId,
-    sources: &Sources,
-) -> Result<Vec<FuncId>, Vec<Diagnostic>> {
+/// The functions that `main` leads to, or an error if one of them needs tasks and there are none on
+/// this processor.
+fn used(bodies: &[Body], main: FuncId, sources: &Sources) -> Result<Vec<FuncId>, Vec<Diagnostic>> {
     let in_std = |span: Span| is_std(&sources.files()[sources.index(span)].name);
     let mut seen = vec![false; bodies.len()];
     seen[main] = true;
     // Each with the place where the program called the standard library, if it did.
     let mut work = vec![(main, None)];
     let mut order = Vec::new();
-    let mut missing: Vec<(&str, Span)> = Vec::new();
+    let mut missing: Option<Span> = None;
     while let Some((func, called)) = work.pop() {
         order.push(func);
         let body = &bodies[func];
         for stmt in statements(body) {
             let at = called.unwrap_or(stmt.span);
-            if let Some(what) = not_yet(stmt, body, collections)
-                && !missing.iter().any(|(known, _)| *known == what)
-            {
-                missing.push((what, at));
+            if is_for_tasks(&stmt.kind) && !HAS_TASKS {
+                let first = missing.filter(|known| known.start < at.start);
+                missing = Some(first.unwrap_or(at));
             }
             if let StmtKind::Call { func, .. } | StmtKind::Spawn { func, .. } = stmt.kind
                 && !std::mem::replace(&mut seen[func], true)
@@ -345,59 +389,13 @@ fn used(
             }
         }
     }
-    if missing.is_empty() {
+    let Some(span) = missing else {
         order.sort_unstable();
         return Ok(order);
-    }
-    missing.sort_by_key(|(_, span)| span.start);
-    let errors = missing.into_iter().map(|(what, span)| {
-        let message = format!("native programs cannot use {what} yet");
-        Diagnostic::new("E0701", span, message, "needed here").help("`cns run` can")
-    });
-    Err(errors.collect())
-}
-
-/// What a statement needs that is still missing here.
-fn not_yet(stmt: &Stmt, body: &Body, collections: &[Contents]) -> Option<&'static str> {
-    match &stmt.kind {
-        kind if is_for_tasks(kind) && !HAS_TASKS => Some("tasks"),
-        StmtKind::Native { func, .. } => library(*func),
-        // Every connection starts as an empty one somewhere.
-        StmtKind::Assign(dst, Rvalue::New) => {
-            let has_links = has_links(body.locals[*dst], collections, &mut BTreeSet::new());
-            has_links.then_some("databases")
-        }
-        _ => None,
-    }
-}
-
-/// Whether there can be connections to databases in this.
-fn has_links(ty: Ty, collections: &[Contents], seen: &mut BTreeSet<usize>) -> bool {
-    let Ty::Collection(idx) = ty else {
-        return false;
     };
-    let contents = &collections[idx.idx()];
-    let mut parts = contents.parts.iter();
-    seen.insert(idx.idx())
-        && (matches!(contents.kind, Kind::Link)
-            || parts.any(|&part| has_links(part, collections, seen)))
-}
-
-/// What a function of the VM is for, if there is none for native programs yet.
-fn library(func: Native) -> Option<&'static str> {
-    match func.effects() {
-        [Effect::Network] => return Some("HTTP"),
-        [] | [Effect::Files] => {}
-        _ => return Some("databases"),
-    }
-    // They are named after what they work with.
-    let name = format!("{func:?}");
-    let about = |words: &[&str]| words.iter().any(|word| name.contains(word));
-    if about(&["Url", "Request", "Response"]) {
-        Some("HTTP")
-    } else {
-        None
-    }
+    let message = "native programs cannot use tasks, HTTP or databases on this processor yet";
+    let error = Diagnostic::new("E0701", span, message, "needed here").help("`cns run` can");
+    Err(vec![error])
 }
 
 /// The name of a function of the library in C: `cns_to_upper` for `ToUpper`.
@@ -413,7 +411,8 @@ fn native_name(func: Native) -> String {
 }
 
 /// Declares a function of the library. It gets the types of the Lists that it makes, then its
-/// arguments, and then where the results go. If there is only one, that is returned.
+/// arguments, and then where the results go. If there is only one, that is returned. Those that use
+/// the network or a database return whether the task has to wait, and then try again.
 fn declare(func: Native) -> String {
     let ty = |form: Form| match form {
         Form::Int => "int64_t ",
@@ -430,10 +429,10 @@ fn declare(func: Native) -> String {
         false => ty(form).to_string(),
     }));
     let result = match results {
-        [form] => ty(*form),
+        [form] if !is_outside(func) => ty(*form),
         _ => {
             params.extend(results.iter().map(|&form| format!("{}*", ty(form))));
-            "void "
+            if is_outside(func) { "bool " } else { "void " }
         }
     };
     if params.is_empty() {
@@ -588,7 +587,10 @@ impl<'a> File<'a> {
         let body = &self.all.bodies[func];
         let params = body.locals[..body.params].iter().enumerate();
         let params: Vec<String> = params
-            .map(|(i, ty)| format!("{}v{i}", self.ty(*ty)))
+            .map(|(i, ty)| {
+                let name = if ty.is_object() { 'a' } else { 'v' };
+                format!("{}{name}{i}", self.ty(*ty))
+            })
             .collect();
         let params = match params.is_empty() {
             true => "void".to_string(),
@@ -627,7 +629,8 @@ impl<'a> File<'a> {
                 Kind::Map(_) => line!(out, "    union {{ cns_list head; cns_map map; }};"),
                 Kind::Task => line!(out, "    union {{ cns_list head; cns_handle handle; }};"),
                 Kind::Channel => line!(out, "    union {{ cns_list head; cns_channel channel; }};"),
-                Kind::List | Kind::Link => line!(out, "    cns_list head;"),
+                Kind::Link => line!(out, "    union {{ cns_list head; cns_link link; }};"),
+                Kind::List => line!(out, "    cns_list head;"),
             }
             if !matches!(kind, Kind::Channel) {
                 line!(out, "    E{id} items[];");
@@ -679,7 +682,8 @@ impl<'a> File<'a> {
             };
             let nests = objects.iter().any(|(_, ty)| *ty != Ty::Str);
             let form = match kind {
-                Kind::List | Kind::Link => "LIST",
+                Kind::List => "LIST",
+                Kind::Link => "LINK",
                 Kind::Map(_) => "MAP",
                 Kind::Task => "TASK",
                 Kind::Channel => "CHANNEL",
@@ -818,7 +822,7 @@ impl Emitter<'_, '_> {
     }
 
     /// What to store somewhere else. A List is moved there, and a String is shared.
-    /// `moved` gets the C that has to come afterwards.
+    /// `moved` gets the C that has to come afterwards. Until then, nothing may stop the program.
     fn give(&self, local: LocalId, moved: &mut String) -> String {
         match self.body.locals[local] {
             Ty::Str => format!("cns_share_text(v{local})"),
@@ -998,13 +1002,15 @@ impl Emitter<'_, '_> {
                 line!(self.out, "    {{ uint32_t hash = {hash};");
                 line!(self.out, "    int64_t at = {search}hash);");
                 line!(self.out, "    if (at < 0) {{");
-                let key = match self.body.locals[*key] {
-                    Ty::Str => format!(".text = cns_share_text(v{key})"),
-                    _ => format!(".number = v{key}"),
+                let (form, share) = match self.body.locals[*key] {
+                    // Only once it is there.
+                    Ty::Str => ("text", format!(" cns_share_text(v{key});")),
+                    _ => ("number", String::new()),
                 };
                 line!(
                     self.out,
-                    "    v{map} = (void *)cns_add_entry(&v{map}->map, (cns_key){{{key}}}, hash);"
+                    "    v{map} = (void *)cns_add_entry(&v{map}->map, (cns_key){{.{form} = v{key}}}, \
+                     hash);{share}"
                 );
                 line!(self.out, "    at = v{map}->map.used - 1;");
                 // Nothing is there yet that would have to be freed.
@@ -1272,21 +1278,33 @@ impl Emitter<'_, '_> {
         self.at(span);
         self.values += values.len();
         let (id, _) = self.parts(channel);
+        let mut given = Vec::new();
         let mut moved = String::new();
-        let given = values.iter().map(|&value| self.give(value, &mut moved));
-        let given: Vec<String> = given.collect();
-        line!(self.out, "    {{ E{id} value = {{{}}};", given.join(", "));
+        line!(self.out, "    {{");
+        for (i, &value) in values.iter().enumerate() {
+            let ty = self.body.locals[value];
+            let from = match ty {
+                Ty::Str => {
+                    let held = held(ty);
+                    line!(
+                        self.out,
+                        "    {held}cns_text *s{i} = cns_share_text(v{value});"
+                    );
+                    format!("s{i}")
+                }
+                _ => format!("v{value}"),
+            };
+            if ty.is_object() {
+                let _ = write!(moved, " {from} = 0;");
+            }
+            given.push(from);
+        }
+        line!(self.out, "    E{id} value = {{{}}};", given.join(", "));
+        // If it is not sent, all of it is still here.
         line!(
             self.out,
-            "    if (cns_send(&v{channel}->channel, &value)) {{{moved} }} else {{"
+            "    if (cns_send(&v{channel}->channel, &value)) {{{moved} }} }}"
         );
-        // Then the Lists are still here, and only the Strings were counted.
-        for (i, &value) in values.iter().enumerate() {
-            if self.body.locals[value] == Ty::Str {
-                line!(self.out, "    cns_drop_text(value.p{i});");
-            }
-        }
-        line!(self.out, "    }} }}");
         self.unless_stopped();
     }
 
@@ -1324,21 +1342,20 @@ impl Emitter<'_, '_> {
         self.steps("1");
         self.at(span);
         self.calls = true;
-        self.values += results.len();
-        let mut moved = String::new();
-        let args = args.iter().map(|&arg| self.give(arg, &mut moved));
-        let args: Vec<String> = args.collect();
-        let call = format!("{}({})", self.file.all.names[&func], args.join(", "));
+        self.values += results.len() + args.len();
+        line!(self.out, "    {{");
+        let args = self.arguments(args);
+        let call = format!("{}({args})", self.file.all.names[&func]);
         let can_stop = self.file.all.takes_steps.contains(&func);
         if results.is_empty() {
-            line!(self.out, "    {call};{moved}");
+            line!(self.out, "    {call}; }}");
             if can_stop {
                 self.unless_stopped();
             }
             return;
         }
         let ty = self.file.result(func);
-        line!(self.out, "    {{ {ty}r = {call};{moved}");
+        line!(self.out, "    {ty}r = {call};");
         if can_stop {
             // Then there are no results.
             self.unless_stopped();
@@ -1353,9 +1370,27 @@ impl Emitter<'_, '_> {
         line!(self.out, "    }}");
     }
 
+    /// The arguments of a call. The function that gets them also frees them, even if it is stopped.
+    /// So the Lists must be gone from here before that.
+    fn arguments(&mut self, args: &[LocalId]) -> String {
+        let mut given = Vec::new();
+        for (i, &arg) in args.iter().enumerate() {
+            let mut moved = String::new();
+            let value = self.give(arg, &mut moved);
+            if moved.is_empty() {
+                given.push(value);
+                continue;
+            }
+            let ty = self.file.ty(self.body.locals[arg]);
+            line!(self.out, "    {ty}a{i} = {value};{moved}");
+            given.push(format!("a{i}"));
+        }
+        given.join(", ")
+    }
+
     /// Calls a function of the library, which leaves its arguments as they are.
     fn native(&mut self, func: Native, args: &[LocalId], results: &[LocalId], span: Span) {
-        if !func.effects().is_empty() {
+        if !func.effects().is_empty() && !is_outside(func) {
             // Tasks share the files, so it matters when they use them.
             self.steps("1");
         }
@@ -1375,14 +1410,16 @@ impl Emitter<'_, '_> {
             .map(|idx| format!("&kind{}", self.file.number(idx)))
             .collect();
         given.extend(args.iter().map(|arg| format!("v{arg}")));
-        if let [to] = results[..] {
+        if let [to] = results[..]
+            && !is_outside(func)
+        {
             self.set(to, &format!("{name}({})", given.join(", ")));
             return;
         }
         line!(self.out, "    {{");
         for (i, &to) in results.iter().enumerate() {
-            let ty = self.file.ty(self.body.locals[to]);
-            line!(self.out, "    {ty}r{i} = 0;");
+            let ty = self.body.locals[to];
+            line!(self.out, "    {}{}r{i} = 0;", held(ty), self.file.ty(ty));
             // C would warn about a pointer to another type of List.
             let any = if self.list(to).is_some() {
                 "(void *)"
@@ -1391,9 +1428,20 @@ impl Emitter<'_, '_> {
             };
             given.push(format!("{any}&r{i}"));
         }
-        line!(self.out, "    {name}({});", given.join(", "));
+        let call = format!("{name}({})", given.join(", "));
+        if is_outside(func) {
+            line!(self.out, "    do {{");
+            self.steps("1");
+            line!(self.out, "    }} while ({call} && !cns_go_on());");
+            self.unless_stopped();
+        } else {
+            line!(self.out, "    {call};");
+        }
         for (i, &to) in results.iter().enumerate() {
             self.set(to, &format!("r{i}"));
+            if self.body.locals[to].is_object() {
+                line!(self.out, "    r{i} = 0;");
+            }
         }
         line!(self.out, "    }}");
     }
@@ -1619,9 +1667,15 @@ impl Emitter<'_, '_> {
         }
         let mut out = String::new();
         line!(out, "{} {{", file.signature(func));
-        for (i, &ty) in body.locals.iter().enumerate().skip(body.params) {
-            let start = if ty.is_object() { " = 0" } else { "" };
-            line!(out, "    {}v{i}{start};", file.ty(ty));
+        // They are freed in the opposite order. So that is the same one as in the VM.
+        for (i, &ty) in body.locals.iter().enumerate().rev() {
+            let start = match (i < body.params, ty.is_object()) {
+                (true, true) => format!(" = a{i}"),
+                (true, false) => continue,
+                (false, true) => " = 0".to_string(),
+                (false, false) => String::new(),
+            };
+            line!(out, "    {}{}v{i}{start};", held(ty), file.ty(ty));
         }
         if !body.results.is_empty() {
             line!(out, "    {}result;", file.result(func));
@@ -1648,11 +1702,6 @@ impl Emitter<'_, '_> {
             }
         }
         line!(out, "leave:;");
-        for (i, &ty) in body.locals.iter().enumerate() {
-            if ty.is_object() {
-                line!(out, "    {}", drop(ty, &format!("v{i}")));
-            }
-        }
         if has_frame {
             line!(out, "    cns_top = frame.up;");
         }
@@ -1661,6 +1710,15 @@ impl Emitter<'_, '_> {
         }
         line!(out, "}}");
         out
+    }
+}
+
+/// What makes C free the object in a variable when it is no longer there.
+fn held(ty: Ty) -> &'static str {
+    match ty {
+        Ty::Str => "CNS_HELD_TEXT ",
+        Ty::Collection(_) => "CNS_HELD ",
+        _ => "",
     }
 }
 

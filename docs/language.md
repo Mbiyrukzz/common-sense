@@ -1890,8 +1890,10 @@ set. What nobody has used for 30 days is removed, and you can delete the folder 
 program from it:
 
 ```
-$ cc -w -O2 -fwrapv -fno-strict-aliasing -ffp-contract=off folder/*.c folder/cns_runtime.o -lm -o game
+$ cc -w -O2 -fexceptions -fwrapv -fno-strict-aliasing -ffp-contract=off folder/*.c folder/cns_runtime.o -lm -Wl,--gc-sections -o game
 ```
+
+Without `--gc-sections`, every program would contain what it needs for HTTP and databases, which is 6 MB.
 
 A native program does the same as `cns run`, with the same output, the same reports and the same exit codes. Only this
 is different:
@@ -1905,13 +1907,14 @@ is different:
 
 Tasks take turns in the same order. In a program that starts tasks, short loops can take up to twice as long, because they count their rounds for that.
 
-Not everything can be in a native program yet. HTTP and databases are missing. Using one of them, also by way of a package, is an error:
+HTTP and databases are inside of the program too, so a service is a single file. Requests, errors in them and the end by Ctrl-C are as
+[described above](#http), and so are [databases](#databases).
+
+So far, tasks need a processor by Intel or AMD, and with them HTTP and databases. On others, a program that uses one of these is an error:
 
 ```
-[E0701] Error: native programs cannot use HTTP yet
+[E0701] Error: native programs cannot use tasks, HTTP or databases on this processor yet
 ```
-
-Tasks also need a processor by Intel or AMD so far.
 
 Functions that the program never calls do not count. A debugger such as `gdb` shows the lines of the `.cns` files.
 

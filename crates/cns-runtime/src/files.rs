@@ -1,6 +1,9 @@
 //! Files, by their path. All of these give a Result: 0 and the value, or 1 and the parts of a
 //! `FileError`. The place of what is missing is empty.
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use cns_system::files::RealDisk;
 use cns_vm::text::{MakeList, MakeText};
 use cns_vm::{Disk, FileError, read_text};
@@ -8,9 +11,21 @@ use cns_vm::{Disk, FileError, read_text};
 use crate::objects::{List, ListKind, New, NewList, Str, Text, for_c};
 use crate::or_stop;
 
-/// Nothing is in the way of using them.
-fn disk() -> impl Disk {
-    RealDisk::new(|_: &str| Ok(()))
+thread_local! {
+    /// Missing if nothing is in the way of using them.
+    static DISK: RefCell<Option<Rc<dyn Disk>>> = const { RefCell::new(None) };
+}
+
+fn disk() -> Rc<dyn Disk> {
+    DISK.with_borrow_mut(|disk| {
+        let real = || Rc::new(RealDisk::new(|_: &str| Ok(())));
+        Rc::clone(disk.get_or_insert_with(|| real()))
+    })
+}
+
+/// Lets the program use this instead.
+pub fn use_disk(disk: Rc<dyn Disk>) {
+    DISK.set(Some(disk));
 }
 
 /// Writes whether something went wrong, and what. Gives the value otherwise.
@@ -44,7 +59,7 @@ for_c! {
     fn cns_read_file(
         path: Str, is_error: &mut i64, kind: &mut i64, text: &mut *mut Text, why: &mut *mut Text,
     ) {
-        let found = or_stop(read_text(&disk(), path.str(), &New));
+        let found = or_stop(read_text(&*disk(), path.str(), &New));
         let found = give_error(found, is_error, kind, why);
         *text = found.unwrap_or_else(|| or_stop(New.copy("")));
     }

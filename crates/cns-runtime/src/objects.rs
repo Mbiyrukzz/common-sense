@@ -4,6 +4,7 @@
 use std::marker::PhantomData;
 
 use cns_vm::TrapKind;
+use cns_vm::requests::Memory;
 use cns_vm::text::{Counted, MakeList, MakeText};
 
 use crate::hash;
@@ -49,6 +50,14 @@ pub struct Entry {
     key: *mut Text,
 }
 
+/// What a program has of a database or a transaction.
+#[repr(C)]
+pub struct Link {
+    head: List,
+    is_open: bool,
+    id: u64,
+}
+
 /// What is the same for all Lists or Maps of a type.
 #[repr(C)]
 pub struct ListKind {
@@ -58,12 +67,15 @@ pub struct ListKind {
     _hidden: [u8; 0],
 }
 
-unsafe extern "C" {
+unsafe extern "C-unwind" {
     /// How many bytes the program can still use.
-    static cns_left: usize;
+    static mut cns_left: usize;
     fn cns_new_text(size: usize) -> *mut Text;
     fn cns_new_list(kind: *const ListKind) -> *mut List;
     fn cns_new_map(kind: *const ListKind) -> *mut Map;
+    fn cns_new_link(kind: *const ListKind, is_open: bool, id: u64) -> *mut Link;
+    fn cns_room_for_item(list: *mut List) -> *mut List;
+    fn cns_room_for_field(map: *mut Map) -> *mut Map;
     fn cns_add_item(list: *mut List, item: *const u8) -> *mut List;
     fn cns_add_field(map: *mut Map, key: *mut Text, hash: u32, values: *const u8) -> *mut Map;
     fn cns_field(map: *const Map, key: *const Text, hash: u32) -> *const Entry;
@@ -89,6 +101,13 @@ impl Object for List {
     unsafe fn give_back(list: *mut List) {
         // SAFETY: the caller promises this.
         unsafe { cns_done_with(list) }
+    }
+}
+
+impl Object for Link {
+    unsafe fn give_back(link: *mut Link) {
+        // SAFETY: the caller promises this. A link starts with a List.
+        unsafe { cns_done_with(link.cast()) }
     }
 }
 
@@ -177,7 +196,7 @@ macro_rules! for_c {
         /// Only the C that the compiler makes may call this.
         #[unsafe(no_mangle)]
         #[allow(clippy::too_many_arguments)]
-        pub unsafe extern "C" fn $name(
+        pub unsafe extern "C-unwind" fn $name(
             $($param: <$ty as $crate::objects::FromC>::Raw),*
         ) $(-> $result)? {
             // SAFETY: C hands over what the table says, and waits until this is done.
@@ -428,13 +447,18 @@ impl Own<List> {
         Own(unsafe { cns_new_list(kind) })
     }
 
-    /// Adds an element, with the references that it has.
-    pub fn add<T: Item>(&mut self, item: T) {
-        // SAFETY: the List is there, and the size of its elements is this one. C copies it.
+    /// Adds an element, with the references that it has. If it cannot be made, nothing changes. It is
+    /// only made once there is room for it: nobody would free it if the program was stopped then.
+    pub fn add<T: Item, E>(&mut self, make: impl FnOnce() -> Result<T, E>) -> Result<(), E> {
+        // SAFETY: the List is there.
         unsafe {
             check_kind((*self.0).kind, size_of::<T>());
-            self.0 = cns_add_item(self.0, (&raw const item).cast());
+            self.0 = cns_room_for_item(self.0);
         }
+        let item = make()?;
+        // SAFETY: the size of its elements is this one, and there is room. C copies it.
+        unsafe { self.0 = cns_add_item(self.0, (&raw const item).cast()) };
+        Ok(())
     }
 }
 
@@ -453,14 +477,66 @@ impl Own<Map> {
         unsafe { !cns_field(self.0, name.0, hash(Str::new(name.0).str())).is_null() }
     }
 
-    /// Adds a field that is not there yet, with the references that its values have.
-    pub fn add_field<T: Item>(&mut self, name: Own<Text>, values: T) {
+    /// Adds a field that is not there yet, with the references that its values have. As for `add`,
+    /// they are made once there is room.
+    pub fn add_field<T: Item>(&mut self, name: Own<Text>, make: impl FnOnce() -> T) {
         // SAFETY: the Map is there, and the size of its entries is this one. C copies the values.
         unsafe {
             check_kind((*self.0).head.kind, size_of::<Field<T>>());
+            self.0 = cns_room_for_field(self.0);
+            let values = make();
             let hash = hash(Str::new(name.0).str());
             self.0 = cns_add_field(self.0, name.give(), hash, (&raw const values).cast());
         }
+    }
+}
+
+impl Own<Text> {
+    pub fn text(text: &str) -> Result<Self, TrapKind> {
+        // SAFETY: this String has one reference, which nobody else knows of.
+        New.copy(text).map(|text| unsafe { Own::new(text) })
+    }
+}
+
+impl Own<Link> {
+    /// A link to something with this number, or one that does not lead anywhere.
+    ///
+    /// # Safety
+    /// C has to have this kind.
+    pub unsafe fn new_link(kind: *const ListKind, to: Option<u64>) -> Self {
+        // SAFETY: the caller promises this.
+        Own(unsafe { cns_new_link(kind, to.is_some(), to.unwrap_or(0)) })
+    }
+}
+
+// SAFETY: C has a pointer to a `cns_link` for it, whose number never changes.
+unsafe impl FromC for Option<u64> {
+    type Raw = *const Link;
+    unsafe fn from_c(raw: *const Link) -> Self {
+        // SAFETY: the caller promises that it is there.
+        unsafe { (*raw).is_open.then_some((*raw).id) }
+    }
+}
+
+/// Memory that counts for the program, although none of its objects use it.
+#[must_use]
+pub struct Charge(usize);
+
+impl Memory for New {
+    type Charge = Charge;
+
+    fn hold(&self, bytes: usize) -> Result<Charge, TrapKind> {
+        self.check(bytes)?;
+        // SAFETY: there is one thread, and the C does not change it as long as this runs.
+        unsafe { cns_left -= bytes };
+        Ok(Charge(bytes))
+    }
+}
+
+impl Drop for Charge {
+    fn drop(&mut self) {
+        // SAFETY: as in `hold`.
+        unsafe { cns_left += self.0 };
     }
 }
 
@@ -521,7 +597,7 @@ impl MakeList for NewList {
         // SAFETY: C hands over the kinds.
         let mut list = unsafe { Own::new_list(self.0) };
         for text in texts {
-            list.add(New.copy(text.as_ref())?);
+            list.add(|| New.copy(text.as_ref()))?;
         }
         Ok(list.give())
     }

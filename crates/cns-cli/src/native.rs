@@ -32,12 +32,14 @@ const RUNTIME: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/cns_runtime.o")
 
 /// What the C compiler has to know. With `-g1`, a debugger shows the lines of the source. Without
 /// the last three, the compiler could assume that something never happens which does, or calculate
-/// with more digits than a Float has.
+/// with more digits than a Float has. `-fexceptions` lets an error end only the request that a task
+/// answers.
 const OPTIONS: &[&str] = &[
     "-std=gnu11",
     "-O2",
     "-g1",
     "-w",
+    "-fexceptions",
     "-fwrapv",
     "-fno-strict-aliasing",
     "-ffp-contract=off",
@@ -195,6 +197,11 @@ impl Compiler {
     fn link(&self, objects: &[PathBuf], folder: &Path, out: &Path) -> Result<(), String> {
         let mut command = self.command();
         command.args(objects).arg(folder.join("cns_runtime.o"));
+        // HTTP and databases take up much more than everything else. Without them, a program does
+        // not have to contain that.
+        if cfg!(target_os = "linux") {
+            command.arg("-Wl,--gc-sections");
+        }
         command.arg("-o").arg(out).arg("-lm");
         self.run(command).map(|_| ())
     }

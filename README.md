@@ -29,7 +29,7 @@ cargo build --release
 | `cns run [file]` | Runs a `.cns` source or `.csbc` bytecode file |
 | `cns check [file]` | Reports errors without running |
 | `cns build [file] [-o out]` | Compiles to bytecode |
-| `cns build --native [file] [-o out]` | Makes a program that needs no `cns` and is much faster. It cannot use [everything](docs/language.md#native-programs) yet |
+| `cns build --native [file] [-o out]` | Makes a program that needs no `cns` and is [much faster](docs/language.md#native-programs) |
 | `cns disasm [file]` | Shows the bytecode |
 | `cns effects [file]` | Shows which packages use files, the network or databases, how, and whether they may |
 
@@ -85,7 +85,9 @@ Queries and transactions do the same in real runs. A program that changes a data
 always there. With a stand-in for the disk, this also holds if the power fails.
 Native programs do the same as the VM, also random ones, and watch their own memory while they are tested. Their tasks take turns
 in the same order, and leave nothing behind, wherever they are stopped. `CNS_PROGRAMS=1000 cargo test --test native random` tries
-more programs, and with `native_tasks` more of those with tasks. The ones in `tests/speed` are for measuring.
+more programs, with `native_tasks` more of those with tasks, and with `native_outside` more with requests and databases. An error in a
+request frees all that the request had, also if memory runs out anywhere in it. All tests of the real server, the client and real databases
+run a second time with native programs. The programs in `tests/speed` are for measuring.
 
 ## Documents
 

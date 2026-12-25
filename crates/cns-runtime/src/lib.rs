@@ -9,23 +9,27 @@ mod calendar;
 mod clock;
 mod decimals;
 mod files;
+mod http;
 mod json;
 mod objects;
+mod sql;
 mod tasks;
 mod text;
 
+use std::any::Any;
 use std::cell::RefCell;
 use std::ffi::{CStr, c_char, c_int};
 use std::fmt::Display;
 use std::hash::{BuildHasher, RandomState};
 use std::io::{self, ErrorKind, Write};
+use std::panic::resume_unwind;
 use std::process::exit;
 use std::sync::LazyLock;
 
 use cns_bytecode::Decimal;
 use cns_vm::decimal::compare;
 use cns_vm::text::MakeText;
-use cns_vm::{Pos, TrapKind, append_float, call_lines, float_order, place};
+use cns_vm::{Pos, TrapKind, answering, append_float, call_lines, float_order, place};
 
 use crate::objects::{MAX_TEXT, New, Str, Text};
 
@@ -77,7 +81,7 @@ union Value {
     text: *const Text,
 }
 
-/// What a function of the language gives, unless it stops the program.
+/// What a function of the language gives, unless it stops the program, or only a request.
 fn or_stop<T>(result: Result<T, TrapKind>) -> T {
     result.unwrap_or_else(|kind| stop(kind))
 }
@@ -89,7 +93,7 @@ pub struct Part {
     value: Value,
 }
 
-unsafe extern "C" {
+unsafe extern "C-unwind" {
     static cns_top: *const Frame;
     static mut cns_limit: *mut c_char;
     static mut cns_secret: [u64; 2];
@@ -130,28 +134,56 @@ unsafe fn trace(top: *const Frame) -> Vec<String> {
     })
 }
 
-fn stop(kind: TrapKind) -> ! {
-    // SAFETY: only one thread runs the program, and it is here.
-    let lines = unsafe { trace(cns_top) };
-    stop_at(kind, lines)
+/// What the calls of a task end with if only its request is over because of an error.
+pub struct Failed;
+
+impl Failed {
+    pub fn is(why: &(dyn Any + Send)) -> bool {
+        why.is::<Failed>()
+    }
 }
 
-/// Stops the program, and shows these calls.
-fn stop_at(kind: TrapKind, calls: Vec<String>) -> ! {
+/// Stops the program because of an error, or only the request that the current task answers. Then
+/// this unwinds the stack. No table of tasks or objects may be in use, as this needs it.
+fn stop(kind: TrapKind) -> ! {
+    // SAFETY: only one thread runs the program, and it is here.
+    let mut lines = unsafe { trace(cns_top) };
+    // The other tasks would fail with the same.
+    let is_for_all = matches!(
+        kind,
+        TrapKind::Stuck | TrapKind::BudgetSpent | TrapKind::Output(_)
+    );
+    let request = tasks::request();
+    let goes_on = request.is_some() && !is_for_all && clock::goes_on();
+    lines.extend(request.map(|request| answering(&request, goes_on)));
+    report(&kind, lines);
+    if goes_on {
+        resume_unwind(Box::new(Failed));
+    }
+    leave(3)
+}
+
+/// Says why something was stopped.
+fn report(kind: &TrapKind, lines: Vec<String>) {
     let mut report = kind.headline();
-    for line in calls {
+    for line in lines {
         report += "\n";
         report += &line;
     }
     report.push('\n');
     // There is nowhere left to report a failure to write to stderr.
     let _ = io::stderr().write_all(report.as_bytes());
-    exit(3);
+}
+
+/// Ends the program. The responses that it has already given still go out.
+fn leave(code: i32) -> ! {
+    tasks::close();
+    exit(code)
 }
 
 /// Runs a program, and gives its exit code.
 #[unsafe(no_mangle)]
-pub extern "C" fn cns_start(program: extern "C" fn()) -> c_int {
+pub extern "C-unwind" fn cns_start(program: extern "C-unwind" fn()) -> c_int {
     let run = move || {
         let here = 0u8;
         let top = (&raw const here).cast_mut().cast::<c_char>();
@@ -175,45 +207,53 @@ pub extern "C" fn cns_start(program: extern "C" fn()) -> c_int {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn cns_overflow() -> ! {
+pub extern "C-unwind" fn cns_overflow() -> ! {
     stop(TrapKind::IntegerOverflow)
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn cns_divided_by_zero() -> ! {
+pub extern "C-unwind" fn cns_divided_by_zero() -> ! {
     stop(TrapKind::DivideByZero)
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn cns_too_deep() -> ! {
+pub extern "C-unwind" fn cns_too_deep() -> ! {
     stop(TrapKind::StackOverflow)
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn cns_not_an_int() -> ! {
+pub extern "C-unwind" fn cns_not_an_int() -> ! {
     stop(TrapKind::NotAnInt)
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn cns_no_memory() -> ! {
+pub extern "C-unwind" fn cns_no_memory() -> ! {
     stop(TrapKind::OutOfMemory)
 }
 
+/// The system has no memory left, or gives none. That can be in the middle of a change.
 #[unsafe(no_mangle)]
-pub extern "C" fn cns_no_position(at: i64, size: i64) -> ! {
+pub extern "C-unwind" fn cns_no_memory_at_all() -> ! {
+    // SAFETY: as in `stop`.
+    report(&TrapKind::OutOfMemory, unsafe { trace(cns_top) });
+    leave(3)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C-unwind" fn cns_no_position(at: i64, size: i64) -> ! {
     let len = size as usize;
     stop(TrapKind::NoSuchPosition { at, len })
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn cns_no_key() -> ! {
+pub extern "C-unwind" fn cns_no_key() -> ! {
     stop(TrapKind::NoSuchKey)
 }
 
 /// # Safety
 /// `condition` has to be a String.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn cns_not_true(condition: *const Text) -> ! {
+pub unsafe extern "C-unwind" fn cns_not_true(condition: *const Text) -> ! {
     // SAFETY: the caller promises this.
     let condition = unsafe { Str::new(condition) };
     stop(TrapKind::NotTrue(condition.str().to_string()))
@@ -223,32 +263,32 @@ fn print(value: impl Display) {
     match writeln!(io::stdout(), "{value}") {
         Ok(()) => {}
         // The reader went away, as in `./program | head`. Not an error.
-        Err(error) if error.kind() == ErrorKind::BrokenPipe => exit(0),
+        Err(error) if error.kind() == ErrorKind::BrokenPipe => leave(0),
         Err(error) => stop(TrapKind::Output(error)),
     }
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn cns_print_int(value: i64) {
+pub extern "C-unwind" fn cns_print_int(value: i64) {
     print(value);
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn cns_print_float(value: f64) {
+pub extern "C-unwind" fn cns_print_float(value: f64) {
     let mut text = String::new();
     append_float(value, &mut text);
     print(text);
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn cns_print_bool(value: bool) {
+pub extern "C-unwind" fn cns_print_bool(value: bool) {
     print(value);
 }
 
 /// # Safety
 /// `value` has to be a String.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn cns_print_text(value: *const Text) {
+pub unsafe extern "C-unwind" fn cns_print_text(value: *const Text) {
     // SAFETY: the caller promises this.
     print(unsafe { Str::new(value) }.str());
 }
@@ -258,7 +298,7 @@ pub unsafe extern "C" fn cns_print_text(value: *const Text) {
 /// # Safety
 /// There have to be `count` parts, and those that are Strings have to be there.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn cns_format(parts: *const Part, count: usize) -> *mut Text {
+pub unsafe extern "C-unwind" fn cns_format(parts: *const Part, count: usize) -> *mut Text {
     thread_local! {
         /// Kept, so that not each String is allocated twice.
         static TEXT: RefCell<String> = const { RefCell::new(String::new()) };
@@ -293,7 +333,7 @@ fn hash(text: &str) -> u32 {
 /// # Safety
 /// `text` has to be a String.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn cns_hash_text(text: *const Text) -> u32 {
+pub unsafe extern "C-unwind" fn cns_hash_text(text: *const Text) -> u32 {
     // SAFETY: the caller promises this.
     hash(unsafe { Str::new(text) }.str())
 }
@@ -310,7 +350,7 @@ unsafe fn items<'a, T>(items: *mut T, count: usize) -> &'a mut [T] {
 /// # Safety
 /// As for `items`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn cns_sort_ints(list: *mut i64, count: usize) {
+pub unsafe extern "C-unwind" fn cns_sort_ints(list: *mut i64, count: usize) {
     // SAFETY: the caller promises this.
     unsafe { items(list, count) }.sort_unstable();
 }
@@ -318,7 +358,7 @@ pub unsafe extern "C" fn cns_sort_ints(list: *mut i64, count: usize) {
 /// # Safety
 /// As for `items`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn cns_sort_floats(list: *mut f64, count: usize) {
+pub unsafe extern "C-unwind" fn cns_sort_floats(list: *mut f64, count: usize) {
     // SAFETY: the caller promises this.
     unsafe { items(list, count) }.sort_unstable_by(|a, b| float_order(*a, *b));
 }
@@ -326,7 +366,7 @@ pub unsafe extern "C" fn cns_sort_floats(list: *mut f64, count: usize) {
 /// # Safety
 /// As for `items`, and all of them have to be Strings.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn cns_sort_texts(list: *mut *const Text, count: usize) {
+pub unsafe extern "C-unwind" fn cns_sort_texts(list: *mut *const Text, count: usize) {
     // SAFETY: the caller promises this.
     unsafe {
         items(list, count).sort_unstable_by(|a, b| Str::new(*a).str().cmp(Str::new(*b).str()))
@@ -338,7 +378,7 @@ pub unsafe extern "C" fn cns_sort_texts(list: *mut *const Text, count: usize) {
 /// # Safety
 /// As for `items`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn cns_sort_decimals(list: *mut [i64; 2], count: usize) {
+pub unsafe extern "C-unwind" fn cns_sort_decimals(list: *mut [i64; 2], count: usize) {
     // SAFETY: the caller promises this.
     let decimals = unsafe { items(list, count) };
     decimals.sort_by(|a, b| compare(Decimal::from_words(*a), Decimal::from_words(*b)));

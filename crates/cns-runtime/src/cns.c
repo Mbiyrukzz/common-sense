@@ -21,7 +21,7 @@ enum { CNS_AFTER = 64 };
 void *cns_allocate(size_t size) {
     cns_charge(size + CNS_OBJECT);
     cns_watched *object = malloc(sizeof(cns_watched) + size + CNS_AFTER);
-    if (!object) cns_no_memory();
+    if (!object) cns_no_memory_at_all();
     object->size = size;
     object->freed = false;
     cns_objects++;
@@ -75,6 +75,14 @@ static void cns_free_handle(cns_handle *handle) {
     cns_free(handle, sizeof(cns_handle) + handle->head.kind->item);
 }
 
+/* Set by those programs that have databases. */
+void (*cns_close_link)(uint64_t id);
+
+static void cns_free_link(cns_link *link) {
+    if (link->is_open) cns_close_link(link->id);
+    cns_free(link, sizeof(cns_link));
+}
+
 static void cns_free_channel(cns_channel *channel) {
     if (channel->items) cns_free(channel->items, channel->head.room * channel->head.kind->item);
     cns_free(channel, sizeof(cns_channel));
@@ -87,6 +95,7 @@ static void cns_free_memory(cns_list *list) {
     case CNS_MAP: return cns_free_map(list);
     case CNS_TASK: return cns_free_handle((cns_handle *)list);
     case CNS_CHANNEL: return cns_free_channel((cns_channel *)list);
+    case CNS_LINK: return cns_free_link((cns_link *)list);
     }
 }
 
@@ -194,8 +203,14 @@ static void cns_free_map(cns_list *list) {
     cns_free(map, cns_map_size(map->head.kind, map->head.room));
 }
 
+/* All that a Map with this many places takes up. */
+static size_t cns_whole_map(const cns_kind *kind, int64_t room) {
+    return cns_map_size(kind, room) + cns_index_size(room) + 2 * CNS_OBJECT;
+}
+
 cns_map *cns_copy_map(cns_map *map, int64_t room) {
     const cns_kind *kind = map->head.kind;
+    cns_needs(cns_whole_map(kind, room));
     cns_map *copy = cns_allocate(cns_map_size(kind, room));
     memcpy(copy, map, sizeof(cns_map) + map->used * kind->item);
     copy->head.refs = 1;
@@ -207,19 +222,26 @@ cns_map *cns_copy_map(cns_map *map, int64_t room) {
     return copy;
 }
 
-cns_map *cns_add_entry(cns_map *map, cns_key key, uint32_t hash) {
+/* Makes room for one more entry. */
+static cns_map *cns_make_room_in_map(cns_map *map) {
     int64_t room = map->head.room;
     if (map->used == room) room = room ? 2 * room : 4;
     if (map->head.refs > 1) {
         map = cns_copy_map(map, room);
     } else if (room > map->head.room) {
         const cns_kind *kind = map->head.kind;
+        cns_needs(cns_whole_map(kind, room));
         if (map->index) cns_free(map->index, cns_index_size(map->head.room));
         map->index = 0;
         map = cns_resize(map, cns_map_size(kind, map->head.room), cns_map_size(kind, room));
         map->head.room = room;
         cns_make_index(map);
     }
+    return map;
+}
+
+cns_map *cns_add_entry(cns_map *map, cns_key key, uint32_t hash) {
+    map = cns_make_room_in_map(map);
     int64_t at = map->used++;
     map->head.size++;
     if (map->index) cns_note_position(map, hash, at);
@@ -236,6 +258,8 @@ cns_map *cns_remove_entry(cns_map *map, int64_t at) {
     const cns_kind *kind = map->head.kind;
     int64_t room = 4;
     while (room < map->head.size) room *= 2;
+    /* Removing something should always work. */
+    if (cns_whole_map(kind, room) > cns_left) return map;
     cns_map *closed = cns_allocate(cns_map_size(kind, room));
     *closed = *map;
     closed->used = 0;
@@ -263,9 +287,18 @@ cns_map *cns_new_map(const cns_kind *kind) {
     return map;
 }
 
+/* Makes room for one more element or entry. The library does that before it has what it adds, which
+   nobody would free if the program was stopped then. */
+cns_list *cns_room_for_item(cns_list *list) {
+    return list->size == list->room ? cns_grow(list) : list;
+}
+
+cns_map *cns_room_for_field(cns_map *map) {
+    return cns_make_room_in_map(map);
+}
+
 cns_list *cns_add_item(cns_list *list, const void *item) {
     size_t size = list->kind->item;
-    if (list->size == list->room) list = cns_grow(list);
     memcpy((char *)(list + 1) + list->size++ * size, item, size);
     return list;
 }
@@ -274,6 +307,12 @@ cns_map *cns_add_field(cns_map *map, cns_text *key, uint32_t hash, const void *v
     map = cns_add_entry(map, (cns_key){.text = key}, hash);
     memcpy(cns_entry_at(map, map->used - 1) + 1, values, map->head.kind->item - sizeof(cns_entry));
     return map;
+}
+
+cns_link *cns_new_link(const cns_kind *kind, bool is_open, uint64_t id) {
+    cns_link *link = cns_allocate(sizeof(cns_link));
+    *link = (cns_link){.head = {.refs = 1, .kind = kind}, .is_open = is_open, .id = id};
+    return link;
 }
 
 /* The entry with this key, or 0. */

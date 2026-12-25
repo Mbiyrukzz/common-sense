@@ -13,29 +13,14 @@ use cns_vm::{
     SimulatedClock, SimulatedNetwork, Trap, TrapKind,
 };
 
-/// A small deterministic random generator (xorshift), so failures reproduce.
-struct Random(u64);
+#[allow(dead_code)]
+mod common;
+#[allow(dead_code)]
+#[path = "common/services.rs"]
+mod programs;
 
-impl Random {
-    fn next(&mut self) -> u64 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        self.0
-    }
-
-    fn below(&mut self, n: usize) -> usize {
-        (self.next() % n as u64) as usize
-    }
-
-    fn percent(&mut self, n: usize) -> bool {
-        self.below(100) < n
-    }
-
-    fn pick<T: Copy>(&mut self, from: &[T]) -> T {
-        from[self.below(from.len())]
-    }
-}
+use common::Random;
+use programs::{FAILING, LATE, STOPPED, WORLD, only, services};
 
 fn compile(source: &str) -> VerifiedModule {
     let (tree, diags) = cns_syntax::parse(source);
@@ -109,133 +94,6 @@ fn for_many(count: usize, test: impl Fn(Random) -> usize + Sync) -> usize {
     })
 }
 
-/// Random services that ask each other, and clients that ask them. A request can only
-/// go to a service that comes later, as they could wait for each other otherwise.
-///
-/// Lines with `// net` at the end are for programs that send the requests. Those with
-/// `// direct` call the services as normal methods.
-fn services(random: &mut Random) -> String {
-    let count = 1 + random.below(4);
-    let mut out = "import std/http\n".to_string();
-    // Somebody to ask who comes after this service, with something in the path.
-    let ask = |from: usize, random: &mut Random, value: &str| {
-        let to = match from < count {
-            true => from + random.below(count - from),
-            // Some requests go to a port where nobody is.
-            false => count,
-        };
-        let method = random.pick(&["GET", "GET", "POST", "PUT", "DELETE"]);
-        let path = match random.below(6) {
-            0 | 1 => format!("/one/${{http.encode({value})}}"),
-            2 => format!("/more?a=1&b=${{http.encode({value})}}"),
-            3 => format!("/both/{}/end#top", random.below(100)),
-            4 => "".to_string(),
-            _ => "/none?a".to_string(),
-        };
-        format!("ask({to}, \"{method}\", \"{path}\", {value})")
-    };
-    for i in 0..count {
-        out += &format!("struct V{i}: http.Service {{\nn: Int\n");
-        out += "fn answer(self, request: http.Request) -> http.Response {\n";
-        out += &format!("sleep(Duration.milliseconds({}))\n", random.below(4));
-        out += "if request.is(\"GET\", \"/one/_\") {\n";
-        out += "return http.text(200, \"${self.n}<${request.part(1)}>${request.body}\")\n}\n";
-        out += "if request.is(\"POST\", \"/one/_\") {\n";
-        out += "return http.text(201, \"made\").with_header(\"X-Is\", request.body)\n}\n";
-        out += "if request.is(\"GET\", \"/more\") {\n";
-        out += "let b = match request.query(\"b\") { Some(b) => b, None => \"no b\" }\n";
-        out += &match i + 1 < count {
-            true => format!("return http.text(200, {})\n}}\n", ask(i + 1, random, "b")),
-            false => "return http.text(200, b)\n}\n".to_string(),
-        };
-        out += "if request.is(\"GET\", \"/both/_/end\") {\nscope {\n";
-        for name in ["left", "right"] {
-            let call = match i + 1 < count {
-                true => ask(i + 1, random, "request.part(1)"),
-                false => "later(request.part(1))".to_string(),
-            };
-            out += &format!("let {name} = spawn {call}\n");
-        }
-        out += "return http.text(200, \"(${left.wait()} ${right.wait()})\")\n}\n}\n";
-        out += "return http.text(404, \"${request.method} ${request.url}\")\n}\n}\n";
-    }
-    out += "fn later(text: String) -> String {
-        sleep(Duration.milliseconds(2))
-        return text
-    }
-    fn show(response: http.Response) -> String {
-        let more = match response.header(\"x-is\") { Some(text) => text, None => \"-\" }
-        return \"${response.status} ${more} ${response.body}\"
-    }
-    fn ask(to: Int, method: String, path: String, body: String) -> String {
-        var request = http.Request.new(method, \"http://localhost:${8000 + to}${path}\")
-        request.body = body
-        match http.send(request, Duration.seconds(1_000_000)) { // net
-            Ok(response) => return show(response) // net
-            Err(error) => return \"${error}\" // net
-        } // net
-        request.url = arrived(path) // direct\n";
-    for i in 0..count {
-        out += &format!(
-            "if to == {i} {{ return show(V{i} {{ n: {i}7 }}.answer(request)) }} // direct\n"
-        );
-    }
-    out += &format!(
-        "return \"nothing answers at localhost, port {}\" // direct\n}}\n",
-        8000 + count
-    );
-    // Without what comes after `#`, and at least a slash.
-    out += "fn arrived(path: String) -> String {
-        let path = path.split(\"#\")[0]
-        if path.starts_with(\"/\") { return path }
-        return \"/${path}\"
-    }\n";
-    let clients = 1 + random.below(5);
-    for i in 0..clients {
-        out += &format!("fn client{i}() -> List<String> {{\nvar got: List<String> = []\n");
-        for _ in 0..1 + random.below(3) {
-            out += &format!("for i in 0..{} {{\n", 1 + random.below(3));
-            let text = random.pick(&["i", "ü ${i}", "a/${i}", "", "%2F+&=?${i}"]);
-            out += &format!("let text = \"{text}\"\n");
-            let from = if random.percent(10) { count } else { 0 };
-            out += &format!("got.push({})\n}}\n", ask(from, random, "text"));
-        }
-        out += "return got\n}\n";
-    }
-    out += "fn main() {\nscope {\n";
-    for i in 0..count {
-        out += &format!("var settings{i} = http.Settings.new({}) // net\n", 8000 + i);
-        out += &format!("settings{i}.at_most = Duration.seconds(1_000_000) // net\n");
-        // One at a time is slow, but changes nothing.
-        out += &format!(
-            "settings{i}.max_requests = {} // net\n",
-            1 + random.below(4)
-        );
-        out += &format!(
-            "let server{i} = spawn http.serve_with(settings{i}, V{i} {{ n: {i}7 }}) // net\n"
-        );
-    }
-    let all: String = (0..clients)
-        .map(|i| format!("spawn client{i}(), "))
-        .collect();
-    out += &format!("scope {{\nlet clients = [{all}]\n");
-    out += "for got in clients.wait_all() {\nfor line in got { print(line) }\n}\n}\n";
-    for i in 0..count {
-        out += &format!("server{i}.cancel() // net\n");
-    }
-    out + "}\n}\n"
-}
-
-fn only(source: &str, wanted: &str) -> String {
-    let lines = source
-        .lines()
-        .filter(|line| match line.rsplit_once(" // ") {
-            Some((_, mark)) => mark == wanted,
-            None => true,
-        });
-    lines.map(|line| format!("{line}\n")).collect()
-}
-
 #[test]
 fn every_order_gives_the_same_answers() {
     let limits = &Limits::default();
@@ -290,123 +148,6 @@ fn faults_only_change_answers() {
     });
     assert!(faults > 1_500, "there were only {faults} faults");
 }
-
-/// Answers some requests, and fails in others, each in one of these ways.
-const FAILING: &str = r#"import std/http
-
-struct Shop: http.Service {
-    channel: Channel<Int>
-
-    fn answer(self, request: http.Request) -> http.Response {
-        let number = number(request)
-        let held = ["held ${number}", "by the request"]
-        if request.is("GET", "/good") { return http.text(200, "${number} ${held.len()}") }
-        if request.is("GET", "/slow") {
-            sleep(Duration.milliseconds(number % 5))
-            return http.text(200, "${number} ${held.len()}")
-        }
-        if request.is("GET", "/divide") { return http.text(200, "${1 / (held.len() - 2)}") }
-        if request.is("GET", "/task") {
-            scope {
-                let waiting = spawn rest(1_000)
-                let failing = spawn divide(held.len() - 2)
-                return http.text(200, "${waiting.wait()} ${failing.wait()}")
-            }
-        }
-        if request.is("GET", "/recursion") { return http.text(200, "${deeper(1)}") }
-        if request.is("GET", "/forever") { while true { } }
-        if request.is("GET", "/memory") {
-            var all: List<String> = []
-            while true { all.push("${all.len()} is a number") }
-        }
-        if request.is("GET", "/assert") { assert(held.len() == number + 3) }
-        if request.is("GET", "/closed") {
-            let closed: Channel<List<String>> = Channel.new(3)
-            closed.send(copy(held))
-            closed.close()
-            closed.send(copy(held))
-        }
-        if request.is("GET", "/status") { return http.text(99, held[0]) }
-        if request.is("GET", "/header") { return http.text(200, held[0]).with_header("a", "\n") }
-        if request.is("GET", "/method") { return http.text(200, "${request.is("get", "/")}") }
-        // The other one fails, but this one does not.
-        if request.is("GET", "/other") { return http.text(200, "it says ${ask("divide", number)}") }
-        if request.is("GET", "/while_asking") {
-            scope {
-                let asks = spawn ask("slow", 4)
-                let more = spawn ask("divide", 4)
-                sleep(Duration.microseconds(number * 300))
-                return http.text(200, "${divide(0)} ${asks.wait()} ${more.wait()}")
-            }
-        }
-        if request.is("GET", "/server") {
-            scope {
-                // Has a server of its own, and others wait for its answers.
-                let server = spawn http.serve(9000 + number, Shop { channel: self.channel })
-                let _ = spawn http.get("http://localhost:${9000 + number}/slow?n=3")
-                let _ = spawn http.get("http://localhost:${9000 + number}/good?n=3")
-                sleep(Duration.microseconds(number * 100))
-                let _ = divide(0)
-                server.cancel()
-            }
-        }
-        if request.is("GET", "/channel") {
-            scope {
-                // Nobody ever sends something here.
-                spawn receive(self.channel)
-                spawn receive(self.channel)
-                rest(1)
-                let _ = divide(0)
-            }
-        }
-        return http.text(404, "?")
-    }
-}
-
-fn number(request: http.Request) -> Int {
-    match request.query("n") {
-        Some(n) => { match n.parse_int() { Some(n) => return n, None => { } } }
-        None => { }
-    }
-    return 0
-}
-
-fn receive(channel: Channel<Int>) { let _ = channel.receive() }
-
-fn rest(time: Int) -> Int {
-    sleep(Duration.milliseconds(time))
-    return time
-}
-
-fn divide(by: Int) -> Int { return 1 / by }
-
-fn deeper(n: Int) -> Int { return deeper(n + 1) + 1 }
-
-fn ask(what: String, number: Int) -> String {
-    return match http.get("http://localhost:8080/${what}?n=${number}") {
-        Ok(response) => "${response.status} ${response.body}"
-        Err(error) => "${error}"
-    }
-}
-
-fn main() {
-    let channel: Channel<Int> = Channel.new(1)
-    var settings = http.Settings.new(8080)
-    settings.max_requests = MOST
-    scope {
-        let server = spawn http.serve_with(settings, Shop { channel: channel })
-        scope {
-            let clients = [CLIENTS]
-            for got in clients.wait_all() { print(got) }
-        }
-        print(ask("good", 1))
-        server.cancel()
-    }
-    // Nothing is left of all this.
-    channel.send(1)
-    match channel.receive() { Some(n) => print("end ${n}"), None => { } }
-}
-"#;
 
 #[test]
 fn an_error_ends_only_its_request() {
@@ -606,82 +347,6 @@ impl Clock for CountingClock {
     }
 }
 
-/// A server, one that asks it, and clients that ask both.
-const WORLD: &str = r#"import std/http
-
-struct Back: http.Service {
-    name: String
-
-    fn answer(self, request: http.Request) -> http.Response {
-        var words: List<String> = []
-        for i in 0..20 { words.push("${self.name} ${i}") }
-        scope {
-            let one = spawn nap(words.len())
-            let two = spawn nap(3)
-            return http.text(200, "${one.wait() + two.wait()}${request.body}")
-        }
-    }
-}
-
-struct Front: http.Service {
-    name: String
-
-    fn answer(self, request: http.Request) -> http.Response {
-        scope {
-            let one = spawn ask("8080/a", "${self.name}")
-            let two = spawn ask("8080/b", "x")
-            return http.text(201, "${one.wait()} ${two.wait()}")
-        }
-    }
-}
-
-fn nap(n: Int) -> Int {
-    sleep(Duration.microseconds(n * 10))
-    return n
-}
-
-fn ask(url: String, body: String) -> String {
-    var request = http.Request.new("POST", "http://localhost:${url}")
-    request.body = body
-    return match http.send(request, Duration.seconds(1)) {
-        Ok(response) => "${response.status} ${response.body}"
-        Err(error) => "${error}"
-    }
-}
-
-fn limit() -> Duration { return Time.now() - Time.from_unix(0) }
-"#;
-
-/// Goes with `WORLD`. Stops all of it after some time.
-const STOPPED: &str = r#"
-        fn world() -> List<String> {
-            scope {
-                let back = spawn http.serve(8080, Back { name: "back" })
-                let front = spawn http.serve(8081, Front { name: "f" })
-                var got: List<String> = []
-                scope {
-                    let clients = [spawn ask("8080/", "c"), spawn ask("8081/", ""), spawn ask("8082/", "")]
-                    got = clients.wait_all()
-                }
-                front.cancel()
-                back.cancel()
-                return got
-            }
-        }
-        fn main() {
-            scope {
-                let task = spawn world()
-                match task.wait_at_most(limit()) {
-                    Some(got) => { for line in got { print(line) } }
-                    None => print("stopped")
-                }
-                // The port is free again, and only the new one gets this.
-                let next = spawn http.serve(8080, Back { name: "next" })
-                print(ask("8080/", "!"))
-                next.cancel()
-            }
-        }"#;
-
 #[test]
 fn servers_and_clients_can_be_stopped_at_every_turn() {
     let source = WORLD.to_string() + STOPPED;
@@ -756,28 +421,7 @@ fn programs_with_faults_can_be_stopped_at_every_turn() {
 
 #[test]
 fn a_request_can_be_late_at_every_turn() {
-    let source = WORLD.to_string()
-        + r#"
-        fn main() {
-            var settings = http.Settings.new(8080)
-            settings.at_most = limit()
-            settings.max_requests = 2
-            scope {
-                let back = spawn http.serve_with(settings, Back { name: "back" })
-                settings.port = 8081
-                settings.max_requests = 1_000
-                let front = spawn http.serve_with(settings, Front { name: "f" })
-                scope {
-                    let clients = [
-                        spawn ask("8080/", "1"), spawn ask("8080/", "2"), spawn ask("8080/", "3"),
-                        spawn ask("8081/", ""),
-                    ]
-                    for got in clients.wait_all() { print(got) }
-                }
-                front.cancel()
-                back.cancel()
-            }
-        }"#;
+    let source = WORLD.to_string() + LATE;
     let module = compile(&source);
     let limits = Limits {
         max_tasks: 40,

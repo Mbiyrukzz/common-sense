@@ -2,8 +2,14 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{LazyLock, Mutex};
+
+use cns_bytecode::VerifiedModule;
+use cns_system::databases::{SimulatedDatabases, TemporaryFolder};
+use cns_system::disk::SimulatedDisk;
+use cns_vm::{Host, Limits, SimulatedClock, SimulatedNetwork, Trap};
 
 /// Where these tests keep object files. Nothing is there when they start.
 pub static CACHE: LazyLock<PathBuf> = LazyLock::new(|| scratch("cache"));
@@ -55,7 +61,7 @@ pub fn outcome(output: &Output) -> Outcome {
 /// Calls the C compiler such that the program watches itself.
 fn compile_watched(args: &[&Path]) -> Result<(), String> {
     let output = Command::new("cc")
-        .args(["-std=gnu11", "-O1", "-w", "-DCNS_WATCH"])
+        .args(["-std=gnu11", "-O1", "-w", "-fexceptions", "-DCNS_WATCH"])
         .args(["-fsanitize=undefined", "-fsanitize-trap=undefined"])
         .args(["-fno-strict-aliasing", "-ffp-contract=off"])
         .args(args)
@@ -89,38 +95,136 @@ pub fn build_watched(folder: &Path, out: &Path) -> Result<(), String> {
     files.extend(COMMON.iter().cloned());
     files.push(folder.join("cns_runtime.o"));
     let mut args: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
-    args.extend(["-o".as_ref(), out, "-lm".as_ref()]);
+    args.extend(["-Wl,--gc-sections", "-lm", "-o"].map(Path::new));
+    args.push(out);
     compile_watched(&args)
 }
 
-/// What the clock and the order of tasks depend on in a run that is always the same.
-#[derive(Clone, Copy, Debug)]
+/// What a run depends on that is always the same.
+#[derive(Clone, Copy, Debug, Default)]
 pub struct Simulated {
     /// What the clock shows first, in microseconds.
     pub now: i64,
     /// How far it moves whenever a task looks how much time has passed.
     pub step: i64,
     pub seed: Option<u64>,
+    /// Whether an error in a request ends only that one, as in a real run.
+    pub goes_on: bool,
+    /// Whether some requests go wrong. This needs a seed.
+    pub faults: bool,
 }
 
 /// Runs a program that watches itself.
 pub fn run_simulated(program: &Path, dir: &Path, simulated: Simulated) -> Outcome {
-    let Simulated { now, step, seed } = simulated;
     let mut command = Command::new(program);
     command.current_dir(dir);
-    command.env("CNS_NOW", now.to_string());
-    command.env("CNS_STEP", step.to_string());
-    if let Some(seed) = seed {
+    command.env("CNS_NOW", simulated.now.to_string());
+    command.env("CNS_STEP", simulated.step.to_string());
+    if let Some(seed) = simulated.seed {
         command.env("CNS_SEED", seed.to_string());
     }
+    if simulated.goes_on {
+        command.env("CNS_GOES_ON", "1");
+    }
+    if simulated.faults {
+        command.env("CNS_FAULTS", "1");
+    }
     outcome(&command.output().unwrap())
+}
+
+fn path(path: &Path) -> &str {
+    path.to_str().unwrap()
+}
+
+/// Makes a program that watches itself in a folder. `options` are those for `cns build`.
+pub fn watched(dir: &Path, source: &str, options: &[&str]) -> PathBuf {
+    let program = dir.join("main.cns");
+    std::fs::write(&program, source).unwrap();
+    let args = ["build", "--c", path(dir), path(&program)];
+    let output = cns(&[&args, options].concat());
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    let watched = dir.join("watched");
+    build_watched(dir, &watched).unwrap();
+    watched
+}
+
+/// A program that watches itself, and the same one for the VM.
+pub struct Both {
+    pub dir: PathBuf,
+    pub watched: PathBuf,
+    module: VerifiedModule,
+}
+
+impl Both {
+    /// Makes them in this folder.
+    pub fn new(dir: PathBuf, source: &str) -> Both {
+        let watched = watched(&dir, source, &[]);
+        let (program, bytecode) = (dir.join("main.cns"), dir.join("main.csbc"));
+        let output = cns(&["build", path(&program), "-o", path(&bytecode)]);
+        assert!(output.status.success(), "{}", text(&output.stderr));
+        let module = cns_bytecode::decode(&std::fs::read(bytecode).unwrap()).unwrap();
+        let module = cns_bytecode::verify(module).unwrap();
+        Both {
+            dir,
+            watched,
+            module,
+        }
+    }
+
+    /// What both do, if it is the same.
+    pub fn run(&self, simulated: Simulated) -> Result<Outcome, String> {
+        let wanted = self.run_in_vm(simulated);
+        let found = run_simulated(&self.watched, &self.dir, simulated);
+        if found == wanted {
+            return Ok(wanted);
+        }
+        let dir = self.dir.display();
+        Err(format!(
+            "{dir} with {simulated:?}, in the VM:\n{wanted:?}\nnative:\n{found:?}"
+        ))
+    }
+
+    /// The same as `cns run` does, which has not all of these options.
+    fn run_in_vm(&self, simulated: Simulated) -> Outcome {
+        let seed = simulated.seed;
+        let number = seed.unwrap_or(0);
+        let mut out = Vec::new();
+        let mut report = String::new();
+        let mut add = |trap: &Trap, goes_on: bool| {
+            report += &trap.report(goes_on, cns_syntax::is_std);
+            report += "\n";
+        };
+        let disk = Rc::<SimulatedDisk>::default();
+        let folder = Rc::new(TemporaryFolder::new(false));
+        let network = match simulated.faults {
+            true => SimulatedNetwork::with_faults(number),
+            false => SimulatedNetwork::default(),
+        };
+        let mut failed = |trap: &Trap| add(trap, true);
+        let host = Host {
+            out: &mut out,
+            clock: &SimulatedClock::new(simulated.now).with_step(simulated.step),
+            disk: &*disk,
+            network: &network,
+            databases: Rc::new(SimulatedDatabases::new(number, &disk, &folder)),
+            failed: simulated.goes_on.then_some(&mut failed),
+            seed,
+        };
+        let result = cns_vm::run(&self.module, &Limits::default(), host);
+        let code = match result {
+            Ok(()) => 0,
+            Err(trap) => {
+                add(&trap, false);
+                3
+            }
+        };
+        (Some(code), text(&out), report)
+    }
 }
 
 #[derive(Debug, PartialEq)]
 pub enum Checked {
     Same,
-    /// It needs something that native programs do not have yet.
-    NotYet,
     /// It has errors, or needs an option that only the VM has.
     Other,
 }
@@ -148,11 +252,8 @@ pub fn check(program: &Path, folder: &Path, options: &[&str]) -> Result<Checked,
     let built = build(&["--native", "-o", native.to_str().unwrap()]);
     if !built.status.success() {
         let report = text(&built.stderr);
-        let codes = report.lines().filter(|line| line.starts_with("[E"));
-        let all_missing = codes.clone().all(|line| line.starts_with("[E0701]"));
-        return match (built.status.code(), codes.count() > 0) {
-            (Some(1), true) if all_missing => Ok(Checked::NotYet),
-            (Some(1), true) if !cns(&["check", path]).status.success() => Ok(Checked::Other),
+        return match built.status.code() {
+            Some(1) if !cns(&["check", path]).status.success() => Ok(Checked::Other),
             _ => Err(format!("does not build:\n{report}")),
         };
     }
@@ -198,8 +299,16 @@ pub fn check(program: &Path, folder: &Path, options: &[&str]) -> Result<Checked,
             let mut options = vec!["--now", time];
             options.extend(number.iter().flat_map(|seed| ["--seed", seed]));
             let wanted = run(&files, &options);
+            if wanted.2.starts_with("[R0006]") {
+                // Without a budget, it might never end.
+                return Ok(Checked::Other);
+            }
             let now = cns_vm::parse_time(time).unwrap();
-            let simulated = Simulated { now, step: 0, seed };
+            let simulated = Simulated {
+                now,
+                seed,
+                ..Simulated::default()
+            };
             let found = run_simulated(&watched, &files, simulated);
             same(&wanted, &found, &format!("native with {simulated:?}"))?;
         }

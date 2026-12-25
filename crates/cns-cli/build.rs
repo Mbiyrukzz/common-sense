@@ -24,6 +24,9 @@ fn main() {
     let mut cargo = Command::new(env::var_os("CARGO").unwrap());
     cargo
         .args(["build", "--release", "--quiet", "--package", "cns-runtime"])
+        // An error in a request ends the calls of its task like a panic. The rest of `cns` does
+        // not need that, see `Cargo.toml`.
+        .args(["--config", "profile.release.panic=\"unwind\""])
         .arg("--manifest-path")
         .arg(crates.join("cns-runtime/Cargo.toml"))
         .arg("--target-dir")
@@ -48,8 +51,9 @@ fn main() {
     }
 }
 
-/// Leaves out everything that the functions for C do not need. That is most of it: the library
-/// is 24 MB, and this is less than 1.
+/// Leaves out everything that the functions for C do not need, which is half of it. What a program
+/// does not need is left out when that is linked. So parts with the same name stay apart, as one
+/// that is needed would keep all others: every program with HTTP would contain SQLite.
 fn shrink(sources: &[PathBuf], library: &Path, small: &Path) {
     let read = |path: &PathBuf| fs::read_to_string(path).unwrap();
     let source: String = sources.iter().map(read).collect();
@@ -57,7 +61,11 @@ fn shrink(sources: &[PathBuf], library: &Path, small: &Path) {
     let functions = source.split("fn cns_").skip(1);
     let functions = functions.map(|rest| rest.split('(').next().unwrap());
     let mut linker = Command::new(env::var_os("CC").unwrap_or("cc".into()));
-    linker.args(["-r", "-nostdlib", "-Wl,--gc-sections,--strip-debug"]);
+    linker.args([
+        "-r",
+        "-nostdlib",
+        "-Wl,--gc-sections,--strip-debug,--unique",
+    ]);
     for function in functions {
         linker.arg(format!("-Wl,-u,cns_{function}"));
     }

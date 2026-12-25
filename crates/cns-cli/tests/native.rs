@@ -16,7 +16,7 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use cns_bytecode::{Kind, Native};
+use cns_bytecode::{Effect, Kind, Native};
 use native::{CACHE, Checked, build_watched, check, cns, in_parallel, scratch, text};
 use programs::random_program;
 
@@ -43,29 +43,31 @@ fn programs() -> Vec<PathBuf> {
 fn every_program_does_the_same() {
     let programs = programs();
     let dir = scratch("programs");
-    let (same, not_yet) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    let same = AtomicUsize::new(0);
     in_parallel(programs.len(), |i| {
         let program = &programs[i];
         let source = std::fs::read_to_string(program).unwrap();
         let options = source
             .lines()
             .find_map(|line| line.strip_prefix("// options: "));
-        let options: Vec<&str> = options.unwrap_or_default().split_whitespace().collect();
+        let mut options: Vec<&str> = options.unwrap_or_default().split_whitespace().collect();
+        if program.ends_with("stock/src/main.cns") {
+            // A real run of this server would only end when somebody stops it.
+            options.extend(["--now", "2026-12-24T09:30:00Z"]);
+        }
         let folder = dir.join(i.to_string());
         std::fs::create_dir(&folder).unwrap();
         let checked = check(program, &folder, &options);
         let checked = checked.map_err(|error| format!("{}: {error}", program.display()))?;
-        match checked {
-            Checked::Same => same.fetch_add(1, Ordering::Relaxed),
-            Checked::NotYet => not_yet.fetch_add(1, Ordering::Relaxed),
-            Checked::Other => 0,
-        };
+        if checked == Checked::Same {
+            same.fetch_add(1, Ordering::Relaxed);
+        }
         Ok(())
     });
-    let (same, not_yet) = (same.into_inner(), not_yet.into_inner());
-    println!("{same} programs do the same, {not_yet} need what is missing");
-    // With more in native programs, this can only go up.
-    assert!(same >= 138, "only {same} programs");
+    let same = same.into_inner();
+    println!("{same} programs do the same");
+    // The others have errors, or need a budget.
+    assert!(same >= 160, "only {same} programs");
 }
 
 /// `CNS_PROGRAMS` says how many, and `CNS_FIRST` which is the first.
@@ -84,9 +86,6 @@ fn random_programs_do_the_same() {
         std::fs::write(&program, random_program(seed as u64)).unwrap();
         let checked = check(&program, &folder, &["--budget", "1000000"]);
         let checked = checked.map_err(|error| format!("{}: {error}", program.display()))?;
-        if checked == Checked::NotYet {
-            return Err(format!("{} needs too much", program.display()));
-        }
         if checked == Checked::Same {
             same.fetch_add(1, Ordering::Relaxed);
             let run = cns(&["run", program.to_str().unwrap()]);
@@ -139,27 +138,33 @@ fn the_library_fits_the_table() {
             Kind::Float => "f64",
             Kind::Bool => "bool",
             Kind::Str => "*mut Text",
-            Kind::Strs | Kind::JsonList => "*mut List",
+            Kind::Strs | Kind::JsonList | Kind::Pairs | Kind::Cells => "*mut List",
             Kind::JsonMap => "*mut Map",
-            _ => "?",
+            Kind::Link => "*mut Link",
         };
         let given = |kind: Kind| match kind {
             Kind::Str => "Str",
             Kind::Strs => "Strs",
             Kind::JsonList => "Jsons",
             Kind::JsonMap => "JsonFields",
+            Kind::Pairs => "Pairs",
+            Kind::Cells => "Cells",
+            Kind::Link => "Option<u64>",
             _ => made(kind),
         };
         let lists = results
             .iter()
-            .filter(|kind| matches!(made(**kind), "*mut List" | "*mut Map"));
+            .filter(|kind| matches!(made(**kind), "*mut List" | "*mut Map" | "*mut Link"));
         let mut types: Vec<String> = lists.map(|_| "*const ListKind".to_string()).collect();
         types.extend(params.iter().map(|&kind| given(kind).to_string()));
+        // Those that use something outside say whether the task has to wait.
+        let mut effects = native.effects().iter();
+        let can_wait = effects.any(|it| matches!(it, Effect::Network | Effect::Databases));
         let result = match results {
-            [kind] => made(*kind),
+            [kind] if !can_wait => made(*kind),
             _ => {
                 types.extend(results.iter().map(|&kind| format!("&mut {}", made(kind))));
-                "()"
+                if can_wait { "bool" } else { "()" }
             }
         };
         // `ToUpper` has the name `cns_to_upper`.
@@ -463,16 +468,10 @@ fn what_nobody_uses_goes_away() {
 
 #[test]
 fn what_can_go_wrong_when_building() {
-    let http = "import std/http\n\nfn main() {\n    print(size(\"http://localhost:1\"))\n    \
-                print(size(\"http://localhost:2\"))\n}\n\n\
-                fn size(url: String) -> Int {\n    match http.get(url) {\n        \
-                Ok(response) => return response.body.len()\n        \
-                Err(_) => return 0\n    }\n}\n";
     let dir = common::folder(
         "native_errors",
         &[
             ("hello.cns", "fn main() { print(1) }"),
-            ("http.cns", http),
             ("wrong.cns", "fn main() { print(x) }"),
             ("folder/notes.txt", ""),
             ("hello.cns.d/notes.txt", ""),
@@ -512,14 +511,7 @@ fn what_can_go_wrong_when_building() {
     fails(&args, None, 2, "invalid memory size `some`");
     let args = ["--native", "--tasks", "-1", "hello.cns"];
     fails(&args, None, 2, "invalid number `-1`");
-    let wrong = fails(&["--native", "wrong.cns"], None, 1, "wrong.cns:1:19");
-    assert!(!wrong.contains("E0701"));
-
-    // Each thing that is missing is reported once, at the first place that needs it.
-    let missing = fails(&["--native", "http.cns"], None, 1, "[E0701]");
-    assert!(missing.contains("native programs cannot use HTTP yet"));
-    assert!(missing.contains("http.cns:9:11"), "{missing}");
-    assert!(missing.contains("1 error\n"));
+    fails(&["--native", "wrong.cns"], None, 1, "wrong.cns:1:19");
 
     assert_eq!(build(&dir, &["hello.cns"], None).0, 0);
     let args = ["--native", "hello.csbc"];

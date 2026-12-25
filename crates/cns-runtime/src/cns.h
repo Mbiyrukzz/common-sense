@@ -4,7 +4,12 @@
 
    A String, List or Map counts how many places refer to it, and is freed with the last one.
    Whoever changes a List or Map makes a copy first if there are others. So programs cannot tell
-   that it is shared, as in the VM. */
+   that it is shared, as in the VM.
+
+   An error can end only the request that a task works for, while the program goes on. Then the calls
+   of the task end where they are, as with an exception in C++, and each variable with CNS_HELD frees
+   what is in it. So whatever can stop the program must leave everything here as it was before, or in
+   a variable like that. */
 
 #ifndef CNS_H
 #define CNS_H
@@ -17,6 +22,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#ifndef __EXCEPTIONS
+#error "this needs -fexceptions, as an error in a request would free nothing without it"
+#endif
 
 #define cns_rare(condition) __builtin_expect(!!(condition), 0)
 
@@ -48,7 +57,7 @@ extern const cns_frame *cns_top;
 /* How far down the stack may grow. */
 extern char *cns_limit;
 
-/* Stops the program at a place in the current function. */
+/* Stops the program, or only the request, at a place in the current function. */
 #define cns_stop(place, why) \
     do {                     \
         frame.at = place;    \
@@ -90,6 +99,8 @@ _Noreturn void cns_divided_by_zero(void);
 _Noreturn void cns_too_deep(void);
 _Noreturn void cns_not_an_int(void);
 _Noreturn void cns_no_memory(void);
+/* The same if the system has none. This always stops the program. */
+_Noreturn void cns_no_memory_at_all(void);
 _Noreturn void cns_no_position(int64_t at, int64_t size);
 _Noreturn void cns_no_key(void);
 _Noreturn void cns_not_true(const cns_text *condition);
@@ -117,9 +128,13 @@ enum { CNS_OBJECT = 16 };
 /* How many bytes it can still use. */
 extern size_t cns_left;
 
-/* Takes this many, or stops the program. */
-static inline void cns_charge(size_t size) {
+/* Stops the program if there are not this many. After that, it can take them without being stopped. */
+static inline void cns_needs(size_t size) {
     if (cns_rare(size > cns_left)) cns_no_memory();
+}
+
+static inline void cns_charge(size_t size) {
+    cns_needs(size);
     cns_left -= size;
 }
 
@@ -133,7 +148,7 @@ void *cns_resize(void *object, size_t from, size_t to);
 static inline void *cns_allocate(size_t size) {
     cns_charge(size + CNS_OBJECT);
     void *object = malloc(size);
-    if (cns_rare(!object)) cns_no_memory();
+    if (cns_rare(!object)) cns_no_memory_at_all();
     return object;
 }
 
@@ -146,7 +161,7 @@ static inline void cns_free(void *object, size_t size) {
 static inline void *cns_resize(void *object, size_t from, size_t to) {
     cns_charge(to - from);
     void *larger = realloc(object, to);
-    if (cns_rare(!larger)) cns_no_memory();
+    if (cns_rare(!larger)) cns_no_memory_at_all();
     return larger;
 }
 #endif
@@ -196,7 +211,7 @@ typedef struct cns_kind {
     void (*drop)(cns_list *);
     /* Whether there are other Lists or Maps in it. */
     bool nests;
-    enum { CNS_LIST, CNS_MAP, CNS_TASK, CNS_CHANNEL } form;
+    enum { CNS_LIST, CNS_MAP, CNS_TASK, CNS_CHANNEL, CNS_LINK } form;
 } cns_kind;
 
 /* Frees one that nothing refers to any more. */
@@ -211,6 +226,19 @@ static inline void *cns_share(void *list) {
 
 static inline void cns_drop(void *list) {
     if (list && --((cns_list *)list)->refs == 0) cns_free_list(list);
+}
+
+/* For variables: what is in one is freed when it is no longer there, whatever the reason. Whoever
+   takes it out has to put 0 there. */
+#define CNS_HELD __attribute__((cleanup(cns_let_go)))
+#define CNS_HELD_TEXT __attribute__((cleanup(cns_let_go_text)))
+
+static inline __attribute__((always_inline)) void cns_let_go(void *variable) {
+    cns_drop(*(void **)variable);
+}
+
+static inline __attribute__((always_inline)) void cns_let_go_text(cns_text **variable) {
+    cns_drop_text(*variable);
 }
 
 /* The bytes of a List with memory for this many elements. */
@@ -329,6 +357,14 @@ cns_map *cns_copy_map(cns_map *map, int64_t room);
         }                                                                  \
     } while (0)
 
+/* What a program has of a database or a transaction, which is closed with it. */
+typedef struct {
+    cns_list head;
+    /* Without it, this does not lead anywhere. */
+    bool is_open;
+    uint64_t id;
+} cns_link;
+
 /* Tasks. Each has a stack of its own, and they take turns.
 
    A task can be stopped at each point where another one can have its turn. Then its functions
@@ -392,6 +428,8 @@ extern bool cns_stopping;
 
 /* Lets the others have their turns, before a step that needs this much. */
 bool cns_end_turn(int64_t needs);
+/* Lets them have their turns after a function has said that this task has to wait. */
+bool cns_go_on(void);
 
 static inline bool cns_steps(int64_t count) {
     cns_turn -= count;
@@ -405,6 +443,15 @@ static inline int64_t cns_sorting(int64_t size) {
 
 /* To be called at the start of a program with tasks. There may be this many besides the first one. */
 void cns_start_tasks(int64_t most);
+/* Then follows what the program uses of these. The rest does not have to be in it. */
+void cns_use_network(void);
+void cns_use_databases(void);
+/* To be called at the end. It frees what may still arrive, and closes everything. */
+void cns_end_tasks(void);
+/* For tests: the same without a real network, databases or files, if the environment says so. */
+void cns_simulate_network(void);
+void cns_simulate_databases(void);
+void cns_simulate_files(void);
 
 void cns_open_scope(void);
 void cns_open_limited(int64_t limit);

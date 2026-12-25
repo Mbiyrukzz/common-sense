@@ -10,60 +10,30 @@ mod native;
 #[path = "common/tasks.rs"]
 mod programs;
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use cns_bytecode::VerifiedModule;
 use cns_vm::{Limits, SimulatedClock};
 
 use common::Random;
-use native::{Outcome, Simulated, build_watched, cns, in_parallel, outcome, run_simulated};
-use native::{scratch, text};
+use native::{Both, Outcome, Simulated, cns, in_parallel, outcome, scratch, text};
 use programs::{
     CANCELLED, EVERY_TURN, Network, Writer, compile, run_at, stopped_at_a_channel, very_many,
     with_tasks,
 };
 
-/// A program that watches itself, and the same one for the VM.
-struct Both {
-    dir: PathBuf,
-    watched: PathBuf,
-    module: VerifiedModule,
-}
-
-impl Both {
-    fn new(dir: PathBuf, source: &str) -> Both {
-        let program = dir.join("main.cns");
-        std::fs::write(&program, source).unwrap();
-        let output = cns(&["build", "--c", path(&dir), path(&program)]);
-        assert!(output.status.success(), "{}", text(&output.stderr));
-        let watched = dir.join("watched");
-        build_watched(&dir, &watched).unwrap();
-        let module = compile(source);
-        Both {
-            dir,
-            watched,
-            module,
-        }
-    }
-
-    /// What both print, if it is the same, and nothing stops them.
-    fn run(&self, simulated: Simulated) -> Result<String, String> {
-        let Simulated { now, step, seed } = simulated;
-        let clock = SimulatedClock::new(now).with_step(step);
-        let (wanted, trap) = run_at(&self.module, &Limits::default(), seed, &clock);
-        assert!(trap.is_none(), "{} {trap:?}", self.dir.display());
-        let found = run_simulated(&self.watched, &self.dir, simulated);
-        if found == (Some(0), wanted.clone(), String::new()) {
-            return Ok(wanted);
-        }
-        let dir = self.dir.display();
-        Err(format!(
-            "{dir} with {simulated:?}, in the VM:\n{wanted}\nnative:\n{found:?}"
-        ))
-    }
+/// What both print, if it is the same, and nothing stops them.
+fn run_both(both: &Both, simulated: Simulated) -> Result<String, String> {
+    let (code, out, report) = both.run(simulated)?;
+    let dir = both.dir.display();
+    assert_eq!(
+        (code, report.as_str()),
+        (Some(0), ""),
+        "{dir} {simulated:?}"
+    );
+    Ok(out)
 }
 
 fn path(path: &Path) -> &str {
@@ -101,8 +71,11 @@ fn random_tasks_do_the_same() {
         std::fs::create_dir(&folder).unwrap();
         let both = Both::new(folder, &source);
         for seed in [None].into_iter().chain((0..15).map(Some)) {
-            let now = 0;
-            both.run(Simulated { now, step: 0, seed })?;
+            let simulated = Simulated {
+                seed,
+                ..Simulated::default()
+            };
+            run_both(&both, simulated)?;
         }
         std::fs::remove_dir_all(both.dir).unwrap();
         done.fetch_add(1, Ordering::Relaxed);
@@ -217,7 +190,13 @@ fn a_task_can_be_stopped_at_every_turn() {
         for _ in 0..3 {
             let seed = Some(random.next() >> 1);
             for now in 0..120 {
-                let out = both.run(Simulated { now, step: 1, seed })?;
+                let simulated = Simulated {
+                    now,
+                    step: 1,
+                    seed,
+                    ..Simulated::default()
+                };
+                let out = run_both(&both, simulated)?;
                 if out.starts_with("done\n") || out.lines().any(|line| line == "true") {
                     break;
                 }
@@ -236,8 +215,11 @@ fn cancelled_tasks_leave_nothing_behind() {
     let both = Both::new(scratch("cancelled"), CANCELLED);
     in_parallel(8, |i| {
         let seed = i.checked_sub(1).map(|seed| seed as u64);
-        let (now, step) = (0, 0);
-        let out = both.run(Simulated { now, step, seed })?;
+        let simulated = Simulated {
+            seed,
+            ..Simulated::default()
+        };
+        let out = run_both(&both, simulated)?;
         assert_eq!(out, "6000\n");
         Ok(())
     });

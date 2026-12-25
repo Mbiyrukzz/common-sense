@@ -6,6 +6,7 @@ use std::fs::{self, File};
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use cns_vm::{Answer, Databases, FileError, Query, Refused, SqlError, Wants};
@@ -470,12 +471,14 @@ fn make_folder(all: &Path) -> io::Result<(PathBuf, File)> {
     let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    let mut count = 0;
     let folder = loop {
+        // Never the same name again: another program could still be removing the last one.
+        static COUNT: AtomicU64 = AtomicU64::new(0);
+        let count = COUNT.fetch_add(1, Ordering::Relaxed);
         let folder = all.join(format!("{PREFIX}{}-{count}", std::process::id()));
         match builder.create(&folder) {
             Ok(()) => break folder,
-            Err(error) if error.kind() == ErrorKind::AlreadyExists => count += 1,
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
             Err(error) => return Err(error),
         }
     };

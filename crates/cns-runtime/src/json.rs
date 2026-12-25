@@ -165,8 +165,7 @@ impl MakeJson for Maker {
     }
 
     fn add(&self, items: &mut Own<List>, value: Value<Self>) -> Result<(), TrapKind> {
-        items.add(self.json(value));
-        Ok(())
+        items.add(|| Ok(self.json(value)))
     }
 
     fn fields(&self) -> Result<Own<Map>, TrapKind> {
@@ -184,7 +183,7 @@ impl MakeJson for Maker {
         name: Own<Text>,
         value: Value<Self>,
     ) -> Result<(), TrapKind> {
-        fields.add_field(name, self.json(value));
+        fields.add_field(name, || self.json(value));
         Ok(())
     }
 }

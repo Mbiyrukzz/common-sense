@@ -20,6 +20,8 @@ mod certificates;
 #[allow(dead_code)]
 #[path = "common/requests.rs"]
 mod requests;
+#[path = "common/start.rs"]
+mod start;
 
 use certificates::{Certificate, Contents, GOOD, SIGNS, secure, server};
 use cns_system::http1::{Answers, Message, Reader, Step, Wrong};
@@ -82,20 +84,20 @@ fn main() {
 
 /// A folder with a program that has these functions.
 fn folder(name: &str, main: &str) -> PathBuf {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join("client")
-        .join(name);
+    let dir = start::place().join(name);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("main.cns"), format!("{FUNCTIONS}{main}")).unwrap();
     dir
 }
 
 /// Runs a program, which trusts whom `ca.pem` in its folder says. `before` is a command for
-/// the shell, and `flags` are for `cns run`.
-fn run_with(dir: &Path, before: &str, flags: &str) -> String {
+/// the shell, and `options` are for `cns run`.
+fn run_with(dir: &Path, before: &str, options: &[&str]) -> String {
+    let program = start::cns(dir, &[&["run"], options, &["main.cns"]].concat());
     let output = Command::new("sh")
-        .args(["-c", &format!("{before}\nexec \"$0\" run {flags} main.cns")])
-        .arg(env!("CARGO_BIN_EXE_cns"))
+        .args(["-c", &format!("{before}\nexec \"$0\" \"$@\"")])
+        .arg(program.get_program())
+        .args(program.get_args())
         .env("SSL_CERT_FILE", dir.join("ca.pem"))
         .env_remove("SSL_CERT_DIR")
         .current_dir(dir)
@@ -107,7 +109,7 @@ fn run_with(dir: &Path, before: &str, flags: &str) -> String {
 }
 
 fn run(name: &str, main: &str) -> Vec<String> {
-    lines(&run_with(&folder(name, main), "", ""))
+    lines(&run_with(&folder(name, main), "", &[]))
 }
 
 fn lines(text: &str) -> Vec<String> {
@@ -128,6 +130,11 @@ fn json(text: &str) -> String {
 
 /// Sends requests with a method, a URL and a body, and gives a line for each.
 fn send(name: &str, trusted: &str, requests: &[(&str, String, &str)]) -> Vec<String> {
+    lines(&run_with(&sender(name, trusted, requests), "", &[]))
+}
+
+/// A folder with the program that does this.
+fn sender(name: &str, trusted: &str, requests: &[(&str, String, &str)]) -> PathBuf {
     let dir = folder(name, SEND);
     let requests = requests
         .iter()
@@ -135,7 +142,7 @@ fn send(name: &str, trusted: &str, requests: &[(&str, String, &str)]) -> Vec<Str
     let requests = requests.collect::<Vec<_>>().join(",\n");
     std::fs::write(dir.join("requests.json"), format!("[{requests}]")).unwrap();
     std::fs::write(dir.join("ca.pem"), trusted).unwrap();
-    lines(&run_with(&dir, "", ""))
+    dir
 }
 
 /// The line for a response.
@@ -1026,8 +1033,9 @@ fn main() {{
     let dir = folder("time", &main);
     let ca = Certificate::new("ca", &SIGNS, None);
     std::fs::write(dir.join("ca.pem"), ca.text()).unwrap();
+    start::prepare(&dir);
     let start = Instant::now();
-    let found = lines(&run_with(&dir, "", ""));
+    let found = lines(&run_with(&dir, "", &[]));
     let not_sent = "NotSent: it could not be sent within 0.3s";
     let no_answer = "NoAnswer: there was no answer within 0.3s";
     let no_time = "NotSent: there was no time to send it";
@@ -1157,7 +1165,7 @@ fn main() {
         .replace("PLACES", places)
         .replace("PORT", &port.to_string());
     let dir = folder("files", &main);
-    assert_eq!(run_with(&dir, "ulimit -n 40", ""), "2000\n");
+    assert_eq!(run_with(&dir, "ulimit -n 40", &[]), "2000\n");
 }
 
 /// Idle connections do not keep others from going somewhere else.
@@ -1175,8 +1183,9 @@ fn main() {
 }
 "#;
     let dir = folder("room", &main.replace("PORTS", &ports.join(", ")));
+    start::prepare(&dir);
     let start = Instant::now();
-    assert_eq!(run_with(&dir, "ulimit -n 40", ""), "");
+    assert_eq!(run_with(&dir, "ulimit -n 40", &[]), "");
     let time = start.elapsed();
     assert!(time < Duration::from_secs(10), "{time:?}");
 }
@@ -1271,7 +1280,7 @@ fn main() {
     let main = main.replace("SERVICE", &service.to_string());
     let dir = folder("others", &main.replace("PORT", &port.to_string()));
     // The service says where it listens.
-    let found = lines(&run_with(&dir, "ulimit -n 40\nexec 2> said", ""));
+    let found = lines(&run_with(&dir, "ulimit -n 40\nexec 2> said", &[]));
     assert_eq!(found.len(), 6, "{found:?}");
     for lines in found.chunks(3) {
         assert_eq!(lines[0], ok(""));
@@ -1337,7 +1346,7 @@ fn main() {
 "#;
     let main = main.replace("PORT", &port.to_string());
     let dir = folder("large", &main.replace("MOST", &MOST.to_string()));
-    let found = lines(&run_with(&dir, "", "--memory 2000000000"));
+    let found = lines(&run_with(&dir, "", &["--memory", "2000000000"]));
     let too_large = "the answer has more than 64 MiB";
     for pair in found[..6].chunks(2) {
         assert_eq!(pair, [&MOST.to_string(), too_large]);
@@ -1358,7 +1367,7 @@ fn main() {
 "#;
     let ports: Vec<String> = (0..6).map(|_| large()).collect();
     let dir = folder("idle", &main.replace("PORTS", &ports.join(", ")));
-    let found = lines(&run_with(&dir, "", "--memory 2000000000"));
+    let found = lines(&run_with(&dir, "", &["--memory", "2000000000"]));
     assert_eq!(found, [const { "67108864" }; 6]);
 }
 
@@ -1381,8 +1390,10 @@ fn the_next_address_does_not_wait_for_the_first() {
         }
     });
     let url = format!("http://localhost:{port}/");
+    let dir = sender("addresses", "", &[("POST", url, "")]);
+    start::prepare(&dir);
     let start = Instant::now();
-    assert_eq!(send("addresses", "", &[("POST", url, "")]), [ok("here")]);
+    assert_eq!(lines(&run_with(&dir, "", &[])), [ok("here")]);
     let time = start.elapsed();
     assert!(time < Duration::from_secs(3), "{time:?}");
 
