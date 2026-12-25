@@ -423,6 +423,7 @@ fn queries_are_put_together_right() {
             out: &mut std::io::sink(),
             clock: &cns_vm::SimulatedClock::new(0),
             disk: &cns_vm::NoDisk,
+            env: &|_| None,
             network: &cns_vm::SimulatedNetwork::default(),
             databases: Rc::<Recorder>::clone(&recorder),
             failed: None,

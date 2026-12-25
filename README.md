@@ -31,7 +31,7 @@ cargo build --release
 | `cns build [file] [-o out]` | Compiles to bytecode |
 | `cns build --native [file] [-o out]` | Makes a program that needs no `cns` and is [much faster](docs/language.md#native-programs) |
 | `cns disasm [file]` | Shows the bytecode |
-| `cns effects [file]` | Shows which packages use files, the network or databases, how, and whether they may |
+| `cns effects [file]` | Shows which packages use files, the network, databases or environment variables, how, and whether they may |
 
 `cns help` lists the options of `run`, such as limits. `--seeds 1000` runs a program with tasks in many
 orders to find mistakes, and `--seed` repeats one of these runs exactly. In such runs, services and

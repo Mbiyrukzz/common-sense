@@ -1,0 +1,10 @@
+// `Env` has a function, but no values.
+
+fn show(env: Env) {}                              // expect-error: E0304
+
+fn main() {
+    let all = Env.all()                           // expect-error: E0316
+    let get = Env.get                             // expect-error: E0311
+    let port: Int = Env.get("PORT")               // expect-error: E0310
+    let none = Env.get()                          // expect-error: E0315
+}

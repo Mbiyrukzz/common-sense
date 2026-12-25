@@ -29,6 +29,7 @@ pub fn run_at(
         out: &mut out,
         clock,
         disk: &NoDisk,
+        env: &|_| None,
         databases: std::rc::Rc::new(cns_vm::NoDatabases),
         network: &SimulatedNetwork::default(),
         failed: None,

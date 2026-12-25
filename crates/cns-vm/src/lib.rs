@@ -101,6 +101,8 @@ pub struct Host<'a> {
     pub network: &'a dyn Network,
     /// Unlike the others, what a program has of a database can tell when it is gone.
     pub databases: Rc<dyn Databases>,
+    /// The environment variables, by their names.
+    pub env: &'a dyn Fn(&str) -> Option<String>,
     /// What to do with an error in the answer to a request. All others go on after
     /// that. Without this, it stops the program like any other error.
     pub failed: Option<&'a mut dyn FnMut(&Trap)>,
@@ -675,7 +677,7 @@ impl<'m> Vm<'m, '_> {
                     match function.effects() {
                         [] => {}
                         // Tasks share the files, so it matters when they use them.
-                        [Effect::Files] => spend!(1),
+                        [Effect::Files | Effect::Environment] => spend!(1),
                         _ => pause!(Pause::Task),
                     }
                     let room = Room::new(&self.meter, self.limits, &self.host);

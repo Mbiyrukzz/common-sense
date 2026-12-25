@@ -63,15 +63,16 @@ started to write files, the project would no longer compile, and the error would
 | `fs` | uses files |
 | `net` | uses the network |
 | `sql` | uses a database |
+| `env` | reads environment variables |
 
 `fs` came first, with the [functions for files](#files). `net` came with [HTTP](http.md), and `sql` with
-[databases](databases.md#effects). Opening a database in a file is `fs` as well.
+[databases](databases.md#effects). Opening a database in a file is `fs` as well. `env` is there
+because passwords are often in environment variables.
 
 `print`, the clock and `sleep` are no effects. They reach only whoever runs the program, and `--now` and
 `--seed` already control the clock.
 
-When there are functions for them, environment variables (`env`) and starting other programs
-(`run`) should become effects too. Passwords are often in the first, and the second can do anything.
+When there is a function that starts other programs, this should become an effect too (`run`), as they can do anything.
 
 ## Effects of a function
 
@@ -282,6 +283,6 @@ Each is finished with its tests and a part in the language reference before the 
    little. Those that are accepted use only what is allowed on the way, and in the others the error names a call that
    really leads there.
 
-Left for later: limiting `fs` to folders and `net` to addresses, `env` and `run`, a project that forbids itself an
+Left for later: limiting `fs` to folders and `net` to addresses, `run`, a project that forbids itself an
 effect, failures of files with `--seed`, and more functions for files: those that are not text, making folders, renaming,
 sizes and times.

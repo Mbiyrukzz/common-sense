@@ -205,6 +205,7 @@ impl Both {
             out: &mut out,
             clock: &SimulatedClock::new(simulated.now).with_step(simulated.step),
             disk: &*disk,
+            env: &cns_system::variable,
             network: &network,
             databases: Rc::new(SimulatedDatabases::new(number, &disk, &folder)),
             failed: simulated.goes_on.then_some(&mut failed),

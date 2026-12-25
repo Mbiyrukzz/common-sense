@@ -605,6 +605,11 @@ fn append() { let _ = File.append("a", "b") }
 fn list() { let _ = File.list("a") }
 fn remove() { let _ = File.remove("a") }
 
+struct Variable {
+    name: String
+    fn get(self) { let _ = Env.get(self.name) }
+}
+
 fn serve(service: Shop) { let _ = http.serve(1, service) }
 fn serve_with(service: Shop) { let _ = http.serve_with(http.Settings.new(1), service) }
 fn get() { let _ = http.get("a") }
@@ -674,6 +679,7 @@ fn main() { }
     }
     let targets: Vec<&str> = found.keys().map(String::as_str).collect();
     let expected = [
+        "env Env.get",
         "fs File.append",
         "fs File.list",
         "fs File.read",

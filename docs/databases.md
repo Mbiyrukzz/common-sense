@@ -400,7 +400,7 @@ JSON](json.md#steps) comes before them.
    point, nothing is left half done. A program that forgets the transaction is found.
 3. *Done.* Real runs, with threads and shared commits. *Test:* the same results as in simulated runs. The program is killed at random
    moments under load: everything that got an `Ok` is there afterwards, and nothing is there by half.
-4. `Env.get` with its effect `env`, and `sql.connect` for PostgreSQL. *Test:* random programs give the same with SQLite and
+4. `Env.get` with its effect `env` (*done*), and `sql.connect` for PostgreSQL. *Test:* random programs give the same with SQLite and
    PostgreSQL. Connections break after every byte, and `NoAnswer` and `NotSent` are always right.
 5. `sql.connect` for MySQL. *Test:* the same as for PostgreSQL, and a program that ends in the middle of any step is noticed.
 6. Simulated runs with both servers. *Test:* as in 2, and random programs give the same twice for each seed, also on

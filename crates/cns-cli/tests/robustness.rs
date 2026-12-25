@@ -282,6 +282,7 @@ fn run_with(
         out,
         clock,
         disk: &Memory::default(),
+        env: &|name| (name.len() % 2 == 0).then(|| name.to_uppercase()),
         databases: Rc::<Parrot>::clone(&parrot),
         network: &cns_vm::SimulatedNetwork::default(),
         // More can go wrong if the others go on.

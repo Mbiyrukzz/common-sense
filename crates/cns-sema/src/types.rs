@@ -32,8 +32,9 @@ const PRIMITIVES: [(&str, Type); 8] = [
 const JSON: &str = "Json";
 const FILE_ERROR: &str = "FileError";
 
-/// Has functions like a type, but there are no values of it.
+/// These have functions like a type, but there are no values of them.
 pub const FILE: &str = "File";
+pub const ENV: &str = "Env";
 
 pub const CHANNEL: &str = "Channel";
 
@@ -914,13 +915,17 @@ impl<'a> Types<'a> {
                 ));
                 return Type::Error;
             }
-            (None, None) if name == FILE => {
-                let message = "there are no values of type `File`";
-                diags.push(
-                    Diagnostic::new("E0304", ty.name.span(), message, "not a type").help(
+            (None, None) if [FILE, ENV].contains(&name) => {
+                let message = format!("there are no values of type `{name}`");
+                let help = match name {
+                    FILE => {
                         "it only has functions, such as `File.read(path)`; what is in a file \
-                         is a String",
-                    ),
+                         is a String"
+                    }
+                    _ => "it only has the function `Env.get(name)`, which gives an Option<String>",
+                };
+                diags.push(
+                    Diagnostic::new("E0304", ty.name.span(), message, "not a type").help(help),
                 );
                 return Type::Error;
             }
@@ -1931,7 +1936,7 @@ pub fn is_primitive(ty: Type) -> bool {
 fn is_builtin(name: &str) -> bool {
     PRIMITIVES.iter().any(|(known, _)| *known == name)
         || GENERICS.iter().any(|(known, ..)| *known == name)
-        || [JSON, FILE_ERROR, FILE, SELF, SQL].contains(&name)
+        || [JSON, FILE_ERROR, FILE, ENV, SELF, SQL].contains(&name)
 }
 
 fn builtin_name(name: &Ident) -> Diagnostic {

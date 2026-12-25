@@ -11,6 +11,7 @@ mod native;
 #[path = "common/programs.rs"]
 mod programs;
 
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -551,6 +552,41 @@ fn the_clock_is_that_of_the_computer() {
     let (now, same) = shown.trim().split_once('\n').unwrap();
     assert!((before..=after).contains(&now.parse().unwrap()), "{now}");
     assert_eq!(same, "true");
+}
+
+/// Programs get environment variables as they are, whatever is in them.
+#[test]
+fn variables_arrive_as_they_were() {
+    let dir = scratch("variables");
+    let program = dir.join("env.cns");
+    let source = r#"
+fn main() {
+    for name in ["A_TEXT", "AN_EMPTY_ONE", "A_LONG_ONE", "NO_TEXT", "NOT_THERE"] {
+        match Env.get(name) { Some(value) => print("${name} ${value.len()} ${value}"), None => print("${name} none") }
+    }
+}
+"#;
+    std::fs::write(&program, source).unwrap();
+    let native = dir.join("env");
+    let (program, native) = (program.to_str().unwrap(), native.to_str().unwrap());
+    let built = cns(&["build", "--native", program, "-o", native]);
+    assert!(built.status.success(), "{}", text(&built.stderr));
+    let value = "postgres://me:p=ss w\u{f6}rd\n@localhost/\u{1f389}";
+    let long = "x".repeat(100_000);
+    let (size, all) = (value.chars().count(), format!("A_LONG_ONE 100000 {long}"));
+    let wanted =
+        format!("A_TEXT {size} {value}\nAN_EMPTY_ONE 0 \n{all}\nNO_TEXT none\nNOT_THERE none\n");
+    let mut in_vm = Command::new(env!("CARGO_BIN_EXE_cns"));
+    in_vm.args(["run", program]);
+    let mut simulated = Command::new(env!("CARGO_BIN_EXE_cns"));
+    simulated.args(["run", "--seed", "1", program]);
+    for mut command in [in_vm, simulated, Command::new(native)] {
+        command.env("A_TEXT", value).env("AN_EMPTY_ONE", "");
+        command.env("A_LONG_ONE", &long).env_remove("NOT_THERE");
+        command.env("NO_TEXT", std::ffi::OsStr::from_bytes(b"a\xff"));
+        let output = command.output().unwrap();
+        assert_eq!(text(&output.stdout), wanted, "{command:?}");
+    }
 }
 
 /// What is not used any more does not count, and what is used does, for all kinds of objects.

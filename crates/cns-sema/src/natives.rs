@@ -8,11 +8,11 @@ use crate::check::{Checker, error};
 use crate::effects::What;
 use crate::hir::*;
 use crate::names::closest;
-use crate::types::{FILE, Types};
+use crate::types::{ENV, FILE, Types};
 
 /// How a function is used as a method, or on a type.
 #[derive(Clone, Copy)]
-struct Usage {
+pub struct Usage {
     does: Does,
     /// The types of the arguments, besides the value it is called on.
     params: &'static [Type],
@@ -204,12 +204,21 @@ const ON_FILE: &[Known] = &[
     method("remove", Native::RemoveFile, &[Text], Tried(Bool)),
 ];
 
+const ON_ENV: &[Known] = &[method("get", Native::GetVariable, &[Text], Maybe(Text))];
+
+/// Names that have functions for something outside of the program, but no values.
+type Outside = (&'static str, &'static [Known]);
+
+const OUTSIDE: [Outside; 2] = [(FILE, ON_FILE), (ENV, ON_ENV)];
+
 /// What a program writes to call a function that uses something outside of it,
 /// such as `File.read`.
 pub fn full_name(func: Native) -> Option<String> {
     let is_wanted = |usage: &Usage| matches!(usage.does, Does::Call(calls) if calls == func);
-    let (name, _) = ON_FILE.iter().find(|(_, usage)| is_wanted(usage))?;
-    Some(format!("{FILE}.{name}"))
+    OUTSIDE.iter().find_map(|(base, functions)| {
+        let (name, _) = functions.iter().find(|(_, usage)| is_wanted(usage))?;
+        Some(format!("{base}.{name}"))
+    })
 }
 
 /// The functions that the modules of the standard library declare without a body.
@@ -326,15 +335,24 @@ impl Checker<'_, '_> {
         Ok(self.use_function(usage, values, span))
     }
 
-    /// True if this stands for `File` as in `File.read(path)`.
-    pub fn names_file(&self, expr: &ast::Expr) -> bool {
-        matches!(&expr.kind, ast::ExprKind::Name(name) if name == FILE)
-            && self.lookup(FILE).is_none()
+    /// What this stands for, if it is as `File` in `File.read(path)`.
+    pub fn names_outside(&self, expr: &ast::Expr) -> Option<Outside> {
+        let ast::ExprKind::Name(name) = &expr.kind else {
+            return None;
+        };
+        let found = OUTSIDE.into_iter().find(|(known, _)| known == name)?;
+        self.lookup(name).is_none().then_some(found)
     }
 
-    /// `File.name(args)`, or `File.name` if there are no `args`.
-    pub fn on_file(&mut self, name: &Ident, args: Option<&[ast::Arg]>, span: Span) -> Expr {
-        self.known_function(FILE, ON_FILE, None, name, args, span)
+    /// `File.name(args)`, or `File.name` if there are no `args`. The same goes for `Env`.
+    pub fn on_outside(
+        &mut self,
+        (base, functions): Outside,
+        name: &Ident,
+        args: Option<&[ast::Arg]>,
+        span: Span,
+    ) -> Expr {
+        self.known_function(base, functions, None, name, args, span)
     }
 
     /// `Type.name(args)` on a built-in type, or `Type.name` if there are no

@@ -507,6 +507,26 @@ know whether the system would allow making or removing a file in some folder.
 
 `examples/expenses.cns` keeps a list in a file.
 
+## Environment variables
+
+`Env.get(name)` gives the value of an environment variable, as an `Option<String>`:
+
+```
+fn port() -> Int {
+    let text = match Env.get("PORT") { Some(text) => text, None => return 8080 }
+    return match text.parse_int() { Some(port) => port, None => 8080 }
+}
+```
+
+This is for what is different on each computer, or should not be in the source, such as passwords. If a program cannot do without
+a variable, it is best to look at the start whether it is there.
+
+- A variable without a value is `Some("")`.
+- If the value is not valid UTF-8, it is `None`.
+- A program cannot change its variables.
+- Simulated runs get the real ones as well.
+- This is an [effect](#effects) of its own, `env`. So a package cannot read passwords there unless the project allows it.
+
 ## Methods
 
 Functions can be written inside a struct or enum:
@@ -910,9 +930,10 @@ contains everything it needs.
 
 ## Effects
 
-An effect is something a function does to the world outside of the program. There are three: `fs` is using
-[files](#files), `net` is using the network, with [HTTP](#http), and `sql` is using a [database](#databases). `print`, the clock
-and `sleep` are no effects. The compiler works out which functions have which effects, and nothing in the source says so.
+An effect is something a function has to do with the world outside of the program. There are four: `fs` is using
+[files](#files), `net` is using the network, with [HTTP](#http), `sql` is using a [database](#databases), and `env` is reading
+[environment variables](#environment-variables). `print`, the clock and `sleep` are no effects. The compiler works out which
+functions have which effects, and nothing in the source says so.
 
 `cns effects` shows the effects of the project and of each package it uses, directly or not:
 
@@ -961,7 +982,7 @@ money = { path = "../money" }
 report = { path = "../report", allow = ["fs"] }
 ```
 
-For all effects, it would be `allow = ["fs", "net", "sql"]`. Without this `allow`, `cns run`, `cns check` and `cns build`
+For all effects, it would be `allow = ["fs", "net", "sql", "env"]`. Without this `allow`, `cns run`, `cns check` and `cns build`
 report the first call that needs it:
 
 ```

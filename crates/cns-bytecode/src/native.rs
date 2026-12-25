@@ -208,6 +208,8 @@ natives! {
     /// Whether there was such a file.
     0x64 RemoveFile(Str) -> (Int, Bool, Int, Str)
     0x65 FileErrorToString(Int, Str) -> (Str)
+    /// The value of an environment variable, if there is one. That is an Option.
+    0x66 GetVariable(Str) -> (Int, Str)
 
     // HTTP. Headers are Pairs of a name and a value.
     /// Takes requests from now on. This gets the port, how many bytes a body can have,
@@ -263,10 +265,16 @@ pub enum Effect {
     Files,
     Network,
     Databases,
+    Environment,
 }
 
 impl Effect {
-    pub const ALL: [Effect; 3] = [Effect::Files, Effect::Network, Effect::Databases];
+    pub const ALL: [Effect; 4] = [
+        Effect::Files,
+        Effect::Network,
+        Effect::Databases,
+        Effect::Environment,
+    ];
 }
 
 impl fmt::Display for Effect {
@@ -275,6 +283,7 @@ impl fmt::Display for Effect {
             Effect::Files => "fs",
             Effect::Network => "net",
             Effect::Databases => "sql",
+            Effect::Environment => "env",
         })
     }
 }
@@ -290,6 +299,7 @@ impl Native {
             OpenMemory | AskDatabase | BeginTransaction | CommitTransaction | FailTransaction => {
                 &[Effect::Databases]
             }
+            GetVariable => &[Effect::Environment],
             _ => &[],
         }
     }

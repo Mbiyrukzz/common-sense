@@ -1237,8 +1237,8 @@ impl<'a> Checker<'a, '_> {
                 if self.names_channel(base) {
                     return self.on_channel(name, Some(args), want, span);
                 }
-                if self.names_file(base) {
-                    return self.on_file(name, Some(args), span);
+                if let Some(outside) = self.names_outside(base) {
+                    return self.on_outside(outside, name, Some(args), span);
                 }
                 if let Some(ty) = self.type_used(base) {
                     return self.on_type(ty, name, Some(args), want, span);
@@ -1274,8 +1274,8 @@ impl<'a> Checker<'a, '_> {
                 if self.names_channel(base) {
                     return self.on_channel(name, None, want, span);
                 }
-                if self.names_file(base) {
-                    return self.on_file(name, None, span);
+                if let Some(outside) = self.names_outside(base) {
+                    return self.on_outside(outside, name, None, span);
                 }
                 if let Some(ty) = self.type_used(base) {
                     return self.on_type(ty, name, None, want, span);

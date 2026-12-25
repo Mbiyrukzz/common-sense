@@ -652,10 +652,9 @@ fn allowed(name: &str, value: &Spanned<DeValue>) -> Result<Vec<Effect>, Mistake>
     for item in items {
         let given = item.get_ref().as_str().unwrap_or_default();
         let Some(effect) = Effect::ALL.into_iter().find(|e| e.to_string() == given) else {
-            let later = ["env", "run"];
-            let label = match later.contains(&given) {
-                true => "not supported yet",
-                false => "there are \"fs\" and \"net\"",
+            let label = match given {
+                "run" => "not supported yet",
+                _ => "there are \"fs\", \"net\", \"sql\" and \"env\"",
             };
             let message = "unknown effect".to_string();
             return Err((item.span(), message, label, None));

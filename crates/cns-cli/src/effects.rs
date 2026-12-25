@@ -93,6 +93,7 @@ fn what_it_is(effect: Effect) -> &'static str {
         Effect::Files => "use files",
         Effect::Network => "use the network",
         Effect::Databases => "use databases",
+        Effect::Environment => "read environment variables",
     }
 }
 

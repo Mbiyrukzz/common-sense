@@ -33,8 +33,8 @@ Commands:
   check [file]            Look for errors without running
   build [file] [-o out]   Compile to bytecode, or to a program of its own
   disasm [file]           Show the bytecode
-  effects [file]          Show which packages use files, the network or databases,
-                          and how
+  effects [file]          Show which packages use files, the network, databases or
+                          environment variables, and how
 
 Options for build:
   --native                Make a program that runs without cns, and is much
@@ -175,6 +175,7 @@ fn command(args: &[String]) -> Result<(), Failure> {
                         out: &mut io::stdout().lock(),
                         clock,
                         disk: &disk,
+                        env: &cns_system::variable,
                         network,
                         databases: Rc::new(databases),
                         // Whoever started the program is not there for each request.
@@ -579,6 +580,7 @@ impl Simulation<'_> {
             out,
             clock: &SimulatedClock::new(self.now),
             disk: &**disk,
+            env: &cns_system::variable,
             network,
             databases: Rc::new(databases),
             failed: None,

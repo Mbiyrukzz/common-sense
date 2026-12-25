@@ -258,6 +258,7 @@ impl Packages {
                 Op::Use(Effect::Files) => "let _ = File.remove(\"x\")".to_string(),
                 Op::Use(Effect::Network) => "let _ = http.get(\"x\")".to_string(),
                 Op::Use(Effect::Databases) => "let _ = sql.memory([])".to_string(),
+                Op::Use(Effect::Environment) => "let _ = Env.get(\"x\")".to_string(),
                 Op::Call(func, types) => {
                     let name = Self::at(*package, self.funcs[*func].0, &format!("f{func}"));
                     let values = types.iter().map(|ty| self.value(*package, ty, params));
@@ -1130,19 +1131,13 @@ fn mistakes_in_allow_are_shown() {
         std::fs::write(dir.join("common.toml"), toml).unwrap();
         dir
     };
+    // The help has to name each effect that there is.
+    let [others @ .., last] = Effect::ALL.map(|effect| format!("\"{effect}\""));
+    let all_of_them = format!("there are {} and {last}", others.join(", "));
     for (allow, message, label) in [
-        ("allow = [\"env\"]", "unknown effect", "not supported yet"),
         ("allow = [\"run\"]", "unknown effect", "not supported yet"),
-        (
-            "allow = [\"files\"]",
-            "unknown effect",
-            "there are \"fs\" and \"net\"",
-        ),
-        (
-            "allow = [1]",
-            "unknown effect",
-            "there are \"fs\" and \"net\"",
-        ),
+        ("allow = [\"files\"]", "unknown effect", &all_of_them),
+        ("allow = [1]", "unknown effect", &all_of_them),
         (
             "allow = \"fs\"",
             "this does not say what `report` may do",

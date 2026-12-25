@@ -28,6 +28,7 @@ pub struct Room<'a> {
     pub max: usize,
     pub clock: &'a dyn Clock,
     pub disk: &'a dyn Disk,
+    pub env: &'a dyn Fn(&str) -> Option<String>,
 }
 
 impl<'a> Room<'a> {
@@ -37,6 +38,7 @@ impl<'a> Room<'a> {
             max: limits.max_string,
             clock: host.clock,
             disk: host.disk,
+            env: host.env,
         }
     }
 }
@@ -167,6 +169,13 @@ impl<'a> Registers<'a> {
         let part = self.slot(4 + (variant - json::STRING) as usize).clone();
         self.words[self.results[0].w()] = i64::from(self.int(0) != variant).into();
         self.objects[self.results[1].o()] = part;
+        Ok(())
+    }
+
+    /// Writes an Option with a String.
+    fn give_text(&mut self, value: Option<String>, room: &Room) -> Result<()> {
+        let text = room.copy(value.as_deref().unwrap_or_default())?;
+        self.give_all([i64::from(value.is_none())], [text]);
         Ok(())
     }
 
@@ -472,11 +481,9 @@ pub fn call(
         }
         Native::UrlQuery => {
             room.meter.check(regs.str(0).len())?;
-            let value = http::query(regs.str(0), regs.str(1));
-            let text = room.copy(value.as_deref().unwrap_or_default())?;
-            regs.give_all([i64::from(value.is_none())], [text]);
-            Ok(())
+            regs.give_text(http::query(regs.str(0), regs.str(1)), room)
         }
+        Native::GetVariable => regs.give_text((room.env)(regs.str(0)), room),
         Native::Listen
         | Native::NextRequest
         | Native::TakeRequest
