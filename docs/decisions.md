@@ -337,7 +337,7 @@ crosses a 32-byte line is slow. Any change to the interpreter moves all jumps, w
 25% faster or slower. Builds with `RUSTFLAGS="-C llvm-args=-x86-branches-within-32B-boundaries"` can be compared.
 
 **The library for native programs is inside of `cns`.** It would be smaller next to it. But then there are two files that have to
-fit together, and each build has to find the second one. It is 1.2 MB.
+fit together, and each build has to find the second one. It is 1.3 MB.
 
 **What a native program cannot do yet is an error, and not a hole.** The other way would have been to run these parts in
 a VM inside of the program. That would be slow where nobody expects it, and would have to be taken out again.
@@ -357,6 +357,22 @@ ever out of date, and two projects can use the same one.
 **Small functions are copied into each file that calls them.** The C compiler only looks at one file at a time, and a call between two
 of them would cost more than what a small function does. At first, up to 40 steps of the compiler counted as small. Then a program
 of 10,000 lines ended up in a single file, and each change took 27 seconds instead of 4. Now it is 20, without loops.
+
+**The VM and native programs share the code that decides who is next.** Two versions would do the same only as long as nobody
+changes one of them. What a task holds is different in both, so only that is written twice.
+
+**Nothing keeps the stacks of two tasks apart.** Usually, there is a page between them that nobody can use, so that a program crashes before it
+writes to the next one. For the system, each of these pages splits the memory into more pieces, and many systems allow only 65,530
+of those. That would be less than half of the 100,000 tasks. As every function that calls others looks how much room is left, there is no need for
+it. The tests do have these pages, and so would show a mistake.
+
+**Stacks are kept for the next tasks.** At first, all but 16 were given back to the system. Then a program that started 80,000
+short tasks took 245 ms, longer than in the VM, and most of that was the system getting the memory ready again. With 1,024 it is 35 ms. Only
+16 KB of each stay, or a few tasks with deep calls could take up 1 GB for good.
+
+**Only tests can change the clock and the order of tasks in a native program.** They have to, or they could not compare each of them with the VM.
+But a program that people use should not do something else because of a variable that somebody has set. So this is only there if the C is
+compiled for tests.
 
 **A failed transaction ends at once.** It could also stay open until the program is done with it. But the others would have to
 wait for something that is never kept.
@@ -392,5 +408,5 @@ second until those that read are done. If that is not enough, they try it again 
 
 The [roadmap](roadmap.md) has the goals and the order. The first step for [native programs](native.md) showed that they
 are fast enough. [Databases](databases.md#steps) with SQLite are done as well, and `examples/stock` keeps its data in one. So version
-0.2 is done. Next is 0.3, the other steps for native programs. Step 2 is done as well, so everything without tasks can be native: maps,
-Strings, decimals, dates, JSON and files. Next is step 3, tasks and channels.
+0.2 is done. Next is 0.3, the other steps for native programs. Steps 2 and 3 are done as well, so everything can be native except for HTTP and
+databases. These are step 4, which is next.

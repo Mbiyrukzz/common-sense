@@ -1,6 +1,6 @@
 # Native programs
 
-*Status: approved. The first two [steps](#steps) are done. What programs can use so far is in the
+*Status: approved. The first three [steps](#steps) are done. What programs can use so far is in the
 [language reference](language.md#native-programs).*
 
 So far, programs run in the VM. A native program runs directly on the processor, is a single file, and needs no `cns`. That makes
@@ -40,7 +40,7 @@ $ ./shop
 
 - Int overflow and positions in a List are always checked. There is no build without checks.
 - All errors when compiling are the same, also those for `allow`.
-- Tasks take turns in the same order as without a seed.
+- Tasks take turns in the same order as without a seed. Both use the same code to decide who is next.
 
 These are different:
 
@@ -73,7 +73,7 @@ has, and nothing depends on how C orders two calls in one expression, because th
 
 Some of what a program needs is not worth writing as C each time: printing numbers, reading text, decimals, dates, JSON, files,
 HTTP, TLS and SQL. All of it exists in Rust, for the VM. It becomes a library that is linked into native programs, so both do
-the same because it is the same code. A small program is about 640 KB with it. The library is inside of `cns`, where it takes up 1.2 MB.
+the same because it is the same code. A small program is about 690 KB with it. The library is inside of `cns`, where it takes up 1.3 MB.
 
 What has to be fast is in the C itself: elements of lists, counting references, and comparing Strings.
 
@@ -81,15 +81,20 @@ What has to be fast is in the C itself: elements of lists, counting references, 
 
 Any function may wait, and only its own task pauses. That stays so. In the VM this is simple, because calls are in its own memory.
 In a native program, **each task gets a stack of its own**, and to change tasks means to change the stack. This takes a few lines of
-assembly for each kind of processor.
+assembly for each kind of processor. So far there are only those for Intel and AMD.
 
-- A task has 1 MiB of addresses for its stack, but only takes the memory that it uses, at least 4 KB.
-- Each function checks at its start that there is enough room left.
-- The end of a turn is counted as in the VM: 1,000 calls, loop iterations and uses of channels and files.
+- A task has 1 MiB of addresses for its stack, but only takes the memory that it uses, at least 4 KB. The system needs another 2 KB for each.
+- Each function that calls others checks at its start that there is enough room left.
+- When a task is done, the next one gets its stack. Up to 1,024 of them are kept, with 16 KB each.
+- The end of a turn is counted as in the VM: 1,000 calls, loop iterations and uses of channels and files. So it is at exactly the same
+  place in the program.
+
+Which task is next, who waits for what, and who has to be stopped is decided by code from the VM. The stacks, and changing them, are in C.
 
 **Stopping a task has to free what it holds.** That goes for `cancel`, for leaving a `scope` early, and for an error in the
 answer to a request. In the VM, all of a task is in one place. In C, it is spread over the stack. So each function has a single way
-out that frees what it still holds, and after each call it looks whether its task is being stopped. If so, it takes this way.
+out that frees what it still holds, and after each call it looks whether its task is being stopped. If so, it takes this way. Whoever
+stops a task changes to its stack for that, and goes on once all of its functions are left.
 
 Only programs that start tasks have any of this, except for the check at the start of a function.
 
@@ -110,6 +115,10 @@ longer true, so finding such mistakes is a part of each step:
   nested lists with recursion, which only fails with millions of them inside of each other. For the second step, I planted about 100 more.
   Those that were not noticed at first led to `maps_many.cns`, `maps_memory.cns` and `json_loops.cns`. The ones that still are not
   only cost time or memory, or change nothing.
+  For tasks and channels, there were 39. Five were not noticed at first, such as a function that goes on although its task was stopped. Now
+  all of them are.
+- **Tasks are stopped everywhere.** With a clock that moves whenever somebody looks at it, a time limit ends at every turn, one after
+  another. After each of these runs, nothing may be left, and what was printed has to be the same as in the VM.
 
 ## What I measured
 
@@ -137,10 +146,19 @@ Bool instead of 1, `sieve` took 128 ms. Such times vary by up to a third for no 
 |---|---|
 | Check of the stack | 60% for `fib`, nothing I could measure for programs that do more in each function |
 | Keeping the active calls | 51% for `fib`, and nothing for the others |
-| Counting turns | 40 to 90% in short loops. So only programs with tasks do it |
-| A way out of each function after each call | 6% for `fib`, 30% for `particles`. The same applies |
-| Changing tasks, there and back | 0.07 µs |
-| 100,000 tasks that wait | 392 MB. The VM needs 67 MB |
+| Counting turns, and a way out after each call | see below. Only programs with tasks have it |
+
+With tasks, after the third step:
+
+| | VM | Native |
+|---|---|---|
+| 400,000 numbers go through two channels, one at a time | 95 ms | 32 ms |
+| 80,000 short tasks, 200 at a time | 214 ms | 35 ms |
+| 100,000 tasks that wait | 80 MB | 430 MB, and 200 MB in the system |
+
+The programs from above take this long if they also start a task: `matrix` 25 ms instead of 13, `sieve` 47 instead of 36, `particles` 25
+instead of 21, `fib` 95 instead of 82, and the others as long as before. In `matrix`, the C compiler calculates several numbers at once, but not in a loop that
+counts its rounds.
 
 **The C compiler is slow.** For a program of 10,400 lines, which `cns check` reads in 0.04 seconds, GCC takes 26 seconds in one piece. So the C
 is divided by file, and what did not change is used again:
@@ -202,10 +220,11 @@ Each is finished with its tests and a part in the language reference before the 
    programs and examples that compile. *Test:* these do the same in the VM and as native programs, and so do random ones. `particles`, `matrix`,
    `bodies`, `sieve` and `fib` are at least 10 times as fast as in the VM.
 2. *Done.* Maps, everything that Strings can do, decimals, dates, JSON and files, and the limit for memory. The C is divided by file, and parts that did
-   not change are used again. *Test:* all programs without tasks. Text with every character arrives as it was. These are
-   113 of the test programs and examples now. The 19 others need tasks, channels, HTTP or databases.
-3. Tasks and channels. *Test:* all programs that need no seed print the same in the same order. Tasks that are stopped at every
-   possible point leave nothing behind.
+   not change are used again. *Test:* all programs without tasks. Text with every character arrives as it was. These were
+   113 of the test programs and examples.
+3. *Done.* Tasks and channels. *Test:* all programs that need no seed print the same in the same order. Tasks that are stopped at every
+   possible point leave nothing behind. That is so for 138 programs now, and the 25 others need HTTP or databases. In tests, native
+   programs can also use the clock and the seeds of the VM. So each program runs in several random orders, and these are the same as well.
 4. HTTP and databases. *Test:* the tests of the real server, the client and SQLite, with native programs. An error in a
    request ends only that one and frees everything.
 5. Processors of the ARM family with 64 bits, and macOS. *Test:* the same programs there.
@@ -218,6 +237,7 @@ one that `cns` runs on. WebAssembly, which some TVs need, cannot change stacks b
 ## Not known yet
 
 - Whether Clang gives the same results. Only GCC is installed on the computer where I tried this.
+- Whether short loops can count their rounds with less effort, for example several at a time.
 - Where the library is for another system than the one that `cns` runs on. It has to be there for each of them, and will be larger with
   HTTP and databases.
 - How much faster Strings could be. In `words`, each of them is an allocation of its own, as in the VM. I have not looked yet at what takes the
