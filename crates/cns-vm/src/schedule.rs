@@ -6,6 +6,7 @@
 use std::collections::{BTreeMap, VecDeque};
 
 use crate::random::Random;
+use crate::requests::Links;
 
 /// How many calls, backward jumps and uses of channels a turn has, if nothing else
 /// is asked for.
@@ -56,6 +57,7 @@ struct Alarm {
 struct Task<T> {
     stamp: u64,
     own: T,
+    links: Links,
     waits: Waits,
     /// Set when an instruction that waits for some time first runs, and gone when
     /// it is over.
@@ -75,6 +77,7 @@ impl<T> Task<T> {
         Task {
             stamp,
             own,
+            links: Links::default(),
             waits: Waits::No,
             alarm: None,
             needs: 0,
@@ -198,6 +201,15 @@ impl<T> Schedule<T> {
     /// The same for the task that has its turn.
     pub fn mine(&mut self) -> &mut T {
         self.own_mut(self.current)
+    }
+
+    /// What the task that has its turn has to do with the outside.
+    pub fn links(&mut self) -> &mut Links {
+        &mut self.current().links
+    }
+
+    pub fn links_of(&self, index: usize) -> &Links {
+        &self.task(index).links
     }
 
     /// How many tasks there are, without the first one.
@@ -415,15 +427,17 @@ impl<T> Schedule<T> {
         }
     }
 
-    /// The current task is done. The others have to be told before the next one gets its turn.
-    pub fn end(&mut self) -> (T, Ended) {
+    /// The current task is done. Its links have to be let go, and then the others have to be told
+    /// before the next one gets its turn.
+    pub fn end(&mut self) -> (T, Links, Ended) {
         let Task {
             own,
+            links,
             origin,
             waiter,
             ..
         } = self.remove(self.current);
-        (own, Ended { origin, waiter })
+        (own, links, Ended { origin, waiter })
     }
 
     pub fn tell(&mut self, ended: Ended) {
@@ -448,12 +462,13 @@ impl<T> Schedule<T> {
         Stopping::default()
     }
 
-    /// Ends the next one of these tasks. Those that it started come after it.
-    pub fn stop_next(&mut self, stopping: &mut Stopping) -> Option<T> {
+    /// Ends the next one of these tasks. Those that it started come after it. Its links have to be
+    /// let go.
+    pub fn stop_next(&mut self, stopping: &mut Stopping) -> Option<(T, Links)> {
         let task = self.remove(stopping.0.pop()?);
         let scopes = task.scopes.into_iter();
         stopping.0.extend(scopes.flat_map(|scope| scope.tasks));
-        Some(task.own)
+        Some((task.own, task.links))
     }
 
     /// To be called when the first task is over.

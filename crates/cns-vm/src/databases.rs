@@ -1,20 +1,16 @@
 //! What a program sees of databases.
 //!
-//! As with files and the network, whoever runs the program decides what is behind them. The VM
-//! only knows how to hand over queries and take the rows.
+//! As with files and the network, whoever runs the program decides what is behind them. A program
+//! only hands over queries and takes the rows.
 
+use std::borrow::Cow;
 use std::fmt;
 use std::rc::Rc;
 
-use cns_bytecode::{ArgsIdx, Files, Native};
-
-use crate::heap::{Charge, List, Meter, OBJECT, Object, SLOT, Slot, object};
-use crate::native::{Registers, Room};
-use crate::schedule::{TaskId, Waits};
-use crate::tasks::At;
-use crate::text::{MakeList, MakeText};
-use crate::word::Word;
-use crate::{TrapKind, Vm, calendar};
+use crate::heap::{Meter, OBJECT, SLOT};
+use crate::requests::Memory;
+use crate::schedule::TaskId;
+use crate::{TrapKind, calendar};
 
 type Result<T> = std::result::Result<T, TrapKind>;
 
@@ -90,7 +86,7 @@ pub enum Done {
 
 impl Done {
     /// The number that the program needs to close something.
-    fn opened(&self) -> Option<u64> {
+    pub fn opened(&self) -> Option<u64> {
         match self {
             Done::Opened(id) => Some(*id),
             Done::Committed(_) => None,
@@ -101,25 +97,25 @@ impl Done {
 
 /// What came of a call that took a while, until the task looks at it. If it never does, a
 /// database or transaction in it is closed.
-pub struct Kept {
+pub struct Kept<C> {
     result: std::result::Result<Done, Refused>,
     databases: Rc<dyn Databases>,
     /// For the rows in it.
-    _charge: Option<Charge>,
+    _charge: Option<C>,
 }
 
 /// A call that takes a while.
-pub struct Asked {
+pub struct Asked<C> {
     pub task: TaskId,
-    pub answer: Option<Kept>,
+    pub answer: Option<Kept<C>>,
 }
 
-impl Kept {
+impl<C> Kept<C> {
     pub fn new(
         result: std::result::Result<Done, Refused>,
-        meter: &Rc<Meter>,
+        memory: &impl Memory<Charge = C>,
         databases: &Rc<dyn Databases>,
-    ) -> Kept {
+    ) -> Self {
         let size = match &result {
             Ok(Done::Answered(answer)) => answer.values.iter().map(Value::size).sum(),
             _ => 0,
@@ -129,7 +125,7 @@ impl Kept {
             databases: Rc::clone(databases),
             _charge: charge,
         };
-        match Charge::new(size, meter) {
+        match memory.hold(size) {
             Ok(charge) => kept(result, Some(charge)),
             Err(_) => {
                 drop(kept(result, None));
@@ -139,12 +135,12 @@ impl Kept {
     }
 
     /// For the task, which now has to close what is in it.
-    fn take(mut self) -> std::result::Result<Done, Refused> {
+    pub fn take(mut self) -> std::result::Result<Done, Refused> {
         std::mem::replace(&mut self.result, Err(Refused::Busy))
     }
 }
 
-impl Drop for Kept {
+impl<C> Drop for Kept<C> {
     fn drop(&mut self) {
         if let Some(id) = self.result.as_ref().ok().and_then(Done::opened) {
             self.databases.close(id);
@@ -173,6 +169,16 @@ pub enum Wants {
     Nothing,
     AllRows,
     FirstRow,
+}
+
+impl From<i64> for Wants {
+    fn from(wants: i64) -> Self {
+        match wants {
+            0 => Wants::Nothing,
+            1 => Wants::AllRows,
+            _ => Wants::FirstRow,
+        }
+    }
 }
 
 /// What can be in a column.
@@ -242,7 +248,7 @@ impl From<SqlError> for Refused {
 
 impl SqlError {
     /// Which variant it is, and the String that comes with it.
-    fn parts(&self) -> (i64, &str) {
+    pub fn parts(&self) -> (i64, &str) {
         match self {
             SqlError::Exists(what) => (0, what),
             SqlError::NotAllowed(why) => (1, why),
@@ -254,11 +260,32 @@ impl SqlError {
     }
 }
 
-/// How many words and objects a value consists of for a program. See `Cell` in `std/sql.cns`.
-const CELL: Files<usize> = Files {
-    words: 3,
-    objects: 1,
-};
+/// What a program has of the outcome of a call: what it wanted, or what went wrong. Some things
+/// that go wrong stop it.
+pub fn outcome(
+    result: std::result::Result<Done, Refused>,
+) -> Result<std::result::Result<Done, SqlError>> {
+    match result {
+        Ok(done) => Ok(Ok(done)),
+        Err(Refused::Error(error)) => Ok(Err(error)),
+        Err(Refused::NoRoom) => Err(TrapKind::OutOfMemory),
+        Err(Refused::NoSteps) => Err(TrapKind::BudgetSpent),
+        Err(Refused::Busy | Refused::Later(_)) => {
+            let why = "the database was busy with something else for 10 seconds";
+            Ok(Err(SqlError::Again(why.to_string())))
+        }
+    }
+}
+
+/// A value as a program has it, see `Cell` in `std/sql.cns`: its kind, and then the parts that a
+/// value of any kind could have.
+#[derive(Clone, Copy, Debug)]
+pub struct Cell<T> {
+    pub kind: i64,
+    pub int: i64,
+    pub float: f64,
+    pub text: T,
+}
 
 impl Value {
     /// About how many bytes this takes up in an answer.
@@ -270,32 +297,36 @@ impl Value {
             Value::Time(_) => OBJECT + calendar::time_text(0).len(),
             _ => 0,
         };
-        CELL.words * SLOT + CELL.objects * SLOT + text
+        // Three words and an object.
+        4 * SLOT + text
     }
 
     /// From the parts that a program has. These can be anything if it was not made by the
     /// compiler.
-    fn from_cell(words: [Word; 3], text: &str) -> Value {
-        let text = || text.to_string();
-        let kind = |kind| Value::from_cell([Word::from(kind), 0.into(), 0.0.into()], "");
-        let [number, int, float] = words;
-        match number.int() {
-            1 => Value::Int(int.int()),
-            2 => Value::Float(float.float()),
-            3 => Value::Bool(int.int() != 0),
+    pub fn from_cell(cell: Cell<&str>) -> Value {
+        let text = || cell.text.to_string();
+        match cell.kind {
+            1 => Value::Int(cell.int),
+            2 => Value::Float(cell.float),
+            3 => Value::Bool(cell.int != 0),
             4 => Value::Decimal(text()),
             5 => Value::Text(text()),
             6 => Value::Date(text()),
-            7 => Value::Time(calendar::parse_time(&text()).unwrap_or(0)),
+            7 => Value::Time(calendar::parse_time(cell.text).unwrap_or(0)),
             8 => Value::Json(text()),
             // One in another is not worth a thought.
-            9 => Value::Empty(Box::new(kind(int.int().min(8)))),
+            9 => Value::Empty(Box::new(Value::from_cell(Cell {
+                kind: cell.int.min(8),
+                int: 0,
+                float: 0.0,
+                text: "",
+            }))),
             _ => Value::Null,
         }
     }
 
-    /// The other way round. `nothing` is an empty String.
-    fn cell(&self, nothing: &Slot, room: &Room) -> Result<([Word; 3], Slot)> {
+    /// The other way round. Has no text if a program should have an empty one there.
+    pub fn cell(&self) -> Cell<Option<Cow<'_, str>>> {
         let (kind, int, float) = match self {
             Value::Null | Value::Empty(_) => (0, 0, 0.0),
             Value::Int(int) => (1, *int, 0.0),
@@ -309,12 +340,17 @@ impl Value {
         };
         let text = match self {
             Value::Decimal(text) | Value::Text(text) | Value::Date(text) | Value::Json(text) => {
-                room.copy(text)?
+                Some(Cow::Borrowed(&**text))
             }
-            Value::Time(time) => room.copy(&calendar::time_text(*time))?,
-            _ => nothing.clone(),
+            Value::Time(time) => Some(Cow::Owned(calendar::time_text(*time))),
+            _ => None,
         };
-        Ok(([Word::from(kind), int.into(), float.into()], text))
+        Cell {
+            kind,
+            int,
+            float,
+            text,
+        }
     }
 }
 
@@ -322,7 +358,7 @@ impl Value {
 /// use it.
 pub struct Link {
     /// Missing if there is no such database, and never was.
-    to: Option<(u64, Rc<dyn Databases>)>,
+    pub to: Option<(u64, Rc<dyn Databases>)>,
     meter: Rc<Meter>,
 }
 
@@ -354,211 +390,13 @@ impl Drop for Link {
     }
 }
 
-/// How long a call waits for the others who change the same database, in microseconds.
-const IN_LINE: i64 = 10_000_000;
-
-impl<'m> Vm<'m, '_> {
-    /// Runs one of the native functions that use a database.
-    pub fn databases(
-        &mut self,
-        func: Native,
-        args: ArgsIdx,
-        results: ArgsIdx,
-        at: &mut At<'m>,
-    ) -> Result<()> {
-        if func == Native::FailTransaction {
-            let (words, objects) = self.stack.window(*at);
-            let regs = Registers::new(func, args, results, at.func, words, objects);
-            if let Some((id, databases)) = &object(regs.slot(0)).link().to {
-                databases.fail(*id, SqlError::Failed(regs.str(1).to_string()));
-            }
-            return Ok(());
-        }
-        let databases = Rc::clone(&self.host.databases);
-        let now = self.host.clock.elapsed();
-        // Whoever comes back from the line has already taken this time.
-        let in_line = self.tasks.is_in_line();
-        let asks = self.tasks.links().asks;
-        let delay = databases.delay();
-        if asks.is_none() && !in_line && delay > 0 && !self.tasks.time_is_up(delay, now) {
-            return self.wait(Waits::ForTime, at);
-        }
-        let is_late = in_line && self.tasks.time_is_up(IN_LINE, now);
-        let result = match asks {
-            None => self.start_call(func, args, results, *at),
-            Some(id) => match self.requests.take_answer(id) {
-                Some(kept) => kept.take(),
-                None if is_late && databases.give_up(id) => {
-                    self.requests.asked.remove(&id);
-                    Err(Refused::Busy)
-                }
-                None => {
-                    // It has started, so it is no longer the others that take the time.
-                    if is_late {
-                        self.tasks.leave_line();
-                    }
-                    return self.wait(Waits::ForNetwork, at);
-                }
-            },
-        };
-        self.tasks.links().asks = None;
-        let waits = match result {
-            Err(Refused::Busy) if !is_late => {
-                self.tasks.stand_in_line();
-                Waits::ForDatabase
-            }
-            Err(Refused::Later(id)) => {
-                let (task, answer) = (self.tasks.me(), None);
-                self.requests.asked.insert(id, Asked { task, answer });
-                self.tasks.links().asks = Some(id);
-                self.tasks.has_asked();
-                Waits::ForNetwork
-            }
-            result => {
-                self.tasks.leave_line();
-                return self.end_call(func, args, results, *at, result);
-            }
-        };
-        if !in_line {
-            // Sets the alarm.
-            self.tasks.time_is_up(IN_LINE, now);
-        }
-        self.wait(waits, at)
-    }
-
-    /// Starts one of the calls.
-    fn start_call(
-        &mut self,
-        func: Native,
-        args: ArgsIdx,
-        results: ArgsIdx,
-        at: At<'m>,
-    ) -> std::result::Result<Done, Refused> {
-        let databases = &self.host.databases;
-        let now = self.host.clock.now();
-        let left = self.steps_left();
-        let room = Room::new(&self.meter, self.limits, &self.host);
-        let (words, objects) = self.stack.window(at);
-        let regs = Registers::new(func, args, results, at.func, words, objects);
-        let texts = |slot| {
-            let texts = object(slot).objects().iter();
-            texts.map(|text| object(text).str()).collect::<Vec<_>>()
-        };
-        // The number of a database or transaction.
-        let find = |slot| match object(slot).link().to {
-            Some((id, _)) => Ok(id),
-            None => Err(SqlError::Failed("there is no such database".to_string())),
-        };
-        match func {
-            Native::OpenDatabase => databases
-                .open(Some(regs.str(0)), &texts(regs.slot(1)), now)
-                .map(Done::Opened),
-            Native::OpenMemory => databases
-                .open(None, &texts(regs.slot(0)), now)
-                .map(Done::Opened),
-            Native::BeginTransaction => databases.begin(find(regs.slot(0))?).map(Done::Opened),
-            Native::CommitTransaction => databases.commit(find(regs.slot(0))?).map(Done::Committed),
-            _ => {
-                let values = object(regs.slot(3));
-                let (words, _) = values.words().as_chunks();
-                let values = words.iter().zip(values.objects());
-                let values =
-                    values.map(|(&words, text)| Value::from_cell(words, object(text).str()));
-                let values: Vec<Value> = values.collect();
-                let query = Query {
-                    wants: match regs.int(0) {
-                        0 => Wants::Nothing,
-                        1 => Wants::AllRows,
-                        _ => Wants::FirstRow,
-                    },
-                    texts: texts(regs.slot(2)),
-                    values: &values,
-                    room: room.meter.left(),
-                    max_text: room.max,
-                    steps: left,
-                };
-                let id = find(regs.slot(1))?;
-                databases.ask(id, &query, now).map(Done::Answered)
-            }
-        }
-    }
-
-    /// Gives the program what came of a call.
-    fn end_call(
-        &mut self,
-        func: Native,
-        args: ArgsIdx,
-        results: ArgsIdx,
-        at: At<'m>,
-        result: std::result::Result<Done, Refused>,
-    ) -> Result<()> {
-        let databases = Rc::clone(&self.host.databases);
-        let room = Room::new(&self.meter, self.limits, &self.host);
-        let (words, objects) = self.stack.window(at);
-        let mut regs = Registers::new(func, args, results, at.func, words, objects);
-        let (done, error) = match result {
-            Ok(done) => (Some(done), None),
-            Err(Refused::Error(error)) => (None, Some(error)),
-            Err(Refused::NoRoom) => return Err(TrapKind::OutOfMemory),
-            Err(Refused::NoSteps) => return Err(TrapKind::BudgetSpent),
-            Err(Refused::Busy | Refused::Later(_)) => {
-                let why = "the database was busy with something else for 10 seconds";
-                (None, Some(SqlError::Again(why.to_string())))
-            }
-        };
-
-        let failed = i64::from(error.is_some());
-        let (variant, why) = error.as_ref().map_or((0, ""), SqlError::parts);
-        // Comes first, as this closes it if there is not enough memory for the rest.
-        let link = |id: Option<u64>| {
-            let to = id.map(|id| (id, Rc::clone(&databases)));
-            Link::new(to, room.meter).map(|link| Slot::from(Object::Link(link)))
-        };
-        match func {
-            Native::AskDatabase => {
-                let answer = match done {
-                    Some(Done::Answered(answer)) => answer,
-                    _ => Answer::default(),
-                };
-                let is_open = answer.open.is_some();
-                let change = link(answer.open)?;
-                let nothing = room.copy("")?;
-                let mut cells = List::new(CELL, room.meter)?;
-                for value in &answer.values {
-                    let (words, text) = value.cell(&nothing, &room)?;
-                    cells.push_parts(words, [text])?;
-                }
-                let columns = room.list(answer.columns.iter())?;
-                let changed = i64::try_from(answer.changed).unwrap_or(i64::MAX);
-                let words: [Word; 4] = [
-                    failed.into(),
-                    changed.into(),
-                    is_open.into(),
-                    variant.into(),
-                ];
-                let cells = Object::List(cells).into();
-                let why = room.copy(why)?;
-                regs.give_all(words, [columns, cells, change, why]);
-                self.pay(answer.steps);
-            }
-            Native::CommitTransaction => {
-                let changed = match done {
-                    Some(Done::Committed(changed)) => i64::try_from(changed).unwrap_or(i64::MAX),
-                    _ => 0,
-                };
-                regs.give_all([failed, changed.max(variant)], [room.copy(why)?]);
-            }
-            _ => {
-                let opened = link(done.and_then(|done| done.opened()))?;
-                regs.give_all([failed, variant], [opened, room.copy(why)?]);
-            }
-        }
-        Ok(())
-    }
-}
-
 /// For programs that may not use any databases.
 pub struct NoDatabases;
+
+/// For a link that does not lead anywhere.
+pub fn no_such_database() -> SqlError {
+    SqlError::Failed("there is no such database".to_string())
+}
 
 const NONE_HERE: &str = "there are no databases here";
 

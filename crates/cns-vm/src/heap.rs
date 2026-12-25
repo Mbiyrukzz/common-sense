@@ -113,6 +113,7 @@ pub fn give(slot: &mut Slot) -> Slot {
 }
 
 /// Memory that counts for a program, although none of its objects use it.
+#[must_use]
 pub struct Charge {
     bytes: usize,
     meter: Rc<Meter>,

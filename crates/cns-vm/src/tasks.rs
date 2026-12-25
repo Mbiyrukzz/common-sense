@@ -9,11 +9,10 @@
 
 use std::rc::{Rc, Weak};
 
-use cns_bytecode::{ArgsIdx, Effect, Files, Function, Instr, Ty};
+use cns_bytecode::{ArgsIdx, Files, Function, Instr, Ty};
 
 use crate::channel::Channel;
 use crate::heap::{Given, Handle, Object, Results, Slot, Text, give, object};
-use crate::requests::Links;
 use crate::schedule::{MAIN, SHOWN, Schedule, Stopping, TaskId, Waits};
 use crate::word::Word;
 use crate::{Call, Caller, Host, Stop, TrapKind, Vm};
@@ -88,16 +87,13 @@ pub enum Pause {
 }
 
 /// What the VM has of a task.
-struct Task<'m> {
+pub struct Task<'m> {
     /// The next two are up to date only while another task has its turn. An
     /// instruction that has to wait runs again when the wait is over.
     stack: Stack<'m>,
     at: At<'m>,
-    /// Whether the instruction waits, or has waited, for others who change a database.
-    in_line: bool,
     /// Only missing for the first task.
     origin: Option<Origin<'m>>,
-    links: Links,
 }
 
 impl<'m> Task<'m> {
@@ -109,9 +105,7 @@ impl<'m> Task<'m> {
                 pc: 0,
                 base: Files::default(),
             },
-            in_line: false,
             origin,
-            links: Links::default(),
         }
     }
 }
@@ -127,15 +121,10 @@ struct Origin<'m> {
 }
 
 pub struct Tasks<'m> {
-    schedule: Schedule<Task<'m>>,
+    pub schedule: Schedule<Task<'m>>,
     /// What all tasks except the current one have in use.
     calls: usize,
     registers: usize,
-    /// Those that wait for others who change a database, in the order in which they came. Can
-    /// still name tasks that do something else now.
-    line: Vec<TaskId>,
-    /// How many transactions were over when these last had a turn.
-    seen_over: u64,
 }
 
 impl<'m> Tasks<'m> {
@@ -144,82 +133,6 @@ impl<'m> Tasks<'m> {
             schedule: Schedule::new(Task::new(Stack::default(), entry, None), seed),
             calls: 0,
             registers: 0,
-            line: Vec::new(),
-            seen_over: 0,
-        }
-    }
-
-    /// The current task.
-    pub fn me(&self) -> TaskId {
-        self.schedule.me()
-    }
-
-    /// What the current task has to do with the network.
-    pub fn links(&mut self) -> &mut Links {
-        &mut self.schedule.mine().links
-    }
-
-    /// The task that took a request for which the current one works, if there is one,
-    /// and which request that is.
-    pub fn answering(&self) -> Option<(TaskId, u64)> {
-        let mut index = self.me().index;
-        while self.schedule.own(index).links.answers.is_none() {
-            index = self.schedule.parent(index)?;
-        }
-        let request = self.schedule.own(index).links.answers?;
-        Some((self.schedule.id(index), request))
-    }
-
-    /// Something has arrived for a task, which may be waiting for it.
-    pub fn arrived(&mut self, id: TaskId) {
-        if self.schedule.waits(id) == Some(Waits::ForNetwork) {
-            self.schedule.enqueue(id.index);
-        }
-    }
-
-    /// True once this much time has passed since the current instruction first ran.
-    /// Otherwise the instruction has to wait.
-    pub fn time_is_up(&mut self, duration: i64, now: i64) -> bool {
-        self.schedule.time_is_up(duration, now)
-    }
-
-    /// The current instruction no longer has to wait.
-    pub fn forget_alarm(&mut self) {
-        self.schedule.forget_alarm();
-    }
-
-    /// Whether the current instruction has already waited for others who change a database.
-    pub fn is_in_line(&mut self) -> bool {
-        self.schedule.mine().in_line
-    }
-
-    /// The current task is told when a transaction is over.
-    pub fn stand_in_line(&mut self) {
-        self.schedule.mine().in_line = true;
-        self.line.push(self.me());
-    }
-
-    /// The current task has asked a database, and will not have to try again.
-    pub fn has_asked(&mut self) {
-        self.schedule.mine().in_line = true;
-    }
-
-    /// The current instruction has got its turn, or gives up.
-    pub fn leave_line(&mut self) {
-        self.schedule.mine().in_line = false;
-        self.schedule.forget_alarm();
-    }
-
-    /// Lets those in line try again if a transaction is over since they last did. They keep
-    /// their order.
-    fn call_next(&mut self, over: u64) {
-        if self.line.is_empty() || std::mem::replace(&mut self.seen_over, over) == over {
-            return;
-        }
-        for id in std::mem::take(&mut self.line) {
-            if self.schedule.waits(id) == Some(Waits::ForDatabase) {
-                self.schedule.enqueue(id.index);
-            }
         }
     }
 
@@ -271,10 +184,10 @@ impl<'m> Vm<'m, '_> {
                 Pause::Trap(kind) => Err(kind),
                 Pause::Spent(amount) => self.spent(amount, &mut at),
                 Pause::Task => self.task(&mut at),
-                Pause::Done(_) if self.tasks.me().index == MAIN => {
+                Pause::Done(_) if self.tasks.schedule.me().index == MAIN => {
                     if cfg!(debug_assertions) {
                         self.stack = Stack::default();
-                        let links = std::mem::take(self.tasks.links());
+                        let links = std::mem::take(self.tasks.schedule.links());
                         self.let_go(links);
                         self.tasks.check_nothing_left();
                         assert!(self.requests.is_idle(), "some requests are left");
@@ -305,7 +218,7 @@ impl<'m> Vm<'m, '_> {
         if is_for_all || stop.request.is_none() {
             return Err(stop);
         }
-        let Some((task, request)) = self.tasks.answering() else {
+        let Some((task, request)) = self.requests.answering(&self.tasks.schedule) else {
             return Err(stop);
         };
         let Some(failed) = &mut self.host.failed else {
@@ -321,9 +234,12 @@ impl<'m> Vm<'m, '_> {
             self.set_aside(at);
             return Stop {
                 kind,
-                calls: self.tasks.trace(self.tasks.me().index, at.pc - 1),
+                calls: self.tasks.trace(self.tasks.schedule.me().index, at.pc - 1),
                 waiting: Vec::new(),
-                request: self.request(),
+                request: self
+                    .requests
+                    .request(&self.tasks.schedule)
+                    .map(str::to_string),
                 listening: false,
             };
         }
@@ -385,12 +301,15 @@ impl<'m> Vm<'m, '_> {
         }
         let now = self.host.clock.elapsed();
         self.tasks.schedule.wake(now);
-        self.tasks.call_next(self.host.databases.count_over());
+        let schedule = &mut self.tasks.schedule;
+        self.requests.call_next(schedule, &*self.host.databases);
         self.look_outside(now);
     }
 
     fn time_is_up(&mut self, duration: i64) -> bool {
-        self.tasks.time_is_up(duration, self.host.clock.elapsed())
+        self.tasks
+            .schedule
+            .time_is_up(duration, self.host.clock.elapsed())
     }
 
     /// Works out what the current task may use, given what the others have.
@@ -525,7 +444,7 @@ impl<'m> Vm<'m, '_> {
                 let (is_done, id) = (handle.is_done(), handle.task);
                 let duration = self.stack.words[at.base.words + duration.w()].int();
                 if is_done {
-                    self.tasks.forget_alarm();
+                    self.tasks.schedule.forget_alarm();
                 } else if !self.time_is_up(duration) {
                     self.tasks.schedule.notify(id);
                     return self.wait(Waits::ForTask, at);
@@ -612,10 +531,7 @@ impl<'m> Vm<'m, '_> {
                 func,
                 args,
                 results,
-            } => match func.effects() {
-                [Effect::Network] => self.network(func, args, results, at)?,
-                _ => self.databases(func, args, results, at)?,
-            },
+            } => self.outside(func, args, results, at)?,
             _ => unreachable!("the main loop runs all others"),
         }
         Ok(())
@@ -623,7 +539,7 @@ impl<'m> Vm<'m, '_> {
 
     /// Whether the current task takes requests, and some of those are not done.
     fn is_busy(&mut self) -> bool {
-        self.tasks.links().listens.is_some() && self.tasks.schedule.has_tasks()
+        self.tasks.schedule.links().listens.is_some() && self.tasks.schedule.has_tasks()
     }
 
     /// Lets the others go on until somebody sends to this channel, receives from it
@@ -720,7 +636,7 @@ impl<'m> Vm<'m, '_> {
 
     /// The current task is done, and gives these values.
     fn finish(&mut self, values: ArgsIdx, at: &mut At<'m>) -> Result<(), TrapKind> {
-        let (task, ended) = self.tasks.schedule.end();
+        let (task, links, ended) = self.tasks.schedule.end();
         let origin = task.origin.expect("the first task ends the program");
         // Without a handle, nobody can ask for the results.
         if let Some(handle) = origin.handle.upgrade() {
@@ -738,7 +654,7 @@ impl<'m> Vm<'m, '_> {
         }
         self.stack = Stack::default();
 
-        self.let_go(task.links);
+        self.let_go(links);
         self.tasks.schedule.tell(ended);
         self.next(at)
     }
@@ -752,10 +668,10 @@ impl<'m> Vm<'m, '_> {
 
     /// Ends these tasks, and those that they started.
     fn cancel(&mut self, mut stopping: Stopping) {
-        while let Some(task) = self.tasks.schedule.stop_next(&mut stopping) {
+        while let Some((task, links)) = self.tasks.schedule.stop_next(&mut stopping) {
             self.tasks.calls -= task.stack.callers.len();
             self.tasks.registers -= task.at.registers();
-            self.let_go(task.links);
+            self.let_go(links);
         }
         self.share_room();
     }

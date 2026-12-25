@@ -10,7 +10,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use cns_vm::{Clock, Event, Listen, Network, Outgoing, Response, SendError};
+use cns_vm::{Clock, Event, Listen, Network, NoNetwork, Outgoing, Response, SendError};
 use mio::{Interest, Poll, Registry, Token, Waker};
 use socket2::SockRef;
 
@@ -29,15 +29,93 @@ const MAX_WAITING: i32 = 4096;
 pub struct RealNetwork {
     server: OnceCell<Link<server::Order>>,
     client: OnceCell<Link<client::Order>>,
-    /// What the threads have to say, and how they can.
-    events: Receiver<Event>,
-    to_program: Sender<Event>,
-    /// What came while the program was waiting, or without the threads.
-    ahead: RefCell<VecDeque<Event>>,
+    inbox: Inbox,
     /// The requests that have no answer yet.
     sent: RefCell<HashMap<u64, Start>>,
     /// True once a server had to stop. Others would have to do so at once.
     is_stopping: Cell<bool>,
+}
+
+/// What other threads have to say to a program.
+struct Inbox {
+    events: Receiver<Event>,
+    /// How they can say it.
+    to_program: Sender<Event>,
+    /// What came while the program was waiting, or without the threads.
+    ahead: RefCell<VecDeque<Event>>,
+}
+
+impl Inbox {
+    fn new() -> Self {
+        let (to_program, events) = mpsc::channel();
+        Inbox {
+            events,
+            to_program,
+            ahead: RefCell::default(),
+        }
+    }
+
+    fn poll(&self) -> Option<Event> {
+        let next = self.ahead.borrow_mut().pop_front();
+        next.or_else(|| self.events.try_recv().ok())
+    }
+
+    /// Returns once there is something, or once the time is `until`.
+    fn wait(&self, until: Option<i64>, clock: &dyn Clock) {
+        let next = match until {
+            None => Some(self.events.recv().expect("there is a sender")),
+            Some(time) => {
+                let left = time.saturating_sub(clock.elapsed()).max(0);
+                let left = Duration::from_micros(left as u64);
+                self.events.recv_timeout(left).ok()
+            }
+        };
+        self.ahead.borrow_mut().extend(next);
+    }
+}
+
+/// For programs that do not use the network, but databases, which have something to say as well.
+/// All of the rest is not there. So these programs do not have to contain it.
+pub struct OnlyEvents(Inbox);
+
+impl OnlyEvents {
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> Self {
+        OnlyEvents(Inbox::new())
+    }
+
+    pub fn events(&self) -> Sender<Event> {
+        self.0.to_program.clone()
+    }
+}
+
+const NOTHING: NoNetwork = NoNetwork("this program does not use the network");
+
+impl Network for OnlyEvents {
+    fn listen(&self, server: u64, at: Listen) -> Result<(), String> {
+        NOTHING.listen(server, at)
+    }
+
+    fn close(&self, _: u64) {}
+
+    fn respond(&self, _: u64, _: Response) {}
+
+    fn send(&self, id: u64, request: Outgoing, now: i64) -> Result<(), SendError> {
+        NOTHING.send(id, request, now)
+    }
+
+    fn hang_up(&self, _: u64) -> bool {
+        true
+    }
+
+    fn poll(&self, _: i64) -> Option<Event> {
+        self.0.poll()
+    }
+
+    fn wait(&self, until: Option<i64>, clock: &dyn Clock) -> bool {
+        self.0.wait(until, clock);
+        true
+    }
 }
 
 /// How to talk to a thread.
@@ -112,13 +190,10 @@ pub fn has_room() -> bool {
 impl RealNetwork {
     #[allow(clippy::new_without_default)]
     pub fn new() -> Self {
-        let (to_program, events) = mpsc::channel();
         RealNetwork {
             server: OnceCell::new(),
             client: OnceCell::new(),
-            events,
-            to_program,
-            ahead: RefCell::default(),
+            inbox: Inbox::new(),
             sent: RefCell::default(),
             is_stopping: Cell::new(false),
         }
@@ -126,13 +201,13 @@ impl RealNetwork {
 
     /// For others who have something for the program, such as databases.
     pub fn events(&self) -> Sender<Event> {
-        self.to_program.clone()
+        self.inbox.to_program.clone()
     }
 
     fn server(&self) -> io::Result<&Link<server::Order>> {
         get_or_make(&self.server, || {
             Link::new("server", |poll, orders, _, _| {
-                let events = self.to_program.clone();
+                let events = self.events();
                 let thread = server::Thread::new(poll, orders, events)?;
                 Ok(move || thread.run())
             })
@@ -142,7 +217,7 @@ impl RealNetwork {
     fn client(&self) -> io::Result<&Link<client::Order>> {
         get_or_make(&self.client, || {
             Link::new("client", |poll, orders, to_self, waker| {
-                let events = self.to_program.clone();
+                let events = self.events();
                 let thread = client::Thread::new(poll, orders, (to_self, waker), events);
                 Ok(move || thread.run())
             })
@@ -173,7 +248,8 @@ impl RealNetwork {
 impl Network for RealNetwork {
     fn listen(&self, server: u64, at: Listen) -> Result<(), String> {
         if self.is_stopping.get() {
-            self.ahead.borrow_mut().push_back(Event::Stopped(server));
+            let mut ahead = self.inbox.ahead.borrow_mut();
+            ahead.push_back(Event::Stopped(server));
             return Ok(());
         }
         let Listen { host, port, .. } = &at;
@@ -234,8 +310,7 @@ impl Network for RealNetwork {
     }
 
     fn poll(&self, _: i64) -> Option<Event> {
-        let next = self.ahead.borrow_mut().pop_front();
-        let next = next.or_else(|| self.events.try_recv().ok());
+        let next = self.inbox.poll();
         match next {
             Some(Event::Stopped(_)) => self.is_stopping.set(true),
             Some(Event::Answered { id, .. }) => drop(self.sent.borrow_mut().remove(&id)),
@@ -245,15 +320,7 @@ impl Network for RealNetwork {
     }
 
     fn wait(&self, until: Option<i64>, clock: &dyn Clock) -> bool {
-        let next = match until {
-            None => Some(self.events.recv().expect("there is a sender")),
-            Some(time) => {
-                let left = time.saturating_sub(clock.elapsed()).max(0);
-                let left = Duration::from_micros(left as u64);
-                self.events.recv_timeout(left).ok()
-            }
-        };
-        self.ahead.borrow_mut().extend(next);
+        self.inbox.wait(until, clock);
         true
     }
 }

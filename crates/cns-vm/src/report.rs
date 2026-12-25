@@ -20,16 +20,23 @@ impl Trap {
             lines.extend(trace_lines(trace, &hidden));
         }
         if let Some(request) = &self.request {
-            let goes_on = if goes_on { ". The server goes on" } else { "" };
-            lines.push(format!("While answering {request}{goes_on}"));
+            lines.push(answering(request, goes_on));
         }
         if self.listening {
-            let why = "In a simulated run, only the program itself can send it requests";
-            lines.push(why.to_string());
+            lines.push(LISTENING.to_string());
         }
         lines.join("\n")
     }
 }
+
+/// The line for an error in the answer to a request. `goes_on` is true if only that was stopped.
+pub fn answering(request: &str, goes_on: bool) -> String {
+    let goes_on = if goes_on { ". The server goes on" } else { "" };
+    format!("While answering {request}{goes_on}")
+}
+
+/// The line for a program that waits forever, although it has a server.
+pub const LISTENING: &str = "In a simulated run, only the program itself can send it requests";
 
 fn trace_lines(trace: &[Location], hidden: &impl Fn(&str) -> bool) -> Vec<String> {
     let mut started_task = false;

@@ -7,7 +7,7 @@ use crate::TrapKind;
 /// Names and values. In a message that was checked, names are in small letters.
 pub type Headers = Vec<(String, String)>;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Request {
     pub method: String,
     /// All of it where a program sends it, and from the path on where it arrives.

@@ -7,18 +7,19 @@
 pub mod calendar;
 mod channel;
 mod clock;
-mod databases;
+pub mod databases;
 pub mod decimal;
 mod disk;
 mod faults;
 mod heap;
-mod http;
+pub mod http;
 pub mod json;
 mod native;
 mod network;
+mod outside;
 mod random;
 mod report;
-mod requests;
+pub mod requests;
 pub mod schedule;
 mod tasks;
 pub mod text;
@@ -51,7 +52,7 @@ pub use http::{
 use native::Room;
 pub use network::{Event, Listen, Network, NoNetwork, Outgoing, SimulatedNetwork};
 pub use random::Random;
-pub use report::{TRACE_ENDS, call_lines, place};
+pub use report::{LISTENING, TRACE_ENDS, answering, call_lines, place};
 use requests::Requests;
 use tasks::{At, Pause, Stack, Tasks};
 use word::Word;
@@ -403,7 +404,7 @@ struct Vm<'m, 'o> {
     /// The registers and calls of the current task.
     stack: Stack<'m>,
     tasks: Tasks<'m>,
-    requests: Requests,
+    requests: Requests<heap::Charge>,
     /// What is left of the budget for this turn, and what is left after it.
     budget: u64,
     later: u64,

@@ -154,7 +154,7 @@ pub unsafe extern "C" fn cns_add_task(task: *mut Task, turn: &mut i64) {
 #[unsafe(no_mangle)]
 pub extern "C" fn cns_end_task() {
     with(|tasks| {
-        let (_, ended) = tasks.schedule.end();
+        let (_, _, ended) = tasks.schedule.end();
         tasks.schedule.tell(ended);
     });
 }
@@ -183,7 +183,7 @@ pub extern "C" fn cns_must_join() -> bool {
 pub extern "C" fn cns_close_scope(stopped: extern "C" fn(*mut Task)) {
     with(|tasks| {
         let mut stopping = tasks.schedule.close_scope();
-        while let Some(task) = tasks.schedule.stop_next(&mut stopping) {
+        while let Some((task, _)) = tasks.schedule.stop_next(&mut stopping) {
             stopped(task);
         }
     });
@@ -199,7 +199,7 @@ pub unsafe extern "C" fn cns_stop_task(task: *const Task, stopped: extern "C" fn
     let id = unsafe { (*task).id };
     with(|tasks| {
         let mut stopping = tasks.schedule.stop(id);
-        while let Some(task) = tasks.schedule.stop_next(&mut stopping) {
+        while let Some((task, _)) = tasks.schedule.stop_next(&mut stopping) {
             stopped(task);
         }
     });
