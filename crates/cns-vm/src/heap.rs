@@ -16,7 +16,7 @@ use crate::TrapKind;
 use crate::channel::Channel;
 use crate::databases::Link;
 use crate::decimal::compare;
-use crate::tasks::TaskId;
+use crate::schedule::TaskId;
 use crate::text::Counted;
 use crate::word::Word;
 

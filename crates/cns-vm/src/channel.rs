@@ -11,7 +11,7 @@ use cns_bytecode::{Files, Reg};
 
 use crate::TrapKind;
 use crate::heap::{Given, Meter, OBJECT, SLOT, Slot, give, release};
-use crate::tasks::TaskId;
+use crate::schedule::TaskId;
 use crate::word::Word;
 
 #[derive(Debug)]

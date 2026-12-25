@@ -15,7 +15,8 @@ use crate::heap::{Charge, List, Meter, OBJECT, Object, Slot, Text, object};
 use crate::http::{Headers, Request, Response, SendError, path};
 use crate::native::{Registers, Room};
 use crate::network::{Event, Listen, Network, Outgoing};
-use crate::tasks::{At, TaskId, Waits};
+use crate::schedule::{TaskId, Waits};
+use crate::tasks::At;
 use crate::text::MakeText;
 use crate::{TrapKind, Vm, calendar};
 

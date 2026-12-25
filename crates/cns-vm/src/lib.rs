@@ -19,6 +19,7 @@ mod network;
 mod random;
 mod report;
 mod requests;
+pub mod schedule;
 mod tasks;
 pub mod text;
 mod values;
