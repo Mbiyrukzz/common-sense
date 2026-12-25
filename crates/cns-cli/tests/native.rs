@@ -210,7 +210,7 @@ fn every_program_does_the_same() {
     let (same, not_yet) = (same.into_inner(), not_yet.into_inner());
     println!("{same} programs do the same, {not_yet} need what is missing");
     // With more in native programs, this can only go up.
-    assert!(same >= 95, "only {same} programs");
+    assert!(same >= 110, "only {same} programs");
 }
 
 /// `CNS_PROGRAMS` says how many, and `CNS_FIRST` which is the first.
@@ -268,7 +268,7 @@ fn the_library_fits_the_table() {
             let head = head.split_whitespace().collect::<Vec<_>>().join(" ");
             let (name, types) = head.split_once('(').unwrap();
             let (params, result) = types.rsplit_once(')').unwrap();
-            let params = params.trim_end_matches(", ").split(", ");
+            let params = params.trim_matches([',', ' ']).split(", ");
             let params = params.filter_map(|param| Some(param.split_once(": ")?.1));
             let result = result.strip_prefix(" -> ").unwrap_or("()");
             let types = params.collect::<Vec<_>>().join(", ");
@@ -284,15 +284,20 @@ fn the_library_fits_the_table() {
             Kind::Float => "f64",
             Kind::Bool => "bool",
             Kind::Str => "*mut Text",
-            Kind::Strs => "*mut List",
+            Kind::Strs | Kind::JsonList => "*mut List",
+            Kind::JsonMap => "*mut Map",
             _ => "?",
         };
         let given = |kind: Kind| match kind {
             Kind::Str => "Str",
             Kind::Strs => "Strs",
+            Kind::JsonList => "Jsons",
+            Kind::JsonMap => "JsonFields",
             _ => made(kind),
         };
-        let lists = results.iter().filter(|kind| made(**kind) == "*mut List");
+        let lists = results
+            .iter()
+            .filter(|kind| matches!(made(**kind), "*mut List" | "*mut Map"));
         let mut types: Vec<String> = lists.map(|_| "*const ListKind".to_string()).collect();
         types.extend(params.iter().map(|&kind| given(kind).to_string()));
         let result = match results {
@@ -317,7 +322,7 @@ fn the_library_fits_the_table() {
         }
     }
     assert_eq!(found, functions.len(), "some are not in the table");
-    assert!(found >= 59);
+    assert!(found >= 69);
 }
 
 #[test]

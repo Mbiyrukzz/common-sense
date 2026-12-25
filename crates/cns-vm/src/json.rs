@@ -1,23 +1,17 @@
 //! Reading and writing JSON.
 //!
-//! A Json is an enum of the language, and here consists of what the compiler
-//! makes of it: which variant it is, and the values of all variants. Those of the
-//! other variants are zeros and empty objects.
+//! Native programs use this as well, and have other objects than the VM. So whoever uses it says
+//! with `MakeJson` how to make what was read, and with `Shown` what there is to write.
 
-use std::rc::Rc;
-
-use cns_bytecode::{Decimal, Files, Reg};
+use cns_bytecode::Decimal;
 
 use crate::TrapKind;
 use crate::decimal;
-use crate::heap::{Given, Key, List, Map, Object, Slot, Text, object};
-use crate::native::Room;
 use crate::text::MakeText;
-use crate::word::Word;
 
 type Result<T> = std::result::Result<T, TrapKind>;
 
-/// The variants, in the order of the enum.
+/// The variants, in the order of the enum of the language.
 pub const NULL: i64 = 0;
 pub const BOOL: i64 = 1;
 pub const NUMBER: i64 = 2;
@@ -30,79 +24,43 @@ pub const OBJECT: i64 = 5;
 /// not be able to stop those.
 const MAX_DEPTH: usize = 128;
 
-const WIDTH: Files<usize> = Files {
-    words: 4,
-    objects: 3,
-};
-
-#[derive(Clone)]
-pub struct Json {
-    /// The variant, a Bool, and the two halves of a Decimal.
-    pub words: [Word; WIDTH.words],
-    /// A String, a List and a Map.
-    pub objects: [Slot; WIDTH.objects],
+/// A value that was read. What is in it was made before.
+pub enum Value<M: MakeJson + ?Sized> {
+    Null,
+    Bool(bool),
+    Number(Decimal),
+    Text(M::Text),
+    List(M::Items),
+    Object(M::Fields),
 }
 
-impl Json {
-    /// `null`, with empty objects that others can share.
-    pub fn null(room: &Room) -> Result<Json> {
-        let list = List::new(WIDTH, room.meter)?;
-        let map = Map::new(WIDTH, room.meter)?;
-        Ok(Json {
-            words: [NULL.into(), false.into(), 0.into(), 0.into()],
-            objects: [
-                room.copy("")?,
-                Object::List(list).into(),
-                Object::Map(Box::new(map)).into(),
-            ],
-        })
-    }
+/// Makes the lists and objects of a Json.
+pub trait MakeJson: MakeText {
+    type Items;
+    type Fields;
 
-    fn with_object(mut self, variant: i64, object: Slot) -> Json {
-        self.words[0] = variant.into();
-        self.objects[(variant - STRING) as usize] = object;
-        self
-    }
+    /// A list with nothing in it.
+    fn items(&self) -> Result<Self::Items>;
 
-    fn with_number(mut self, number: Decimal) -> Json {
-        let [high, low] = number.words();
-        self.words = [NUMBER.into(), false.into(), high.into(), low.into()];
-        self
-    }
+    fn add(&self, items: &mut Self::Items, value: Value<Self>) -> Result<()>;
 
-    fn with_bool(mut self, value: bool) -> Json {
-        self.words[..2].copy_from_slice(&[BOOL.into(), value.into()]);
-        self
-    }
+    /// An object without fields.
+    fn fields(&self) -> Result<Self::Fields>;
 
-    /// Hands over the values for an element of a collection.
-    fn give<T>(mut self, to: impl FnOnce(Given) -> T) -> T {
-        const REGS: [Reg; 7] = [
-            Reg::word(0),
-            Reg::word(1),
-            Reg::word(2),
-            Reg::word(3),
-            Reg::object(0),
-            Reg::object(1),
-            Reg::object(2),
-        ];
-        to(Given {
-            words: &self.words,
-            objects: &mut self.objects,
-            regs: &REGS,
-        })
-    }
+    fn has(&self, fields: &Self::Fields, name: &Self::Text) -> bool;
+
+    /// Adds a field with a name that is not there yet.
+    fn put(&self, fields: &mut Self::Fields, name: Self::Text, value: Value<Self>) -> Result<()>;
 }
 
-/// The field of an object with this name.
-pub fn get(map: &Slot, name: &Slot) -> Option<Json> {
-    let name = Key::Text(Rc::clone(name.as_ref()?));
-    let map = object(map);
-    let field = map.next(map.map().find(&name)?)?;
-    Some(Json {
-        words: std::array::from_fn(|i| field.words[i]),
-        objects: std::array::from_fn(|i| field.objects[i].clone()),
-    })
+/// A Json to write. An `I` goes through a list or an object, and gives a name for each field.
+pub enum Shown<'a, I> {
+    Null,
+    Bool(bool),
+    Number(Decimal),
+    Text(&'a str),
+    List(I),
+    Object(I),
 }
 
 /// Why text is not JSON, and the byte where that shows.
@@ -124,13 +82,8 @@ impl From<TrapKind> for Stop {
 }
 
 /// Reads JSON as RFC 8259 describes it. If it is not, says where and why.
-pub fn parse(text: &str, room: &Room) -> Result<std::result::Result<Json, String>> {
-    let mut reader = Reader {
-        text,
-        at: 0,
-        room,
-        null: Json::null(room)?,
-    };
+pub fn parse<M: MakeJson>(text: &str, make: &M) -> Result<std::result::Result<Value<M>, String>> {
+    let mut reader = Reader { text, at: 0, make };
     let found = reader.value(0).and_then(|value| {
         reader.space();
         match reader.at == text.len() {
@@ -151,14 +104,13 @@ pub fn parse(text: &str, room: &Room) -> Result<std::result::Result<Json, String
     }
 }
 
-struct Reader<'a> {
+struct Reader<'a, M> {
     text: &'a str,
     at: usize,
-    room: &'a Room<'a>,
-    null: Json,
+    make: &'a M,
 }
 
-impl<'a> Reader<'a> {
+impl<'a, M: MakeJson> Reader<'a, M> {
     fn mistake(&self, what: &'static str) -> Stop {
         Stop::Mistake(Mistake { at: self.at, what })
     }
@@ -180,24 +132,14 @@ impl<'a> Reader<'a> {
         }
     }
 
-    fn value(&mut self, depth: usize) -> std::result::Result<Json, Stop> {
+    fn value(&mut self, depth: usize) -> std::result::Result<Value<M>, Stop> {
         self.space();
-        let null = self.null.clone();
         match self.peek() {
             Some(b'[' | b'{') if depth == MAX_DEPTH => Err(self.mistake("nested too deeply")),
-            Some(b'[') => {
-                let list = self.list(depth)?;
-                Ok(null.with_object(ARRAY, Object::List(list).into()))
-            }
-            Some(b'{') => {
-                let map = self.map(depth)?;
-                Ok(null.with_object(OBJECT, Object::Map(Box::new(map)).into()))
-            }
-            Some(b'"') => {
-                let text = self.string()?;
-                Ok(null.with_object(STRING, Object::Text(text).into()))
-            }
-            Some(b'-' | b'0'..=b'9') => Ok(null.with_number(self.number()?)),
+            Some(b'[') => Ok(Value::List(self.list(depth)?)),
+            Some(b'{') => Ok(Value::Object(self.object(depth)?)),
+            Some(b'"') => Ok(Value::Text(self.string()?)),
+            Some(b'-' | b'0'..=b'9') => Ok(Value::Number(self.number()?)),
             _ => {
                 let rest = &self.text[self.at..];
                 let words = [("null", None), ("true", Some(true)), ("false", Some(false))];
@@ -209,16 +151,13 @@ impl<'a> Reader<'a> {
                     }));
                 };
                 self.at += word.len();
-                Ok(match value {
-                    Some(value) => null.with_bool(value),
-                    None => null,
-                })
+                Ok(value.map_or(Value::Null, Value::Bool))
             }
         }
     }
 
-    fn list(&mut self, depth: usize) -> std::result::Result<List, Stop> {
-        let mut list = List::new(WIDTH, self.room.meter)?;
+    fn list(&mut self, depth: usize) -> std::result::Result<M::Items, Stop> {
+        let mut list = self.make.items()?;
         self.at += 1;
         self.space();
         if self.take(b']') {
@@ -226,7 +165,7 @@ impl<'a> Reader<'a> {
         }
         loop {
             let value = self.value(depth + 1)?;
-            value.give(|given| list.push(given))?;
+            self.make.add(&mut list, value)?;
             self.space();
             if self.take(b']') {
                 return Ok(list);
@@ -237,12 +176,12 @@ impl<'a> Reader<'a> {
         }
     }
 
-    fn map(&mut self, depth: usize) -> std::result::Result<Map, Stop> {
-        let mut map = Map::new(WIDTH, self.room.meter)?;
+    fn object(&mut self, depth: usize) -> std::result::Result<M::Fields, Stop> {
+        let mut fields = self.make.fields()?;
         self.at += 1;
         self.space();
         if self.take(b'}') {
-            return Ok(map);
+            return Ok(fields);
         }
         loop {
             self.space();
@@ -250,10 +189,10 @@ impl<'a> Reader<'a> {
                 return Err(self.mistake("expected a name in quotes"));
             }
             let start = self.at;
-            let key = Key::Text(Rc::new(Object::Text(self.string()?)));
+            let name = self.string()?;
             // Readers differ in which one counts, which has been used to get
             // things past checks.
-            if map.find(&key).is_some() {
+            if self.make.has(&fields, &name) {
                 self.at = start;
                 return Err(self.mistake("this name appears twice"));
             }
@@ -262,10 +201,10 @@ impl<'a> Reader<'a> {
                 return Err(self.mistake("expected `:`"));
             }
             let value = self.value(depth + 1)?;
-            value.give(|given| map.put(key, given))?;
+            self.make.put(&mut fields, name, value)?;
             self.space();
             if self.take(b'}') {
-                return Ok(map);
+                return Ok(fields);
             }
             if !self.take(b',') {
                 return Err(self.mistake("expected `,` or `}`"));
@@ -273,7 +212,7 @@ impl<'a> Reader<'a> {
         }
     }
 
-    fn string(&mut self) -> std::result::Result<Text, Stop> {
+    fn string(&mut self) -> std::result::Result<M::Text, Stop> {
         self.at += 1;
         let start = self.at;
         // The value is never longer than what stands for it.
@@ -283,13 +222,11 @@ impl<'a> Reader<'a> {
             .map_or(self.text.len(), |length| start + length);
         self.at = end;
         if self.take(b'"') {
-            let text = &self.text[start..end];
-            self.room.meter.check(text.len())?;
-            return Ok(Text::new(text.to_string(), self.room.meter)?);
+            return Ok(self.make.copy(&self.text[start..end])?);
         }
         let mut value = self.text[start..end].to_string();
         loop {
-            self.room.meter.check(value.len())?;
+            self.make.check(value.len())?;
             let start = self.at;
             let next = loop {
                 match self.peek() {
@@ -302,7 +239,7 @@ impl<'a> Reader<'a> {
                 None => return Err(self.mistake("the text ends within quotes")),
                 Some(b'"') => {
                     self.at += 1;
-                    return Ok(Text::new(value, self.room.meter)?);
+                    return Ok(self.make.text(value.len(), || value)?);
                 }
                 Some(b'\\') => value.push(self.escaped()?),
                 Some(_) => {
@@ -401,20 +338,20 @@ impl<'a> Reader<'a> {
 }
 
 /// Text that is not finished yet.
-struct Writer<'a> {
+struct Writer<'a, M> {
     text: String,
-    room: &'a Room<'a>,
+    make: &'a M,
 }
 
-impl Writer<'_> {
+impl<M: MakeText> Writer<'_, M> {
     fn add(&mut self, part: &str) -> Result<()> {
         let needed = self.text.len() + part.len();
-        if needed > self.room.max {
+        if needed > self.make.longest() {
             return Err(TrapKind::StringTooLong);
         }
         if needed > self.text.capacity() {
             let wanted = needed.max(2 * self.text.capacity()).max(64);
-            self.room.meter.check(wanted)?;
+            self.make.check(wanted)?;
             self.text.reserve_exact(wanted - self.text.len());
         }
         self.text.push_str(part);
@@ -446,189 +383,64 @@ impl Writer<'_> {
 
 /// Writes JSON on one line, without spaces. Programs can nest values more
 /// deeply than the native stack can go, so this keeps track of them itself.
-pub fn text(json: &Json, room: &Room) -> Result<Slot> {
+pub fn text<'a, I, M>(json: Shown<'a, I>, make: &M) -> Result<M::Text>
+where
+    I: Iterator<Item = (Option<&'a str>, Shown<'a, I>)>,
+    M: MakeText,
+{
     /// A list or object that is being written.
-    struct Open<'a> {
-        of: &'a Object,
-        /// Where to look for the next element.
-        at: usize,
+    struct Open<I> {
+        rest: I,
+        is_empty: bool,
         end: &'static str,
     }
     let mut writer = Writer {
         text: String::new(),
-        room,
+        make,
     };
-    let mut open: Vec<Open> = Vec::new();
-    let mut value = Some((&json.words[..], &json.objects[..]));
+    let mut open: Vec<Open<I>> = Vec::new();
+    let mut value = Some(json);
     loop {
-        if let Some((words, objects)) = value.take() {
-            match words[0].int() {
-                BOOL if words[1].bool() => writer.add("true")?,
-                BOOL => writer.add("false")?,
-                NUMBER => {
-                    let number = Decimal::from_words([words[2].int(), words[3].int()]);
+        if let Some(value) = value.take() {
+            let (start, rest, end) = match value {
+                Shown::Null => ("null", None, ""),
+                Shown::Bool(true) => ("true", None, ""),
+                Shown::Bool(false) => ("false", None, ""),
+                Shown::Number(number) => {
                     writer.add(&number.to_string())?;
+                    ("", None, "")
                 }
-                STRING => writer.add_string(object(&objects[0]).str())?,
-                variant @ (ARRAY | OBJECT) => {
-                    let (index, start, end) = match variant {
-                        ARRAY => (1, "[", "]"),
-                        _ => (2, "{", "}"),
-                    };
-                    writer.add(start)?;
-                    let of = object(&objects[index]);
-                    open.push(Open { of, at: 0, end });
+                Shown::Text(text) => {
+                    writer.add_string(text)?;
+                    ("", None, "")
                 }
-                // Only bytecode that no compiler made can have other variants.
-                _ => writer.add("null")?,
-            }
+                Shown::List(items) => ("[", Some(items), "]"),
+                Shown::Object(fields) => ("{", Some(fields), "}"),
+            };
+            writer.add(start)?;
+            open.extend(rest.map(|rest| Open {
+                rest,
+                is_empty: true,
+                end,
+            }));
         }
         let Some(last) = open.last_mut() else {
             break;
         };
-        let Some(element) = last.of.next(last.at) else {
+        let Some((name, next)) = last.rest.next() else {
             writer.add(last.end)?;
             open.pop();
             continue;
         };
-        if last.at > 0 {
+        if !std::mem::replace(&mut last.is_empty, false) {
             writer.add(",")?;
         }
-        last.at = element.after;
-        if let Some(Key::Text(name)) = element.key {
-            writer.add_string(name.str())?;
+        if let Some(name) = name {
+            writer.add_string(name)?;
             writer.add(":")?;
         }
-        value = Some((element.words, element.objects));
+        value = Some(next);
     }
     let text = writer.text;
-    Ok(Object::Text(Text::new(text, room.meter)?).into())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::heap::Meter;
-
-    fn room<T>(memory: usize, run: impl FnOnce(&Room) -> T) -> T {
-        let meter = Meter::new(memory);
-        let room = Room {
-            meter: &meter,
-            max: 1_000,
-            clock: &crate::SimulatedClock::new(0),
-            disk: &crate::NoDisk,
-        };
-        let result = run(&room);
-        assert_eq!(meter.used(), 0, "something was not freed");
-        result
-    }
-
-    /// What reading and writing makes of some text.
-    fn again(source: &str) -> String {
-        room(1 << 20, |room| match parse(source, room).unwrap() {
-            Ok(json) => object(&text(&json, room).unwrap()).str().to_string(),
-            Err(message) => message,
-        })
-    }
-
-    #[test]
-    fn numbers() {
-        for (source, expected) in [
-            ("0", "0"),
-            ("-0", "0"),
-            ("0.00", "0.00"),
-            ("0e999999999999999999999", "0"),
-            ("0e-999999999999999999999", &format!("0.{}", "0".repeat(34))),
-            ("-1.50", "-1.50"),
-            ("12e2", "1200"),
-            ("1.5E+1", "15"),
-            ("150e-1", "15.0"),
-            ("1e33", &format!("1{}", "0".repeat(33))),
-            (
-                "9999999999999999999999999999999999",
-                "9999999999999999999999999999999999",
-            ),
-            // Rounded, and to an even digit in the middle.
-            (
-                "0.33333333333333333333333333333333333333",
-                &format!("0.{}", "3".repeat(34)),
-            ),
-            (
-                "1.0000000000000000000000000000000005",
-                "1.000000000000000000000000000000000",
-            ),
-            (
-                "1.0000000000000000000000000000000015",
-                "1.000000000000000000000000000000002",
-            ),
-            (
-                "1.00000000000000000000000000000000050000000001",
-                "1.000000000000000000000000000000001",
-            ),
-            (
-                "99999999999999999999999999999999995e-5",
-                "1000000000000000000000000000000.000",
-            ),
-            ("5e-35", &format!("0.{}", "0".repeat(34))),
-            ("6e-35", &format!("0.{}1", "0".repeat(33))),
-            ("1e-999999999999999999999", &format!("0.{}", "0".repeat(34))),
-        ] {
-            assert_eq!(again(source), expected, "{source}");
-        }
-        for source in [
-            "1e34",
-            "10000000000000000000000000000000000",
-            "1e999999999999999999999",
-        ] {
-            let expected = "line 1, column 1: this number has too many digits";
-            assert_eq!(again(source), expected, "{source}");
-        }
-        for source in [
-            "01", "+1", ".5", "1.", "1.e1", "1e", "-", "0x1", "1_000", "NaN",
-        ] {
-            assert!(again(source).starts_with("line 1"), "{source}");
-        }
-    }
-
-    #[test]
-    fn strings() {
-        for source in [
-            r#""""#,
-            r#""a\"b\\c\n\r\t""#,
-            "\"é→😀\u{7f}\u{2028}\"",
-            r#"{"":[],"a b":{"\n":null}}"#,
-        ] {
-            assert_eq!(again(source), source);
-        }
-        assert_eq!(
-            again(r#""\u0041\u00e9\uD83D\uDE00\/\b""#),
-            "\"Aé😀/\\u0008\""
-        );
-        for source in [
-            "\"\n\"",
-            r#""\x""#,
-            r#""\u12""#,
-            r#""\u12é4""#,
-            r#""\ud83d""#,
-            r#""\ud83d\u0041""#,
-            r#""\ude00""#,
-            r#"""#,
-            r#""\"#,
-        ] {
-            assert!(again(source).starts_with("line 1"), "{source}");
-        }
-    }
-
-    #[test]
-    fn reading_stays_within_the_memory() {
-        let source = format!("[{}1]", "{\"a\": \"some text\"}, ".repeat(1_000));
-        for memory in (0..200_000).step_by(997) {
-            room(memory, |room| {
-                assert!(matches!(parse(&source, room), Err(TrapKind::OutOfMemory)))
-            });
-        }
-        room(1 << 20, |room| {
-            assert!(parse(&source, room).unwrap().is_ok())
-        });
-    }
+    make.text(text.len(), || text)
 }

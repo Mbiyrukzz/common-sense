@@ -438,7 +438,7 @@ pub enum Key {
 }
 
 impl Key {
-    fn text(&self) -> Option<&str> {
+    pub fn text(&self) -> Option<&str> {
         match self {
             Key::Word(_) => None,
             Key::Text(text) => Some(text.str()),

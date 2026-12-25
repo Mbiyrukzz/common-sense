@@ -7,6 +7,7 @@
 
 mod calendar;
 mod decimals;
+mod json;
 mod objects;
 mod text;
 
@@ -260,12 +261,17 @@ pub unsafe extern "C" fn cns_format(parts: *const Part, count: usize) -> *mut Te
     })
 }
 
+/// What Maps have as the hash of a String.
+fn hash(text: &str) -> u32 {
+    HASHES.hash_one(text) as u32
+}
+
 /// # Safety
 /// `text` has to be a String.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cns_hash_text(text: *const Text) -> u32 {
     // SAFETY: the caller promises this.
-    HASHES.hash_one(unsafe { Str::new(text) }.str()) as u32
+    hash(unsafe { Str::new(text) }.str())
 }
 
 /// The elements of a List.

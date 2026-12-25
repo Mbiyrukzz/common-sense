@@ -11,8 +11,9 @@ use cns_bytecode::{ArgsIdx, Decimal, Files, Function, Native, Reg};
 use crate::calendar::{self, Day};
 use crate::decimal::{self, Rounding};
 use crate::heap::{List, Meter, Object, Slot, Text, object};
-use crate::json::{self, Json};
+use crate::json;
 use crate::text::{Counted, MakeList, MakeText};
+use crate::values::{self, Json};
 use crate::word::Word;
 use crate::{Clock, Disk, FileError, Host, Limits, TrapKind, http, text};
 
@@ -41,6 +42,14 @@ impl<'a> Room<'a> {
 
 impl MakeText for Room<'_> {
     type Text = Slot;
+
+    fn longest(&self) -> usize {
+        self.max
+    }
+
+    fn check(&self, size: usize) -> Result<()> {
+        self.meter.check(size)
+    }
 
     fn text(&self, size: usize, make: impl FnOnce() -> String) -> Result<Slot> {
         if size > self.max {
@@ -399,7 +408,7 @@ pub fn call(
             regs.give_object(room.copy(&calendar::duration_text(regs.int(0)))?)
         }
 
-        Native::ParseJson => match json::parse(regs.str(0), room)? {
+        Native::ParseJson => match values::parse(regs.str(0), room)? {
             Ok(json) => regs.give_json(0, json),
             Err(message) => {
                 let mut json = Json::null(room)?;
@@ -407,8 +416,8 @@ pub fn call(
                 regs.give_json(1, json)
             }
         },
-        Native::JsonToString => regs.give_object(json::text(&regs.json(), room)?),
-        Native::JsonGet => match json::get(regs.slot(6), regs.slot(7)) {
+        Native::JsonToString => regs.give_object(values::text(&regs.json(), room)?),
+        Native::JsonGet => match values::get(regs.slot(6), regs.slot(7)) {
             Some(json) => regs.give_json(0, json),
             None => regs.give_json(1, Json::null(room)?),
         },

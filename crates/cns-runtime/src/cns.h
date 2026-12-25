@@ -330,20 +330,6 @@ static __attribute__((noinline, unused)) cns_list *cns_grow(cns_list *list) {
         }                                                                           \
     } while (0)
 
-/* For the library, which makes Lists of Strings. */
-
-cns_list *cns_new_list(const cns_kind *kind) {
-    cns_list *list = cns_allocate(cns_list_size(kind, 0));
-    *list = (cns_list){.refs = 1, .kind = kind};
-    return list;
-}
-
-cns_list *cns_add_text(cns_list *list, cns_text *text) {
-    if (list->size == list->room) list = cns_grow(list);
-    ((cns_text **)(list + 1))[list->size++] = text;
-    return list;
-}
-
 /* Moves the elements from a position on. */
 static inline void cns_shift(void *list, int64_t from, int64_t by) {
     cns_list *moved = list;
@@ -539,6 +525,51 @@ static __attribute__((noinline, unused)) cns_list *cns_list_for(const cns_kind *
     cns_list *list = cns_allocate(cns_list_size(kind, size));
     *list = (cns_list){.refs = 1, .size = size, .room = size, .kind = kind};
     return list;
+}
+
+/* For the library, which makes Lists, and Maps with Strings as their keys. */
+
+void cns_need(size_t size) {
+    cns_check(size);
+}
+
+cns_list *cns_new_list(const cns_kind *kind) {
+    cns_list *list = cns_allocate(cns_list_size(kind, 0));
+    *list = (cns_list){.refs = 1, .kind = kind};
+    return list;
+}
+
+cns_map *cns_new_map(const cns_kind *kind) {
+    cns_map *map = cns_allocate(cns_map_size(kind, 0));
+    *map = (cns_map){.head = {.refs = 1, .kind = kind}};
+    return map;
+}
+
+cns_list *cns_add_item(cns_list *list, const void *item) {
+    size_t size = list->kind->item;
+    if (list->size == list->room) list = cns_grow(list);
+    memcpy((char *)(list + 1) + list->size++ * size, item, size);
+    return list;
+}
+
+cns_map *cns_add_field(cns_map *map, cns_text *key, uint32_t hash, const void *values) {
+    map = cns_add_entry(map, (cns_key){.text = key}, hash);
+    memcpy(cns_entry_at(map, map->used - 1) + 1, values, map->head.kind->item - sizeof(cns_entry));
+    return map;
+}
+
+/* The entry with this key, or 0. */
+const cns_entry *cns_field(const cns_map *map, cns_text *key, uint32_t hash) {
+    int64_t at = cns_find_text(map, key, hash);
+    return at < 0 ? 0 : cns_entry_at(map, at);
+}
+
+void cns_done_with_text(cns_text *text) {
+    cns_drop_text(text);
+}
+
+void cns_done_with(cns_list *object) {
+    cns_drop(object);
 }
 
 /* Numbers. */

@@ -13,7 +13,7 @@ mod disk;
 mod faults;
 mod heap;
 mod http;
-mod json;
+pub mod json;
 mod native;
 mod network;
 mod random;
@@ -21,6 +21,7 @@ mod report;
 mod requests;
 mod tasks;
 pub mod text;
+mod values;
 mod word;
 
 use std::cmp::Ordering;

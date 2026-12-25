@@ -198,9 +198,7 @@ fn library(func: Native) -> Option<&'static str> {
     // They are named after what they work with.
     let name = format!("{func:?}");
     let about = |words: &[&str]| words.iter().any(|word| name.contains(word));
-    if about(&["Json"]) {
-        Some("JSON")
-    } else if about(&["Url", "Request", "Response"]) {
+    if about(&["Url", "Request", "Response"]) {
         Some("HTTP")
     } else if about(&["File"]) {
         Some("files")
@@ -880,7 +878,13 @@ impl Emitter<'_, '_> {
         for (i, &to) in results.iter().enumerate() {
             let ty = self.program.ty(self.body.locals[to]);
             line!(self.out, "    {ty}r{i} = 0;");
-            given.push(format!("&r{i}"));
+            // C would warn about a pointer to another type of List.
+            let any = if self.list(to).is_some() {
+                "(void *)"
+            } else {
+                ""
+            };
+            given.push(format!("{any}&r{i}"));
         }
         line!(self.out, "    {name}({});", given.join(", "));
         for (i, &to) in results.iter().enumerate() {

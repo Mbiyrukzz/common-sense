@@ -1,10 +1,12 @@
-//! Strings and Lists of native programs, as `cns.h` describes them, and how the functions for C
-//! get to them.
+//! Strings, Lists and Maps of native programs, as `cns.h` describes them, and how the functions
+//! for C get to them.
 
 use std::marker::PhantomData;
 
 use cns_vm::TrapKind;
 use cns_vm::text::{Counted, MakeList, MakeText};
+
+use crate::hash;
 
 /// The longest String, in bytes, as in the VM.
 pub const MAX_TEXT: usize = 64 << 20;
@@ -28,16 +30,103 @@ pub struct List {
     kind: *const ListKind,
 }
 
-/// What is the same for all Lists of a type. Only C knows what is in it.
+/// A Map. The entries come right after it.
+#[repr(C)]
+pub struct Map {
+    head: List,
+    /// How many entries there are, with the gaps.
+    used: i64,
+    index: *mut u64,
+}
+
+/// What an entry of a Map starts with, if the keys are Strings.
+#[derive(Clone, Copy)]
+#[repr(C)]
+pub struct Entry {
+    hash: u32,
+    /// 0 in a gap.
+    pub there: u8,
+    key: *mut Text,
+}
+
+/// What is the same for all Lists or Maps of a type.
 #[repr(C)]
 pub struct ListKind {
+    /// The size of an element.
+    item: usize,
+    /// Only C knows what else is in it.
     _hidden: [u8; 0],
 }
 
 unsafe extern "C" {
+    fn cns_need(size: usize);
     fn cns_new_text(size: usize) -> *mut Text;
     fn cns_new_list(kind: *const ListKind) -> *mut List;
-    fn cns_add_text(list: *mut List, text: *mut Text) -> *mut List;
+    fn cns_new_map(kind: *const ListKind) -> *mut Map;
+    fn cns_add_item(list: *mut List, item: *const u8) -> *mut List;
+    fn cns_add_field(map: *mut Map, key: *mut Text, hash: u32, values: *const u8) -> *mut Map;
+    fn cns_field(map: *const Map, key: *const Text, hash: u32) -> *const Entry;
+    fn cns_done_with_text(text: *mut Text);
+    fn cns_done_with(object: *mut List);
+}
+
+/// An object that C can count and free.
+pub trait Object {
+    /// # Safety
+    /// This gives back a reference, which has to be there.
+    unsafe fn give_back(object: *mut Self);
+}
+
+impl Object for Text {
+    unsafe fn give_back(text: *mut Text) {
+        // SAFETY: the caller promises this.
+        unsafe { cns_done_with_text(text) }
+    }
+}
+
+impl Object for List {
+    unsafe fn give_back(list: *mut List) {
+        // SAFETY: the caller promises this.
+        unsafe { cns_done_with(list) }
+    }
+}
+
+impl Object for Map {
+    unsafe fn give_back(map: *mut Map) {
+        // SAFETY: the caller promises this. A Map starts with a List.
+        unsafe { cns_done_with(map.cast()) }
+    }
+}
+
+/// A reference to an object, which is given back in the end unless C gets it.
+pub struct Own<T: Object>(*mut T);
+
+impl<T: Object> Own<T> {
+    /// # Safety
+    /// There has to be a reference to this object that nobody else will give back.
+    pub unsafe fn new(object: *mut T) -> Self {
+        Own(object)
+    }
+
+    /// Hands over the reference.
+    pub fn give(self) -> *mut T {
+        std::mem::ManuallyDrop::new(self).0
+    }
+
+    /// Another reference to the same object.
+    pub fn share(&self) -> *mut T {
+        // SAFETY: the object is there as long as this is, and all of them start with the count.
+        // There is one thread.
+        unsafe { *self.0.cast::<i64>() += 1 };
+        self.0
+    }
+}
+
+impl<T: Object> Drop for Own<T> {
+    fn drop(&mut self) {
+        // SAFETY: this reference has not been given to anybody.
+        unsafe { T::give_back(self.0) }
+    }
 }
 
 /// A type that C hands over in another form.
@@ -86,6 +175,7 @@ macro_rules! for_c {
         /// # Safety
         /// Only the C that the compiler makes may call this.
         #[unsafe(no_mangle)]
+        #[allow(clippy::too_many_arguments)]
         pub unsafe extern "C" fn $name(
             $($param: <$ty as $crate::objects::FromC>::Raw),*
         ) $(-> $result)? {
@@ -165,6 +255,9 @@ impl<'a> Str<'a> {
     }
 }
 
+// SAFETY: a List of Strings has one pointer for each. Nobody reads what it points to.
+unsafe impl Item for *mut Text {}
+
 /// A List of Strings that C hands over.
 #[derive(Clone, Copy)]
 pub struct Strs<'a> {
@@ -195,6 +288,181 @@ impl<'a> Strs<'a> {
     }
 }
 
+/// An element of a List, or the values of an entry in a Map, as the C that the compiler makes has
+/// it.
+///
+/// # Safety
+/// The layout has to be the same as in C, and any bytes have to be fine for it.
+pub unsafe trait Item: Copy {}
+
+/// A List of these elements that C hands over.
+pub struct Items<'a, T> {
+    list: *const List,
+    held: PhantomData<&'a [T]>,
+}
+
+// SAFETY: C has a pointer to a `cns_list` for it.
+unsafe impl<T: Item> FromC for Items<'_, T> {
+    type Raw = *const List;
+    unsafe fn from_c(raw: *const List) -> Self {
+        let held = PhantomData;
+        Items { list: raw, held }
+    }
+}
+
+impl<'a, T: Item> Items<'a, T> {
+    /// # Safety
+    /// This has to be a List with these elements that nobody frees or changes as long as the
+    /// result is used.
+    pub unsafe fn new(list: *const List) -> Self {
+        // SAFETY: the caller promises this.
+        unsafe { FromC::from_c(list) }
+    }
+
+    pub fn slice(&self) -> &'a [T] {
+        // SAFETY: the elements come right after the List, and `size` says how many there are.
+        unsafe {
+            check_kind((*self.list).kind, size_of::<T>());
+            std::slice::from_raw_parts(self.list.add(1).cast(), (*self.list).size as usize)
+        }
+    }
+
+    /// Another reference to the same List.
+    pub fn share(&self) -> *mut List {
+        let list = self.list.cast_mut();
+        // SAFETY: there is one thread, and nobody has a reference to the count.
+        unsafe { (*list).refs += 1 };
+        list
+    }
+}
+
+/// An entry with a String as its key, and its values.
+#[derive(Clone, Copy)]
+#[repr(C)]
+pub struct Field<T> {
+    pub entry: Entry,
+    pub values: T,
+}
+
+/// A Map from Strings to these values that C hands over.
+pub struct Fields<'a, T> {
+    map: *const Map,
+    held: PhantomData<&'a [T]>,
+}
+
+// SAFETY: C has a pointer to a `cns_map` for it.
+unsafe impl<T: Item> FromC for Fields<'_, T> {
+    type Raw = *const Map;
+    unsafe fn from_c(raw: *const Map) -> Self {
+        let held = PhantomData;
+        Fields { map: raw, held }
+    }
+}
+
+impl<'a, T: Item> Fields<'a, T> {
+    /// # Safety
+    /// As for `Items`.
+    pub unsafe fn new(map: *const Map) -> Self {
+        // SAFETY: the caller promises this.
+        unsafe { FromC::from_c(map) }
+    }
+
+    /// All entries, and the gaps between them.
+    pub fn slice(&self) -> &'a [Field<T>] {
+        // SAFETY: the entries come right after the Map, and `used` says how many there are.
+        unsafe {
+            check_kind((*self.map).head.kind, size_of::<Field<T>>());
+            std::slice::from_raw_parts(self.map.add(1).cast(), (*self.map).used as usize)
+        }
+    }
+
+    pub fn get(&self, name: Str) -> Option<&'a T> {
+        // SAFETY: both are there. What this gives is one of the entries, or 0.
+        let found = unsafe {
+            check_kind((*self.map).head.kind, size_of::<Field<T>>());
+            let found = cns_field(self.map, name.text, hash(name.str()));
+            found.cast::<Field<T>>().as_ref()
+        };
+        Some(&found?.values)
+    }
+
+    /// Another reference to the same Map.
+    pub fn share(&self) -> *mut Map {
+        let map = self.map.cast_mut();
+        // SAFETY: there is one thread, and nobody has a reference to the count.
+        unsafe { (*map).head.refs += 1 };
+        map
+    }
+}
+
+impl Entry {
+    /// The key. This must not be a gap.
+    ///
+    /// # Safety
+    /// Nobody may free the Map as long as the result is used.
+    pub unsafe fn name<'a>(&self) -> &'a str {
+        assert!(self.there != 0);
+        // SAFETY: the key is a String, and stays as long as the Map does.
+        unsafe { Str::new(self.key) }.str()
+    }
+}
+
+/// Fails if C has another idea of the size of an element, which would be a mistake in the
+/// compiler.
+///
+/// # Safety
+/// This has to be the kind of an object.
+unsafe fn check_kind(kind: *const ListKind, size: usize) {
+    // SAFETY: the caller promises this.
+    assert_eq!(unsafe { (*kind).item }, size);
+}
+
+impl Own<List> {
+    /// An empty List whose elements will be of this kind.
+    ///
+    /// # Safety
+    /// C has to have this kind.
+    pub unsafe fn new_list(kind: *const ListKind) -> Self {
+        // SAFETY: the caller promises this.
+        Own(unsafe { cns_new_list(kind) })
+    }
+
+    /// Adds an element, with the references that it has.
+    pub fn add<T: Item>(&mut self, item: T) {
+        // SAFETY: the List is there, and the size of its elements is this one. C copies it.
+        unsafe {
+            check_kind((*self.0).kind, size_of::<T>());
+            self.0 = cns_add_item(self.0, (&raw const item).cast());
+        }
+    }
+}
+
+impl Own<Map> {
+    /// An empty Map from Strings.
+    ///
+    /// # Safety
+    /// C has to have this kind.
+    pub unsafe fn new_map(kind: *const ListKind) -> Self {
+        // SAFETY: the caller promises this.
+        Own(unsafe { cns_new_map(kind) })
+    }
+
+    pub fn has(&self, name: &Own<Text>) -> bool {
+        // SAFETY: both are there.
+        unsafe { !cns_field(self.0, name.0, hash(Str::new(name.0).str())).is_null() }
+    }
+
+    /// Adds a field that is not there yet, with the references that its values have.
+    pub fn add_field<T: Item>(&mut self, name: Own<Text>, values: T) {
+        // SAFETY: the Map is there, and the size of its entries is this one. C copies the values.
+        unsafe {
+            check_kind((*self.0).head.kind, size_of::<Field<T>>());
+            let hash = hash(Str::new(name.0).str());
+            self.0 = cns_add_field(self.0, name.give(), hash, (&raw const values).cast());
+        }
+    }
+}
+
 /// Makes Strings. The C allocates all objects, and counts them.
 pub struct New;
 
@@ -215,6 +483,16 @@ impl New {
 
 impl MakeText for New {
     type Text = *mut Text;
+
+    fn longest(&self) -> usize {
+        MAX_TEXT
+    }
+
+    fn check(&self, size: usize) -> Result<(), TrapKind> {
+        // SAFETY: this only compares numbers, and stops the program if there is not enough.
+        unsafe { cns_need(size) };
+        Ok(())
+    }
 
     fn text(&self, size: usize, make: impl FnOnce() -> String) -> Result<*mut Text, TrapKind> {
         New.with(size, |bytes| {
@@ -240,13 +518,11 @@ impl MakeList for NewList {
     type List = *mut List;
 
     fn list(&self, texts: impl Iterator<Item = impl AsRef<str>>) -> Result<*mut List, TrapKind> {
-        // SAFETY: C hands over the kinds, and gives a List that nobody else knows of.
-        let mut list = unsafe { cns_new_list(self.0) };
+        // SAFETY: C hands over the kinds.
+        let mut list = unsafe { Own::new_list(self.0) };
         for text in texts {
-            let text = New.copy(text.as_ref())?;
-            // SAFETY: the List and the String belong to nobody else. The List gets the String.
-            list = unsafe { cns_add_text(list, text) };
+            list.add(New.copy(text.as_ref())?);
         }
-        Ok(list)
+        Ok(list.give())
     }
 }

@@ -1,0 +1,24 @@
+// Results of the functions for JSON that are replaced by those of the next round.
+
+fn main() {
+    var found = 0
+    for i in 0..10 {
+        let text = text_for(i)
+        match text.parse_json() {
+            Ok(json) => {
+                match json.get("a") { Some(_) => found += 1, None => found += 100 }
+                let _ = json.get("b")
+                match json.array() { Some(list) => found += list.len(), None => {} }
+            }
+            Err(_) => found += 1000
+        }
+    }
+    print(found)    // expect: 2311
+}
+
+// An object, a list, or something that ends too early.
+fn text_for(i: Int) -> String {
+    if i % 2 == 0 { return "{\"a\": [${i}]}" }
+    if i % 3 == 0 { return "[1, {\"b\": 2}, " }
+    return "[\"x\", null]"
+}

@@ -11,6 +11,12 @@ type Result<T> = std::result::Result<T, TrapKind>;
 pub trait MakeText {
     type Text;
 
+    /// How many bytes a string can have.
+    fn longest(&self) -> usize;
+
+    /// Fails if there is no memory for this many bytes more.
+    fn check(&self, size: usize) -> Result<()>;
+
     /// A new string of `size` bytes, which `make` returns.
     fn text(&self, size: usize, make: impl FnOnce() -> String) -> Result<Self::Text>;
 
