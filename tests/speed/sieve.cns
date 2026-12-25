@@ -1,0 +1,17 @@
+fn count(limit: Int) -> Int {
+    var composite: List<Bool> = []
+    for _ in 0..limit { composite.push(false) }
+    var found = 0
+    for n in 2..limit {
+        if !composite[n] {
+            found += 1
+            var k = n * n
+            while k < limit {
+                composite[k] = true
+                k += n
+            }
+        }
+    }
+    return found
+}
+fn main() { print(count(5000000)) }

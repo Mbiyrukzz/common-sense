@@ -7,6 +7,7 @@ mod collections;
 mod layout;
 mod lower;
 pub mod mir;
+mod native;
 mod ownership;
 mod tasks;
 
@@ -36,4 +37,13 @@ pub fn compile(program: &hir::Program, sources: &Sources) -> Result<Module, Vec<
     }
     let collections = layouts.collections();
     codegen::generate(&bodies, collections, program.main, sources).map_err(|diag| vec![diag])
+}
+
+/// Turns a program into C, for a native one. It has to be one that `compile` accepts. This
+/// fails if the program uses something that native programs do not have yet.
+pub fn to_c(program: &hir::Program, sources: &Sources) -> Result<String, Vec<Diagnostic>> {
+    let layouts = layout::Layouts::new(program);
+    let lower = |func| lower::lower(program, &layouts, func);
+    let bodies: Vec<mir::Body> = program.funcs.iter().map(lower).collect();
+    native::generate(&bodies, &layouts.collections(), program.main, sources)
 }

@@ -6,6 +6,7 @@
 //! are not copied, verification makes sure of that.
 
 use std::cell::{Cell, RefCell};
+use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -403,10 +404,7 @@ impl List {
         let Parts { words, objects, .. } = &mut self.parts;
         match types.words[..] {
             [] => objects.sort_unstable_by(|a, b| object(a).str().cmp(object(b).str())),
-            [Ty::Float] => words.sort_unstable_by(|a, b| {
-                let (a, b) = (a.float(), b.float());
-                a.is_nan().cmp(&b.is_nan()).then(a.total_cmp(&b))
-            }),
+            [Ty::Float] => words.sort_unstable_by(|a, b| float_order(a.float(), b.float())),
             [_] => words.sort_unstable_by_key(|word| word.int()),
             _ => {
                 let decimal = |pair: &[Word; 2]| Decimal::from_words(pair.map(Word::int));
@@ -427,6 +425,11 @@ impl List {
         self.len += 1;
         Ok(())
     }
+}
+
+/// How `sort` puts Floats in order. NaN goes last.
+pub fn float_order(a: f64, b: f64) -> Ordering {
+    a.is_nan().cmp(&b.is_nan()).then(a.total_cmp(&b))
 }
 
 /// Makes room for `more` items, and pays for it.

@@ -29,6 +29,7 @@ cargo build --release
 | `cns run [file]` | Runs a `.cns` source or `.csbc` bytecode file |
 | `cns check [file]` | Reports errors without running |
 | `cns build [file] [-o out]` | Compiles to bytecode |
+| `cns build --native [file] [-o out]` | Makes a program that needs no `cns` and is much faster. It cannot use [everything](docs/language.md#native-programs) yet |
 | `cns disasm [file]` | Shows the bytecode |
 | `cns effects [file]` | Shows which packages use files, the network or databases, how, and whether they may |
 
@@ -52,13 +53,15 @@ read a file, 3 the program was stopped while running.
 |---|---|
 | `cns-syntax` | Lexer, parser, syntax tree, finding modules, diagnostics |
 | `cns-sema` | Names and types |
-| `cns-ir` | Control-flow graph (MIR), ownership check, bytecode generation |
+| `cns-ir` | Control-flow graph (MIR), ownership check, and from there to bytecode or to C |
 | `cns-bytecode` | Bytecode format, verifier, disassembler |
 | `cns-vm` | Interpreter; depends only on `cns-bytecode` |
+| `cns-runtime` | What native programs need besides the C that is made from them |
 | `cns-cli` | The `cns` command |
 
-No crate contains `unsafe` code; the workspace forbids it. Building needs a C compiler, for the library
-that `https` uses, and for SQLite.
+Only `cns-runtime` contains `unsafe` code, as Rust and C cannot call each other without it. The workspace
+forbids it everywhere else. Building needs a C compiler, for the library that `https` uses, for SQLite, and to
+put `cns-runtime` into `cns`.
 
 ## Test
 
@@ -77,6 +80,8 @@ server of Python, if there is one. With `--faults`, programs that pay twice are 
 right pass. Values of random types go into JSON and back, and if one place in the JSON is broken, the message names
 exactly this place. Random queries give what the SQLite of Python gives for them, if there is one. A database that others change
 at the same time, or that was left by a crash, is copied for a simulated run as it was at one moment, and stays as it is.
+Native programs do the same as the VM, also random ones, and watch their own memory while they are tested. `CNS_PROGRAMS=1000
+cargo test --test native random` tries more of them. The programs in `tests/speed` are for measuring.
 
 ## Documents
 

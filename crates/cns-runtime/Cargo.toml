@@ -1,0 +1,19 @@
+[package]
+name = "cns-runtime"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# The only place with `unsafe`, as C and Rust cannot call each other without it. All of it
+# needs a comment that says why it is right.
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+# For what native programs have in common with the VM.
+cns-vm.workspace = true

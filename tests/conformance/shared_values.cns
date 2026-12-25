@@ -1,0 +1,108 @@
+// Copies share their memory until one of them changes. No program may notice that, and
+// everything has to be freed exactly once. So Strings are made while the program runs here.
+
+struct Shelf { name: String, books: List<String> }
+struct Tree { label: String, children: List<Tree> }
+struct Wide { a: Int, b: Int, c: Int, d: Int, name: String }
+
+fn made(n: Int) -> String { return "book ${n}" }
+
+fn row(books: List<String>) -> String {
+    var text = ""
+    for book in books { text += "[${book}]" }
+    return text
+}
+
+// The same String goes back twice: as the parameter and as the result.
+fn renamed(name: mut String) -> String {
+    name += "!"
+    return name
+}
+
+fn with_all_changed(books: List<String>) -> List<String> {
+    var mine = copy(books)
+    mine[0] = made(9)
+    return mine
+}
+
+fn main() {
+    let all = [made(3), made(1), made(2)]
+
+    var pushed = copy(all)
+    pushed.push(made(4))
+    var inserted = copy(all)
+    inserted.insert(0, made(5))
+    var removed = copy(all)
+    print(removed.remove(1)) // expect: book 1
+    var popped = copy(all)
+    print(match popped.pop() { Some(book) => book, None => "none" }) // expect: book 2
+    var sorted = copy(all)
+    sorted.sort()
+    let changed = with_all_changed(all)
+    print(row(all)) // expect: [book 3][book 1][book 2]
+    print(row(pushed)) // expect: [book 3][book 1][book 2][book 4]
+    print(row(inserted)) // expect: [book 5][book 3][book 1][book 2]
+    print(row(removed)) // expect: [book 3][book 2]
+    print(row(popped)) // expect: [book 3][book 1]
+    print(row(sorted)) // expect: [book 1][book 2][book 3]
+    print(row(changed)) // expect: [book 9][book 1][book 2]
+
+    // The same for Lists that are inside of others.
+    let shelves = [Shelf { name: made(0), books: copy(all) }]
+    var others = copy(shelves)
+    others[0].books.push(made(6))
+    others[0].books.sort()
+    others[0].name = "other"
+    others[0].books[0] = "first"
+    print("${shelves[0].name}: ${row(shelves[0].books)}") // expect: book 0: [book 3][book 1][book 2]
+    print("${others[0].name}: ${row(others[0].books)}") // expect: other: [first][book 2][book 3][book 6]
+
+    // While going through a List, it can change.
+    var growing = [made(1), made(2)]
+    for book in growing { growing.push("${book} again") }
+    print(row(growing)) // expect: [book 1][book 2][book 1 again][book 2 again]
+
+    // An element that replaces another one, or itself.
+    growing[0] = growing[1]
+    growing[1] = growing[1]
+    growing[2] = growing.remove(3)
+    print(row(growing)) // expect: [book 2][book 2][book 2 again]
+
+    var name = made(7)
+    let before = name
+    print(renamed(mut name)) // expect: book 7!
+    print("${name} ${before}") // expect: book 7! book 7
+
+    // Memory for more elements comes in steps. Each element is larger than what is
+    // left between two of them.
+    var wide: List<Wide> = []
+    for i in 0..100 {
+        wide.push(Wide { a: i, b: i, c: i, d: i, name: made(i) })
+        if i % 10 == 9 { wide.insert(i / 2, Wide { a: 1000, b: 0, c: 0, d: 0, name: "" }) }
+    }
+    var total = 0
+    for item in wide { total += item.a + item.d }
+    print("${wide.len()} ${total} ${wide[109].name}") // expect: 110 19900 book 99
+
+    // Deeper than calls could go. A copy of it takes no time.
+    var tree = Tree { label: made(0), children: [] }
+    for i in 1..200000 {
+        tree = Tree { label: made(i), children: [tree] }
+    }
+    let twin = copy(tree)
+    tree.children[0].label = "changed"
+    print("${tree.children[0].label}, ${twin.children[0].label}") // expect: changed, book 199998
+
+    // Strings where one is the start of the other.
+    let short = "ab${1}"
+    let long = "ab${12}"
+    print("${short == long} ${long == short} ${short == "ab${1}"}") // expect: false false true
+    print("${short < long} ${long < short} ${short <= "ab${1}"}") // expect: true false true
+    print("${"" < short} ${"" == "${""}"} ${"b" > long}") // expect: true true true
+
+    var numbers = [2.5, -1.0, 1.0e300, 0.0, -0.5, 0.25]
+    numbers.sort()
+    var text = ""
+    for number in numbers { text += "[${number}]" }
+    print(text) // expect: [-1.0][-0.5][0.0][0.25][2.5][1e300]
+}

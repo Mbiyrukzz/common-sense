@@ -1,0 +1,25 @@
+struct Particle { x: Float, y: Float, vx: Float, vy: Float }
+
+fn step(particles: mut List<Particle>, dt: Float) {
+    for i in 0..particles.len() {
+        particles[i].vy = particles[i].vy - 9.81 * dt
+        particles[i].x = particles[i].x + particles[i].vx * dt
+        particles[i].y = particles[i].y + particles[i].vy * dt
+        if particles[i].y < 0.0 {
+            particles[i].y = -particles[i].y
+            particles[i].vy = -particles[i].vy * 0.9
+        }
+    }
+}
+
+fn main() {
+    var particles: List<Particle> = []
+    for i in 0..100000 {
+        let f = to_float(i)
+        particles.push(Particle { x: f, y: 10.0 + f * 0.001, vx: 1.0, vy: 0.0 })
+    }
+    for _ in 0..60 { step(mut particles, 0.016) }
+    var sum = 0.0
+    for p in particles { sum += p.x + p.y }
+    print(sum)
+}

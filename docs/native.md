@@ -1,6 +1,7 @@
 # Native programs
 
-*Status: approved. The first [step](#steps), the trial, is in progress.*
+*Status: approved. The first [step](#steps), the trial, is done. What programs can use so far is in the
+[language reference](language.md#native-programs).*
 
 So far, programs run in the VM. A native program runs directly on the processor, is a single file, and needs no `cns`. That makes
 it many times faster, and it is the first thing that games, apps and operating systems need. The [roadmap](roadmap.md) says what
@@ -72,7 +73,7 @@ has, and nothing depends on how C orders two calls in one expression, because th
 
 Some of what a program needs is not worth writing as C each time: printing numbers, reading text, decimals, dates, JSON, files,
 HTTP, TLS and SQL. All of it exists in Rust, for the VM. It becomes a library that is linked into native programs, so both do
-the same because it is the same code. A small test that prints two Floats this way takes up 330 KB.
+the same because it is the same code. A small program is about 450 KB with it. The library is inside of `cns`, where it takes up less than 1 MB.
 
 What has to be fast is in the C itself: elements of lists, counting references, and comparing Strings.
 
@@ -101,26 +102,29 @@ longer true, so finding such mistakes is a part of each step:
   many as time allows.
 - **The bytecode is still made and verified** for each native build. So whatever the verifier finds in the VM's version, it also
   finds here.
-- **In tests, programs watch themselves.** The library counts all objects, which have to be gone at the end, and overwrites memory
-  that was freed. The C is also compiled with the checks that C compilers have for undefined behaviour and for wrong memory accesses.
-- **Planted mistakes.** As for the steps before, the tests have to notice them. In a first try, I left out counting a reference and
-  the check of a position. Both changed what the program printed.
+- **In tests, programs watch themselves.** They count all objects, which have to be gone at the end, overwrite memory that was
+  freed, and look whether anything was written after the end of an object. The C is also compiled with the checks that C compilers
+  have for undefined behaviour.
+- **Planted mistakes.** As for the steps before, the tests have to notice them. For the first step, I planted 38 in the compiler, the
+  C and the library. Eight were not noticed at first, and led to `tests/conformance/shared_values.cns`. One still is not: freeing
+  nested lists with recursion, which only fails with millions of them inside of each other.
 
 ## What I measured
 
-I wrote a translator from bytecode to C to try this out. It knows only numbers, calls and lists, and is not part of the
-project. All five programs gave the same results as in the VM. With the check of the stack and the active calls, on a laptop:
+After the first step, on a laptop, with everything that belongs to starting a program. They are in `tests/speed`:
 
 | Program | VM | Native | Times as fast |
 |---|---|---|---|
-| `fib`: calls that do almost nothing else | 1,077 ms | 81 ms | 13 |
-| `particles`: 100,000 of them, moved 60 times | 836 ms | 15 ms | 55 |
-| `matrix`: 200 × 200, multiplied | 347 ms | 17 ms | 21 |
-| `bodies`: 100 that attract each other, 100 steps | 170 ms | 5.5 ms | 31 |
-| `sieve`: primes up to 5 million | 677 ms | 35 ms | 19 |
+| `fib`: calls that do almost nothing else | 984 ms | 79 ms | 12 |
+| `particles`: 100,000 of them, moved 60 times | 603 ms | 23 ms | 26 |
+| `matrix`: 200 × 200, multiplied | 331 ms | 12 ms | 29 |
+| `bodies`: 100 that attract each other, 100 steps | 152 ms | 5.6 ms | 27 |
+| `sieve`: primes up to 5 million | 551 ms | 35 ms | 16 |
 
-For `sieve`, a Bool takes 1 byte. With 8, it took 128 ms. It is also the only one without the two checks, but these made no visible
-difference to it. Such times vary by up to a third for no other reason than where the code ends up in memory.
+The same in C, written by hand, takes 36 ms for `fib` and about 24 ms for `particles`.
+
+Before that, I wrote a simple translator from bytecode to C to try this out. The rest of the numbers here are from that one. With 8 bytes for a
+Bool instead of 1, `sieve` took 128 ms. Such times vary by up to a third for no other reason than where the code ends up in memory.
 
 | What it costs | Result |
 |---|---|
@@ -179,11 +183,10 @@ want to wait less can use `cns run`.
 
 Each is finished with its tests and a part in the language reference before the next one starts.
 
-1. **The trial.** Numbers, Bool, String constants and `"${...}"`, structs, enums, functions, generic code, lists, `print`, and stopping
+1. **The trial.** *Done.* Numbers, Bool, String constants and `"${...}"`, structs, enums, functions, generic code, lists, `print`, and stopping
    with the active calls. If a program needs more, the error says what is missing. This covers at least 46 of the 149 test
    programs and examples that compile. *Test:* these do the same in the VM and as native programs, and so do random ones. `particles`, `matrix`,
    `bodies`, `sieve` and `fib` are at least 10 times as fast as in the VM.
-   **After this step, you decide whether it goes on.** If not, the roadmap from before still works.
 2. Maps, everything that Strings can do, decimals, dates, JSON and files, and the limit for memory. The C is divided by file, and parts that did
    not change are used again. *Test:* all programs without tasks. Text with every character arrives as it was.
 3. Tasks and channels. *Test:* all programs that need no seed print the same in the same order. Tasks that are stopped at every
@@ -200,7 +203,7 @@ one that `cns` runs on. WebAssembly, which some TVs need, cannot change stacks b
 ## Not known yet
 
 - Whether Clang gives the same results. Only GCC is installed on the computer where I tried this.
-- Where the library is when `cns` can be downloaded. It has to be there for each system, and is 24 MB before linking even if it does almost
-  nothing. The first step puts it next to `cns`.
-- How fast programs are that mostly use Strings and maps. My test had neither. The VM already does that part in Rust, so the
+- Where the library is for another system than the one that `cns` runs on. It has to be there for each of them, and will be larger with
+  HTTP and databases.
+- How fast programs are that mostly use Strings and maps. None of the five does. The VM already does that part in Rust, so the
   difference will be smaller than above.

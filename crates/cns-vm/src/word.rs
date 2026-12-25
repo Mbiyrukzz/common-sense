@@ -65,12 +65,21 @@ impl Word {
         // Writing to a String cannot fail.
         let _ = match ty {
             Ty::Int => write!(out, "{}", self.int()),
-            // Debug keeps the point in `1.0`, so Floats never look like Ints.
-            Ty::Float => write!(out, "{:?}", self.float()),
+            Ty::Float => {
+                append_float(self.float(), out);
+                Ok(())
+            }
             Ty::Bool => write!(out, "{}", self.bool()),
             Ty::Str | Ty::Collection(_) => unreachable!("verified to be a word"),
         };
     }
+}
+
+/// Appends the text form of a Float.
+pub fn append_float(value: f64, out: &mut String) {
+    // Debug keeps the point in `1.0`, so Floats never look like Ints. Writing to a String
+    // cannot fail.
+    let _ = write!(out, "{value:?}");
 }
 
 impl From<i64> for Word {

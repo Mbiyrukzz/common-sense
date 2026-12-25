@@ -1793,6 +1793,34 @@ These stop the program and show the active calls:
 
 The limits on nested calls, on memory and on the budget count for all tasks together.
 
+## Native programs
+
+```
+$ cns build --native game.cns
+wrote game
+$ ./game
+```
+
+This makes a program that needs no `cns` and is many times faster than `cns run`. It needs a C compiler: `cc`, or
+the one that the variable `CC` names. `cns build --c folder` only writes the C, for example to look at it.
+
+A native program does the same as `cns run`, with the same output, the same reports and the same exit codes. Only this
+is different:
+
+- There can be as many nested calls as fit in 256 MB, which is millions of small ones. Then it is R0003 too.
+- There is no limit for memory yet.
+- `--seed`, `--budget` and the other options of `run` do not exist. Look for mistakes with `cns run`.
+
+Not everything can be in a native program yet. These are missing: maps, tasks, channels, decimals, dates and times, JSON,
+files, HTTP, databases, and the [methods of String](#strings) together with `join`. Using one of them, also by way of a
+package, is an error:
+
+```
+[E0701] Error: native programs cannot use maps yet
+```
+
+Functions that the program never calls do not count. A debugger such as `gdb` shows the lines of the `.cns` files.
+
 ## Reserved words
 
 `self` is only for [methods](#methods).

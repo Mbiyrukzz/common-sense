@@ -1,0 +1,34 @@
+struct Body { x: Float, y: Float, z: Float, vx: Float, vy: Float, vz: Float, mass: Float }
+fn pull(bodies: mut List<Body>, dt: Float) {
+    let n = bodies.len()
+    for i in 0..n {
+        for j in 0..n {
+            if i != j {
+                let dx = bodies[j].x - bodies[i].x
+                let dy = bodies[j].y - bodies[i].y
+                let dz = bodies[j].z - bodies[i].z
+                let d = dx * dx + dy * dy + dz * dz + 0.01
+                let f = bodies[j].mass / (d * d) * dt
+                bodies[i].vx += dx * f
+                bodies[i].vy += dy * f
+                bodies[i].vz += dz * f
+            }
+        }
+    }
+    for i in 0..n {
+        bodies[i].x += bodies[i].vx * dt
+        bodies[i].y += bodies[i].vy * dt
+        bodies[i].z += bodies[i].vz * dt
+    }
+}
+fn main() {
+    var bodies: List<Body> = []
+    for i in 0..100 {
+        let f = to_float(i)
+        bodies.push(Body { x: f, y: f * 0.5, z: 1.0 / (f + 1.0), vx: 0.0, vy: 0.0, vz: 0.0, mass: 1.0 + f })
+    }
+    for _ in 0..100 { pull(mut bodies, 0.01) }
+    var sum = 0.0
+    for b in bodies { sum += b.x + b.y + b.z }
+    print(sum)
+}

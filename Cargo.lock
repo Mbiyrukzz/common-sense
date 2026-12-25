@@ -102,6 +102,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "cns-runtime"
+version = "0.1.0"
+dependencies = [
+ "cns-vm",
+]
+
+[[package]]
 name = "cns-sema"
 version = "0.1.0"
 dependencies = [

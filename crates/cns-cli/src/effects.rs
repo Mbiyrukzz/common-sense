@@ -4,8 +4,9 @@ use cns_bytecode::Effect;
 use cns_sema::allow::Allowed;
 use cns_sema::effects::Written;
 use cns_syntax::{Diagnostic, ENTRY, Program};
+use cns_vm::TRACE_ENDS;
 
-use crate::{Compiled, TRACE_ENDS};
+use crate::Compiled;
 
 /// One line for each effect of a package, with the shortest way there, or one
 /// that says that there is none.

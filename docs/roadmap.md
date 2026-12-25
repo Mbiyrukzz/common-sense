@@ -22,7 +22,7 @@ Each has a way to tell whether it is reached.
 | **Mistakes show before they do harm** | For each kind in the [list](#mistakes-to-find), there is a program with it, and `cns run --seeds 1000 --faults` finds it in 10 seconds | 5 of 9 kinds |
 | **A package does only what it may** | No package can use files, the network, a database, the environment or raw memory without `allow` | all but the last two, which do not exist yet |
 | **One language from server to kernel** | A service, a game on a phone, and a small kernel are written in it, with C and assembly only at the edges | only services |
-| **As fast as its uses need** | Programs that calculate take at most twice as long as the same in C, and a server answers 10,000 requests per second with a query each, on a laptop | the VM takes 13 to 55 times as long as [native code](native.md#what-i-measured). 38,000 requests without a query |
+| **As fast as its uses need** | Programs that calculate take at most twice as long as the same in C, and a server answers 10,000 requests per second with a query each, on a laptop | [native programs](native.md#what-i-measured) with numbers and lists take 1 to 2 times as long as C, and everything else still runs in the VM. 38,000 requests without a query |
 | **It can be learned in an afternoon** | Four of five people who know another language build the service of the tutorial in 3 hours, without help | nobody has tried |
 | **The tools never make you wait** | `cns check` takes less than a second for 50,000 lines, and a program starts in less than 10 ms with `cns run` | 0.4 s, and 1.2 ms |
 | **It can be trusted** | A security review by others finds nothing that lets a request harm the service. No crash of the VM or of native code for 6 months of real use | not started |
@@ -64,8 +64,9 @@ Each version is done when its last line is true, and not on a certain day. Every
 
 The first step of [native programs](native.md#steps): numbers, structs, functions and lists become native code.
 
-*Done when* its test programs do the same as in the VM and are at least 10 times as fast. Then we decide whether the rest of this
-roadmap holds. If not, the one from before still does.
+*Done when* its test programs do the same as in the VM and are at least 10 times as fast.
+
+*Done on 2026-12-25.* They are 12 to 29 times as fast, and 51 programs and any number of random ones do the same. So the rest of this roadmap holds.
 
 ### 0.2: a service that keeps its data
 

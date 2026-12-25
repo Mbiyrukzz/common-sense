@@ -5,6 +5,7 @@ mod databases;
 mod disk;
 mod effects;
 mod http1;
+mod native;
 mod network;
 mod project;
 mod server;
@@ -22,7 +23,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use ariadne::{Color, Config, IndexType, Label, Report, ReportKind};
 use cns_bytecode::{MAGIC, Module, VerifiedModule};
 use cns_syntax::{Diagnostic, Sources, Text};
-use cns_vm::{Clock, Host, Limits, Location, SimulatedClock, SimulatedNetwork, Trap, TrapKind};
+use cns_vm::{Clock, Host, Limits, SimulatedClock, SimulatedNetwork, Trap, TrapKind};
 
 use crate::databases::{RealDatabases, SimulatedDatabases, TemporaryFolder};
 use crate::disk::{RealDisk, SimulatedDisk};
@@ -37,10 +38,16 @@ Usage: cns <command> [file]
 Commands:
   run [file]              Run a program (.cns source or .csbc bytecode)
   check [file]            Look for errors without running
-  build [file] [-o out]   Compile to bytecode
+  build [file] [-o out]   Compile to bytecode, or to a program of its own
   disasm [file]           Show the bytecode
   effects [file]          Show which packages use files, the network or databases,
                           and how
+
+Options for build:
+  --native                Make a program that runs without cns, and is much
+                          faster. This needs a C compiler. It cannot do
+                          everything yet, and says so
+  --c <folder>            Only write the C for that, and what it needs
 
 Options for run:
   --budget <n>            Stop after n calls and loop iterations
@@ -197,17 +204,40 @@ fn command(args: &[String]) -> Result<(), Failure> {
             Ok(())
         }
         "build" => {
-            let options = Options::parse(rest, &["-o"], &[])?;
+            let options = Options::parse(rest, &["-o", "--c"], &["--native"])?;
+            let native = options.has("--native");
+            if options.value("--c").is_some() && (native || options.value("-o").is_some()) {
+                let message = "--c only writes C; use it without --native and -o";
+                return Err(Failure::Other(message.to_string()));
+            }
             let target = options.program()?;
+            let extension = if native { "" } else { "csbc" };
             let out = match (options.value("-o"), &target.project) {
                 (Some(path), _) => PathBuf::from(path),
-                (None, Some((folder, name))) => folder.join(format!("{name}.csbc")),
-                (None, None) => target.file.with_extension("csbc"),
+                (None, Some((folder, name))) => folder.join(name).with_added_extension(extension),
+                (None, None) => target.file.with_extension(extension),
             };
             if out == target.file {
                 return Err(Failure::Other(
                     "the output would overwrite the input".to_string(),
                 ));
+            }
+            if let Some(folder) = options.value("--c") {
+                let name = target
+                    .file
+                    .file_stem()
+                    .unwrap_or_default()
+                    .to_string_lossy();
+                let name = target.project.as_ref().map_or(&*name, |(_, name)| name);
+                for path in native::write(Path::new(folder), name, &to_c(&target)?)? {
+                    println!("wrote {}", path.display());
+                }
+                return Ok(());
+            }
+            if native {
+                native::build(&to_c(&target)?, &out)?;
+                println!("wrote {}", out.display());
+                return Ok(());
             }
             let module = load(&target)?;
             std::fs::write(&out, cns_bytecode::encode(module.module()))
@@ -340,6 +370,23 @@ fn read_module(target: &Target) -> Result<Module, Failure> {
         Input::Bytecode(module) => Ok(module),
         Input::Source(text) => Ok(compile(target, text, false)?.module),
     }
+}
+
+/// Turns a program into C. Its bytecode is verified as well: that finds mistakes of the
+/// compiler that would be in both.
+fn to_c(target: &Target) -> Result<String, Failure> {
+    let Input::Source(text) = read(target)? else {
+        return Err(Failure::Other(format!(
+            "{} is bytecode; a native program is made from the source",
+            target.file.display()
+        )));
+    };
+    let compiled = compile(target, text, false)?;
+    let sources = &compiled.source.sources;
+    let code = cns_ir::to_c(&compiled.checked, sources);
+    let code = code.map_err(|diags| reject(&diags, sources))?;
+    verify(compiled.module, &target.file)?;
+    Ok(code)
 }
 
 /// What is in the file that a program starts with.
@@ -610,9 +657,6 @@ impl Simulation<'_> {
     }
 }
 
-/// How many calls to show at each end of a long trace.
-const TRACE_ENDS: usize = 5;
-
 /// Writes a line to stderr. If nobody reads that, this is no reason to stop.
 fn say(text: &str) {
     let _ = io::stderr().write_all(format!("{text}\n").as_bytes());
@@ -620,46 +664,8 @@ fn say(text: &str) {
 
 /// `goes_on` is true if only a request was stopped.
 fn show_trap(trap: &Trap, goes_on: bool) {
-    let mut lines = vec![format!("[{}] Stopped: {}", trap.kind.code(), trap.kind)];
-    lines.extend(trace_lines(&trap.trace));
-    for trace in &trap.waiting {
-        lines.push("Also waiting:".to_string());
-        lines.extend(trace_lines(trace));
-    }
-    if let Some(request) = &trap.request {
-        let goes_on = if goes_on { ". The server goes on" } else { "" };
-        lines.push(format!("While answering {request}{goes_on}"));
-    }
-    if trap.listening {
-        let why = "In a simulated run, only the program itself can send it requests";
-        lines.push(why.to_string());
-    }
-    say(&lines.join("\n"));
-}
-
-fn trace_lines(trace: &[Location]) -> Vec<String> {
     // For a program, the standard library is a part of the language.
-    let mut started_task = false;
-    let shown = trace.iter().filter_map(|at| {
-        started_task |= at.started_task;
-        let is_own = !cns_syntax::is_std(&at.source);
-        is_own.then(|| (at, std::mem::take(&mut started_task)))
-    });
-    let lines = shown.map(|(at, started_task)| {
-        let from = if started_task { "a task from " } else { "" };
-        let place = at
-            .pos
-            .map(|pos| format!(" ({}:{}:{})", at.source, pos.line, pos.col));
-        format!("  in {from}{}{}", at.func, place.unwrap_or_default())
-    });
-    let mut lines: Vec<String> = lines.collect();
-    if let Some(hidden) = lines.len().checked_sub(2 * TRACE_ENDS)
-        && hidden > 0
-    {
-        let instead = format!("  ... {hidden} more calls ...");
-        lines.splice(TRACE_ENDS..TRACE_ENDS + hidden, [instead]);
-    }
-    lines
+    say(&trap.report(goes_on, cns_syntax::is_std));
 }
 
 fn print_all(text: &str) -> Result<(), Failure> {

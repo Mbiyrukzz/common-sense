@@ -94,13 +94,13 @@ impl Consts {
 }
 
 /// Turns positions in a file into line and column numbers.
-struct Lines<'s> {
+pub struct Lines<'s> {
     source: &'s Source,
     starts: Vec<usize>,
 }
 
 impl<'s> Lines<'s> {
-    fn new(source: &'s Source) -> Self {
+    pub fn new(source: &'s Source) -> Self {
         let breaks = source.text.match_indices('\n').map(|(i, _)| i + 1);
         Lines {
             source,
@@ -109,7 +109,7 @@ impl<'s> Lines<'s> {
     }
 
     /// What the source says there. If that is more than one line, only the first.
-    fn text(&self, span: Span) -> String {
+    pub fn text(&self, span: Span) -> String {
         let at = |position: u32| (position - self.source.start) as usize;
         let text = &self.source.text[at(span.start)..at(span.end)];
         match text.split_once('\n') {
@@ -118,7 +118,7 @@ impl<'s> Lines<'s> {
         }
     }
 
-    fn pos(&self, span: Span) -> Pos {
+    pub fn pos(&self, span: Span) -> Pos {
         let offset = (span.start - self.source.start) as usize;
         let line = self.starts.partition_point(|&start| start <= offset);
         let column = self.source.text[self.starts[line - 1]..offset]
@@ -187,7 +187,7 @@ fn function(
 
 /// For each block, the block to jump to in its place: itself, or if it does
 /// nothing but jump elsewhere, the end of that chain of jumps.
-fn skip_empty(blocks: &[Block]) -> Vec<BlockId> {
+pub fn skip_empty(blocks: &[Block]) -> Vec<BlockId> {
     let hop = |id: BlockId| match blocks[id].end {
         Terminator::Goto(next) if blocks[id].stmts.is_empty() => Some(next),
         _ => None,
@@ -214,7 +214,7 @@ fn skip_empty(blocks: &[Block]) -> Vec<BlockId> {
     skip.into_iter().flatten().collect()
 }
 
-fn redirect(end: &Terminator, next: &[BlockId]) -> Terminator {
+pub fn redirect(end: &Terminator, next: &[BlockId]) -> Terminator {
     match *end {
         Terminator::Goto(id) => Terminator::Goto(next[id]),
         Terminator::Branch { cond, yes, no } => Terminator::Branch {
@@ -228,7 +228,7 @@ fn redirect(end: &Terminator, next: &[BlockId]) -> Terminator {
 
 /// The blocks that can be reached from the first one, in reverse postorder:
 /// except for loops, every block comes before the ones it leads to.
-fn reachable(blocks: &[Block], next: &[BlockId]) -> Vec<BlockId> {
+pub fn reachable(blocks: &[Block], next: &[BlockId]) -> Vec<BlockId> {
     let mut seen = vec![false; blocks.len()];
     let mut order = Vec::new();
     // The flag is set once everything after the block has been placed.

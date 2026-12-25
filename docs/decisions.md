@@ -67,7 +67,9 @@ one too, because it could stop a function that calls itself.
 **All bytecode is verified, including our own.** A compiler bug then shows up as
 a rejected module instead of undefined behaviour.
 
-**No `unsafe` in the implementation.** To be reconsidered only with measurements.
+**`unsafe` only where C and Rust meet.** For a long time there was none at all, and measurements were to be the only
+reason to change that. [Native programs](native.md#what-i-measured) are that reason: they are 12 to 29 times as fast, and
+cannot call the library in Rust without it. It is allowed in `cns-runtime` alone.
 
 **Enums move only if something inside does.** A status or an `Option<Int>` would be
 tedious to use if every read took it away.
@@ -334,7 +336,21 @@ may have seen its request. That is only true if somebody is there.
 crosses a 32-byte line is slow. Any change to the interpreter moves all jumps, which made the same instructions up to
 25% faster or slower. Builds with `RUSTFLAGS="-C llvm-args=-x86-branches-within-32B-boundaries"` can be compared.
 
+**The library for native programs is inside of `cns`.** It would be smaller next to it. But then there are two files that have to
+fit together, and each build has to find the second one. It is less than 1 MB.
+
+**What a native program cannot do yet is an error, and not a hole.** The other way would have been to run these parts in
+a VM inside of the program. That would be slow where nobody expects it, and would have to be taken out again.
+
+**The place of a call is noted only where the program can stop.** Writing it down before each change of a List cost a
+third of the time in short loops. Now this happens only if the List has to be copied, as nothing else can fail there.
+
+**A report never collects all calls.** A native program can have millions of them. Only those at both ends are shown, so only those
+are looked at.
+
+**Native programs have what a debugger needs.** It takes no time while running and makes them 1 to 3% larger.
+
 ## Next, in order
 
-The [roadmap](roadmap.md) has the goals and the order. The first step for
-[native programs](native.md) comes first, and then [databases](databases.md) go on.
+The [roadmap](roadmap.md) has the goals and the order. The first step for [native programs](native.md) is done, and they
+were fast enough. Next are transactions and real databases, as [databases](databases.md#steps) says.

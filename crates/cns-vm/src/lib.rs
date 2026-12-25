@@ -17,6 +17,7 @@ mod json;
 mod native;
 mod network;
 mod random;
+mod report;
 mod requests;
 mod tasks;
 mod text;
@@ -28,16 +29,18 @@ use std::io::{self, Write};
 use std::rc::Rc;
 
 use cns_bytecode::{
-    ArgsIdx, Collection, Const, Decimal, Effect, Files, Function, Instr, Module, Pos, Reg, Ty,
+    ArgsIdx, Collection, Const, Decimal, Effect, Files, Function, Instr, Module, Reg, Ty,
     VerifiedModule,
 };
 
 pub use calendar::{http_time, parse_time, time_text};
 use channel::Channel;
 pub use clock::{Clock, SimulatedClock};
+pub use cns_bytecode::Pos;
 use databases::Link;
 pub use databases::{Answer, Databases, NoDatabases, Query, Refused, SqlError, Value, Wants};
 pub use disk::{Disk, FileError, NoDisk};
+pub use heap::float_order;
 use heap::{Given, Handle, Key, List, Map, Meter, Object, Slot, Text, give, object};
 pub use http::{
     Address, Headers, MAX_ANSWER_HEAD, MAX_HEAD, Request, Response, SendError,
@@ -46,9 +49,11 @@ pub use http::{
 use native::Room;
 pub use network::{Event, Listen, Network, NoNetwork, Outgoing, SimulatedNetwork};
 pub use random::Random;
+pub use report::{TRACE_ENDS, call_lines, place};
 use requests::Requests;
 use tasks::{At, Pause, Stack, Tasks};
 use word::Word;
+pub use word::append_float;
 
 /// Bounds on what a program may use.
 #[derive(Clone, Debug)]

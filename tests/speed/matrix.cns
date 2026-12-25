@@ -1,0 +1,23 @@
+struct Matrix { size: Int, cells: List<Float> }
+fn make(size: Int, seed: Float) -> Matrix {
+    var cells: List<Float> = []
+    for i in 0..size * size { cells.push(seed + to_float(i % 7)) }
+    return Matrix { size: size, cells: cells }
+}
+fn multiply(a: Matrix, b: Matrix) -> Matrix {
+    let n = a.size
+    var cells: List<Float> = []
+    for row in 0..n {
+        for col in 0..n {
+            var sum = 0.0
+            for k in 0..n { sum += a.cells[row * n + k] * b.cells[k * n + col] }
+            cells.push(sum)
+        }
+    }
+    return Matrix { size: n, cells: cells }
+}
+fn main() {
+    let c = multiply(make(200, 1.0), make(200, 2.0))
+    print(c.cells[0])
+    print(c.cells[39999])
+}

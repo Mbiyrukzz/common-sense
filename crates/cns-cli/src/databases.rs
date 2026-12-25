@@ -261,7 +261,7 @@ impl TemporaryFolder {
     }
 
     /// A path in the folder at which there is nothing yet.
-    fn new_path(&self) -> io::Result<PathBuf> {
+    pub fn new_path(&self) -> io::Result<PathBuf> {
         let (folder, _) = match self.made.get() {
             Some(made) => made,
             None => {
