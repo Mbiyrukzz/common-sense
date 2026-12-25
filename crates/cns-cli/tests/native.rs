@@ -75,15 +75,23 @@ enum Checked {
     Other,
 }
 
-/// Compares a native program with the VM. `folder` is for files.
-fn check(program: &Path, folder: &Path, budget: Option<&str>) -> Result<Checked, String> {
+/// Compares a native program with the VM. `folder` is for files, and `memory` has options that
+/// both understand.
+fn check(
+    program: &Path,
+    folder: &Path,
+    budget: Option<&str>,
+    memory: &[&str],
+) -> Result<Checked, String> {
     let path = program.to_str().unwrap();
     let mut args = vec!["run"];
     args.extend(budget.iter().flat_map(|&budget| ["--budget", budget]));
+    args.extend(memory);
     args.push(path);
 
     let native = folder.join("native");
-    let built = cns(&["build", "--native", path, "-o", native.to_str().unwrap()]);
+    let build = |rest: &[&str]| cns(&[&["build", path], memory, rest].concat());
+    let built = build(&["--native", "-o", native.to_str().unwrap()]);
     if !built.status.success() {
         let report = text(&built.stderr);
         let codes = report.lines().filter(|line| line.starts_with("[E"));
@@ -103,7 +111,7 @@ fn check(program: &Path, folder: &Path, budget: Option<&str>) -> Result<Checked,
         return Err(format!("in the VM:\n{wanted:?}\nnative:\n{found:?}"));
     }
 
-    let written = cns(&["build", "--c", folder.to_str().unwrap(), path]);
+    let written = build(&["--c", folder.to_str().unwrap()]);
     assert!(written.status.success(), "{}", text(&written.stderr));
     let name = program.file_stem().unwrap().to_str().unwrap();
     let watched = folder.join("watched");
@@ -177,12 +185,18 @@ fn every_program_does_the_same() {
     in_parallel(programs.len(), |i| {
         let program = &programs[i];
         let source = std::fs::read_to_string(program).unwrap();
-        if source.contains("// options:") {
-            return Ok(());
-        }
+        let options = source
+            .lines()
+            .find_map(|line| line.strip_prefix("// options: "));
+        let options: Vec<&str> = options.unwrap_or_default().split(' ').collect();
+        let memory = match options[..] {
+            [""] => &[],
+            ["--memory", _] => &options[..],
+            _ => return Ok(()),
+        };
         let folder = dir.join(i.to_string());
         std::fs::create_dir(&folder).unwrap();
-        let checked = check(program, &folder, None);
+        let checked = check(program, &folder, None, memory);
         let checked = checked.map_err(|error| format!("{}: {error}", program.display()))?;
         match checked {
             Checked::Same => same.fetch_add(1, Ordering::Relaxed),
@@ -211,7 +225,7 @@ fn random_programs_do_the_same() {
         std::fs::create_dir(&folder).unwrap();
         let program = folder.join("main.cns");
         std::fs::write(&program, random_program(seed as u64)).unwrap();
-        let checked = check(&program, &folder, Some("1000000"));
+        let checked = check(&program, &folder, Some("1000000"), &[]);
         let checked = checked.map_err(|error| format!("{}: {error}", program.display()))?;
         if checked == Checked::NotYet {
             return Err(format!("{} needs too much", program.display()));
@@ -247,7 +261,7 @@ fn text_arrives_as_it_was() {
     source += "    assert(\"*/ \\\\\" == \"??/\")\n}\n";
     let program = dir.join("main.cns");
     std::fs::write(&program, source).unwrap();
-    assert_eq!(check(&program, &dir, None), Ok(Checked::Same));
+    assert_eq!(check(&program, &dir, None, &[]), Ok(Checked::Same));
 }
 
 /// The exit code, stdout and stderr of `cns` in a folder.
@@ -334,6 +348,10 @@ fn what_can_go_wrong_when_building() {
     fails(&args, None, 2, "the output would overwrite the input");
     let args = ["--native", "--c", "made", "hello.cns"];
     fails(&args, None, 2, "--c only writes C");
+    let args = ["--memory", "1", "hello.cns"];
+    fails(&args, None, 2, "--memory is for --native and --c");
+    let args = ["--native", "--memory", "some", "hello.cns"];
+    fails(&args, None, 2, "invalid memory size `some`");
     let wrong = fails(&["--native", "wrong.cns"], None, 1, "wrong.cns:1:19");
     assert!(!wrong.contains("E0701"));
 
@@ -346,6 +364,48 @@ fn what_can_go_wrong_when_building() {
     assert_eq!(build(&dir, &["hello.cns"], None).0, 0);
     let args = ["--native", "hello.csbc"];
     fails(&args, None, 2, "a native program is made from the source");
+}
+
+/// What is not used any more does not count, and what is used does, for all kinds of objects.
+#[test]
+fn a_program_has_as_much_memory_as_it_should() {
+    let source = r#"
+fn numbers(count: Int) -> List<Int> {
+    var numbers: List<Int> = []
+    for i in 0..count { numbers.push(i) }
+    return numbers
+}
+
+fn texts(count: Int) -> List<String> {
+    var texts: List<String> = []
+    for i in 0..count { texts.push("text ${i}") }
+    return texts
+}
+
+fn main() {
+    // All of these together are many times as much as there is.
+    for i in 0..200 {
+        var shared = numbers(10_000)
+        let before = copy(shared)
+        shared.push(i)
+        let some = [texts(1_000), texts(1_000)]
+        print("${before.len()} ${shared.len()} ${some[1].len()}")
+    }
+    var all: List<List<String>> = []
+    for i in 0..MOST { all.push(texts(1_000)) }
+    print("fine")
+}
+"#;
+    let dir = scratch("memory");
+    // A text takes up between 40 and 100 bytes, so 20,000 fit and 100,000 do not.
+    for (most, fits) in [("20", true), ("100", false)] {
+        let program = dir.join("main.cns");
+        std::fs::write(&program, source.replace("MOST", most)).unwrap();
+        let checked = check(&program, &dir, None, &["--memory", "4"]);
+        assert_eq!(checked, Ok(Checked::Same));
+        let output = cns(&["run", "--memory", "4", program.to_str().unwrap()]);
+        assert_eq!(output.status.success(), fits);
+    }
 }
 
 /// As in `./program | head -1`.

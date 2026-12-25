@@ -22,11 +22,13 @@ macro_rules! line {
     }};
 }
 
+/// `memory` is how many bytes the program may use.
 pub fn generate(
     bodies: &[Body],
     collections: &[Contents],
     main: FuncId,
     sources: &Sources,
+    memory: usize,
 ) -> Result<String, Vec<Diagnostic>> {
     let used = used(bodies, collections, main, sources)?;
     let mut program = Program {
@@ -39,7 +41,9 @@ pub fn generate(
     };
     let functions: Vec<String> = used.iter().map(|&func| program.function(func)).collect();
 
-    let mut out = String::from("/* Made by cns. */\n\n#include \"cns.h\"\n\n");
+    let mut out = String::from("/* Made by cns. */\n\n");
+    line!(out, "#define CNS_MEMORY ((size_t){memory})");
+    out += "#include \"cns.h\"\n\n";
     program.lists(&used, &mut out);
     for &func in &used {
         let types = &bodies[func].results;
@@ -61,10 +65,11 @@ pub fn generate(
     line!(out, "    {}();", name(bodies, main));
     // Only what the program still holds can be left now, and it holds nothing any more.
     line!(out, "#ifdef CNS_WATCH");
-    line!(out, "    if (cns_objects) {{");
+    line!(out, "    if (cns_objects || cns_used) {{");
     line!(
         out,
-        "        fprintf(stderr, \"%lld objects are left\\n\", (long long)cns_objects);"
+        "        fprintf(stderr, \"%lld objects and %zu bytes are left\\n\", \
+         (long long)cns_objects, cns_used);"
     );
     line!(out, "        exit(99);");
     line!(out, "    }}");

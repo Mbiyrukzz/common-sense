@@ -50,6 +50,7 @@ Options for build:
                           faster. This needs a C compiler. It cannot do
                           everything yet, and says so
   --c <folder>            Only write the C for that, and what it needs
+  --memory <mb>           As for run, for a program of its own
 
 Options for run:
   --budget <n>            Stop after n calls and loop iterations
@@ -131,10 +132,7 @@ fn command(args: &[String]) -> Result<(), Failure> {
                 let budget = n.parse().map_err(|_| format!("invalid budget `{n}`"))?;
                 limits.budget = Some(budget);
             }
-            if let Some(n) = options.value("--memory") {
-                let bytes = n.parse().ok().and_then(|n: usize| n.checked_mul(1 << 20));
-                limits.max_memory = bytes.ok_or(format!("invalid memory size `{n}`"))?;
-            }
+            limits.max_memory = options.memory()?;
             if let Some(n) = options.value("--tasks") {
                 let tasks = n.parse().map_err(|_| format!("invalid number `{n}`"))?;
                 limits.max_tasks = tasks;
@@ -208,8 +206,13 @@ fn command(args: &[String]) -> Result<(), Failure> {
             Ok(())
         }
         "build" => {
-            let options = Options::parse(rest, &["-o", "--c"], &["--native"])?;
+            let options = Options::parse(rest, &["-o", "--c", "--memory"], &["--native"])?;
             let native = options.has("--native");
+            let memory = options.memory()?;
+            if options.value("--memory").is_some() && !native && options.value("--c").is_none() {
+                let message = "--memory is for --native and --c; give it to `cns run` for bytecode";
+                return Err(Failure::Other(message.to_string()));
+            }
             if options.value("--c").is_some() && (native || options.value("-o").is_some()) {
                 let message = "--c only writes C; use it without --native and -o";
                 return Err(Failure::Other(message.to_string()));
@@ -233,13 +236,13 @@ fn command(args: &[String]) -> Result<(), Failure> {
                     .unwrap_or_default()
                     .to_string_lossy();
                 let name = target.project.as_ref().map_or(&*name, |(_, name)| name);
-                for path in native::write(Path::new(folder), name, &to_c(&target)?)? {
+                for path in native::write(Path::new(folder), name, &to_c(&target, memory)?)? {
                     println!("wrote {}", path.display());
                 }
                 return Ok(());
             }
             if native {
-                native::build(&to_c(&target)?, &out)?;
+                native::build(&to_c(&target, memory)?, &out)?;
                 println!("wrote {}", out.display());
                 return Ok(());
             }
@@ -323,6 +326,15 @@ impl Options {
         })
     }
 
+    /// How many bytes a program may use.
+    fn memory(&self) -> Result<usize, String> {
+        let Some(n) = self.value("--memory") else {
+            return Ok(Limits::default().max_memory);
+        };
+        let bytes = n.parse().ok().and_then(|n: usize| n.checked_mul(1 << 20));
+        bytes.ok_or(format!("invalid memory size `{n}`"))
+    }
+
     fn target(&self) -> Result<Target, Problem> {
         match &self.file {
             Some(file) => Ok(Target {
@@ -378,7 +390,7 @@ fn read_module(target: &Target) -> Result<Module, Failure> {
 
 /// Turns a program into C. Its bytecode is verified as well: that finds mistakes of the
 /// compiler that would be in both.
-fn to_c(target: &Target) -> Result<String, Failure> {
+fn to_c(target: &Target, memory: usize) -> Result<String, Failure> {
     let Input::Source(text) = read(target)? else {
         return Err(Failure::Other(format!(
             "{} is bytecode; a native program is made from the source",
@@ -387,7 +399,7 @@ fn to_c(target: &Target) -> Result<String, Failure> {
     };
     let compiled = compile(target, text, false)?;
     let sources = &compiled.source.sources;
-    let code = cns_ir::to_c(&compiled.checked, sources);
+    let code = cns_ir::to_c(&compiled.checked, sources, memory);
     let code = code.map_err(|diags| reject(&diags, sources))?;
     verify(compiled.module, &target.file)?;
     Ok(code)

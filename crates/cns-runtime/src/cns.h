@@ -93,8 +93,25 @@ void cns_sort_ints(int64_t *items, size_t count);
 void cns_sort_floats(double *items, size_t count);
 void cns_sort_texts(cns_text **items, size_t count);
 
-/* Memory. The tests define CNS_WATCH: then all objects are counted, what was freed is
-   overwritten, and so is what comes after an object. So mistakes with memory show. */
+/* Memory. The program says in CNS_MEMORY how much it may use. What counts is the size of all
+   objects, with about as much for each as `malloc` needs itself.
+
+   The tests define CNS_WATCH: then all objects are counted, what was freed is overwritten, and
+   so is what comes after an object. So mistakes with memory show. */
+
+enum { CNS_OBJECT = 16 };
+
+static size_t cns_used;
+
+/* Stops the program if there is no room for this many bytes more. */
+static inline void cns_check(size_t size) {
+    if (cns_rare(size > CNS_MEMORY - cns_used)) cns_no_memory();
+}
+
+static inline void cns_charge(size_t size) {
+    cns_check(size);
+    cns_used += size;
+}
 
 #ifdef CNS_WATCH
 static int64_t cns_objects;
@@ -108,6 +125,7 @@ typedef struct {
 enum { CNS_AFTER = 64 };
 
 static void *cns_allocate(size_t size) {
+    cns_charge(size + CNS_OBJECT);
     cns_watched *object = malloc(sizeof(cns_watched) + size + CNS_AFTER);
     if (!object) cns_no_memory();
     object->size = size;
@@ -118,38 +136,47 @@ static void *cns_allocate(size_t size) {
     return object->bytes;
 }
 
-static void cns_free(void *bytes) {
+static void cns_free(void *bytes, size_t size) {
     cns_watched *object = (cns_watched *)((char *)bytes - offsetof(cns_watched, bytes));
-    bool written = false;
-    for (int i = 0; i < CNS_AFTER; i++) written |= object->bytes[object->size + i] != 0xFD;
-    if (object->freed || written) {
-        fprintf(stderr, "%s\n", written ? "written after an object" : "freed twice");
+    const char *wrong = object->freed ? "freed twice" : object->size != size ? "freed as another size" : 0;
+    for (int i = 0; !wrong && i < CNS_AFTER; i++)
+        if (object->bytes[size + i] != 0xFD) wrong = "written after an object";
+    if (wrong) {
+        fprintf(stderr, "%s\n", wrong);
         abort();
     }
     object->freed = true;
     cns_objects--;
-    /* It is not given back, so that whoever still uses it finds this. */
-    memset(object->bytes, 0xDD, object->size);
+    cns_used -= size + CNS_OBJECT;
+    /* It is not given back, so that whoever still uses it finds this. The system takes large
+       ones back at once, and then using them is an error of its own. */
+    memset(object->bytes, 0xDD, size);
+    if (size > 1 << 20) free(object);
 }
 
-static void *cns_resize(void *bytes, size_t size) {
-    cns_watched *object = (cns_watched *)((char *)bytes - offsetof(cns_watched, bytes));
-    void *larger = cns_allocate(size);
-    memcpy(larger, bytes, object->size < size ? object->size : size);
-    cns_free(bytes);
+static void *cns_resize(void *bytes, size_t from, size_t to) {
+    void *larger = cns_allocate(to);
+    memcpy(larger, bytes, from < to ? from : to);
+    cns_free(bytes, from);
     return larger;
 }
 #else
 static inline void *cns_allocate(size_t size) {
+    cns_charge(size + CNS_OBJECT);
     void *object = malloc(size);
     if (cns_rare(!object)) cns_no_memory();
     return object;
 }
 
-static inline void cns_free(void *object) { free(object); }
+static inline void cns_free(void *object, size_t size) {
+    cns_used -= size + CNS_OBJECT;
+    free(object);
+}
 
-static inline void *cns_resize(void *object, size_t size) {
-    void *larger = realloc(object, size);
+/* Only ever makes it larger. */
+static inline void *cns_resize(void *object, size_t from, size_t to) {
+    cns_charge(to - from);
+    void *larger = realloc(object, to);
     if (cns_rare(!larger)) cns_no_memory();
     return larger;
 }
@@ -172,7 +199,7 @@ static inline cns_text *cns_share_text(cns_text *text) {
 }
 
 static inline void cns_drop_text(cns_text *text) {
-    if (text && --text->refs == 0) cns_free(text);
+    if (text && --text->refs == 0) cns_free(text, sizeof(cns_text) + text->size);
 }
 
 static inline bool cns_same_text(const cns_text *a, const cns_text *b) {
@@ -215,13 +242,21 @@ static inline void *cns_share(void *list) {
     return list;
 }
 
+/* The bytes of a List with memory for this many elements. */
+static size_t cns_list_size(const cns_kind *kind, int64_t room) {
+    size_t items;
+    if (__builtin_mul_overflow((size_t)room, kind->item, &items) || items > PTRDIFF_MAX / 2)
+        cns_no_memory();
+    return sizeof(cns_list) + items;
+}
+
 /* Frees without recursion, as Lists can be nested deeper than the stack can go. */
 static __attribute__((noinline, unused)) void cns_free_list(cns_list *list) {
     static cns_list *waiting;
     static bool busy;
     if (!list->kind->nests) {
         if (list->kind->drop) list->kind->drop(list);
-        cns_free(list);
+        cns_free(list, cns_list_size(list->kind, list->room));
         return;
     }
     list->next = waiting;
@@ -231,20 +266,13 @@ static __attribute__((noinline, unused)) void cns_free_list(cns_list *list) {
     while ((list = waiting)) {
         waiting = list->next;
         list->kind->drop(list);
-        cns_free(list);
+        cns_free(list, cns_list_size(list->kind, list->room));
     }
     busy = false;
 }
 
 static inline void cns_drop(void *list) {
     if (list && --((cns_list *)list)->refs == 0) cns_free_list(list);
-}
-
-static size_t cns_list_size(const cns_kind *kind, int64_t room) {
-    size_t items;
-    if (__builtin_mul_overflow((size_t)room, kind->item, &items) || items > PTRDIFF_MAX / 2)
-        cns_no_memory();
-    return sizeof(cns_list) + items;
 }
 
 static __attribute__((noinline, unused)) cns_list *cns_copy(cns_list *list, int64_t room) {
@@ -271,7 +299,7 @@ static __attribute__((noinline, unused)) cns_list *cns_copy(cns_list *list, int6
 static __attribute__((noinline, unused)) cns_list *cns_grow(cns_list *list) {
     int64_t room = list->size < 2 ? 4 : 2 * list->size;
     if (list->refs > 1) return cns_copy(list, room);
-    list = cns_resize(list, cns_list_size(list->kind, room));
+    list = cns_resize(list, cns_list_size(list->kind, list->room), cns_list_size(list->kind, room));
     list->room = room;
     return list;
 }

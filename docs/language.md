@@ -1886,7 +1886,8 @@ A native program does the same as `cns run`, with the same output, the same repo
 is different:
 
 - There can be as many nested calls as fit in 256 MB, which is millions of small ones. Then it is R0003 too.
-- There is no limit for memory yet.
+- The limit for memory is a part of the program, as in `cns build --native --memory 100`. It counts what is really used, so
+  R0010 can come a little earlier or later than with `cns run`.
 - `--seed`, `--budget` and the other options of `run` do not exist. Look for mistakes with `cns run`.
 
 Not everything can be in a native program yet. These are missing: maps, tasks, channels, decimals, dates and times, JSON,
