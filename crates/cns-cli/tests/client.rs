@@ -21,12 +21,8 @@ mod certificates;
 #[path = "common/requests.rs"]
 mod requests;
 
-#[allow(dead_code)]
-#[path = "../src/http1.rs"]
-mod http1;
-
 use certificates::{Certificate, Contents, GOOD, SIGNS, secure, server};
-use http1::{Answers, Message, Reader, Step, Wrong};
+use cns_system::http1::{Answers, Message, Reader, Step, Wrong};
 use requests::{Random, answer, broken, pieces, written_answer};
 
 /// What all programs here have.
@@ -178,7 +174,7 @@ fn listen_at(host: &str, on_each: impl Fn(usize, TcpStream) + Send + Sync + 'sta
 fn read_request(stream: &mut impl Read, reader: &mut Reader) -> Option<Message> {
     let mut buffer = [0; 50_000];
     loop {
-        match reader.next() {
+        match reader.step() {
             Step::Request(message) => return Some(*message),
             Step::Refuse(status) => panic!("this is no request: {status}"),
             Step::More => {}

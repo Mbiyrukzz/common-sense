@@ -9,3 +9,12 @@ workspace = true
 
 [dependencies]
 cns-vm.workspace = true
+aws-lc-rs.workspace = true
+mio = { version = "1.2.6", features = ["net", "os-poll"] }
+rusqlite.workspace = true
+rustls.workspace = true
+rustls-native-certs = "0.8.5"
+socket2.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+signal-hook = { version = "0.3.18", default-features = false }

@@ -141,7 +141,7 @@ impl Reader {
     }
 
     /// Takes the next request, if all of it is there.
-    pub fn next(&mut self) -> Step {
+    pub fn step(&mut self) -> Step {
         match self.request() {
             Ok(Some(message)) => Step::Request(Box::new(message)),
             Ok(None) => Step::More,

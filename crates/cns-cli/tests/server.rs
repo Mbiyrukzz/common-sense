@@ -18,11 +18,7 @@ use cns_vm::Request;
 #[path = "common/requests.rs"]
 mod requests;
 
-#[allow(dead_code)]
-#[path = "../src/http1.rs"]
-mod http1;
-
-use http1::{Reader, Step};
+use cns_system::http1::{Reader, Step};
 use requests::{MAX_BODY, Random, STATUSES, broken, pieces, request, written};
 
 /// A folder with a program in it.
@@ -512,7 +508,7 @@ fn broken_requests_do_no_harm() {
         reader.feed(&bytes);
         let mut wanted = Vec::new();
         loop {
-            match reader.next() {
+            match reader.step() {
                 Step::Request(message) => {
                     answered.fetch_add(1, Ordering::Relaxed);
                     wanted.push((status(&message.request), message.only_head));

@@ -68,10 +68,10 @@ The instruction set is defined in one table in
 - Everything outside of the VM is behind `Host`: where the program prints, the clock, the seed, a `Disk` with the
   files, and a `Network`. `cns` has two of the disks: one for the files of the computer, and one that keeps changes in
   memory. There are also two networks. `SimulatedNetwork` consists of the servers of the program. The real one has a thread for
-  services in `crates/cns-cli/src/server.rs`, which gives whole requests to the VM and gets whole responses, and one for
+  services in `crates/cns-system/src/server.rs`, which gives whole requests to the VM and gets whole responses, and one for
   sending in `client.rs`.
 - Databases are behind `Host` too, as `Databases`. The VM only hands over queries, as texts with values between them, and
-  makes objects out of the rows. SQLite is in `crates/cns-cli/src/sqlite.rs`, and `sql.rs` there knows how each kind of
+  makes objects out of the rows. SQLite is in `crates/cns-system/src/sqlite.rs`, and `sql.rs` there knows how each kind of
   database wants to get a query.
 - A Link is an object that stands for an open database or a transaction. It has no parts, and copying it gives the same one. When the
   last reference is gone, `Host` is told to close it, which undoes a transaction without a `commit`. A `sql.Database` is a struct with

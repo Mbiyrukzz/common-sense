@@ -5,10 +5,7 @@ use cns_vm::{Headers, MAX_ANSWER_HEAD, MAX_HEAD, Request, Response};
 #[path = "common/requests.rs"]
 mod requests;
 
-#[path = "../src/http1.rs"]
-mod http1;
-
-use http1::{Answer, Answers, Message, Reader, Step, Wrong};
+use cns_system::http1::{self, Answer, Answers, Message, Reader, Step, Wrong};
 use requests::{MAX_BODY, Random, answer, broken, pieces, request, written, written_answer};
 
 /// Everything that a connection gets out of these pieces: the requests, and how it ends.
@@ -26,7 +23,7 @@ fn read(pieces: &[&[u8]], max_body: usize) -> Read {
     for piece in pieces {
         reader.feed(piece);
         loop {
-            match reader.next() {
+            match reader.step() {
                 Step::More => break,
                 Step::Request(message) => messages.push(*message),
                 Step::Refuse(status) => {
@@ -239,17 +236,17 @@ fn a_client_can_ask_before_it_sends_the_body() {
     let head = "POST / HTTP/1.1\r\nhost: a\r\ncontent-length: 2\r\nExpect: 100-Continue\r\n\r\n";
     reader.feed(head.as_bytes());
     assert!(!reader.has_to_go_on());
-    assert_eq!(reader.next(), Step::More);
+    assert_eq!(reader.step(), Step::More);
     assert_eq!(reader.body_size(), 2);
     assert!(reader.has_to_go_on());
     assert!(!reader.has_to_go_on());
     reader.feed(b"ab");
-    assert!(matches!(reader.next(), Step::Request(_)));
+    assert!(matches!(reader.step(), Step::Request(_)));
     // Who has sent it already does not need an answer, and neither does who sends too much.
     reader.feed(format!("{head}ab").as_bytes());
-    assert!(matches!(reader.next(), Step::Request(_)));
+    assert!(matches!(reader.step(), Step::Request(_)));
     reader.feed(head.replace("length: 2", "length: 11").as_bytes());
-    assert_eq!(reader.next(), Step::Refuse(413));
+    assert_eq!(reader.step(), Step::Refuse(413));
     assert_eq!(http1::GO_ON, b"HTTP/1.1 100 Continue\r\n\r\n");
 }
 

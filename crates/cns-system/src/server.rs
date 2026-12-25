@@ -624,7 +624,7 @@ impl Connection {
         if matches!(server.state, Takes::None) {
             return Next::End;
         }
-        match self.reader.next() {
+        match self.reader.step() {
             Step::Request(message) => return self.hand_over(*message, all),
             Step::Refuse(status) => return self.refuse(status, all),
             Step::More => {}
@@ -701,12 +701,7 @@ impl Connection {
     fn respond(&mut self, response: Response, all: &mut Shared) {
         let server = all.servers.get(&self.server);
         self.is_last |= !server.is_some_and(|server| matches!(server.state, Takes::All { .. }));
-        let bytes = http1::response(
-            &response,
-            self.is_last,
-            self.only_head,
-            cns_system::unix_time(),
-        );
+        let bytes = http1::response(&response, self.is_last, self.only_head, crate::unix_time());
         self.count(bytes.len(), all);
         match self.out.is_empty() {
             true => self.out = bytes,

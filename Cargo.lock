@@ -84,11 +84,8 @@ dependencies = [
  "cns-system",
  "cns-vm",
  "httparse",
- "mio",
  "rusqlite",
  "rustls",
- "rustls-native-certs",
- "signal-hook",
  "socket2",
  "toml",
 ]
@@ -127,7 +124,14 @@ version = "0.1.0"
 name = "cns-system"
 version = "0.1.0"
 dependencies = [
+ "aws-lc-rs",
  "cns-vm",
+ "mio",
+ "rusqlite",
+ "rustls",
+ "rustls-native-certs",
+ "signal-hook",
+ "socket2",
 ]
 
 [[package]]

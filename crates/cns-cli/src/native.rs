@@ -13,8 +13,7 @@ use std::{env, fs};
 
 use aws_lc_rs::digest;
 use cns_ir::CFile;
-
-use crate::databases::TemporaryFolder;
+use cns_system::databases::TemporaryFolder;
 
 /// What the C of every program starts with.
 const HEADER: &str = include_str!("../../cns-runtime/src/cns.h");

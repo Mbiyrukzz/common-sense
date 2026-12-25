@@ -1,19 +1,8 @@
 //! The `cns` command.
 
-mod client;
-mod databases;
-mod disk;
 mod effects;
-mod http1;
 mod native;
-mod network;
 mod project;
-mod real_databases;
-mod server;
-mod signals;
-mod sql;
-mod sqlite;
-mod tls;
 
 use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
@@ -24,15 +13,15 @@ use ariadne::{Color, Config, IndexType, Label, Report, ReportKind};
 use cns_bytecode::{MAGIC, Module, VerifiedModule};
 use cns_ir::{CFile, NativeLimits};
 use cns_syntax::{Diagnostic, Sources, Text};
-use cns_system::RealClock;
+use cns_system::databases::{SimulatedDatabases, TemporaryFolder};
+use cns_system::disk::SimulatedDisk;
 use cns_system::files::RealDisk;
+use cns_system::network::RealNetwork;
+use cns_system::real_databases::{OpenFiles, RealDatabases, is_database};
+use cns_system::{RealClock, say};
 use cns_vm::{Host, Limits, SimulatedClock, SimulatedNetwork, Trap, TrapKind};
 
-use crate::databases::{SimulatedDatabases, TemporaryFolder};
-use crate::disk::SimulatedDisk;
-use crate::network::RealNetwork;
 use crate::project::{Problem, Root, Target};
-use crate::real_databases::{OpenFiles, RealDatabases, is_database};
 
 const USAGE: &str = "\
 Common Sense
@@ -656,11 +645,6 @@ impl Simulation<'_> {
         ));
         result
     }
-}
-
-/// Writes a line to stderr. If nobody reads that, this is no reason to stop.
-fn say(text: &str) {
-    let _ = io::stderr().write_all(format!("{text}\n").as_bytes());
 }
 
 /// `goes_on` is true if only a request was stopped.

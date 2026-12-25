@@ -8,7 +8,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use cns_system::files::{
+use crate::files::{
     Found, ends_with_name, existing, failed, is_folder, kind, look, names, problem, read, writable,
 };
 use cns_vm::{Disk, FileError};
@@ -336,7 +336,7 @@ mod tests {
     use std::collections::BTreeSet;
     use std::os::unix::fs::symlink;
 
-    use cns_system::files::RealDisk;
+    use crate::files::RealDisk;
 
     use super::*;
 

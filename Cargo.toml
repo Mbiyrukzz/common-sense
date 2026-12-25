@@ -14,6 +14,10 @@ cns-ir = { path = "crates/cns-ir" }
 cns-bytecode = { path = "crates/cns-bytecode" }
 cns-vm = { path = "crates/cns-vm" }
 cns-system = { path = "crates/cns-system" }
+aws-lc-rs = { version = "1.20.0", default-features = false, features = ["aws-lc-sys"] }
+rusqlite = { version = "0.43.0", default-features = false, features = ["bundled", "functions", "hooks", "limits"] }
+rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+socket2 = "0.6.7"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

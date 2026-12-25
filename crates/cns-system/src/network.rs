@@ -110,6 +110,7 @@ pub fn has_room() -> bool {
 }
 
 impl RealNetwork {
+    #[allow(clippy::new_without_default)]
     pub fn new() -> Self {
         let (to_program, events) = mpsc::channel();
         RealNetwork {
