@@ -82,6 +82,8 @@ The instruction set is defined in one table in
   is open. When one of them is done, the VM hears of it like of something from the network, and `Databases::poll` gives it the
   answer. If the task was stopped in the meantime, the VM forgets the call, which stops the query and undoes its transaction. After 10
   seconds, the VM can take a call back that has not started yet. Whoever is first, the thread or the VM, decides whether it happens.
+- What a task waits for outside of the VM, who gets which request, and when somebody gives up is decided in `requests.rs`. Native programs use the same
+  code. It does not know how objects are kept, only how to count their memory.
 - When all tasks wait and one of them needs the network, the VM waits there. Otherwise it waits with the clock. After
   each turn it looks whether something has arrived.
 - Functions for strings, decimals, dates, times, JSON, files, HTTP and databases are part of the VM, and

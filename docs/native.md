@@ -1,6 +1,6 @@
 # Native programs
 
-*Status: approved. The first three [steps](#steps) are done. What programs can use so far is in the
+*Status: approved. The first four [steps](#steps) are done. What programs can use so far is in the
 [language reference](language.md#native-programs).*
 
 So far, programs run in the VM. A native program runs directly on the processor, is a single file, and needs no `cns`. That makes
@@ -40,7 +40,9 @@ $ ./shop
 
 - Int overflow and positions in a List are always checked. There is no build without checks.
 - All errors when compiling are the same, also those for `allow`.
-- Tasks take turns in the same order as without a seed. Both use the same code to decide who is next.
+- Tasks take turns in the same order as without a seed. Both use the same code to decide who is next, and who waits for which request or
+  database.
+- An error in a request ends only that one. The client gets a 500, and the server goes on.
 
 These are different:
 
@@ -73,7 +75,14 @@ has, and nothing depends on how C orders two calls in one expression, because th
 
 Some of what a program needs is not worth writing as C each time: printing numbers, reading text, decimals, dates, JSON, files,
 HTTP, TLS and SQL. All of it exists in Rust, for the VM. It becomes a library that is linked into native programs, so both do
-the same because it is the same code. A small program is about 690 KB with it. The library is inside of `cns`, where it takes up 1.3 MB.
+the same because it is the same code. The library is inside of `cns`. A program only gets the parts that it needs:
+
+| A program | Takes up |
+|---|---|
+| without tasks | 0.5 MB |
+| with databases | 3.7 MB |
+| with HTTP and TLS | 5.0 MB |
+| with both, such as `examples/stock` | 7.5 MB |
 
 What has to be fast is in the C itself: elements of lists, counting references, and comparing Strings.
 
@@ -91,12 +100,21 @@ assembly for each kind of processor. So far there are only those for Intel and A
 
 Which task is next, who waits for what, and who has to be stopped is decided by code from the VM. The stacks, and changing them, are in C.
 
-**Stopping a task has to free what it holds.** That goes for `cancel`, for leaving a `scope` early, and for an error in the
-answer to a request. In the VM, all of a task is in one place. In C, it is spread over the stack. So each function has a single way
-out that frees what it still holds, and after each call it looks whether its task is being stopped. If so, it takes this way. Whoever
-stops a task changes to its stack for that, and goes on once all of its functions are left.
+**Stopping a task has to free what it holds.** That goes for `cancel`, for leaving a `scope` early, for a request that takes too long, and for an
+error in the answer to one. In the VM, all of a task is in one place. In C, it is spread over the stack. There are two ways to clear it:
 
-Only programs that start tasks have any of this, except for the check at the start of a function.
+- **Somebody else stops the task.** That is only possible where it can wait. So after each call that can wait, the function looks whether its
+  task is being stopped, and returns if so. Whoever stops a task changes to its stack for that, and goes on once all of its functions
+  are left. Only programs that start tasks have these checks.
+- **There is an error in it.** That can happen nearly everywhere, such as in each calculation that can overflow. A check after each of these would be
+  slow, so this works like an exception in C++: the stack is taken apart from outside, with tables that the C compiler
+  has written. As long as there is no error, this costs no time, and about 1 KB for each program.
+
+In both cases, each variable frees what it holds when its function is over. The C compiler does this, with an attribute that GCC and Clang have. So between
+any two steps, each object has to belong to exactly one variable or to another object.
+
+When memory runs out, that is such an error too. So each function first makes sure that there is enough for all that it does, and only then
+changes anything.
 
 ## How to trust it
 
@@ -117,6 +135,14 @@ longer true, so finding such mistakes is a part of each step:
   only cost time or memory, or change nothing.
   For tasks and channels, there were 39. Five were not noticed at first, such as a function that goes on although its task was stopped. Now
   all of them are.
+  For HTTP and databases, there were 47, and 19 were not noticed at first. Eight of these change what a program does, such as a transaction that stays open if
+  there is no memory for its link. Now all eight are noticed. The other eleven only cost some memory for a moment, or change nothing.
+- **The tests of the real server, the client and real databases run twice,** the second time with native programs. This includes 10,000
+  connections, clients that send nonsense or go away, and programs that are killed while they change a database.
+- **Memory runs out everywhere.** A service does a bit of everything for each request, while the program holds more and more memory. So at some
+  point there is not enough for a request, each time at another place. The other requests go on, and nothing may be left at the end.
+  Another service leaves only a certain number of bytes before each thing it does, and a few more in each run. So the memory also runs out
+  between two results of the same call.
 - **Tasks are stopped everywhere.** With a clock that moves whenever somebody looks at it, a time limit ends at every turn, one after
   another. After each of these runs, nothing may be left, and what was printed has to be the same as in the VM.
 
@@ -155,6 +181,18 @@ With tasks, after the third step:
 | 400,000 numbers go through two channels, one at a time | 95 ms | 32 ms |
 | 80,000 short tasks, 200 at a time | 214 ms | 35 ms |
 | 100,000 tasks that wait | 80 MB | 430 MB, and 200 MB in the system |
+
+Services, after the fourth step. A small program in C sends requests on 64 connections, and runs on the same computer:
+
+| | VM | Native |
+|---|---|---|
+| `examples/stock` with `GET /stock/tea`, which needs a query | 34,000 per second | 44,000 per second |
+| Time of the processor for each of them | 71 µs | 54 µs |
+| Most memory | 11 MB | 7.6 MB |
+| A service that only answers with a little JSON | 27 µs each | 21 µs each |
+
+Most of the work for a request is in HTTP and SQLite, which are the same in both. So native programs gain most where the service itself has
+something to calculate. The numbers per second are the best of four runs. When the computer did something else, they were up to half as high.
 
 The programs from above take this long if they also start a task: `matrix` 25 ms instead of 13, `sieve` 47 instead of 36, `particles` 25
 instead of 21, `fib` 95 instead of 82, and the others as long as before. In `matrix`, the C compiler calculates several numbers at once, but not in a loop that
@@ -207,8 +245,9 @@ want to wait less can use `cns run`.
 
 - `cns-ir` gets a second way out of MIR, next to `codegen.rs`. Both use the same order of blocks, so that turns are counted alike.
 - `cns-runtime` is new: the library, and the C that goes into each program.
-- The code for decimals, dates and text moves to where the VM and the library can both use it. JSON has to be separated from the
-  objects of the VM first. Files, HTTP and SQL move out of `cns-cli`.
+- The code for decimals, dates, text and JSON is where the VM and the library can both use it. Files, HTTP and SQL have moved out of `cns-cli` into
+  `cns-system`.
+- The library for native programs is built with exceptions, and the VM without them: there, they would make simple loops 60% slower.
 - Text in the source becomes text in C, so each character that could mean something there has to be written as a number.
 
 ## Steps
@@ -225,8 +264,9 @@ Each is finished with its tests and a part in the language reference before the 
 3. *Done.* Tasks and channels. *Test:* all programs that need no seed print the same in the same order. Tasks that are stopped at every
    possible point leave nothing behind. That is so for 138 programs now, and the 25 others need HTTP or databases. In tests, native
    programs can also use the clock and the seeds of the VM. So each program runs in several random orders, and these are the same as well.
-4. HTTP and databases. *Test:* the tests of the real server, the client and SQLite, with native programs. An error in a
-   request ends only that one and frees everything.
+4. *Done.* HTTP and databases. *Test:* the tests of the real server, the client and SQLite, with native programs. An error in a
+   request ends only that one and frees everything. Now 164 programs do the same. Two more only end because of `--budget`, which
+   native programs do not have.
 5. Processors of the ARM family with 64 bits, and macOS. *Test:* the same programs there.
 
 Steps 2 to 5 are version 0.3. Step 4 needs [SQLite in real runs](databases.md#steps), which comes before it.
@@ -238,7 +278,6 @@ one that `cns` runs on. WebAssembly, which some TVs need, cannot change stacks b
 
 - Whether Clang gives the same results. Only GCC is installed on the computer where I tried this.
 - Whether short loops can count their rounds with less effort, for example several at a time.
-- Where the library is for another system than the one that `cns` runs on. It has to be there for each of them, and will be larger with
-  HTTP and databases.
+- Where the library is for another system than the one that `cns` runs on. It has to be there for each of them, and is 12 MB.
 - How much faster Strings could be. In `words`, each of them is an allocation of its own, as in the VM. I have not looked yet at what takes the
   most time there.

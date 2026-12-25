@@ -337,10 +337,23 @@ crosses a 32-byte line is slow. Any change to the interpreter moves all jumps, w
 25% faster or slower. Builds with `RUSTFLAGS="-C llvm-args=-x86-branches-within-32B-boundaries"` can be compared.
 
 **The library for native programs is inside of `cns`.** It would be smaller next to it. But then there are two files that have to
-fit together, and each build has to find the second one. It is 1.3 MB.
+fit together, and each build has to find the second one. With HTTP, TLS and SQLite it is 12 MB.
+
+**A program only contains what it needs.** The linker finds out what that is, piece by piece. At first, every program with HTTP
+also contained SQLite: tables of both had the same name in the library, and so counted as one piece. Now they stay apart, which saves 2 MB.
 
 **What a native program cannot do yet is an error, and not a hole.** The other way would have been to run these parts in
 a VM inside of the program. That would be slow where nobody expects it, and would have to be taken out again.
+
+**An error in a request takes the stack apart from outside.** Such an error can be in every calculation, and checks for it after each call
+would be in the way of all programs with a server. With exceptions, as C++ has them, the program does not notice them until one
+happens. I compared 17 programs with and without: none was slower, and they are 1 KB larger. A program ends as before if the error is not in a request.
+
+**Only the library for native programs has exceptions.** For the VM, they made simple loops 60% slower, so `cns` itself is built without.
+
+**Memory is checked before anything changes.** An error in a request leaves everything else as it is. So a function that needs
+memory for two things makes sure that there is enough for both, and only then begins. If there is not enough to make a map smaller after
+something was removed, it stays as large as it is. And if the system itself has no memory left, the whole program ends.
 
 **The place of a call is noted only where the program can stop.** Writing it down before each change of a List cost a
 third of the time in short loops. Now this happens only if the List has to be copied, as nothing else can fail there.
@@ -359,7 +372,11 @@ of them would cost more than what a small function does. At first, up to 40 step
 of 10,000 lines ended up in a single file, and each change took 27 seconds instead of 4. Now it is 20, without loops.
 
 **The VM and native programs share the code that decides who is next.** Two versions would do the same only as long as nobody
-changes one of them. What a task holds is different in both, so only that is written twice.
+changes one of them. What a task holds is different in both, so only that is written twice. The same goes for who waits for which
+request or database, and when somebody gives up.
+
+**The tests of real programs are the same for both.** They are in one file, and a second one runs all of them again with native programs. So
+what is tested for the one can never be missing for the other.
 
 **Nothing keeps the stacks of two tasks apart.** Usually, there is a page between them that nobody can use, so that a program crashes before it
 writes to the next one. For the system, each of these pages splits the memory into more pieces, and many systems allow only 65,530
@@ -408,5 +425,5 @@ second until those that read are done. If that is not enough, they try it again 
 
 The [roadmap](roadmap.md) has the goals and the order. The first step for [native programs](native.md) showed that they
 are fast enough. [Databases](databases.md#steps) with SQLite are done as well, and `examples/stock` keeps its data in one. So version
-0.2 is done. Next is 0.3, the other steps for native programs. Steps 2 and 3 are done as well, so everything can be native except for HTTP and
-databases. These are step 4, which is next.
+0.2 is done. Next is 0.3, the other steps for native programs. Steps 2 to 4 are done as well, so everything in the language can be native. What
+is left is step 5, processors of the ARM family and macOS.

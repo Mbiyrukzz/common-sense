@@ -367,6 +367,8 @@ confirmed, this is not right. It costs 9 to 20 ms for each commit on my laptop, 
   second for one task and 100,000 times for 100.
 - A service that reads a row for each request and gives it as JSON answers 10,500 of them in a second, measured with `ab` and 100
   connections. Without a query, it is 13,000 with the same tool. If each request is a transaction with two changes, it is 3,500.
+  `ab` cannot send many more. With a faster client, `examples/stock` answers 34,000 in a second with a query each, and 44,000 as a
+  [native program](native.md#what-i-measured).
 - SQLite copies its log into the database now and then, and has everything on the disk by itself before it overwrites anything. I read
   its source to be sure that this fits together with our thread. If somebody always reads, it cannot start again at the beginning of
   the log. So from 64 MB on, changes wait for those that read, for 1 to 4 seconds.
