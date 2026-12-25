@@ -446,11 +446,13 @@ void cns_start_tasks(int64_t most);
 /* Then follows what the program uses of these. The rest does not have to be in it. */
 void cns_use_network(void);
 void cns_use_databases(void);
+void cns_use_servers(void);
 /* To be called at the end. It frees what may still arrive, and closes everything. */
 void cns_end_tasks(void);
 /* For tests: the same without a real network, databases or files, if the environment says so. */
 void cns_simulate_network(void);
 void cns_simulate_databases(void);
+void cns_simulate_servers(void);
 void cns_simulate_files(void);
 
 void cns_open_scope(void);

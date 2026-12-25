@@ -29,6 +29,10 @@ pub trait Databases {
         now: i64,
     ) -> std::result::Result<u64, Refused>;
 
+    /// The same for a database on a server, which has a URL. Text about an error never has any part
+    /// of that in it, except for the name of the server.
+    fn connect(&self, url: &str, steps: &[&str], now: i64) -> std::result::Result<u64, Refused>;
+
     /// Carries out a query in the database or transaction with this number.
     fn ask(&self, id: u64, query: &Query, now: i64) -> std::result::Result<Answer, Refused>;
 
@@ -402,6 +406,10 @@ const NONE_HERE: &str = "there are no databases here";
 
 impl Databases for NoDatabases {
     fn open(&self, _: Option<&str>, _: &[&str], _: i64) -> std::result::Result<u64, Refused> {
+        Err(SqlError::Failed(NONE_HERE.to_string()).into())
+    }
+
+    fn connect(&self, _: &str, _: &[&str], _: i64) -> std::result::Result<u64, Refused> {
         Err(SqlError::Failed(NONE_HERE.to_string()).into())
     }
 

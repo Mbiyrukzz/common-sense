@@ -166,7 +166,11 @@ fn command(args: &[String]) -> Result<(), Failure> {
                     let clock = &RealClock::start();
                     let network = &RealNetwork::new();
                     let files = Rc::<OpenFiles>::default();
-                    let databases = RealDatabases::new(Rc::clone(&files), network.events());
+                    let databases = RealDatabases::new(
+                        Rc::clone(&files),
+                        network.events(),
+                        Some(cns_system::servers::open),
+                    );
                     let disk = RealDisk::new(|path: &str| match files.has(path) {
                         true => Err(is_database()),
                         false => Ok(()),

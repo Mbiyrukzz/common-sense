@@ -3,13 +3,10 @@
 use std::borrow::Cow;
 use std::fmt::Write;
 
-use cns_vm::{SqlError, Value};
+use cns_vm::{Refused, SqlError, Value};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "steps 4 and 5 of docs/databases.md")
-)]
+#[cfg_attr(not(test), expect(dead_code, reason = "step 5 of docs/databases.md"))]
 pub enum Dialect {
     Sqlite,
     Postgres,
@@ -19,6 +16,43 @@ pub enum Dialect {
 /// The values of a query in SQLite are called `:cns1`, `:cns2` and so on. That is how to notice
 /// if a program has placeholders of its own.
 pub const PREFIX: &str = ":cns";
+
+/// The steps that a database has not had yet. Those that it has had must not be other ones.
+pub fn new_steps<'a>(had: &[String], steps: &'a [&'a str]) -> Result<&'a [&'a str], SqlError> {
+    // Moving the lines of a query to the right does not change it.
+    let words = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    for (i, (had, step)) in had.iter().zip(steps).enumerate() {
+        if words(had) != words(step) {
+            return Err(failed(format!(
+                "step {} is not the one that this database has had; to change something, add a \
+                 new step at the end",
+                i + 1
+            )));
+        }
+    }
+    steps.get(had.len()..).ok_or_else(|| {
+        failed(format!(
+            "this database has had {} steps, but the program only knows {}, so the program is too \
+             old for it",
+            had.len(),
+            steps.len()
+        ))
+    })
+}
+
+/// What went wrong in a step. It does not matter what kind of error it is, unless trying again or
+/// looking what has happened can help.
+pub fn in_step(position: usize, error: Refused) -> Refused {
+    let why = match error {
+        Refused::Error(SqlError::Exists(what)) => {
+            format!("there are already rows with the same {what}")
+        }
+        Refused::Error(SqlError::NotAllowed(why) | SqlError::Failed(why)) => why,
+        Refused::NoRoom | Refused::NoSteps => "this takes too much memory or time".to_string(),
+        other => return other,
+    };
+    failed(format!("step {position}: {why}")).into()
+}
 
 /// The text of a query with a placeholder for each value, and the values. What the database has
 /// no type for became something that it has.
@@ -38,6 +72,9 @@ pub fn render<'v>(
         }
         if let Value::Empty(kind) = value {
             query += &nothing(dialect, kind);
+        } else if (dialect, value) == (Dialect::Postgres, &Value::Null) {
+            // It would ask for the type of a placeholder, and there is none.
+            query += "null";
         } else {
             sent.push(in_dialect(dialect, value)?);
             // Writing to a String cannot fail.
@@ -147,7 +184,7 @@ mod tests {
             sent(&texts, &values),
             [
                 "select * from t where a = :cns1 and b in (:cns2, :cns3) | Int(1), Text(\"x\"), Null",
-                "select * from t where a = $1 and b in ($2, $3) | Int(1), Text(\"x\"), Null",
+                "select * from t where a = $1 and b in ($2, null) | Int(1), Text(\"x\")",
                 "select * from t where a = ? and b in (?, ?) | Int(1), Text(\"x\"), Null",
             ]
         );

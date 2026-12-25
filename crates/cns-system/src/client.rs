@@ -739,11 +739,16 @@ fn addresses(to: &Address) -> Result<Vec<SocketAddr>, String> {
         // This takes a while the first time, so it happens here.
         tls::config()?;
     }
-    let found = (plain_host(&to.host), to.port).to_socket_addrs();
+    find(&to.host, to.port)
+}
+
+/// Finds out where a computer is. This can take many seconds.
+pub fn find(host: &str, port: u16) -> Result<Vec<SocketAddr>, String> {
+    let found = (plain_host(host), port).to_socket_addrs();
     let found = found.map_err(|error| {
         let why = error.to_string();
         let why = why.trim_start_matches("failed to lookup address information: ");
-        format!("cannot find `{}`: {why}", to.host)
+        format!("cannot find `{host}`: {why}")
     });
     Ok(alternate(found?.collect()))
 }

@@ -257,6 +257,10 @@ impl cns_vm::Databases for Recorder {
         Ok(0)
     }
 
+    fn connect(&self, _: &str, _: &[&str], _: i64) -> Result<u64, cns_vm::Refused> {
+        Ok(0)
+    }
+
     fn begin(&self, _: u64) -> Result<u64, cns_vm::Refused> {
         Ok(0)
     }

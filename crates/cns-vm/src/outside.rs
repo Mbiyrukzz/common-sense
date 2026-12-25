@@ -249,6 +249,9 @@ impl<'m> Vm<'m, '_> {
             Native::OpenDatabase => databases
                 .open(Some(regs.str(0)), &texts(regs.slot(1)), now)
                 .map(Done::Opened),
+            Native::ConnectDatabase => databases
+                .connect(regs.str(0), &texts(regs.slot(1)), now)
+                .map(Done::Opened),
             Native::OpenMemory => databases
                 .open(None, &texts(regs.slot(0)), now)
                 .map(Done::Opened),

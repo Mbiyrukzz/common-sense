@@ -36,7 +36,7 @@ use cns_bytecode::{
     VerifiedModule,
 };
 
-pub use calendar::{http_time, parse_time, time_text};
+pub use calendar::{http_time, parse_date, parse_time, time_text};
 use channel::Channel;
 pub use clock::{Clock, SimulatedClock};
 pub use cns_bytecode::Pos;

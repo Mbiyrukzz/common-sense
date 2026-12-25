@@ -89,19 +89,41 @@ const HEAD: &str = "/* Made by cns. */\n\n#include \"cns.h\"\n";
 struct Uses {
     /// Whether this needs `cns_tasks.c`.
     tasks: bool,
-    effects: BTreeSet<Effect>,
+    files: bool,
+    /// What it has to be given, in this order: the network first, as databases tell it that they
+    /// are done.
+    outside: Vec<&'static str>,
 }
 
 impl Uses {
     fn of(bodies: &[Body], used: &[FuncId]) -> Self {
         let statements = || used.iter().flat_map(|&func| statements(&bodies[func]));
-        let effects = statements().flat_map(|stmt| match stmt.kind {
-            StmtKind::Native { func, .. } => func.effects(),
-            _ => &[],
+        let natives = statements().filter_map(|stmt| match stmt.kind {
+            StmtKind::Native { func, .. } => Some(func),
+            _ => None,
         });
+        let natives: Vec<Native> = natives.collect();
+        let has = |effect| {
+            natives
+                .iter()
+                .any(|native| native.effects().contains(&effect))
+        };
+        // To connect with a database, a program does not need HTTP.
+        let has_network = natives
+            .iter()
+            .any(|native| native.effects() == [Effect::Network]);
+        let databases = match natives.contains(&Native::ConnectDatabase) {
+            true => "servers",
+            false => "databases",
+        };
+        let outside = [
+            has_network.then_some("network"),
+            has(Effect::Databases).then_some(databases),
+        ];
         Uses {
             tasks: statements().any(|stmt| is_for_tasks(&stmt.kind)),
-            effects: effects.copied().collect(),
+            files: has(Effect::Files),
+            outside: outside.into_iter().flatten().collect(),
         }
     }
 }
@@ -117,24 +139,15 @@ fn start(main: &str, limits: NativeLimits, uses: &Uses) -> String {
         let tasks = i64::try_from(tasks).unwrap_or(i64::MAX);
         line!(out, "    cns_start_tasks({tasks});");
     }
-    // The network first, as databases tell it that they are done.
-    let outside = [
-        (Effect::Network, "network"),
-        (Effect::Databases, "databases"),
-    ];
-    let used = outside
-        .iter()
-        .filter(|(effect, _)| uses.effects.contains(effect));
-    let used: Vec<&str> = used.map(|(_, name)| *name).collect();
     line!(out, "#ifdef CNS_WATCH");
-    if uses.effects.contains(&Effect::Files) {
+    if uses.files {
         line!(out, "    cns_simulate_files();");
     }
-    for name in &used {
+    for name in &uses.outside {
         line!(out, "    cns_simulate_{name}();");
     }
     line!(out, "#else");
-    for name in &used {
+    for name in &uses.outside {
         line!(out, "    cns_use_{name}();");
     }
     line!(out, "#endif");

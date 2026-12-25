@@ -89,6 +89,10 @@ more programs, with `native_tasks` more of those with tasks, and with `native_ou
 request frees all that the request had, also if memory runs out anywhere in it. All tests of the real server, the client and real databases
 run a second time with native programs. `tests/arm/run.sh` does all of this for ARM, in an emulator. The programs in `tests/speed` are for measuring.
 
+`tests/postgres/run.sh` starts a server with PostgreSQL and runs the tests that need one. Without it, `cargo test` leaves them out.
+Random programs do the same there as with SQLite. When a connection breaks, after any byte in either direction, the program knows what
+has happened. False servers learn nothing, not even the password.
+
 ## Documents
 
 - [Language reference](docs/language.md)

@@ -197,6 +197,7 @@ impl Programs {
             r#"let _ = http.post("a", Json.Null)"#,
             "let _ = sql.memory([])",
             r#"let _ = sql.open("a", [sql"b"])"#,
+            r#"let _ = sql.connect("a", [sql"b"])"#,
             // Uses the network, and does what this type does in `answer`.
             "let _ = http.serve(80, V { n: 1 })",
         ];
@@ -618,6 +619,7 @@ fn send(request: http.Request) { let _ = http.send(request, Duration.seconds(1))
 
 fn open() { let _ = sql.open("a", []) }
 fn memory() { let _ = sql.memory([]) }
+fn connect() { let _ = sql.connect("a", []) }
 fn all(db: sql.Database) { let rows: Result<List<Row>, sql.Error> = db.all(sql"a") }
 fn first(db: sql.Database) { let row: Result<Option<Int>, sql.Error> = db.first(sql"a") }
 fn run(db: sql.Database) { let _ = db.run(sql"a") }
@@ -691,6 +693,7 @@ fn main() { }
         "net http.send",
         "net http.serve",
         "net http.serve_with",
+        "net sql.connect",
         "sql sql.Database.all",
         "sql sql.Database.begin",
         "sql sql.Database.first",
@@ -699,6 +702,7 @@ fn main() { }
         "sql sql.Transaction.commit",
         "sql sql.Transaction.first",
         "sql sql.Transaction.run",
+        "sql sql.connect",
         "sql sql.memory",
         "sql sql.open",
     ];

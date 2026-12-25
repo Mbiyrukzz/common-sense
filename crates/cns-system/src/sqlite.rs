@@ -13,8 +13,8 @@ use rusqlite::limits::Limit;
 use rusqlite::types::{Value as Stored, ValueRef};
 use rusqlite::{Connection, Error, ErrorCode, Statement, params_from_iter};
 
-use crate::real_databases::Call;
-use crate::sql::{Dialect, PREFIX, failed, render, time_text};
+use crate::calls::Call;
+use crate::sql::{Dialect, PREFIX, failed, in_step, new_steps, render, time_text};
 
 /// How many instructions of SQLite there are between two looks at the budget.
 const LOOK_AFTER: u16 = 1_000;
@@ -174,27 +174,7 @@ impl Sqlite {
     /// were any.
     pub fn catch_up(&self, steps: &[&str], now: i64) -> Result<bool, Refused> {
         let had = self.steps_had().map_err(|error| what_is_wrong(&error))?;
-        // Moving the lines of a query to the right does not change it.
-        let words = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
-        for (i, (had, step)) in had.iter().zip(steps).enumerate() {
-            if words(had) != words(step) {
-                return Err(failed(format!(
-                    "step {} is not the one that this database has had; to change something, add \
-                     a new step at the end",
-                    i + 1
-                ))
-                .into());
-            }
-        }
-        let Some(new) = steps.get(had.len()..) else {
-            return Err(failed(format!(
-                "this database has had {} steps, but the program only knows {}, so the program is \
-                 too old for it",
-                had.len(),
-                steps.len()
-            ))
-            .into());
-        };
+        let new = new_steps(&had, steps)?;
         if new.is_empty() {
             return Ok(false);
         }
@@ -208,10 +188,8 @@ impl Sqlite {
                  (position integer primary key, step text not null) strict",
             )?;
             for (step, position) in new.iter().zip(had.len() + 1..) {
-                self.step(step, now).map_err(|error| match error {
-                    Refused::Error(SqlError::Again(why)) => SqlError::Again(why).into(),
-                    other => Refused::Error(in_step(position, other)),
-                })?;
+                self.step(step, now)
+                    .map_err(|error| in_step(position, error))?;
                 let _ours = self.as_ours();
                 let values = (position as i64, step);
                 self.connection
@@ -569,26 +547,6 @@ fn read(value: ValueRef, query: &Query, room: usize) -> Result<Value, Refused> {
         }
         ValueRef::Blob(_) => return Err(failed("bytes cannot be read yet").into()),
     })
-}
-
-fn in_step(position: usize, error: Refused) -> SqlError {
-    let why = match error {
-        Refused::Error(SqlError::Exists(what)) => {
-            format!("there are already rows with the same {what}")
-        }
-        Refused::Error(
-            SqlError::NotAllowed(why)
-            | SqlError::Again(why)
-            | SqlError::NotSent(why)
-            | SqlError::NoAnswer(why)
-            | SqlError::Failed(why),
-        ) => why,
-        Refused::NoRoom | Refused::NoSteps => "this takes too much memory or time".to_string(),
-        Refused::Busy | Refused::Later(_) => {
-            unreachable!("the steps have the only transaction, and wait for nobody")
-        }
-    };
-    failed(format!("step {position}: {why}"))
 }
 
 /// The messages of SQLite name tables and columns, but never values.

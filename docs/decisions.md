@@ -421,9 +421,31 @@ locks that SQLite has on it in the same program. Then another program could remo
 moment. With long queries that always overlap, it grew by 3 MB in a second, without an end. So from 64 MB on, changes wait for up to a
 second until those that read are done. If that is not enough, they try it again when the log is twice as long, and wait a little longer.
 
+**A thread for each connection to a server.** The first plan was to use the event loop that HTTP has. That is made for thousands of
+connections. Here there are ten, and the threads that SQLite needs could do it with little new code.
+
+**Ten connections.** A server with PostgreSQL is fastest with a few for each of its processors, and it only allows 100 for all programs. More
+of them would mostly wait for each other.
+
+**A String has no type of its own for PostgreSQL.** If it was a `text`, a query could not compare it with a `uuid` or an enum
+without saying so each time. Now it acts like a text in quotes, which everybody knows from SQL. The price is that PostgreSQL sometimes cannot
+tell the type, and the error says what to write then.
+
+**A query for rows starts without the right to change anything.** Many programs only read, and then the server has less to do. Those that
+change something, such as `insert ... returning`, run twice the first time only.
+
+**`md5` is not good enough for a password.** Whoever sees what the server has stored can sign in with it. PostgreSQL has had something
+better since 2017, and warns about the old way since version 18.
+
+**No URL can turn off TLS for another computer.** Most programs have a setting for that, and it stays after the test for which it was
+needed. A certificate of your own takes one more word in the URL.
+
+**Whatever a server says can be wrong.** It can be a false one, or something in between can change it. So a length only counts when so
+much has come. A test that changed single bytes found that a program stopped because of a row of 4 GB that did not exist.
+
 ## Next, in order
 
 The [roadmap](roadmap.md) has the goals and the order. The first step for [native programs](native.md) showed that they
 are fast enough. [Databases](databases.md#steps) with SQLite are done as well, and `examples/stock` keeps its data in one. So version
 0.2 is done. So is 0.3, the other steps for native programs, on Linux with processors by Intel, AMD and ARM. macOS is still to be tried. Next is
-0.4, which begins with PostgreSQL and MySQL.
+0.4. Its first part is done, PostgreSQL, and MySQL comes next.

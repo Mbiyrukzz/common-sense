@@ -20,7 +20,7 @@ Each has a way to tell whether it is reached.
 | Goal | Reached when | Today |
 |---|---|---|
 | **Mistakes show before they do harm** | For each kind in the [list](#mistakes-to-find), there is a program with it, and `cns run --seeds 1000 --faults` finds it in 10 seconds | 5 of 9 kinds |
-| **A package does only what it may** | No package can use files, the network, a database, the environment or raw memory without `allow` | all but the last two, which do not exist yet |
+| **A package does only what it may** | No package can use files, the network, a database, the environment or raw memory without `allow` | all but raw memory, which does not exist yet |
 | **One language from server to kernel** | A service, a game on a phone, and a small kernel are written in it, with C and assembly only at the edges | only services |
 | **As fast as its uses need** | Programs that calculate take at most twice as long as the same in C, and a server answers 10,000 requests per second with a query each, on a laptop | [native programs](native.md#what-i-measured) with numbers and lists take 1 to 2 times as long as C. A native server answers 44,000 requests per second with a query each, and one in the VM 34,000 |
 | **It can be learned in an afternoon** | Four of five people who know another language build the service of the tutorial in 3 hours, without help | nobody has tried |
@@ -95,7 +95,8 @@ customers had no answer yet. In the end, every answer was true, and nothing was 
 
 This is the first launch, as a preview that says so.
 
-1. The other steps for [databases](databases.md#steps): PostgreSQL and MySQL, `Env.get` with the effect `env`, and `--faults` for databases.
+1. The other steps for [databases](databases.md#steps): `Env.get` with the effect `env` and PostgreSQL, which are *done*, then MySQL,
+   simulated runs with both servers, and `--faults` for databases.
 2. Everything around the language: a licence, `cns` to download for Linux and macOS, and tests that run by themselves for each change.
 3. For each day: `cns new`, `cns test`, which finds the tests and runs them with many seeds, and `cns fmt`.
 4. An extension for VS Code, with colours and the errors of `cns check` while typing.

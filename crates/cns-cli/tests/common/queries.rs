@@ -2,7 +2,7 @@
 
 use std::fmt::Write;
 
-use crate::common::Random;
+use super::common::Random;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Type {

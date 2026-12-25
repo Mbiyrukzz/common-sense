@@ -490,6 +490,7 @@ pub fn call(
         | Native::GiveResponse
         | Native::Exchange
         | Native::OpenDatabase
+        | Native::ConnectDatabase
         | Native::OpenMemory
         | Native::AskDatabase
         | Native::BeginTransaction

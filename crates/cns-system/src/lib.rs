@@ -1,6 +1,7 @@
 //! What this computer gives to programs, for `cns run` and for native programs: files, the clock,
 //! the network and databases. For simulated runs, there are others that change nothing.
 
+mod calls;
 mod client;
 mod clock;
 pub mod databases;
@@ -8,12 +9,16 @@ pub mod disk;
 pub mod files;
 pub mod http1;
 pub mod network;
+mod postgres;
 pub mod real_databases;
 mod server;
+pub mod servers;
 mod signals;
 mod sql;
 mod sqlite;
 mod tls;
+mod wire;
+mod words;
 
 use std::io::{self, Write};
 

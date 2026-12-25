@@ -218,6 +218,11 @@ impl Databases for SimulatedDatabases {
         Ok(id)
     }
 
+    fn connect(&self, _: &str, _: &[&str], _: i64) -> Result<u64, Refused> {
+        let why = "a simulated run cannot use a database on a server yet; use `sql.memory` instead";
+        Err(failed(why).into())
+    }
+
     fn ask(&self, id: u64, query: &Query, now: i64) -> Result<Answer, Refused> {
         let transaction = match self.find(id)? {
             Known::Transaction(transaction) => transaction,

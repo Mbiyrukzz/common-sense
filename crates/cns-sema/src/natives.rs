@@ -234,6 +234,7 @@ const IN_STD: &[(&str, &str, Native)] = &[
     ("std/http", "query_value", Native::UrlQuery),
     ("std/json", "digits", Native::FloatDigits),
     ("std/sql", "open_file", Native::OpenDatabase),
+    ("std/sql", "open_server", Native::ConnectDatabase),
     ("std/sql", "open_memory", Native::OpenMemory),
     ("std/sql", "ask", Native::AskDatabase),
     ("std/sql", "ask_in", Native::AskDatabase),

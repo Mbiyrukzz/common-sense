@@ -1639,8 +1639,8 @@ These can happen, all equally often. What takes longer does so by a millisecond 
 
 ## Databases
 
-`import std/sql` is for databases. So far, this is only SQLite, which keeps a whole database in one file and needs no server. The
-[design](databases.md) says what comes next.
+`import std/sql` is for databases. SQLite keeps a whole database in one file and needs no server. PostgreSQL is a
+[server](#databases-on-a-server), for larger services. The [design](databases.md) says what comes next.
 
 ```
 import std/sql
@@ -1672,6 +1672,7 @@ fn work() -> Result<List<Item>, sql.Error> {
 |---|---|
 | `sql.open(path, steps)` | the database in this file, which is made if it is not there |
 | `sql.memory(steps)` | a new one, only for this program |
+| `sql.connect(url, steps)` | one on a [server](#databases-on-a-server) with PostgreSQL |
 | `db.all(query)` | a List with all [rows](#rows) |
 | `db.first(query)` | the first row, as an Option |
 | `db.run(query)` | how many rows were added, changed or removed, for a query that gives none |
@@ -1684,7 +1685,9 @@ fn work() -> Result<List<Item>, sql.Error> {
   more.
 - While a task waits for an answer, the others go on. If a task is stopped, so is its query.
 - What got an `Ok` stays, see [Databases in real runs](#databases-in-real-runs).
-- Whoever opens a database has the [effect](#effects) `sql`, and with `sql.open` also `fs`. Queries only have `sql`.
+- Whoever opens a database has the [effect](#effects) `sql`, with `sql.open` also `fs`, and with `sql.connect` also `net`. Queries
+  only have `sql`.
+- The functions are the same for all databases, but the queries are not. What is in `sql"..."` is for the one that gets it.
 
 ### Queries
 
@@ -1718,18 +1721,18 @@ A struct with `sql.Row` takes each field from the column with the same name. The
 `select count(*) as total`. If there is only one column, a row can also be a value, as in
 `let count: Option<Int> = db.first(sql"select count(*) from items")?`.
 
-| Type | In SQLite | When reading |
-|---|---|---|
-| Int | `int` | |
-| Float | `real` | an `int` is fine too |
-| String | `text` | |
-| Bool | `int` | 0 or 1 |
-| Decimal | `text` with all digits | an `int` is fine too, but not a `real`, as this can have lost digits |
-| Date | `text`, `2026-12-24` | what `parse_date` reads |
-| Time | `text`, `2026-12-24T09:30:00.000000Z` | what `parse_time` reads |
-| Json | `text` | |
-| an enum with `sql.Row` | `text` with the name of the variant, or the one behind [`as`](#json-from-structs-and-back) | any other text is an error |
-| `Option<T>` | `null`, or the value | |
+| Type | In SQLite | In PostgreSQL | When reading |
+|---|---|---|---|
+| Int | `int` | `bigint`, and the smaller ones | |
+| Float | `real` | `float8`, `real` | an Int is fine too |
+| String | `text` | `text`, and [some others](#databases-on-a-server) | |
+| Bool | `int` | `boolean` | in SQLite, 0 or 1 |
+| Decimal | `text` with all digits | `numeric` | an Int is fine too, but not a Float, as this can have lost digits |
+| Date | `text`, `2026-12-24` | `date` | |
+| Time | `text`, `2026-12-24T09:30:00.000000Z` | `timestamptz` | |
+| Json | `text` | `jsonb`, `json` | |
+| an enum with `sql.Row` | `text` with the name of the variant, or the one behind [`as`](#json-from-structs-and-back) | `text`, or an `enum` | any other text is an error |
+| `Option<T>` | `null`, or the value | the same | |
 
 - Columns for which there is no field are ignored. A field for which there is no column is an error, even if there are no rows.
 - `null` is an error if the field is not an Option.
@@ -1755,8 +1758,8 @@ fn tables() -> List<Sql> {
 - New steps go at the end. It is an error if one was changed that the database has had already, or if it has had more steps
   than the program knows.
 - Each step is one query without `${...}` values.
-- Tables have to be `strict`. Otherwise, SQLite puts a text into a column for numbers without a word.
-- Foreign keys are checked. During the steps, this happens at the end. So a step can remove a table to which others refer, if
+- In SQLite, tables have to be `strict`. Otherwise, it puts a text into a column for numbers without a word.
+- Foreign keys are checked. During the steps for SQLite, this happens at the end. So a step can remove a table to which others refer, if
   there is a new one with this name afterwards.
 
 ### Transactions
@@ -1783,8 +1786,9 @@ so the first one has not happened either. The same goes for an early `return`, a
 
 - **Use the transaction for everything that belongs to it,** also for reading. Something that was read before `begin` can be different by
   now. `--seeds` finds programs that do this, and those without a transaction.
-- Only one transaction at a time can change a database, and `begin` waits for its turn. So does everything else that changes
-  something, but reading does not have to wait.
+- In SQLite, only one transaction at a time can change a database, and `begin` waits for its turn. So does everything else that
+  changes something, but reading does not have to wait. In PostgreSQL, many of them run
+  [at the same time](#databases-on-a-server).
 - **What a transaction has read is only certain after its `commit`,** also if it has changed nothing. Before that, it can have seen
   something that is not on the disk yet. So `commit` before telling others about it.
 - Whoever has waited for 10 seconds gets `Again`, and nothing has happened. This is also what comes of using `db` for a change while the
@@ -1822,7 +1826,8 @@ Only with `NoAnswer`, something can have happened. With SQLite, it means that th
 more until it is opened again. `NotSent` does not come from SQLite. The texts never contain a value, as that could be a password.
 
 A query cannot do what would get in the way of others: `begin` and `commit`, for which there are [transactions](#transactions),
-`attach`, `vacuum`, `temp` tables, and `pragma`s that change something. Instead of `last_insert_rowid()`, there is `returning`:
+`vacuum`, and `temp` tables. In SQLite, this includes `attach` and `pragma`s that change something, and in PostgreSQL `set`, `listen`,
+`copy` and all else that is for one connection. Instead of `last_insert_rowid()` or `lastval()`, there is `returning`:
 
 ```
 let id: Option<Int> = db.first(sql"insert into users (name) values (${name}) returning id")?
@@ -1850,6 +1855,77 @@ command for that.
 - The file has to be on this computer, and not in a folder of another one.
 - `sql.memory` uses a file as well, in the folder for temporary files. It is gone when nobody has the database any more, and nobody waits
   for the disk.
+
+### Databases on a server
+
+`sql.connect(url, steps)` gives a database on a server with PostgreSQL. The rest is the same as above:
+
+```
+fn main() {
+    let url = match Env.get("DATABASE_URL") { Some(url) => url, None => return }
+    match sql.connect(url, tables()) {
+        Ok(db) => serve(db)
+        Err(error) => print("cannot open the database: ${error}")
+    }
+}
+```
+
+The URL looks like `postgres://user:password@host:5432/database`. In a name or password, `@` is written as `%40`, `/` as `%2F` and `%` as
+`%25`. It has a password in it, so it should come from the [environment](#environment-variables). No error shows any part of it, except for
+the names of the user, the host and the database.
+
+**Transactions run at the same time,** and the result is always as if one ran after the other (`serializable`). If that is not possible, one of
+them gets `Again`, and nothing of it has happened. With a server, this is common, so a program has to try again. Here, `try_to_buy` has
+a transaction:
+
+```
+fn buy(db: sql.Database, order: Order) -> Result<Bool, sql.Error> {
+    for _ in 0..10 {
+        match try_to_buy(db, order) {
+            Ok(sold) => return Ok(sold)
+            Err(error) => match error { Again(_) => {}, _ => return Err(error) }
+        }
+    }
+    return Err(sql.Error.Again("too many others want the same"))
+}
+```
+
+A single query with `db.all`, `db.first` or `db.run` is repeated by itself, for up to 10 seconds. Only `insert ... returning` and the like can still
+give an `Again`.
+
+**Connections.** There are up to 10 for each URL, and all tasks share them. If all of them have something to do, others wait for up to 10 seconds.
+
+- A transaction has one of them until it ends. A task that also uses `db` in the meantime needs a second one.
+- If a connection has ended, for example because the server was started again, a new one takes its place, and the program does not notice.
+- If it breaks while a query is on its way, the program gets `NotSent` if nothing can have happened, and `NoAnswer` if nobody knows. As the
+  server only keeps what was committed, everything before the `commit` of a transaction is `NotSent`.
+- A wrong user, password or database is `Failed`. If the server cannot be reached within 10 seconds, that is `NotSent`.
+- If a task is stopped, the server stops its query.
+
+**Who can listen.** A server on another computer needs TLS, with a certificate that is right for the host in the URL. Nothing turns
+that off. On the same computer, it goes without. At the end of the URL, there can be:
+
+| | |
+|---|---|
+| `?sslmode=require` | uses TLS on the same computer as well |
+| `?sslrootcert=/path/to/file.pem` | trusts only those who are in this file, for a server with a certificate of your own |
+
+The password has to be kept as `scram-sha-256`, which is usual since PostgreSQL 14. Then the server also has to show that it knows
+the password. The older `md5` is an error.
+
+**Values.** A String acts like a text in quotes. So it also fits for a `uuid`, `inet` or `interval` and is checked there. Where PostgreSQL cannot
+tell what it should be, write `${name}::text`. The other types are sent as those in the [table](#rows).
+
+- Columns of other types arrive as a String, such as `uuid`, `interval` or a list. Only `bytea` is an error.
+- A `timestamp` without a time zone does not say which moment is meant, so it cannot be a Time. Use `timestamptz` instead.
+- Dates before the year 1 or after 9999, `infinity`, and a `numeric` that is `NaN` are errors.
+- PostgreSQL cannot keep a text with the character `\0`.
+
+**Steps.** If several programs start at once, one of them does the steps, and the others wait for that. If it takes longer than 10 seconds,
+they get `Again`. All steps are one transaction, so they cannot have `create index concurrently`.
+
+`cns run` with `--seed`, `--seeds` or `--now` cannot use a server yet: `sql.connect` gives `Failed` there. For tests, there is `sql.memory`, as
+long as the queries are those of SQLite.
 
 ### Databases in simulated runs
 

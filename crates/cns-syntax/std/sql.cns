@@ -383,6 +383,11 @@ pub fn open(path: String, steps: List<Sql>) -> Result<Database, Error> {
     return Ok(Database { link: open_file(path, texts_of(steps)?)? })
 }
 
+// The database on a server that has a URL such as `postgres://me:password@localhost/shop`.
+pub fn connect(url: String, steps: List<Sql>) -> Result<Database, Error> {
+    return Ok(Database { link: open_server(url, texts_of(steps)?)? })
+}
+
 // A new one that only exists as long as the program uses it.
 pub fn memory(steps: List<Sql>) -> Result<Database, Error> {
     return Ok(Database { link: open_memory(texts_of(steps)?)? })
@@ -403,6 +408,8 @@ fn texts_of(steps: List<Sql>) -> Result<List<String>, Error> {
 // transaction. That cannot be copied, and undoes the transaction when it is gone.
 
 fn open_file(path: String, steps: List<String>) -> Result<Link, Error>
+
+fn open_server(url: String, steps: List<String>) -> Result<Link, Error>
 
 fn open_memory(steps: List<String>) -> Result<Link, Error>
 

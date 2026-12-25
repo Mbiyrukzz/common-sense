@@ -6,21 +6,24 @@
 //! all that were written before.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::fs::{self, File, Metadata};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
-use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use crate::files::database_file;
-use cns_vm::{Answer, Databases, Done, Event, FileError, Query, Refused, SqlError, Value, Wants};
+use cns_vm::{Answer, Databases, Done, Event, FileError, Query, Refused, SqlError, Wants};
 
+use crate::calls::{
+    Call, Job, Line, Question, RUNS, Reply, Step, Teller, Told, WAITS, What, no_thread, start,
+};
 use crate::databases::{OwnFiles, TemporaryFolder, cannot_open, why_not, with_end};
+use crate::files::database_file;
 use crate::sql::failed;
 use crate::sqlite::{Asked, Kind, Sqlite};
 
@@ -36,193 +39,6 @@ const PAUSES: [Duration; 2] = [Duration::from_millis(1), Duration::from_millis(2
 /// longer, but never as long as it takes until others give up.
 const LONG_LOG: u64 = 64 << 20;
 const PATIENCE: Duration = Duration::from_secs(1);
-
-/// A call that a thread carries out. Either it starts, or the program gives up before that.
-/// Whoever comes first decides, so both sides know which it was.
-pub struct Call {
-    id: u64,
-    state: AtomicU8,
-}
-
-const WAITS: u8 = 0;
-const RUNS: u8 = 1;
-const GONE: u8 = 2;
-
-impl Call {
-    fn new(id: u64, state: u8) -> Arc<Self> {
-        let state = AtomicU8::new(state);
-        Arc::new(Call { id, state })
-    }
-
-    fn change(&self, from: u8, to: u8) -> bool {
-        let changed = self
-            .state
-            .compare_exchange(from, to, Ordering::AcqRel, Ordering::Acquire);
-        changed.is_ok()
-    }
-
-    fn start(&self) -> bool {
-        self.change(WAITS, RUNS)
-    }
-
-    /// Another thread has to do it.
-    fn wait_again(&self) -> bool {
-        self.change(RUNS, WAITS)
-    }
-
-    fn give_up(&self) -> bool {
-        self.change(WAITS, GONE)
-    }
-
-    fn forget(&self) {
-        self.state.store(GONE, Ordering::Release);
-    }
-
-    /// Whether nobody wants to know what comes of it.
-    pub fn is_gone(&self) -> bool {
-        self.state.load(Ordering::Acquire) == GONE
-    }
-}
-
-/// Things for threads that wait for them.
-struct Line<T> {
-    state: Mutex<LineState<T>>,
-    changed: Condvar,
-}
-
-struct LineState<T> {
-    all: VecDeque<T>,
-    /// How many threads wait.
-    idle: usize,
-    is_closed: bool,
-}
-
-impl<T> Line<T> {
-    fn new() -> Self {
-        let state = LineState {
-            all: VecDeque::new(),
-            idle: 0,
-            is_closed: false,
-        };
-        Line {
-            state: Mutex::new(state),
-            changed: Condvar::new(),
-        }
-    }
-
-    fn state(&self) -> MutexGuard<'_, LineState<T>> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// Gives false if all threads have something else to do.
-    fn push(&self, value: T) -> bool {
-        let mut state = self.state();
-        state.all.push_back(value);
-        self.changed.notify_one();
-        state.all.len() <= state.idle
-    }
-
-    /// Waits until `take` gives something. Gives nothing once the line is closed, whatever is
-    /// left in it.
-    fn wait<R>(&self, take: impl Fn(&mut VecDeque<T>) -> Option<R>) -> Option<R> {
-        let mut state = self.state();
-        state.idle += 1;
-        let found = loop {
-            if state.is_closed {
-                break None;
-            }
-            if let Some(found) = take(&mut state.all) {
-                break Some(found);
-            }
-            let woken = self.changed.wait(state);
-            state = woken.unwrap_or_else(PoisonError::into_inner);
-        };
-        state.idle -= 1;
-        found
-    }
-
-    fn next(&self) -> Option<T> {
-        self.wait(VecDeque::pop_front)
-    }
-
-    fn take_all(&self) -> Option<VecDeque<T>> {
-        self.wait(|all| (!all.is_empty()).then(|| std::mem::take(all)))
-    }
-
-    fn close(&self) {
-        self.state().is_closed = true;
-        self.changed.notify_all();
-    }
-
-    fn is_closed(&self) -> bool {
-        self.state().is_closed
-    }
-}
-
-/// Something to do for the threads.
-struct Job {
-    call: Arc<Call>,
-    what: What,
-}
-
-enum What {
-    /// The program opens the database, which it calls like this. These steps lead to its tables.
-    Open(Option<String>, Vec<String>),
-    Ask(Question),
-    Begin,
-}
-
-/// Something to do in a transaction.
-struct Step {
-    call: Arc<Call>,
-    /// Without a query, it is the `commit`.
-    what: Option<Question>,
-}
-
-/// A query on its way to a thread.
-struct Question {
-    wants: Wants,
-    texts: Vec<String>,
-    values: Vec<Value>,
-    room: usize,
-    max_text: usize,
-    steps: u64,
-}
-
-impl Question {
-    fn new(query: &Query) -> Self {
-        Question {
-            wants: query.wants,
-            texts: query.texts.iter().map(|text| text.to_string()).collect(),
-            values: query.values.to_vec(),
-            room: query.room,
-            max_text: query.max_text,
-            steps: query.steps,
-        }
-    }
-
-    fn query(&self) -> Query<'_> {
-        Query {
-            wants: self.wants,
-            texts: self.texts.iter().map(String::as_str).collect(),
-            values: &self.values,
-            room: self.room,
-            max_text: self.max_text,
-            steps: self.steps,
-        }
-    }
-}
-
-/// What a thread has to say. If nobody wants it, dropping it undoes the transaction in it.
-enum Reply {
-    Open,
-    Begun(Sender<Step>),
-    Committed(u64),
-    /// With a transaction if the query has changed something.
-    Answered(Answer, Option<Sender<Step>>),
-}
-
-type Told = (u64, Result<Reply, Refused>);
 
 /// Something that the program can only know once the disk has it.
 struct Written {
@@ -247,13 +63,12 @@ struct Shared {
     synced: AtomicU64,
     /// Why nothing can be trusted any more.
     broken: OnceLock<String>,
-    to_program: Sender<Told>,
-    events: Sender<Event>,
+    teller: Teller,
     readers: Mutex<Vec<JoinHandle<()>>>,
 }
 
 impl Shared {
-    fn new(path: PathBuf, is_kept: bool, to_program: Sender<Told>, events: Sender<Event>) -> Self {
+    fn new(path: PathBuf, is_kept: bool, teller: Teller) -> Self {
         Shared {
             path,
             is_kept,
@@ -264,8 +79,7 @@ impl Shared {
             done: AtomicU64::new(0),
             synced: AtomicU64::new(0),
             broken: OnceLock::new(),
-            to_program,
-            events,
+            teller,
             readers: Mutex::default(),
         }
     }
@@ -275,11 +89,7 @@ impl Shared {
     }
 
     fn tell(&self, call: &Call, result: Result<Reply, Refused>) {
-        if !call.is_gone() {
-            // The program can be about to end.
-            let _ = self.to_program.send((call.id, result));
-            let _ = self.events.send(Event::Elsewhere);
-        }
+        self.teller.tell(call, result);
     }
 
     /// Tells the program something once everything that it can be about is on the disk.
@@ -331,16 +141,6 @@ impl Pauses {
         std::thread::sleep((first * 2_u32.saturating_pow(self.0)).min(last));
         self.0 += 1;
     }
-}
-
-/// Starts a thread. If it fails, so does the program, which could wait for it forever.
-fn start(name: &str, run: impl FnOnce() + Send + 'static) -> io::Result<JoinHandle<()>> {
-    let named = std::thread::Builder::new().name(name.to_string());
-    named.spawn(move || {
-        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).is_err() {
-            std::process::abort();
-        }
-    })
 }
 
 /// The only one that changes a database. So a transaction does not have to wait for others of
@@ -655,7 +455,43 @@ fn in_open(what: &What, error: SqlError) -> SqlError {
 }
 
 /// A database that the program has open, or is about to open.
-struct Store {
+#[derive(Clone)]
+enum Store {
+    File(Rc<FileStore>),
+    Server(Rc<dyn Server>),
+}
+
+impl Store {
+    fn push(&self, job: Job) -> Result<(), SqlError> {
+        let file = match self {
+            Store::File(file) => file,
+            Store::Server(server) => return server.push(job),
+        };
+        match &job.what {
+            What::Ask(question) if question.wants != Wants::Nothing => file.read(job),
+            _ => {
+                file.shared.changes.push(job);
+                Ok(())
+            }
+        }
+    }
+}
+
+/// A database on a server. When this is gone, its threads end.
+pub trait Server {
+    fn push(&self, job: Job) -> Result<(), SqlError>;
+}
+
+/// Gives what stands for the server in a URL. This does not connect yet.
+pub type OpenServer = fn(&str, &Teller, &Ending) -> Result<Rc<dyn Server>, SqlError>;
+
+/// The threads that are about to end, with nobody who waits for them.
+pub type Ending = Rc<RefCell<Vec<JoinHandle<()>>>>;
+
+/// How long they can take at the end of the program, to stop queries that still run.
+const GOODBYE: Duration = Duration::from_secs(1);
+
+struct FileStore {
     shared: Arc<Shared>,
     file: Option<FileId>,
     /// The one that changes it. It waits for the others at the end.
@@ -664,7 +500,7 @@ struct Store {
     own: Option<OwnFiles>,
 }
 
-impl Store {
+impl FileStore {
     fn read(&self, job: Job) -> Result<(), SqlError> {
         let has_idle = self.shared.reads.push(job);
         let mut readers = self.shared.readers();
@@ -684,11 +520,7 @@ impl Store {
     }
 }
 
-fn no_thread(error: &io::Error) -> SqlError {
-    failed(format!("cannot start a thread for the database: {error}"))
-}
-
-impl Drop for Store {
+impl Drop for FileStore {
     fn drop(&mut self) {
         self.shared.close();
         self.files.closing.borrow_mut().push(Closing {
@@ -721,7 +553,7 @@ fn file_id(_: &Metadata) -> Option<FileId> {
 /// the same time, and destroy it.
 #[derive(Default)]
 pub struct OpenFiles {
-    open: RefCell<Vec<Weak<Store>>>,
+    open: RefCell<Vec<Weak<FileStore>>>,
     /// Those that are about to be closed.
     closing: RefCell<Vec<Closing>>,
 }
@@ -796,7 +628,7 @@ impl OpenFiles {
         open.any(|store| place.belongs_to(&store.shared.path, store.file))
     }
 
-    fn find(&self, place: &Place) -> Option<Rc<Store>> {
+    fn find(&self, place: &Place) -> Option<Rc<FileStore>> {
         let open = self.open.borrow();
         let mut open = open.iter().filter_map(Weak::upgrade);
         open.find(|store| place.is_same(&store.shared.path, store.file))
@@ -827,15 +659,19 @@ pub struct RealDatabases {
     /// How many numbers there were so far.
     count: Cell<u64>,
     answers: Receiver<Told>,
-    to_program: Sender<Told>,
-    events: Sender<Event>,
+    teller: Teller,
+    /// Missing if the program does not use any. It then does not have to contain what they need.
+    open_server: Option<OpenServer>,
+    /// Those that it uses, with their URL.
+    servers: RefCell<Vec<(String, Weak<dyn Server>)>>,
+    ending: Ending,
 }
 
 /// What can be behind a number.
 enum Known {
-    Database(Rc<Store>),
+    Database(Store),
     /// It keeps the database open.
-    Transaction(State, Rc<Store>),
+    Transaction(State, Store),
 }
 
 enum State {
@@ -847,14 +683,18 @@ enum State {
 /// A call that the program waits for.
 struct Waiting {
     call: Arc<Call>,
-    store: Rc<Store>,
+    store: Store,
     /// The transaction to which it belongs.
     transaction: Option<u64>,
 }
 
 impl RealDatabases {
     /// `events` gets something each time that `poll` has something.
-    pub fn new(files: Rc<OpenFiles>, events: Sender<Event>) -> Self {
+    pub fn new(
+        files: Rc<OpenFiles>,
+        events: Sender<Event>,
+        open_server: Option<OpenServer>,
+    ) -> Self {
         let (to_program, answers) = mpsc::channel();
         RealDatabases {
             folder: TemporaryFolder::new(false),
@@ -863,8 +703,10 @@ impl RealDatabases {
             calls: RefCell::default(),
             count: Cell::new(0),
             answers,
-            to_program,
-            events,
+            teller: Teller { to_program, events },
+            open_server,
+            servers: RefCell::default(),
+            ending: Ending::default(),
         }
     }
 
@@ -877,7 +719,7 @@ impl RealDatabases {
     /// Notes that the program waits for a call, and gives it to `order`.
     fn later<T>(
         &self,
-        store: &Rc<Store>,
+        store: &Store,
         transaction: Option<u64>,
         order: impl FnOnce(Arc<Call>) -> Result<(), SqlError>,
     ) -> Result<T, Refused> {
@@ -888,20 +730,19 @@ impl RealDatabases {
         order(Arc::clone(&call))?;
         let waiting = Waiting {
             call,
-            store: Rc::clone(store),
+            store: store.clone(),
             transaction,
         };
         self.calls.borrow_mut().insert(id, waiting);
         Err(Refused::Later(id))
     }
 
-    fn store(&self, path: PathBuf, own: Option<OwnFiles>) -> Result<Rc<Store>, SqlError> {
+    fn store(&self, path: PathBuf, own: Option<OwnFiles>) -> Result<Rc<FileStore>, SqlError> {
         let file = fs::metadata(&path).ok().and_then(|about| file_id(&about));
-        let (to_program, events) = (self.to_program.clone(), self.events.clone());
-        let shared = Arc::new(Shared::new(path, own.is_none(), to_program, events));
+        let shared = Arc::new(Shared::new(path, own.is_none(), self.teller.clone()));
         let for_thread = Arc::clone(&shared);
         let thread = start("database", move || Changer::run(&for_thread));
-        let store = Rc::new(Store {
+        let store = Rc::new(FileStore {
             shared,
             file,
             thread: Some(thread.map_err(|error| no_thread(&error))?),
@@ -913,7 +754,7 @@ impl RealDatabases {
     }
 
     /// What stands for this file. The program can have it open already.
-    fn store_for(&self, path: &str) -> Result<Rc<Store>, SqlError> {
+    fn store_for(&self, path: &str) -> Result<Rc<FileStore>, SqlError> {
         self.files.tidy();
         if let Some(place) = Place::new(path) {
             let is_it = |closing: &Closing| place.is_same(&closing.path, closing.file);
@@ -931,17 +772,42 @@ impl RealDatabases {
         self.store(at, None)
     }
 
+    /// What stands for the server at this URL. The program can use it already.
+    fn server_for(&self, url: &str) -> Result<Rc<dyn Server>, SqlError> {
+        let mut servers = self.servers.borrow_mut();
+        servers.retain(|(_, server)| server.strong_count() > 0);
+        let known = servers.iter().find(|(known, _)| known == url);
+        if let Some(server) = known.and_then(|(_, server)| server.upgrade()) {
+            return Ok(server);
+        }
+        let open = self.open_server.expect("a program that connects says so");
+        let server = open(url, &self.teller, &self.ending)?;
+        servers.push((url.to_string(), Rc::downgrade(&server)));
+        Ok(server)
+    }
+
+    fn start_with<T>(
+        &self,
+        store: &Store,
+        name: Option<&str>,
+        steps: &[&str],
+    ) -> Result<T, Refused> {
+        let steps = steps.iter().map(|step| step.to_string()).collect();
+        let what = What::Open(name.map(str::to_string), steps);
+        self.later(store, None, |call| store.push(Job { call, what }))
+    }
+
     fn known(&self, id: u64, known: Known) -> u64 {
         self.open.borrow_mut().insert(id, known);
         id
     }
 
     /// What the program gets to know of a reply.
-    fn done(&self, reply: Reply, store: &Rc<Store>) -> Done {
+    fn done(&self, reply: Reply, store: &Store) -> Done {
         let new = |known| self.known(self.new_number(), known);
-        let begun = |steps| new(Known::Transaction(State::Open(steps), Rc::clone(store)));
+        let begun = |steps| new(Known::Transaction(State::Open(steps), store.clone()));
         match reply {
-            Reply::Open => Done::Opened(new(Known::Database(Rc::clone(store)))),
+            Reply::Open => Done::Opened(new(Known::Database(store.clone()))),
             Reply::Begun(steps) => Done::Opened(begun(steps)),
             Reply::Committed(changed) => Done::Committed(changed),
             Reply::Answered(mut answer, steps) => {
@@ -956,7 +822,7 @@ impl RealDatabases {
         &self,
         id: u64,
         steps: &Sender<Step>,
-        store: &Rc<Store>,
+        store: &Store,
         what: Option<Question>,
     ) -> Result<T, Refused> {
         self.later(store, Some(id), |call| {
@@ -984,12 +850,12 @@ impl Databases for RealDatabases {
                 self.store(path.clone(), Some(OwnFiles(path)))?
             }
         };
-        let steps = steps.iter().map(|step| step.to_string()).collect();
-        let what = What::Open(path.map(str::to_string), steps);
-        self.later(&store, None, |call| {
-            store.shared.changes.push(Job { call, what });
-            Ok(())
-        })
+        self.start_with(&Store::File(store), path, steps)
+    }
+
+    fn connect(&self, url: &str, steps: &[&str], _: i64) -> Result<u64, Refused> {
+        let server = self.server_for(url)?;
+        self.start_with(&Store::Server(server), None, steps)
     }
 
     fn ask(&self, id: u64, query: &Query, _: i64) -> Result<Answer, Refused> {
@@ -1001,15 +867,8 @@ impl Databases for RealDatabases {
                 self.step(id, steps, store, Some(question))
             }
             Some(Known::Database(store)) => self.later(store, None, |call| {
-                let job = Job {
-                    call,
-                    what: What::Ask(question),
-                };
-                if query.wants == Wants::Nothing {
-                    store.shared.changes.push(job);
-                    return Ok(());
-                }
-                store.read(job)
+                let what = What::Ask(question);
+                store.push(Job { call, what })
             }),
         }
     }
@@ -1022,8 +881,7 @@ impl Databases for RealDatabases {
             }
             Some(Known::Database(store)) => self.later(store, None, |call| {
                 let what = What::Begin;
-                store.shared.changes.push(Job { call, what });
-                Ok(())
+                store.push(Job { call, what })
             }),
         }
     }
@@ -1091,6 +949,13 @@ impl Drop for RealDatabases {
         }
         self.open.take();
         self.files.finish(|_| true);
+        // Nothing gets lost if these take too long.
+        let until = Instant::now() + GOODBYE;
+        let mut ending = self.ending.take();
+        while !ending.is_empty() && Instant::now() < until {
+            ending.retain(|thread| !thread.is_finished());
+            std::thread::sleep(PAUSES[0]);
+        }
     }
 }
 
@@ -1103,6 +968,8 @@ pub fn is_database() -> FileError {
 mod tests {
     use std::collections::BTreeSet;
     use std::sync::atomic::AtomicUsize;
+
+    use cns_vm::Value;
 
     use super::*;
 
@@ -1146,7 +1013,8 @@ mod tests {
         let folder = TemporaryFolder::new(false);
         let (path, copy) = (folder.new_path().unwrap(), folder.new_path().unwrap());
         let ((to_program, told), (events, _events)) = (mpsc::channel(), mpsc::channel());
-        let shared = Arc::new(Shared::new(path.clone(), true, to_program, events));
+        let teller = Teller { to_program, events };
+        let shared = Arc::new(Shared::new(path.clone(), true, teller));
         let database = shared.connect(|| false).unwrap();
         let (on_disk, syncs) = (Mutex::new(None), AtomicUsize::new(0));
         let sync = |_: &File| {

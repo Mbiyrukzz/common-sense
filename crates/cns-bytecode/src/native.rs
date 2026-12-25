@@ -257,6 +257,8 @@ natives! {
     /// Undoes a transaction, because the program cannot use what a query gave. All that comes
     /// afterwards fails for this reason.
     0x85 FailTransaction(Link, Str) -> ()
+    /// The same as `OpenDatabase` for one on a server, which has a URL.
+    0x86 ConnectDatabase(Str, Strs) -> (Int, Int, Link, Str)
 }
 
 /// What a program can do to the world outside of it.
@@ -296,6 +298,7 @@ impl Native {
             ReadFile | WriteFile | AppendFile | ListFolder | RemoveFile => &[Effect::Files],
             Listen | NextRequest | TakeRequest | GiveResponse | Exchange => &[Effect::Network],
             OpenDatabase => &[Effect::Files, Effect::Databases],
+            ConnectDatabase => &[Effect::Network, Effect::Databases],
             OpenMemory | AskDatabase | BeginTransaction | CommitTransaction | FailTransaction => {
                 &[Effect::Databases]
             }

@@ -1,10 +1,12 @@
 //! Secure connections, and whom to trust.
 
+use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
 use cns_vm::Address;
 use rustls::crypto::aws_lc_rs;
-use rustls::pki_types::ServerName;
+use rustls::pki_types::pem::PemObject;
+use rustls::pki_types::{CertificateDer, ServerName};
 use rustls::{CertificateError, ClientConfig, ClientConnection, Error, RootCertStore};
 
 use crate::network::{has_room, plain_host};
@@ -16,11 +18,12 @@ pub fn config() -> Result<Arc<ClientConfig>, String> {
     if let Some(config) = CONFIG.get() {
         return Ok(config.clone());
     }
-    let config = load()?;
+    // Otherwise some servers would start with HTTP/2.
+    let config = config_with(system_roots()?, b"http/1.1");
     Ok(CONFIG.get_or_init(|| config).clone())
 }
 
-fn load() -> Result<Arc<ClientConfig>, String> {
+fn system_roots() -> Result<RootCertStore, String> {
     let found = rustls_native_certs::load_native_certs();
     let mut roots = RootCertStore::empty();
     // Systems have some that nobody can read. The others are still good, unless this
@@ -34,6 +37,11 @@ fn load() -> Result<Arc<ClientConfig>, String> {
             "this system has no certificates that say whom to trust{why}"
         ));
     }
+    Ok(roots)
+}
+
+/// `language` is what both sides speak when the connection is there.
+fn config_with(roots: RootCertStore, language: &[u8]) -> Arc<ClientConfig> {
     let provider = Arc::new(aws_lc_rs::default_provider());
     // The first random number takes up to a third of a second. The first connection would
     // need one, and all others would have to wait for that. If there is none, the
@@ -43,17 +51,54 @@ fn load() -> Result<Arc<ClientConfig>, String> {
         .with_safe_default_protocol_versions()
         .expect("the provider has what these versions need");
     let mut config = builder.with_root_certificates(roots).with_no_client_auth();
-    // Otherwise some servers would start with HTTP/2.
-    config.alpn_protocols = vec![b"http/1.1".to_vec()];
-    Ok(Arc::new(config))
+    config.alpn_protocols = vec![language.to_vec()];
+    Arc::new(config)
 }
 
 /// The start of a connection to this place. Whoever answers has to have a certificate for
 /// its name.
 pub fn connect(to: &Address) -> Result<ClientConnection, String> {
-    let name = ServerName::try_from(plain_host(&to.host).to_string());
-    let name = name.map_err(|_| format!("`{}` cannot have a certificate", to.host))?;
-    ClientConnection::new(config()?, name).map_err(|error| why(&error))
+    connect_with(config()?, &to.host)
+}
+
+fn connect_with(config: Arc<ClientConfig>, host: &str) -> Result<ClientConnection, String> {
+    let name = ServerName::try_from(plain_host(host).to_string());
+    let name = name.map_err(|_| format!("`{host}` cannot have a certificate"))?;
+    ClientConnection::new(config, name).map_err(|error| why(&error))
+}
+
+/// The same for a database with PostgreSQL. If there is a file with certificates, only those count,
+/// and nobody else whom the system trusts.
+pub fn connect_postgres(host: &str, trusted: Option<&Path>) -> Result<ClientConnection, String> {
+    static CONFIG: OnceLock<Arc<ClientConfig>> = OnceLock::new();
+    let config = match (trusted, CONFIG.get()) {
+        (Some(path), _) => config_with(roots_in(path)?, b"postgresql"),
+        (None, Some(config)) => config.clone(),
+        (None, None) => {
+            let config = config_with(system_roots()?, b"postgresql");
+            CONFIG.get_or_init(|| config).clone()
+        }
+    };
+    connect_with(config, host)
+}
+
+fn roots_in(path: &Path) -> Result<RootCertStore, String> {
+    let wrong = |why: &dyn std::fmt::Display| {
+        let path = path.display();
+        format!("cannot read certificates from `{path}`: {why}")
+    };
+    let mut roots = RootCertStore::empty();
+    let all = CertificateDer::pem_file_iter(path).map_err(|error| wrong(&error))?;
+    for certificate in all {
+        let certificate = certificate.map_err(|error| wrong(&error))?;
+        roots
+            .add(certificate)
+            .map_err(|error| wrong(&why(&error)))?;
+    }
+    match roots.is_empty() {
+        true => Err(wrong(&"there are none")),
+        false => Ok(roots),
+    }
 }
 
 /// What is wrong with the other side.

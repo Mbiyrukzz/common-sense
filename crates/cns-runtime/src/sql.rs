@@ -8,7 +8,7 @@ use cns_system::databases::{SimulatedDatabases, TemporaryFolder};
 use cns_system::disk::SimulatedDisk;
 use cns_system::files::RealDisk;
 use cns_system::network::OnlyEvents;
-use cns_system::real_databases::{OpenFiles, RealDatabases, is_database};
+use cns_system::real_databases::{OpenFiles, OpenServer, RealDatabases, is_database};
 use cns_vm::databases::{Cell, no_such_database, outcome};
 use cns_vm::requests::Step;
 use cns_vm::text::{MakeList, MakeText};
@@ -55,6 +55,16 @@ fn use_these(databases: Rc<dyn Databases>) {
 /// first.
 #[unsafe(no_mangle)]
 pub extern "C-unwind" fn cns_use_databases() {
+    use_real(None);
+}
+
+/// The same for a program that also uses servers. The others do not have to contain this.
+#[unsafe(no_mangle)]
+pub extern "C-unwind" fn cns_use_servers() {
+    use_real(Some(cns_system::servers::open));
+}
+
+fn use_real(open_server: Option<OpenServer>) {
     let events = EVENTS.with_borrow_mut(|events| {
         let without_network = || {
             let network = OnlyEvents::new();
@@ -65,7 +75,11 @@ pub extern "C-unwind" fn cns_use_databases() {
         events.get_or_insert_with(without_network).clone()
     });
     let files = Rc::<OpenFiles>::default();
-    use_these(Rc::new(RealDatabases::new(Rc::clone(&files), events)));
+    use_these(Rc::new(RealDatabases::new(
+        Rc::clone(&files),
+        events,
+        open_server,
+    )));
     use_disk(Rc::new(RealDisk::new(move |path: &str| {
         match files.has(path) {
             true => Err(is_database()),
@@ -84,6 +98,18 @@ pub extern "C-unwind" fn cns_simulate_databases() {
     if !is_simulated() {
         return cns_use_databases();
     }
+    simulate();
+}
+
+#[unsafe(no_mangle)]
+pub extern "C-unwind" fn cns_simulate_servers() {
+    if !is_simulated() {
+        return cns_use_servers();
+    }
+    simulate();
+}
+
+fn simulate() {
     let folder = Rc::new(TemporaryFolder::new(false));
     let disk = simulated_disk();
     use_these(Rc::new(SimulatedDatabases::new(
@@ -206,6 +232,19 @@ for_c! {
         let result = call(|databases, now| {
             let steps: Vec<&str> = steps.iter().collect();
             databases.open(Some(path.str()), &steps, now).map(Done::Opened)
+        });
+        let Some(result) = result else { return true };
+        give_link(result, links, failed, variant, link, why);
+        false
+    }
+
+    fn cns_connect_database(
+        links: *const ListKind, url: Str, steps: Strs,
+        failed: &mut i64, variant: &mut i64, link: &mut *mut Link, why: &mut *mut Text,
+    ) -> bool {
+        let result = call(|databases, now| {
+            let steps: Vec<&str> = steps.iter().collect();
+            databases.connect(url.str(), &steps, now).map(Done::Opened)
         });
         let Some(result) = result else { return true };
         give_link(result, links, failed, variant, link, why);

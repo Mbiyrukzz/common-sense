@@ -206,6 +206,10 @@ impl Databases for Parrot {
         self.or_later(Ok(steps.len() as u64), Done::Opened, |_| true)
     }
 
+    fn connect(&self, url: &str, steps: &[&str], now: i64) -> Result<u64, Refused> {
+        self.open(Some(url), steps, now)
+    }
+
     fn ask(&self, id: u64, query: &Query, now: i64) -> Result<Answer, Refused> {
         let answer = self.answer(id, query, now);
         self.or_later(answer, Done::Answered, |answer| answer.open.is_some())

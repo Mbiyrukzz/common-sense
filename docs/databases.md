@@ -189,6 +189,13 @@ These would get in the way of other tasks, or change something outside of the da
 
 Each query happens as a whole, also with `insert or fail`, which would keep half of it.
 
+In PostgreSQL, the next query can have another connection. So these are a `Failed` as well:
+
+- `set`, `listen`, `prepare`, `declare` and what goes with them, `set_config()`, and `pg_advisory_lock()` unless it is one with
+  `xact`.
+- `lastval()` and `currval()`, which could be about the row of another task.
+- `copy`, which has a way of its own to send rows.
+
 ### Transactions
 
 What a transaction does is only there for others after `commit`, and then all of it at once. If a transaction ends without a
@@ -266,7 +273,12 @@ errors and functions are those above.
 
 - Transactions are `serializable`. With the level that both have by default, two of them can read the same count, and
   one sale gets lost. Now one of the two gets an `Again`.
-- Connections are kept and used again, up to 10 at a time. Others wait for one.
+- PostgreSQL is careful. With 100 tasks that each changed another row of a small table, 2% of the changes got an error, although nothing was
+  wrong. A single query is repeated for up to 10 seconds in this case. Only transactions, `insert ... returning` and the like can give an `Again`.
+- Connections are kept and used again, up to 10 at a time. Others wait for one, for 10 seconds at most.
+- If a connection breaks before a `commit` has gone out, nothing has happened, so this is `NotSent`. From then on it is `NoAnswer`,
+  until the server has said how it went. If a connection was kept and turns out to be gone, a new one takes its place, and nobody
+  notices.
 - For a server on another computer, the connection has to be encrypted, with a certificate that is right.
 - The password should not be in the source. `Env.get("DATABASE_URL")` reads it from the environment, and gets the effect
   `env`, as the [design for effects](effects.md#which-effects-there-are) says.
@@ -381,8 +393,19 @@ confirmed, this is not right. It costs 9 to 20 ms for each commit on my laptop, 
   with PostgreSQL, each came out exactly the same a second time, although a transaction had to wait in 128 cases. With
   MySQL, 5% did not, because of the deleted rows. With new tables and the second connection, all 500 were the same, 200 of
   them on a computer that was busy. A run took 60 to 70 ms with either.
-- The protocols of both servers are simple enough for code of our own, next to the event loop that HTTP has. The usual
-  crates bring a runtime of their own, with dozens of others. For passwords and TLS, `aws-lc-rs` and `rustls` are there already.
+- The protocols of both servers are simple enough for code of our own. The usual crates bring a runtime of their own, with dozens of
+  others. For passwords and TLS, `aws-lc-rs` and `rustls` are there already.
+- For a server, there is a thread for each connection, up to ten. At first, the plan was to use the event loop that HTTP has. But that is for
+  10,000 connections, and here there are ten. With threads, the code for SQLite could stay: a line of calls, and threads that take the
+  next one. A program that connects to PostgreSQL takes up 7.5 MB, twice as much as one with SQLite only, because of TLS.
+- Each query goes out in one piece with its values, and with `begin` and `commit` if it needs them. So a change takes one trip to the
+  server and back. After an error, the server ignores the rest of the piece, and that includes the `commit`.
+- What `all` and `first` ask is only allowed to read. If the server says that this is not enough, it runs again in a transaction, and that is
+  committed when the program could read the rows. `run` has the same question the other way round: a query that gives rows is an
+  error, and must not change anything. Only the server knows, so the first time, the `commit` goes out after its answer. For
+  both, the program remembers what it was.
+- With PostgreSQL on the same laptop, and without waiting for its disk, one task gets 6,000 rows by their key in a second, or makes 5,000
+  changes, or 1,500 transactions with three queries. With 100 tasks, it is 16,000, 10,700 and 3,800.
 - MariaDB speaks the same protocol as MySQL, and a first query worked. But it does not say soon enough who waits for whom,
   so simulated runs with it need another way.
 - The examples here compile today with a stand-in for `std/sql`, except for `sql"..."`, the two traits, and `?` where it has to
@@ -400,7 +423,7 @@ JSON](json.md#steps) comes before them.
    point, nothing is left half done. A program that forgets the transaction is found.
 3. *Done.* Real runs, with threads and shared commits. *Test:* the same results as in simulated runs. The program is killed at random
    moments under load: everything that got an `Ok` is there afterwards, and nothing is there by half.
-4. `Env.get` with its effect `env` (*done*), and `sql.connect` for PostgreSQL. *Test:* random programs give the same with SQLite and
+4. *Done.* `Env.get` with its effect `env`, and `sql.connect` for PostgreSQL. *Test:* random programs give the same with SQLite and
    PostgreSQL. Connections break after every byte, and `NoAnswer` and `NotSent` are always right.
 5. `sql.connect` for MySQL. *Test:* the same as for PostgreSQL, and a program that ends in the middle of any step is noticed.
 6. Simulated runs with both servers. *Test:* as in 2, and random programs give the same twice for each seed, also on
