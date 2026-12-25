@@ -1879,8 +1879,8 @@ wrote game
 $ ./game
 ```
 
-This makes a program that needs no `cns` and is many times faster than `cns run`. It needs a C compiler: `cc`, or
-the one that the variable `CC` names.
+This makes a program that needs no `cns`. It calculates 10 to 30 times as fast as with `cns run`, and is 2 to 6 times as fast with Strings
+and maps. It needs a C compiler: `cc`, or the one that the variable `CC` names.
 
 The C compiler takes most of the time. So each file of the source becomes a file of C, and `cns` keeps what the compiler makes from
 it. The next time, only files that changed are compiled again. All of this is in `~/.cache/cns`, or in `$XDG_CACHE_HOME/cns` if that is

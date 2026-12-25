@@ -68,7 +68,7 @@ one too, because it could stop a function that calls itself.
 a rejected module instead of undefined behaviour.
 
 **`unsafe` only where C and Rust meet.** For a long time there was none at all, and measurements were to be the only
-reason to change that. [Native programs](native.md#what-i-measured) are that reason: they are 12 to 29 times as fast, and
+reason to change that. [Native programs](native.md#what-i-measured) are that reason: they calculate 12 to 28 times as fast, and
 cannot call the library in Rust without it. It is allowed in `cns-runtime` alone.
 
 **Enums move only if something inside does.** A status or an `Option<Int>` would be
@@ -337,7 +337,7 @@ crosses a 32-byte line is slow. Any change to the interpreter moves all jumps, w
 25% faster or slower. Builds with `RUSTFLAGS="-C llvm-args=-x86-branches-within-32B-boundaries"` can be compared.
 
 **The library for native programs is inside of `cns`.** It would be smaller next to it. But then there are two files that have to
-fit together, and each build has to find the second one. It is less than 1 MB.
+fit together, and each build has to find the second one. It is 1.2 MB.
 
 **What a native program cannot do yet is an error, and not a hole.** The other way would have been to run these parts in
 a VM inside of the program. That would be slow where nobody expects it, and would have to be taken out again.
@@ -390,6 +390,7 @@ second until those that read are done. If that is not enough, they try it again 
 
 ## Next, in order
 
-The [roadmap](roadmap.md) has the goals and the order. The first step for [native programs](native.md) is done, and they
-were fast enough. [Databases](databases.md#steps) with SQLite are done as well, and `examples/stock` keeps its data in one. So version
-0.2 is done. Next is 0.3, the other steps for native programs. It starts with step 2: maps, Strings, decimals, dates, JSON and files.
+The [roadmap](roadmap.md) has the goals and the order. The first step for [native programs](native.md) showed that they
+are fast enough. [Databases](databases.md#steps) with SQLite are done as well, and `examples/stock` keeps its data in one. So version
+0.2 is done. Next is 0.3, the other steps for native programs. Step 2 is done as well, so everything without tasks can be native: maps,
+Strings, decimals, dates, JSON and files. Next is step 3, tasks and channels.
