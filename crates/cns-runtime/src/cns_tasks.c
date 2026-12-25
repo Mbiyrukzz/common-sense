@@ -5,7 +5,7 @@
 
 #include "cns.h"
 
-#if defined(__x86_64__)
+#if defined(__x86_64__) || defined(__aarch64__)
 
 #ifndef _DEFAULT_SOURCE
 #define _DEFAULT_SOURCE
@@ -72,7 +72,14 @@ enum {
     CNS_WARM = 1024,
 #endif
     CNS_KEPT = 16 << 10,
-    CNS_PAGE = 4096
+#ifdef __x86_64__
+    CNS_PAGE = 4 << 10,
+#else
+    /* The largest that a system for ARM has. Most have smaller ones, and Macs 16 KB. */
+    CNS_PAGE = 64 << 10,
+#endif
+    /* How much shows whether a stack was used below what is kept. */
+    CNS_LOOK = 4 << 10
 };
 
 static char *cns_warm[CNS_WARM + 1];
@@ -114,16 +121,26 @@ static char *cns_take_stack(void) {
     return stack;
 }
 
-/* Whether a task needed more than what is kept. Calls that go further down leave something in the page
+/* Whether a task needed more than what is kept. Calls that go further down leave something in what comes
    after that, such as where to return to. Before, there were only zeros. */
 static bool cns_was_deep(const char *stack) {
-    const char *page = stack + CNS_STACK - CNS_KEPT - CNS_PAGE;
-    return *page || memcmp(page, page + 1, CNS_PAGE - 1);
+    const char *below = stack + CNS_STACK - CNS_KEPT - CNS_LOOK;
+    return *below || memcmp(below, below + 1, CNS_LOOK - 1);
+}
+
+/* Gives the memory of the first bytes of a stack back to the system. After that, there are zeros. */
+static void cns_give_back_memory(char *stack, size_t size) {
+#ifdef __linux__
+    madvise(stack, size, MADV_DONTNEED);
+#else
+    /* Elsewhere, that does not have to give anything back, or can leave what was there. */
+    mmap(stack, size, PROT_READ | PROT_WRITE, MAP_FIXED | MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+#endif
 }
 
 static void cns_give_back_stack(char *stack) {
     if (cns_warm_count != CNS_WARM) {
-        if (cns_was_deep(stack)) madvise(stack, CNS_STACK - CNS_KEPT, MADV_DONTNEED);
+        if (cns_was_deep(stack)) cns_give_back_memory(stack, CNS_STACK - CNS_KEPT);
         cns_warm[cns_warm_count++] = stack;
         return;
     }
@@ -135,7 +152,7 @@ static void cns_give_back_stack(char *stack) {
         cns_cold = larger;
         cns_cold_room = room;
     }
-    madvise(stack, CNS_STACK, MADV_DONTNEED);
+    cns_give_back_memory(stack, CNS_STACK);
 #ifdef CNS_WATCH
     /* Nor does anybody who still thinks that the task is there. */
     mprotect(stack, CNS_STACK, PROT_NONE);
@@ -148,10 +165,20 @@ static void cns_give_back_stack(char *stack) {
    kept, and they are on the stack. */
 void cns_switch(void **from, void *to);
 
-__asm__(".text\n"
-        ".globl cns_switch\n"
-        ".type cns_switch, @function\n"
-        "cns_switch:\n"
+/* What a function of C is called in assembly. On macOS, there is a `_` before it. */
+#define CNS_TEXT(what) #what
+#define CNS_QUOTED(what) CNS_TEXT(what)
+#define CNS_NAME(name) CNS_QUOTED(__USER_LABEL_PREFIX__) name
+
+#ifdef __ELF__
+#define CNS_FUNCTION(name) ".globl " CNS_NAME(name) "\n.type " CNS_NAME(name) ", %function\n" CNS_NAME(name) ":\n"
+#else
+#define CNS_FUNCTION(name) ".globl " CNS_NAME(name) "\n" CNS_NAME(name) ":\n"
+#endif
+
+#ifdef __x86_64__
+
+__asm__(".text\n" CNS_FUNCTION("cns_switch")
         "    pushq %rbp\n"
         "    pushq %rbx\n"
         "    pushq %r12\n"
@@ -177,6 +204,56 @@ static void *cns_prepare_stack(char *top, void (*start)(void)) {
     for (int i = 0; i < 6; i++) *--stack = 0;
     return stack;
 }
+
+#else
+
+/* Besides those for numbers and addresses, functions have to leave the lower half of eight registers
+   for Floats as it is. The second one is where a new task begins: it calls what is in x19, and has
+   nowhere to return to. */
+__asm__(".text\n"
+        ".p2align 2\n" CNS_FUNCTION("cns_switch")
+        "    sub sp, sp, #160\n"
+        "    stp x19, x20, [sp]\n"
+        "    stp x21, x22, [sp, #16]\n"
+        "    stp x23, x24, [sp, #32]\n"
+        "    stp x25, x26, [sp, #48]\n"
+        "    stp x27, x28, [sp, #64]\n"
+        "    stp x29, x30, [sp, #80]\n"
+        "    stp d8, d9, [sp, #96]\n"
+        "    stp d10, d11, [sp, #112]\n"
+        "    stp d12, d13, [sp, #128]\n"
+        "    stp d14, d15, [sp, #144]\n"
+        "    mov x9, sp\n"
+        "    str x9, [x0]\n"
+        "    mov sp, x1\n"
+        "    ldp x19, x20, [sp]\n"
+        "    ldp x21, x22, [sp, #16]\n"
+        "    ldp x23, x24, [sp, #32]\n"
+        "    ldp x25, x26, [sp, #48]\n"
+        "    ldp x27, x28, [sp, #64]\n"
+        "    ldp x29, x30, [sp, #80]\n"
+        "    ldp d8, d9, [sp, #96]\n"
+        "    ldp d10, d11, [sp, #112]\n"
+        "    ldp d12, d13, [sp, #128]\n"
+        "    ldp d14, d15, [sp, #144]\n"
+        "    add sp, sp, #160\n"
+        "    ret\n" CNS_FUNCTION("cns_begin")
+        "    mov x16, x19\n"
+        "    mov x30, #0\n"
+        "    br x16\n");
+
+void cns_begin(void);
+
+/* Prepares a stack such that `cns_switch` to it calls `start`. */
+static void *cns_prepare_stack(char *top, void (*start)(void)) {
+    void **stack = (void **)((uintptr_t)top & ~(uintptr_t)15) - 20;
+    for (int i = 0; i < 20; i++) stack[i] = 0;
+    stack[0] = (void *)start;
+    stack[11] = (void *)cns_begin;
+    return stack;
+}
+
+#endif
 
 /* A task that has ended while it still was on its stack. */
 static cns_task *cns_ended;

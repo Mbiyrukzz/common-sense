@@ -102,8 +102,15 @@ impl Running {
 
 #[test]
 fn programs_do_the_same_as_in_simulated_runs() {
-    // These show the time, take a minute, or are different with each seed.
-    let others = ["sql_functions", "sql_rows", "sql_tasks", "sql_turns"];
+    // These show the time, take a minute, are different with each seed, or depend on which of two
+    // queries is done first.
+    let others = [
+        "sql_functions",
+        "sql_long_query",
+        "sql_rows",
+        "sql_tasks",
+        "sql_turns",
+    ];
     let all = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/conformance");
     let all = std::fs::read_dir(all)
         .unwrap()

@@ -87,7 +87,7 @@ Native programs do the same as the VM, also random ones, and watch their own mem
 in the same order, and leave nothing behind, wherever they are stopped. `CNS_PROGRAMS=1000 cargo test --test native random` tries
 more programs, with `native_tasks` more of those with tasks, and with `native_outside` more with requests and databases. An error in a
 request frees all that the request had, also if memory runs out anywhere in it. All tests of the real server, the client and real databases
-run a second time with native programs. The programs in `tests/speed` are for measuring.
+run a second time with native programs. `tests/arm/run.sh` does all of this for ARM, in an emulator. The programs in `tests/speed` are for measuring.
 
 ## Documents
 

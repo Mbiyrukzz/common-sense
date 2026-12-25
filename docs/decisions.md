@@ -425,5 +425,5 @@ second until those that read are done. If that is not enough, they try it again 
 
 The [roadmap](roadmap.md) has the goals and the order. The first step for [native programs](native.md) showed that they
 are fast enough. [Databases](databases.md#steps) with SQLite are done as well, and `examples/stock` keeps its data in one. So version
-0.2 is done. Next is 0.3, the other steps for native programs. Steps 2 to 4 are done as well, so everything in the language can be native. What
-is left is step 5, processors of the ARM family and macOS.
+0.2 is done. So is 0.3, the other steps for native programs, on Linux with processors by Intel, AMD and ARM. macOS is still to be tried. Next is
+0.4, which begins with PostgreSQL and MySQL.

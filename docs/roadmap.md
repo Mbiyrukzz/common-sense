@@ -85,9 +85,11 @@ customers had no answer yet. In the end, every answer was true, and nothing was 
 1. Everything without tasks: maps, Strings, decimals, dates, JSON and files. *Done.*
 2. Tasks and channels. *Done.*
 3. HTTP and databases. *Done.* `examples/stock` is a single file of 7.5 MB now.
-4. ARM and macOS.
+4. ARM and macOS. *Done* for ARM. macOS needs somebody with a Mac.
 
 *Done when* every test program does the same in the VM and as a native program, and `examples/stock` runs as a single file.
+
+*Done on 2026-12-25,* on Linux. 165 programs do the same with Intel and with ARM. macOS is still to be tried.
 
 ### 0.4: others can try it
 
@@ -192,6 +194,6 @@ These need a decision by the owner of the project.
 |---|---|---|
 | Which licence? | 0.4 | Apache 2.0 or MIT. Both are common, and let companies use it |
 | Is the name free? "Common sense" is hard to find in a search, and may belong to somebody as a brand | 0.4 | look into it before anything is public |
-| Who has a Mac, and which phone and TV do we test on? | 0.3, 0.6 | computers that can be rented for the Mac, real devices for the others |
+| Who has a Mac, and which phone and TV do we test on? | 0.4, 0.6 | computers that can be rented for the Mac, real devices for the others |
 | Which service of our own runs on it first? | 0.7 | a small one that would not hurt if it stops |
 | Who does the security review, and who pays for it? | 1.0 | |

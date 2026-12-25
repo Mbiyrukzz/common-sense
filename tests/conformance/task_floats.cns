@@ -1,0 +1,42 @@
+// Each task keeps its Floats while others have their turn. Some processors have registers for them that
+// have to be the same after a call.
+// options: --now 2026-12-24T09:30:00Z
+
+fn work(name: String, start: Float) {
+    var a = start
+    var b = start * 2.0
+    var c = start * 3.0
+    var d = start * 4.0
+    var e = start * 5.0
+    var f = start * 6.0
+    var g = start * 7.0
+    var h = start * 8.0
+    var i = start * 9.0
+    var j = start * 10.0
+    for round in 0..5 {
+        a += 0.5
+        b += a
+        c += 0.25
+        d += c
+        e += 1.5
+        f += e
+        g += 0.125
+        h += g
+        i += 2.5
+        j += i
+        sleep(Duration.microseconds(round))
+    }
+    print("${name} ${a} ${b} ${c} ${d} ${e} ${f} ${g} ${h} ${i} ${j}")
+}
+
+fn main() {
+    scope {
+        for i in 1..5 { spawn work("task ${i}", to_float(i) * 1000.0) }
+        work("main", 0.0)
+    }
+    // expect: main 2.5 7.5 1.25 3.75 7.5 22.5 0.625 1.875 12.5 37.5
+    // expect: task 1 1002.5 7007.5 3001.25 19003.75 5007.5 31022.5 7000.625 43001.875 9012.5 55037.5
+    // expect: task 2 2002.5 14007.5 6001.25 38003.75 10007.5 62022.5 14000.625 86001.875 18012.5 110037.5
+    // expect: task 3 3002.5 21007.5 9001.25 57003.75 15007.5 93022.5 21000.625 129001.875 27012.5 165037.5
+    // expect: task 4 4002.5 28007.5 12001.25 76003.75 20007.5 124022.5 28000.625 172001.875 36012.5 220037.5
+}

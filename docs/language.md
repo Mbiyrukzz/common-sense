@@ -1911,7 +1911,8 @@ Tasks take turns in the same order. In a program that starts tasks, short loops 
 HTTP and databases are inside of the program too, so a service is a single file. Requests, errors in them and the end by Ctrl-C are as
 [described above](#http), and so are [databases](#databases).
 
-So far, tasks need a processor by Intel or AMD, and with them HTTP and databases. On others, a program that uses one of these is an error:
+Native programs can be made on Linux, for a processor by Intel or AMD or one of the ARM family with 64 bits. It is always the one that `cns`
+itself runs on. On others, a program that uses tasks, HTTP or databases is an error:
 
 ```
 [E0701] Error: native programs cannot use tasks, HTTP or databases on this processor yet

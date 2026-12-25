@@ -1,6 +1,6 @@
 # Native programs
 
-*Status: approved. The first four [steps](#steps) are done. What programs can use so far is in the
+*Status: approved. All [steps](#steps) are done, except for macOS. What programs can use is in the
 [language reference](language.md#native-programs).*
 
 So far, programs run in the VM. A native program runs directly on the processor, is a single file, and needs no `cns`. That makes
@@ -84,13 +84,15 @@ the same because it is the same code. The library is inside of `cns`. A program 
 | with HTTP and TLS | 5.0 MB |
 | with both, such as `examples/stock` | 7.5 MB |
 
+This is with a processor by Intel or AMD. On ARM, the smallest take up 1.3 MB, and `examples/stock` 6.5 MB.
+
 What has to be fast is in the C itself: elements of lists, counting references, and comparing Strings.
 
 ## Tasks
 
 Any function may wait, and only its own task pauses. That stays so. In the VM this is simple, because calls are in its own memory.
 In a native program, **each task gets a stack of its own**, and to change tasks means to change the stack. This takes a few lines of
-assembly for each kind of processor. So far there are only those for Intel and AMD.
+assembly for each kind of processor. There are those for Intel and AMD, and for ARM with 64 bits.
 
 - A task has 1 MiB of addresses for its stack, but only takes the memory that it uses, at least 4 KB. The system needs another 2 KB for each.
 - Each function that calls others checks at its start that there is enough room left.
@@ -143,6 +145,8 @@ longer true, so finding such mistakes is a part of each step:
   point there is not enough for a request, each time at another place. The other requests go on, and nothing may be left at the end.
   Another service leaves only a certain number of bytes before each thing it does, and a few more in each run. So the memory also runs out
   between two results of the same call.
+- **ARM is tested with an emulator.** This needs about an hour for everything. I also planted mistakes in the assembly. If a register for Floats was not
+  kept, nothing noticed it at first. Intel has no such registers, so no test had thought of them. Now `task_floats.cns` does.
 - **Tasks are stopped everywhere.** With a clock that moves whenever somebody looks at it, a time limit ends at every turn, one after
   another. After each of these runs, nothing may be left, and what was printed has to be the same as in the VM.
 
@@ -267,7 +271,9 @@ Each is finished with its tests and a part in the language reference before the 
 4. *Done.* HTTP and databases. *Test:* the tests of the real server, the client and SQLite, with native programs. An error in a
    request ends only that one and frees everything. Now 164 programs do the same. Two more only end because of `--budget`, which
    native programs do not have.
-5. Processors of the ARM family with 64 bits, and macOS. *Test:* the same programs there.
+5. Processors of the ARM family with 64 bits, and macOS. *Test:* the same programs there. *Done* for ARM with Linux: all 165 programs do the
+   same there, and so do random ones. The tests of the real server, the client and SQLite pass as well. All of this ran in an emulator,
+   as I have no such computer. `tests/arm/run.sh` does it again. The assembly for macOS is there, but nobody has tried it yet: that needs a Mac.
 
 Steps 2 to 5 are version 0.3. Step 4 needs [SQLite in real runs](databases.md#steps), which comes before it.
 
@@ -276,7 +282,8 @@ one that `cns` runs on. WebAssembly, which some TVs need, cannot change stacks b
 
 ## Not known yet
 
-- Whether Clang gives the same results. Only GCC is installed on the computer where I tried this.
+- Whether Clang gives the same results. Only GCC is installed on the computer where I tried this. Macs only have Clang.
+- How fast native programs are on ARM. An emulator cannot tell.
 - Whether short loops can count their rounds with less effort, for example several at a time.
 - Where the library is for another system than the one that `cns` runs on. It has to be there for each of them, and is 12 MB.
 - How much faster Strings could be. In `words`, each of them is an allocation of its own, as in the VM. I have not looked yet at what takes the

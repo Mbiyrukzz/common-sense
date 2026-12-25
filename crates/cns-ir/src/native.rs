@@ -81,7 +81,7 @@ const START: &str = "cns_start";
 const COMMON: [&str; 2] = ["cns", "cns_tasks"];
 
 /// Whether `cns_tasks.c` knows how to change from one task to another on this processor.
-const HAS_TASKS: bool = cfg!(target_arch = "x86_64");
+const HAS_TASKS: bool = cfg!(any(target_arch = "x86_64", target_arch = "aarch64"));
 
 const HEAD: &str = "/* Made by cns. */\n\n#include \"cns.h\"\n";
 

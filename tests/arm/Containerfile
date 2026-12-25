@@ -1,0 +1,7 @@
+# What it takes to build and test `cns` for ARM on a computer with another processor: a C compiler that
+# makes programs for ARM, and QEMU, which runs them. Rust comes from the computer, see `run.sh`.
+FROM docker.io/library/ubuntu:24.04
+
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y -o Acquire::Retries=3 --no-install-recommends \
+        ca-certificates gcc libc6-dev gcc-aarch64-linux-gnu libc6-dev-arm64-cross qemu-user-static \
+    && rm -rf /var/lib/apt/lists/*
