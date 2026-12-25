@@ -1,5 +1,5 @@
-//! Random programs with what native programs can do: numbers, Strings, structs, enums,
-//! generic types, lists and functions.
+//! Random programs with what native programs can do: numbers, Strings and their methods,
+//! structs, enums, generic types, lists and functions.
 //!
 //! The rules for moving are only known roughly here, so some of the programs have errors.
 
@@ -651,6 +651,13 @@ impl Writer {
                     false => format!("E{id}.V{variant}({})", values.join(", ")),
                 }
             }
+            Ty::List(item) if **item == Ty::Text && self.random.percent(40) => {
+                let text = self.operand(&Ty::Text, less);
+                match self.random.percent(30) {
+                    true => format!("{text}.chars()"),
+                    false => format!("{text}.split({})", self.pattern_text()),
+                }
+            }
             Ty::List(item) => {
                 let count = self.random.below(4);
                 let items: Vec<String> = (0..count).map(|_| self.value(item, less)).collect();
@@ -666,6 +673,15 @@ impl Writer {
                     return match self.moves(item) {
                         true => format!("copy({found})"),
                         false => found,
+                    };
+                }
+                if self.random.percent(40) && matches!(**item, Ty::Int | Ty::Float) {
+                    let text = self.operand(&Ty::Text, less);
+                    let find = self.random.percent(50);
+                    return match **item {
+                        Ty::Float => format!("{text}.parse_float()"),
+                        _ if find => format!("{text}.find({})", self.value(&Ty::Text, 0)),
+                        _ => format!("{text}.parse_int()"),
                     };
                 }
                 match self.random.percent(30) {
@@ -821,9 +837,19 @@ impl Writer {
         Some(format!("match {place} {{ {} }}", arms.join(", ")))
     }
 
+    /// A String to look for, which must not be empty. Now and then it is.
+    fn pattern_text(&mut self) -> String {
+        let all = ["a", "e", "tea", "日", "ß", ", ", "1", " ", "e t"];
+        match self.random.percent(2) {
+            true => "\"\"".to_string(),
+            false => format!("\"{}\"", self.random.pick(&all)),
+        }
+    }
+
     fn int(&mut self, depth: usize) -> String {
-        match self.random.below(12) {
+        match self.random.below(13) {
             0 | 1 => self.simple(&Ty::Int),
+            12 => format!("{}.len()", self.operand(&Ty::Text, depth)),
             2 => {
                 let item = self.ty(1);
                 let list = Ty::List(Box::new(item));
@@ -877,8 +903,13 @@ impl Writer {
     }
 
     fn bool(&mut self, depth: usize) -> String {
-        match self.random.below(8) {
+        match self.random.below(9) {
             0 => self.simple(&Ty::Bool),
+            8 => {
+                let (text, part) = (self.operand(&Ty::Text, depth), self.value(&Ty::Text, 0));
+                let method = self.random.pick(&["contains", "starts_with", "ends_with"]);
+                format!("{text}.{method}({part})")
+            }
             1 => format!("!{}", self.operand(&Ty::Bool, depth)),
             2 | 3 => {
                 let (a, b) = self.pair(&Ty::Bool, depth);
@@ -895,8 +926,33 @@ impl Writer {
     }
 
     fn text(&mut self, depth: usize) -> String {
-        match self.random.below(4) {
+        match self.random.below(8) {
             0 => self.simple(&Ty::Text),
+            4 => {
+                let text = self.operand(&Ty::Text, depth);
+                let method = self.random.pick(&["trim", "to_upper", "to_lower"]);
+                format!("{text}.{method}()")
+            }
+            5 => {
+                let text = self.operand(&Ty::Text, depth);
+                let (from, to) = (self.pattern_text(), self.value(&Ty::Text, 0));
+                format!("{text}.replace({from}, {to})")
+            }
+            6 => {
+                let texts = self.operand(&Ty::List(Box::new(Ty::Text)), depth);
+                let texts = typed(&Ty::List(Box::new(Ty::Text)), &texts);
+                format!("{texts}.join({})", self.value(&Ty::Text, 0))
+            }
+            7 => {
+                let Some(place) = self.place(&Ty::Text, false) else {
+                    return self.simple(&Ty::Text);
+                };
+                let (from, to) = (self.random.below(3), 2 + self.random.below(4));
+                if !self.random.percent(3) {
+                    self.guards.push(format!("{place}.len() >= {to}"));
+                }
+                format!("{place}.slice({from}, {to})")
+            }
             1 => {
                 let (a, b) = self.pair(&Ty::Text, depth);
                 format!("({a} + {b})")

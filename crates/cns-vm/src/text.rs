@@ -1,22 +1,82 @@
 //! The functions for strings. Positions and lengths count characters.
+//!
+//! Native programs use them as well, and have other objects than the VM. So these get plain
+//! text, and `MakeText` and `MakeList` turn what comes out into objects.
 
 use crate::TrapKind;
-use crate::heap::{Object, Slot, Text, object};
-use crate::native::Room;
 
 type Result<T> = std::result::Result<T, TrapKind>;
 
-pub fn slice(text: &Text, start: i64, end: i64) -> Result<&str> {
-    let len = text.len();
+/// Makes the strings of a program.
+pub trait MakeText {
+    type Text;
+
+    /// A new string of `size` bytes, which `make` returns.
+    fn text(&self, size: usize, make: impl FnOnce() -> String) -> Result<Self::Text>;
+
+    /// A new string with this text.
+    fn copy(&self, text: &str) -> Result<Self::Text>;
+}
+
+/// Makes the lists of a program that have strings in them.
+pub trait MakeList {
+    type List;
+
+    fn list(&self, texts: impl Iterator<Item = impl AsRef<str>>) -> Result<Self::List>;
+}
+
+/// A text, and how many characters it has.
+#[derive(Clone, Copy)]
+pub struct Counted<'a> {
+    pub text: &'a str,
+    pub len: usize,
+}
+
+impl<'a> Counted<'a> {
+    /// True if every character takes up one byte, so that positions in the
+    /// text are the same as positions in its bytes.
+    fn is_ascii(self) -> bool {
+        self.len == self.text.len()
+    }
+
+    /// The number of characters before a byte.
+    fn position(self, byte: usize) -> usize {
+        match self.is_ascii() {
+            true => byte,
+            false => self.text[..byte].chars().count(),
+        }
+    }
+
+    /// The characters from `start` up to `end`. Both have to exist.
+    fn part(self, start: usize, end: usize) -> &'a str {
+        if self.is_ascii() {
+            return &self.text[start..end];
+        }
+        let skip = |text: &str, count: usize| match text.char_indices().nth(count) {
+            Some((at, _)) => at,
+            None => text.len(),
+        };
+        let rest = &self.text[skip(self.text, start)..];
+        &rest[..skip(rest, end - start)]
+    }
+}
+
+/// Where `part` first appears.
+pub fn find(all: Counted, part: &str) -> Option<i64> {
+    all.text.find(part).map(|at| all.position(at) as i64)
+}
+
+pub fn slice(all: Counted<'_>, start: i64, end: i64) -> Result<&str> {
+    let len = all.len;
     let position = |at: i64| usize::try_from(at).ok().filter(|&at| at <= len);
     match (position(start), position(end)) {
-        (Some(from), Some(to)) if from <= to => Ok(text.slice(from, to)),
+        (Some(from), Some(to)) if from <= to => Ok(all.part(from, to)),
         _ => Err(TrapKind::NoSuchSlice { start, end, len }),
     }
 }
 
 /// Puts `to` wherever `from` is in `all`. `None` if it is nowhere.
-pub fn replace(all: &str, from: &str, to: &str, room: &Room) -> Result<Option<Slot>> {
+pub fn replace<M: MakeText>(all: &str, from: &str, to: &str, make: &M) -> Result<Option<M::Text>> {
     if from.is_empty() {
         return Err(TrapKind::EmptyPattern);
     }
@@ -26,47 +86,53 @@ pub fn replace(all: &str, from: &str, to: &str, room: &Room) -> Result<Option<Sl
     }
     let kept = all.len() - count * from.len();
     let size = kept.saturating_add(count.saturating_mul(to.len()));
-    room.text(size, || all.replace(from, to)).map(Some)
+    make.text(size, || all.replace(from, to)).map(Some)
 }
 
-pub fn split(text: &str, separator: &str, room: &Room) -> Result<Slot> {
+pub fn split<M: MakeList>(text: &str, separator: &str, make: &M) -> Result<M::List> {
     match separator {
         "" => Err(TrapKind::EmptyPattern),
-        _ => room.list(text.split(separator)),
+        _ => make.list(text.split(separator)),
     }
 }
 
-pub fn chars(text: &str, room: &Room) -> Result<Slot> {
+pub fn chars<M: MakeList>(text: &str, make: &M) -> Result<M::List> {
     let chars = text.char_indices();
-    room.list(chars.map(|(at, c)| &text[at..at + c.len_utf8()]))
+    make.list(chars.map(|(at, c)| &text[at..at + c.len_utf8()]))
 }
 
-pub fn upper(text: &Text, room: &Room) -> Result<Slot> {
-    let str = text.str();
-    if text.is_ascii() {
-        return room.text(str.len(), || str.to_ascii_uppercase());
+pub fn upper<M: MakeText>(all: Counted, make: &M) -> Result<M::Text> {
+    let text = all.text;
+    if all.is_ascii() {
+        return make.text(text.len(), || text.to_ascii_uppercase());
     }
-    let size = str.chars().flat_map(char::to_uppercase);
-    room.text(size.map(char::len_utf8).sum(), || str.to_uppercase())
+    let size = text.chars().flat_map(char::to_uppercase);
+    make.text(size.map(char::len_utf8).sum(), || text.to_uppercase())
 }
 
-pub fn lower(text: &Text, room: &Room) -> Result<Slot> {
-    let str = text.str();
-    if text.is_ascii() {
-        return room.text(str.len(), || str.to_ascii_lowercase());
+pub fn lower<M: MakeText>(all: Counted, make: &M) -> Result<M::Text> {
+    let text = all.text;
+    if all.is_ascii() {
+        return make.text(text.len(), || text.to_ascii_lowercase());
     }
     // A sigma has another form at the end of a word, but of the same size.
-    let size = str.chars().flat_map(char::to_lowercase);
-    room.text(size.map(char::len_utf8).sum(), || str.to_lowercase())
+    let size = text.chars().flat_map(char::to_lowercase);
+    make.text(size.map(char::len_utf8).sum(), || text.to_lowercase())
 }
 
-pub fn join(list: &Object, separator: &str, room: &Room) -> Result<Slot> {
-    let texts = || list.objects().iter().map(|slot| object(slot).str());
-    let between = separator.len().saturating_mul(list.len().saturating_sub(1));
-    let size = texts().fold(between, |sum, text| sum.saturating_add(text.len()));
-    room.text(size, || {
+pub fn join<'a, M: MakeText>(
+    texts: impl ExactSizeIterator<Item = &'a str> + Clone,
+    separator: &str,
+    make: &M,
+) -> Result<M::Text> {
+    let between = separator
+        .len()
+        .saturating_mul(texts.len().saturating_sub(1));
+    let sizes = texts.clone().map(str::len);
+    let size = sizes.fold(between, |sum, size| sum.saturating_add(size));
+    make.text(size, || {
         let mut all = String::with_capacity(size);
-        for (i, text) in texts().enumerate() {
+        for (i, text) in texts.enumerate() {
             if i > 0 {
                 all.push_str(separator);
             }
@@ -106,6 +172,25 @@ pub fn parse_float(text: &str) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn positions_count_characters() {
+        for text in ["", "abc", "añ→😀z"] {
+            let chars: Vec<char> = text.chars().collect();
+            let len = chars.len();
+            let all = Counted { text, len };
+            for end in 0..=len {
+                for start in 0..=end {
+                    let expected: String = chars[start..end].iter().collect();
+                    assert_eq!(slice(all, start as i64, end as i64).unwrap(), expected);
+                }
+                assert_eq!(all.position(all.part(0, end).len()), end);
+            }
+            for (start, end) in [(-1, 0), (1, 0), (0, len as i64 + 1), (i64::MIN, i64::MAX)] {
+                assert!(slice(all, start, end).is_err());
+            }
+        }
+    }
 
     #[test]
     fn numbers_are_read_as_they_are_written() {

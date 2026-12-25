@@ -12,6 +12,7 @@ use crate::TrapKind;
 use crate::decimal;
 use crate::heap::{Given, Key, List, Map, Object, Slot, Text, object};
 use crate::native::Room;
+use crate::text::MakeText;
 use crate::word::Word;
 
 type Result<T> = std::result::Result<T, TrapKind>;

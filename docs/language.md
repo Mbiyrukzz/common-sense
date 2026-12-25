@@ -1891,8 +1891,7 @@ is different:
 - `--seed`, `--budget` and the other options of `run` do not exist. Look for mistakes with `cns run`.
 
 Not everything can be in a native program yet. These are missing: maps, tasks, channels, decimals, dates and times, JSON,
-files, HTTP, databases, and the [methods of String](#strings) together with `join`. Using one of them, also by way of a
-package, is an error:
+files, HTTP and databases. Using one of them, also by way of a package, is an error:
 
 ```
 [E0701] Error: native programs cannot use maps yet

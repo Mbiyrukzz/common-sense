@@ -16,6 +16,7 @@ use crate::http::{Headers, Request, Response, SendError, path};
 use crate::native::{Registers, Room};
 use crate::network::{Event, Listen, Network, Outgoing};
 use crate::tasks::{At, TaskId, Waits};
+use crate::text::MakeText;
 use crate::{TrapKind, Vm, calendar};
 
 type Result<T> = std::result::Result<T, TrapKind>;

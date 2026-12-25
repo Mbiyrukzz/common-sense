@@ -11,6 +11,7 @@ use cns_bytecode::{ArgsIdx, Files, Native};
 use crate::heap::{Charge, List, Meter, OBJECT, Object, SLOT, Slot, object};
 use crate::native::{Registers, Room};
 use crate::tasks::{At, TaskId, Waits};
+use crate::text::{MakeList, MakeText};
 use crate::word::Word;
 use crate::{TrapKind, Vm, calendar};
 

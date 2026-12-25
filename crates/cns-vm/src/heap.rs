@@ -17,6 +17,7 @@ use crate::channel::Channel;
 use crate::databases::Link;
 use crate::decimal::compare;
 use crate::tasks::TaskId;
+use crate::text::Counted;
 use crate::word::Word;
 
 type Result<T> = std::result::Result<T, TrapKind>;
@@ -155,39 +156,15 @@ impl Text {
         &self.text
     }
 
-    /// The number of characters.
-    pub fn len(&self) -> usize {
+    /// The same with the number of characters.
+    pub fn counted(&self) -> Counted<'_> {
         if self.len.get() == UNKNOWN {
             self.len.set(self.text.chars().count());
         }
-        self.len.get()
-    }
-
-    /// True if every character takes up one byte, so that positions in the
-    /// text are the same as positions in its bytes.
-    pub fn is_ascii(&self) -> bool {
-        self.len() == self.text.len()
-    }
-
-    /// The number of characters before a byte.
-    pub fn position(&self, byte: usize) -> usize {
-        match self.is_ascii() {
-            true => byte,
-            false => self.text[..byte].chars().count(),
+        Counted {
+            text: &self.text,
+            len: self.len.get(),
         }
-    }
-
-    /// The characters from `start` up to `end`. Both have to exist.
-    pub fn slice(&self, start: usize, end: usize) -> &str {
-        if self.is_ascii() {
-            return &self.text[start..end];
-        }
-        let skip = |text: &str, count: usize| match text.char_indices().nth(count) {
-            Some((at, _)) => at,
-            None => text.len(),
-        };
-        let rest = &self.text[skip(&self.text, start)..];
-        &rest[..skip(rest, end - start)]
     }
 }
 
@@ -1024,23 +1001,6 @@ mod tests {
 
     fn text_of(text: &Object, meter: &Rc<Meter>) -> Slot {
         Object::Text(Text::new(text.str().to_string(), meter).unwrap()).into()
-    }
-
-    #[test]
-    fn positions_in_a_text_count_characters() {
-        let meter = Meter::new(1 << 20);
-        for text in ["", "abc", "añ→😀z"] {
-            let chars: Vec<char> = text.chars().collect();
-            let text = Text::new(text.to_string(), &meter).unwrap();
-            assert_eq!(text.len(), chars.len());
-            for end in 0..=chars.len() {
-                for start in 0..=end {
-                    let expected: String = chars[start..end].iter().collect();
-                    assert_eq!(text.slice(start, end), expected);
-                }
-                assert_eq!(text.position(text.slice(0, end).len()), end);
-            }
-        }
     }
 
     /// Each string takes up as much as the largest of these.

@@ -60,6 +60,8 @@ typedef struct {
     int64_t refs;
     /* In bytes. */
     int64_t size;
+    /* In characters, or less than 0 until somebody asks. */
+    int64_t length;
     char bytes[];
 } cns_text;
 
@@ -74,6 +76,8 @@ typedef struct {
 } cns_part;
 
 int cns_start(void (*program)(void));
+
+/* What the language calls is not here: the C of a program declares what it needs of that. */
 
 _Noreturn void cns_overflow(void);
 _Noreturn void cns_divided_by_zero(void);
@@ -190,6 +194,7 @@ cns_text *cns_new_text(size_t size) {
     cns_text *text = cns_allocate(sizeof(cns_text) + size);
     text->refs = 1;
     text->size = (int64_t)size;
+    text->length = -1;
     return text;
 }
 
@@ -312,6 +317,20 @@ static __attribute__((noinline, unused)) cns_list *cns_grow(cns_list *list) {
             list = (void *)cns_grow(&list->head);                                   \
         }                                                                           \
     } while (0)
+
+/* For the library, which makes Lists of Strings. */
+
+cns_list *cns_new_list(const cns_kind *kind) {
+    cns_list *list = cns_allocate(cns_list_size(kind, 0));
+    *list = (cns_list){.refs = 1, .kind = kind};
+    return list;
+}
+
+cns_list *cns_add_text(cns_list *list, cns_text *text) {
+    if (list->size == list->room) list = cns_grow(list);
+    ((cns_text **)(list + 1))[list->size++] = text;
+    return list;
+}
 
 /* Moves the elements from a position on. */
 static inline void cns_shift(void *list, int64_t from, int64_t by) {

@@ -1,8 +1,9 @@
 // options: --memory 1
 fn main() {
     var text = "a,"
-    for i in 0..13 { text += text }
-    print(text.split(",").len())  // expect: 8193
-    text += text
+    for i in 0..12 { text += text }
+    print(text.split(",").len())  // expect: 4097
+    // As text, this is small. As Strings, it is not.
+    for i in 0..3 { text += text }
     print(text.split(",").len())  // expect-trap: R0010
 }

@@ -4,10 +4,10 @@
 //! a pointer, and is 0 once it was moved or cleared. Every function has one way out, which
 //! frees what it still holds.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write;
 
-use cns_bytecode::{CollectionIdx, Effect, Native, Pos, Ty};
+use cns_bytecode::{CollectionIdx, Effect, Kind as Form, Native, Pos, Ty};
 use cns_sema::hir::{BinOp, FuncId, LocalId, UnOp};
 use cns_syntax::{Diagnostic, Sources, Span, is_std};
 
@@ -38,6 +38,7 @@ pub fn generate(
         sources,
         texts: HashMap::new(),
         constants: String::new(),
+        natives: BTreeMap::new(),
     };
     let functions: Vec<String> = used.iter().map(|&func| program.function(func)).collect();
 
@@ -56,6 +57,9 @@ pub fn generate(
         }
     }
     out.push('\n');
+    for declaration in program.natives.values() {
+        line!(out, "{declaration}");
+    }
     out += &program.constants;
     out.push('\n');
     for &func in &used {
@@ -138,7 +142,7 @@ fn used(
 fn not_yet(stmt: &Stmt, body: &Body, collections: &[Contents]) -> Option<&'static str> {
     let (dst, value) = match &stmt.kind {
         StmtKind::Assign(dst, value) => (*dst, value),
-        StmtKind::Native { func, .. } => return Some(library(*func)),
+        StmtKind::Native { func, .. } => return library(*func),
         StmtKind::OpenScope { .. }
         | StmtKind::JoinScope
         | StmtKind::CancelScope
@@ -193,30 +197,76 @@ fn in_type(ty: Ty, collections: &[Contents], seen: &mut BTreeSet<usize>) -> Opti
     }
 }
 
-/// What a function of the VM is for.
-fn library(func: Native) -> &'static str {
+/// What a function of the VM is for, if there is none for native programs yet.
+fn library(func: Native) -> Option<&'static str> {
     match func.effects() {
-        [Effect::Files] => return "files",
-        [Effect::Network] => return "HTTP",
+        [Effect::Files] => return Some("files"),
+        [Effect::Network] => return Some("HTTP"),
         [] => {}
-        _ => return "databases",
+        _ => return Some("databases"),
     }
     // They are named after what they work with.
     let name = format!("{func:?}");
     let about = |words: &[&str]| words.iter().any(|word| name.contains(word));
     if about(&["Json", "FloatDigits"]) {
-        "JSON"
+        Some("JSON")
     } else if about(&["Decimal"]) {
-        "decimals"
+        Some("decimals")
     } else if about(&["Date", "Time", "Duration", "Days", "Now"]) {
-        "dates and times"
+        Some("dates and times")
     } else if about(&["Url", "Request", "Response"]) {
-        "HTTP"
+        Some("HTTP")
     } else if about(&["File"]) {
-        "files"
+        Some("files")
     } else {
-        "functions of String"
+        None
     }
+}
+
+/// The name of a function of the library in C: `cns_to_upper` for `ToUpper`.
+fn native_name(func: Native) -> String {
+    let mut name = "cns".to_string();
+    for c in format!("{func:?}").chars() {
+        if c.is_ascii_uppercase() {
+            name.push('_');
+        }
+        name.push(c.to_ascii_lowercase());
+    }
+    name
+}
+
+/// Declares a function of the library. It gets the types of the Lists that it makes, then its
+/// arguments, and then where the results go. If there is only one, that is returned.
+fn declare(func: Native) -> String {
+    let ty = |form: Form| match form {
+        Form::Int => "int64_t ",
+        Form::Float => "double ",
+        Form::Bool => "bool ",
+        Form::Str => "cns_text *",
+        _ => "void *",
+    };
+    let results = func.results();
+    let made = results.iter().filter(|form| is_collection(**form));
+    let mut params: Vec<String> = made.map(|_| "const cns_kind *".to_string()).collect();
+    params.extend(func.params().iter().map(|&form| match form.is_object() {
+        true => format!("const {}", ty(form)),
+        false => ty(form).to_string(),
+    }));
+    let result = match results {
+        [form] => ty(*form),
+        _ => {
+            params.extend(results.iter().map(|&form| format!("{}*", ty(form))));
+            "void "
+        }
+    };
+    if params.is_empty() {
+        params.push("void".to_string());
+    }
+    format!("{result}{}({});", native_name(func), params.join(", "))
+}
+
+fn is_collection(form: Form) -> bool {
+    form.is_object() && form != Form::Str
 }
 
 /// The name of a function in C. The number makes it different from all others.
@@ -253,6 +303,8 @@ struct Program<'a> {
     texts: HashMap<String, usize>,
     /// The C for these, and for the places in functions.
     constants: String,
+    /// The functions of the library that it calls, with their declarations.
+    natives: BTreeMap<String, String>,
 }
 
 impl Program<'_> {
@@ -352,9 +404,11 @@ impl Program<'_> {
             // The zero that C adds at the end does not count.
             line!(
                 self.constants,
-                "static struct {{ int64_t refs, size; char bytes[{}]; }} t{id} = {{1, {}, {}}};",
+                "static struct {{ int64_t refs, size, length; char bytes[{}]; }} t{id} = \
+                 {{1, {}, {}, {}}};",
                 text.len() + 1,
                 text.len(),
+                text.chars().count(),
                 quoted(text)
             );
         }
@@ -631,8 +685,12 @@ impl Emitter<'_, '_> {
                     "    cns_sort_{form}(&v{list}->items->p0, v{list}->head.size);"
                 );
             }
-            StmtKind::Native { .. }
-            | StmtKind::OpenScope { .. }
+            StmtKind::Native {
+                func,
+                args,
+                results,
+            } => self.native(*func, args, results, span),
+            StmtKind::OpenScope { .. }
             | StmtKind::JoinScope
             | StmtKind::CancelScope
             | StmtKind::Spawn { .. }
@@ -676,6 +734,39 @@ impl Emitter<'_, '_> {
                 1 => self.set(to, "r"),
                 _ => self.set(to, &format!("r.p{i}")),
             }
+        }
+        line!(self.out, "    }}");
+    }
+
+    /// Calls a function of the library, which leaves its arguments as they are.
+    fn native(&mut self, func: Native, args: &[LocalId], results: &[LocalId], span: Span) {
+        self.at(span);
+        // The table has all numbers before all objects.
+        let in_order = |locals: &[LocalId]| {
+            let mut locals = locals.to_vec();
+            locals.sort_by_key(|&local| self.body.locals[local].is_object());
+            locals
+        };
+        let (args, results) = (in_order(args), in_order(results));
+        let name = native_name(func);
+        let known = self.program.natives.entry(name.clone());
+        known.or_insert_with(|| declare(func));
+        let made = results.iter().filter_map(|&to| self.list(to));
+        let mut given: Vec<String> = made.map(|idx| format!("&kind{}", idx.idx())).collect();
+        given.extend(args.iter().map(|arg| format!("v{arg}")));
+        if let [to] = results[..] {
+            self.set(to, &format!("{name}({})", given.join(", ")));
+            return;
+        }
+        line!(self.out, "    {{");
+        for (i, &to) in results.iter().enumerate() {
+            let ty = self.program.ty(self.body.locals[to]);
+            line!(self.out, "    {ty}r{i} = 0;");
+            given.push(format!("&r{i}"));
+        }
+        line!(self.out, "    {name}({});", given.join(", "));
+        for (i, &to) in results.iter().enumerate() {
+            self.set(to, &format!("r{i}"));
         }
         line!(self.out, "    }}");
     }

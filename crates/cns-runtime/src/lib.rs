@@ -5,13 +5,19 @@
 //! `cns.h` says, as nothing can check that. The C comes from the compiler, and never from
 //! somebody else.
 
+mod objects;
+mod text;
+
 use std::cell::RefCell;
 use std::ffi::{CStr, c_char, c_int};
 use std::fmt::Display;
 use std::io::{self, ErrorKind, Write};
 use std::process::exit;
 
-use cns_vm::{Limits, Pos, TrapKind, append_float, call_lines, float_order, place};
+use cns_vm::text::MakeText;
+use cns_vm::{Pos, TrapKind, append_float, call_lines, float_order, place};
+
+use crate::objects::{MAX_TEXT, New, Str, Text};
 
 /// How much memory the calls of a program can take up. Only what is used counts.
 const STACK: usize = 256 << 20;
@@ -40,14 +46,6 @@ struct Frame {
     at: u32,
 }
 
-/// A String. The bytes come right after it.
-#[repr(C)]
-pub struct Text {
-    refs: i64,
-    size: i64,
-    bytes: [u8; 0],
-}
-
 #[repr(C)]
 #[derive(Clone, Copy, PartialEq)]
 #[expect(dead_code, reason = "made in C")]
@@ -66,6 +64,11 @@ union Value {
     text: *const Text,
 }
 
+/// What a function of the language gives, unless it stops the program.
+fn or_stop<T>(result: Result<T, TrapKind>) -> T {
+    result.unwrap_or_else(|kind| stop(kind))
+}
+
 /// Something to put into a String.
 #[repr(C)]
 pub struct Part {
@@ -76,30 +79,6 @@ pub struct Part {
 unsafe extern "C" {
     static cns_top: *const Frame;
     static mut cns_limit: *mut c_char;
-    fn cns_new_text(size: usize) -> *mut Text;
-}
-
-/// The bytes of a String.
-///
-/// # Safety
-/// `text` has to be a String that nobody frees or changes as long as the result is used.
-unsafe fn str<'a>(text: *const Text) -> &'a str {
-    // SAFETY: the bytes of a String come right after it, and `size` says how many there are.
-    // They are UTF-8, as they are from the source, which is, or from `make_text`.
-    unsafe {
-        let bytes = (&raw const (*text).bytes).cast::<u8>();
-        str::from_utf8_unchecked(std::slice::from_raw_parts(bytes, (*text).size as usize))
-    }
-}
-
-fn make_text(text: &str) -> *mut Text {
-    // SAFETY: C makes room for this many bytes, and nobody else knows of them yet.
-    unsafe {
-        let made = cns_new_text(text.len());
-        let bytes = (&raw mut (*made).bytes).cast::<u8>();
-        std::ptr::copy_nonoverlapping(text.as_ptr(), bytes, text.len());
-        made
-    }
 }
 
 /// The active calls as lines of a report, innermost first.
@@ -191,8 +170,8 @@ pub extern "C" fn cns_no_position(at: i64, size: i64) -> ! {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cns_not_true(condition: *const Text) -> ! {
     // SAFETY: the caller promises this.
-    let condition = unsafe { str(condition) };
-    stop(TrapKind::NotTrue(condition.to_string()))
+    let condition = unsafe { Str::new(condition) };
+    stop(TrapKind::NotTrue(condition.str().to_string()))
 }
 
 fn print(value: impl Display) {
@@ -226,7 +205,7 @@ pub extern "C" fn cns_print_bool(value: bool) {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cns_print_text(value: *const Text) {
     // SAFETY: the caller promises this.
-    print(unsafe { str(value) });
+    print(unsafe { Str::new(value) }.str());
 }
 
 /// Joins the text forms of these parts.
@@ -241,7 +220,6 @@ pub unsafe extern "C" fn cns_format(parts: *const Part, count: usize) -> *mut Te
     }
     // SAFETY: the caller promises this.
     let parts = unsafe { std::slice::from_raw_parts(parts, count) };
-    let max = Limits::default().max_string;
     TEXT.with_borrow_mut(|text| {
         text.clear();
         for part in parts {
@@ -251,14 +229,14 @@ pub unsafe extern "C" fn cns_format(parts: *const Part, count: usize) -> *mut Te
                     Kind::Int => *text += &part.value.int.to_string(),
                     Kind::Float => append_float(part.value.float, text),
                     Kind::Bool => *text += if part.value.bool { "true" } else { "false" },
-                    Kind::Text => *text += str(part.value.text),
+                    Kind::Text => *text += Str::new(part.value.text).str(),
                 }
             }
-            if text.len() > max {
+            if text.len() > MAX_TEXT {
                 stop(TrapKind::StringTooLong);
             }
         }
-        make_text(text)
+        or_stop(New.copy(text))
     })
 }
 
@@ -292,5 +270,7 @@ pub unsafe extern "C" fn cns_sort_floats(list: *mut f64, count: usize) {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cns_sort_texts(list: *mut *const Text, count: usize) {
     // SAFETY: the caller promises this.
-    unsafe { items(list, count).sort_unstable_by(|a, b| str(*a).cmp(str(*b))) };
+    unsafe {
+        items(list, count).sort_unstable_by(|a, b| Str::new(*a).str().cmp(Str::new(*b).str()))
+    };
 }

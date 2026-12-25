@@ -12,6 +12,7 @@ use crate::calendar::{self, Day};
 use crate::decimal::{self, Rounding};
 use crate::heap::{List, Meter, Object, Slot, Text, object};
 use crate::json::{self, Json};
+use crate::text::{Counted, MakeList, MakeText};
 use crate::word::Word;
 use crate::{Clock, Disk, FileError, Host, Limits, TrapKind, http, text};
 
@@ -36,9 +37,12 @@ impl<'a> Room<'a> {
             disk: host.disk,
         }
     }
+}
 
-    /// A new string of `size` bytes, which `make` returns.
-    pub fn text(&self, size: usize, make: impl FnOnce() -> String) -> Result<Slot> {
+impl MakeText for Room<'_> {
+    type Text = Slot;
+
+    fn text(&self, size: usize, make: impl FnOnce() -> String) -> Result<Slot> {
         if size > self.max {
             return Err(TrapKind::StringTooLong);
         }
@@ -48,11 +52,15 @@ impl<'a> Room<'a> {
         Ok(Object::Text(Text::new(text, self.meter)?).into())
     }
 
-    pub fn copy(&self, text: &str) -> Result<Slot> {
+    fn copy(&self, text: &str) -> Result<Slot> {
         self.text(text.len(), || text.to_string())
     }
+}
 
-    pub fn list(&self, texts: impl Iterator<Item = impl AsRef<str>>) -> Result<Slot> {
+impl MakeList for Room<'_> {
+    type List = Slot;
+
+    fn list(&self, texts: impl Iterator<Item = impl AsRef<str>>) -> Result<Slot> {
         let width = Files {
             words: 0,
             objects: 1,
@@ -107,12 +115,12 @@ impl<'a> Registers<'a> {
         &self.objects[self.args[i].o()]
     }
 
-    fn text(&self, i: usize) -> &Text {
-        object(self.slot(i)).text()
+    fn counted(&self, i: usize) -> Counted<'_> {
+        object(self.slot(i)).text().counted()
     }
 
     pub fn str(&self, i: usize) -> &str {
-        self.text(i).str()
+        object(self.slot(i)).str()
     }
 
     /// `part` of the string in an argument. If that is all of it, they share it.
@@ -285,29 +293,32 @@ pub fn call(
     let decimals = |regs: &Registers| (regs.decimal(0), regs.decimal(2));
     let order = |regs: &Registers| decimal::compare(regs.decimal(0), regs.decimal(2));
     match func {
-        Native::Length => regs.give(regs.text(0).len() as i64),
+        Native::Length => regs.give(regs.counted(0).len as i64),
         Native::Contains => regs.give(regs.str(0).contains(regs.str(1))),
         Native::StartsWith => regs.give(regs.str(0).starts_with(regs.str(1))),
         Native::EndsWith => regs.give(regs.str(0).ends_with(regs.str(1))),
         Native::Find => {
-            let all = regs.text(0);
-            let at = all.str().find(regs.str(1));
-            regs.give_option(at.map(|at| [all.position(at) as i64]), 0)
+            let at = text::find(regs.counted(0), regs.str(1));
+            regs.give_option(at.map(|at| [at]), 0)
         }
         Native::Slice => {
-            let part = text::slice(regs.text(2), regs.int(0), regs.int(1))?;
+            let part = text::slice(regs.counted(2), regs.int(0), regs.int(1))?;
             regs.give_object(regs.part(2, part, room)?)
         }
         Native::Trim => regs.give_object(regs.part(0, regs.str(0).trim(), room)?),
-        Native::ToUpper => regs.give_object(text::upper(regs.text(0), room)?),
-        Native::ToLower => regs.give_object(text::lower(regs.text(0), room)?),
+        Native::ToUpper => regs.give_object(text::upper(regs.counted(0), room)?),
+        Native::ToLower => regs.give_object(text::lower(regs.counted(0), room)?),
         Native::Replace => {
             let new = text::replace(regs.str(0), regs.str(1), regs.str(2), room)?;
             regs.give_object(new.unwrap_or_else(|| regs.slot(0).clone()))
         }
         Native::Split => regs.give_object(text::split(regs.str(0), regs.str(1), room)?),
         Native::Chars => regs.give_object(text::chars(regs.str(0), room)?),
-        Native::Join => regs.give_object(text::join(object(regs.slot(0)), regs.str(1), room)?),
+        Native::Join => {
+            let texts = object(regs.slot(0)).objects().iter();
+            let texts = texts.map(|slot| object(slot).str());
+            regs.give_object(text::join(texts, regs.str(1), room)?)
+        }
         Native::ParseInt => regs.give_option(text::parse_int(regs.str(0)).map(|n| [n]), 0),
         Native::ParseFloat => regs.give_option(text::parse_float(regs.str(0)).map(|x| [x]), 0.0),
         Native::ParseDecimal => {

@@ -34,9 +34,15 @@ fn main() {
     run(cargo);
 
     let library = target.join("release/libcns_runtime.a");
+    let sources = fs::read_dir(crates.join("cns-runtime/src")).unwrap();
+    let sources = sources.map(|entry| entry.unwrap().path());
+    let mut sources: Vec<PathBuf> = sources
+        .filter(|path| path.extension() == Some("rs".as_ref()))
+        .collect();
+    sources.sort();
     let small = out.join("cns_runtime.o");
     if env::var("CARGO_CFG_TARGET_OS").unwrap() == "linux" {
-        shrink(&crates.join("cns-runtime/src/lib.rs"), &library, &small);
+        shrink(&sources, &library, &small);
     } else {
         fs::copy(library, small).unwrap();
     }
@@ -44,9 +50,11 @@ fn main() {
 
 /// Leaves out everything that the functions for C do not need. That is most of it: the library
 /// is 24 MB, and this is less than 1.
-fn shrink(source: &Path, library: &Path, small: &Path) {
-    let source = fs::read_to_string(source).unwrap();
-    let functions = source.split("extern \"C\" fn cns_").skip(1);
+fn shrink(sources: &[PathBuf], library: &Path, small: &Path) {
+    let read = |path: &PathBuf| fs::read_to_string(path).unwrap();
+    let source: String = sources.iter().map(read).collect();
+    // Some of them are what the library needs from C, and stay missing.
+    let functions = source.split("fn cns_").skip(1);
     let functions = functions.map(|rest| rest.split('(').next().unwrap());
     let mut linker = Command::new(env::var_os("CC").unwrap_or("cc".into()));
     linker.args(["-r", "-nostdlib", "-Wl,--gc-sections,--strip-debug"]);

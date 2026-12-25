@@ -20,7 +20,7 @@ mod random;
 mod report;
 mod requests;
 mod tasks;
-mod text;
+pub mod text;
 mod word;
 
 use std::cmp::Ordering;

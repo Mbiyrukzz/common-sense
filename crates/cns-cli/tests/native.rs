@@ -13,6 +13,7 @@ use std::process::{Command, Output, Stdio};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use cns_bytecode::{Kind, Native};
 use programs::random_program;
 
 fn cns(args: &[&str]) -> Output {
@@ -243,6 +244,79 @@ fn random_programs_do_the_same() {
     // The others have errors, as the ones that write them do not know all rules.
     assert!(same * 2 >= count, "only {same} of {count} programs compile");
     assert!(stopped * 2 <= same, "{stopped} of {same} are stopped");
+}
+
+/// The C calls the functions in Rust as `Native` describes them, and nothing else checks that
+/// they are like that.
+#[test]
+fn the_library_fits_the_table() {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../cns-runtime/src");
+    let mut source = String::new();
+    for entry in std::fs::read_dir(folder).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|extension| extension == "rs") {
+            source += &std::fs::read_to_string(path).unwrap();
+        }
+    }
+    // Those in `for_c!`, on one line each.
+    let functions = source.split("    fn cns_").skip(1);
+    let functions: Vec<(String, String)> = functions
+        .map(|rest| rest.split(" {\n").next().unwrap())
+        .filter(|head| !head.contains(';'))
+        .map(|head| {
+            let head = head.split_whitespace().collect::<Vec<_>>().join(" ");
+            let (name, types) = head.split_once('(').unwrap();
+            let (params, result) = types.rsplit_once(')').unwrap();
+            let params = params.trim_end_matches(", ").split(", ");
+            let params = params.filter_map(|param| Some(param.split_once(": ")?.1));
+            let result = result.strip_prefix(" -> ").unwrap_or("()");
+            let types = params.collect::<Vec<_>>().join(", ");
+            (name.to_string(), format!("({types}) -> {result}"))
+        })
+        .collect();
+
+    let mut found = 0;
+    for &native in Native::ALL {
+        let (params, results) = (native.params(), native.results());
+        let made = |kind: Kind| match kind {
+            Kind::Int => "i64",
+            Kind::Float => "f64",
+            Kind::Bool => "bool",
+            Kind::Str => "*mut Text",
+            Kind::Strs => "*mut List",
+            _ => "?",
+        };
+        let given = |kind: Kind| match kind {
+            Kind::Str => "Str",
+            Kind::Strs => "Strs",
+            _ => made(kind),
+        };
+        let lists = results.iter().filter(|kind| made(**kind) == "*mut List");
+        let mut types: Vec<String> = lists.map(|_| "*const ListKind".to_string()).collect();
+        types.extend(params.iter().map(|&kind| given(kind).to_string()));
+        let result = match results {
+            [kind] => made(*kind),
+            _ => {
+                types.extend(results.iter().map(|&kind| format!("&mut {}", made(kind))));
+                "()"
+            }
+        };
+        // `ToUpper` has the name `cns_to_upper`.
+        let mut name = String::new();
+        for c in format!("{native:?}").chars() {
+            if c.is_uppercase() && !name.is_empty() {
+                name.push('_');
+            }
+            name.extend(c.to_lowercase());
+        }
+        if let Some((_, types_there)) = functions.iter().find(|(known, _)| *known == name) {
+            let wanted = format!("({}) -> {result}", types.join(", "));
+            assert_eq!(*types_there, wanted, "{native:?}");
+            found += 1;
+        }
+    }
+    assert_eq!(found, functions.len(), "some are not in the table");
+    assert!(found >= 15);
 }
 
 #[test]

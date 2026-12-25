@@ -59,6 +59,9 @@ fn main() {
     print(position(mixed, "z"))                // expect: at 4
     print(position(mixed, "→"))                // expect: at 2
     show(mixed.chars())                        // expect: 5: [a|ñ|→|😀|z]
+    // The same for one that is not in the source.
+    let made = mixed + mixed
+    print("${made.len()} ${made.slice(3, 7)} ${made.len()}")  // expect: 10 😀zañ 10
 
     show("a,b,,c".split(","))                  // expect: 4: [a|b||c]
     show(",a,".split(","))                     // expect: 3: [|a|]
