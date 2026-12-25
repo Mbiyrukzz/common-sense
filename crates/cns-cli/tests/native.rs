@@ -10,16 +10,20 @@ mod programs;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use cns_bytecode::{Kind, Native};
 use programs::random_program;
 
+/// Where these tests keep object files. Nothing is there when they start.
+static CACHE: LazyLock<PathBuf> = LazyLock::new(|| scratch("cache"));
+
 fn cns(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_cns"))
         .args(args)
+        .env("XDG_CACHE_HOME", &*CACHE)
         .output()
         .expect("cns should start")
 }
@@ -49,23 +53,40 @@ fn result(output: &Output) -> (Option<i32>, String, String) {
     (output.status.code(), text(&output.stdout), report)
 }
 
-/// Compiles the C such that the program watches itself.
-fn build_watched(folder: &Path, name: &str, out: &Path) -> Result<(), String> {
+/// Calls the C compiler such that the program watches itself.
+fn compile_watched(args: &[&Path]) -> Result<(), String> {
     let output = Command::new("cc")
         .args(["-std=gnu11", "-O1", "-w", "-DCNS_WATCH"])
         .args(["-fsanitize=undefined", "-fsanitize-trap=undefined"])
         .args(["-fno-strict-aliasing", "-ffp-contract=off"])
-        .arg(folder.join(format!("{name}.c")))
-        .arg(folder.join("cns_runtime.o"))
-        .arg("-o")
-        .arg(out)
-        .arg("-lm")
+        .args(args)
         .output()
         .unwrap();
     match output.status.success() {
         true => Ok(()),
         false => Err(format!("C does not compile:\n{}", text(&output.stderr))),
     }
+}
+
+/// The C that is the same for all programs.
+static COMMON: LazyLock<PathBuf> = LazyLock::new(|| {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../cns-runtime/src/cns.c");
+    let object = scratch("common").join("cns.o");
+    compile_watched(&["-c".as_ref(), &source, "-o".as_ref(), &object]).unwrap();
+    object
+});
+
+/// Makes a program that watches itself from the C in a folder.
+fn build_watched(folder: &Path, out: &Path) -> Result<(), String> {
+    let files = std::fs::read_dir(folder).unwrap();
+    let files = files.map(|file| file.unwrap().path());
+    let is_c = |file: &PathBuf| file.extension().is_some_and(|extension| extension == "c");
+    let mut files: Vec<PathBuf> = files.filter(is_c).collect();
+    files.retain(|file| !file.ends_with("cns.c"));
+    files.extend([COMMON.clone(), folder.join("cns_runtime.o")]);
+    let mut args: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
+    args.extend(["-o".as_ref(), out, "-lm".as_ref()]);
+    compile_watched(&args)
 }
 
 #[derive(Debug, PartialEq)]
@@ -115,9 +136,8 @@ fn check(
 
     let written = build(&["--c", folder.to_str().unwrap()]);
     assert!(written.status.success(), "{}", text(&written.stderr));
-    let name = program.file_stem().unwrap().to_str().unwrap();
     let watched = folder.join("watched");
-    build_watched(folder, name, &watched)?;
+    build_watched(folder, &watched)?;
     let found = result(&Command::new(&watched).output().unwrap());
     if found != wanted {
         return Err(format!(
@@ -210,7 +230,7 @@ fn every_program_does_the_same() {
     let (same, not_yet) = (same.into_inner(), not_yet.into_inner());
     println!("{same} programs do the same, {not_yet} need what is missing");
     // With more in native programs, this can only go up.
-    assert!(same >= 112, "only {same} programs");
+    assert!(same >= 113, "only {same} programs");
 }
 
 /// `CNS_PROGRAMS` says how many, and `CNS_FIRST` which is the first.
@@ -344,10 +364,15 @@ fn text_arrives_as_it_was() {
     assert_eq!(check(&program, &dir, None, &[]), Ok(Checked::Same));
 }
 
-/// The exit code, stdout and stderr of `cns` in a folder.
+/// The exit code, stdout and stderr of `cns build` in a folder.
 fn build(dir: &Path, args: &[&str], cc: Option<&str>) -> (i32, String, String) {
+    build_with(dir, args, cc, &CACHE)
+}
+
+fn build_with(dir: &Path, args: &[&str], cc: Option<&str>, cache: &Path) -> (i32, String, String) {
     let mut command = Command::new(env!("CARGO_BIN_EXE_cns"));
     command.arg("build").args(args).current_dir(dir);
+    command.env("XDG_CACHE_HOME", cache);
     if let Some(cc) = cc {
         command.env("CC", cc);
     }
@@ -382,10 +407,207 @@ fn where_a_program_goes() {
     assert_eq!(run("shop/shop"), "shop\n");
 
     let (code, out, _) = build(&shop, &["--c", "made"], None);
-    let wrote = "wrote made/shop.c\nwrote made/cns.h\nwrote made/cns_runtime.o\n";
-    assert_eq!((code, out.as_str()), (0, wrote));
-    build_watched(&shop.join("made"), "shop", &shop.join("again")).unwrap();
+    let made = ["cns_start.c", "main.c", "cns.c", "cns.h", "cns_runtime.o"];
+    let wrote: String = made.map(|name| format!("wrote made/{name}\n")).concat();
+    assert_eq!((code, out), (0, wrote));
+    build_watched(&shop.join("made"), &shop.join("again")).unwrap();
     assert_eq!(run("shop/again"), "shop\n");
+}
+
+/// A project with a C compiler that writes down what it does.
+struct Watched {
+    dir: PathBuf,
+    /// Where the object files are kept.
+    cache: PathBuf,
+    cc: &'static str,
+}
+
+impl Watched {
+    fn new(name: &str, files: &[(&str, &str)]) -> Self {
+        let log = "echo \"$@\" >> ../log\nexec cc \"$@\"\n";
+        let project = common::needs("shop", &[]);
+        let own = [("cc.sh", log), ("shop/common.toml", &project)];
+        let dir = common::folder(name, &[&own, files].concat());
+        let cache = dir.join("cache");
+        let cc = "sh ../cc.sh";
+        Watched { dir, cache, cc }
+    }
+
+    /// Changes a file of the source.
+    fn change(&self, name: &str, from: &str, to: &str) {
+        let path = self.dir.join("shop/src").join(name);
+        let source = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(source.matches(from).count(), 1, "{from}");
+        std::fs::write(&path, source.replace(from, to)).unwrap();
+    }
+
+    /// Builds the program, and gives what it prints and which files of C were compiled.
+    fn build(&self, options: &[&str]) -> (String, String) {
+        let log = self.dir.join("log");
+        std::fs::write(&log, "").unwrap();
+        let shop = self.dir.join("shop");
+        let args = [&["--native"], options].concat();
+        let (code, _, err) = build_with(&shop, &args, Some(self.cc), &self.cache);
+        assert_eq!((code, err.as_str()), (0, ""));
+        let log = std::fs::read_to_string(log).unwrap();
+        let compiled = log.lines().filter_map(|line| {
+            let mut words = line.split(' ');
+            words.find(|word| *word == "-c")?;
+            Path::new(words.next()?).file_stem()?.to_str()
+        });
+        let mut compiled: Vec<&str> = compiled.collect();
+        compiled.sort_unstable();
+        let output = Command::new(shop.join("shop")).output().unwrap();
+        assert!(output.status.success(), "{}", text(&output.stderr));
+        (text(&output.stdout), compiled.join(" "))
+    }
+
+    fn object_files(&self) -> Vec<PathBuf> {
+        let files = std::fs::read_dir(self.cache.join("cns/native")).unwrap();
+        let files = files.map(|file| file.unwrap().path());
+        let is_object = |file: &PathBuf| file.extension().is_some_and(|end| end == "o");
+        files.filter(is_object).collect()
+    }
+}
+
+/// Two files with the same name, and functions that are called from other files.
+const PARTS: &[(&str, &str)] = &[
+    (
+        "shop/src/main.cns",
+        "import prices\nimport parts/prices as parts\n\nfn main() {\n    \
+         print(\"${prices.sum(3)} ${parts.sum(4)} ${prices.double(5)}\")\n}\n",
+    ),
+    (
+        "shop/src/prices.cns",
+        "pub fn sum(count: Int) -> Int {\n    var sum = 0\n    \
+         for i in 0..count { sum += i }\n    return sum\n}\n\n\
+         pub fn double(price: Int) -> Int { return price * 2 }\n",
+    ),
+    (
+        "shop/src/parts/prices.cns",
+        "pub fn sum(count: Int) -> Int {\n    var sum = 0\n    \
+         for i in 0..count { sum += i * 100 }\n    return sum\n}\n",
+    ),
+];
+
+#[test]
+fn only_what_changed_is_compiled_again() {
+    let shop = Watched::new("native_again", PARTS);
+    let built = |options: &[&str], prints: &str, compiles: &str| {
+        let (printed, compiled) = shop.build(options);
+        assert_eq!((printed.trim_end(), &*compiled), (prints, compiles));
+    };
+    built(&[], "3 600 10", "cns cns_start main prices prices_2");
+    let program = || std::fs::read(shop.dir.join("shop/shop")).unwrap();
+    let first = program();
+    built(&[], "3 600 10", "");
+    assert!(program() == first);
+    built(&["--memory", "5"], "3 600 10", "cns_start");
+
+    shop.change("prices.cns", "sum += i }", "sum += i + 1 }");
+    built(&[], "6 600 10", "prices");
+    // New functions, types and texts change nothing for the other files.
+    let new = "pub struct Price { name: String, all: List<Int> }\n\n\
+               fn price(count: Int) -> Price {\n    var all: List<Int> = []\n    \
+               for i in 0..count { all.push(i) }\n    return Price { name: \"new\", all: all }\n}\n\n\
+               pub fn sum(count: Int) -> Int {\n    var sum = price(count).all.len()\n";
+    let old = "pub fn sum(count: Int) -> Int {\n    var sum = 0\n";
+    shop.change("prices.cns", old, new);
+    built(&[], "9 600 10", "main prices");
+    shop.change("prices.cns", "\"new\"", "\"newer\"");
+    built(&[], "9 600 10", "prices");
+    // Small functions are copied to where they are called.
+    shop.change("prices.cns", "price * 2", "price * 3");
+    built(&[], "9 600 15", "main");
+    shop.change("parts/prices.cns", "(count: Int)", "(count: Int, by: Int)");
+    shop.change("parts/prices.cns", "i * 100", "i * by");
+    shop.change("main.cns", "parts.sum(4)", "parts.sum(4, 10)");
+    built(&[], "9 60 15", "main prices_2");
+    shop.change("main.cns", "}\n", "}\n// The end.\n");
+    built(&[], "9 60 15", "");
+}
+
+#[test]
+fn what_is_kept_fits() {
+    let mut shop = Watched::new("native_fits", PARTS);
+    let all = "cns cns_start main prices prices_2";
+    assert_eq!(shop.build(&[]).1, all);
+    // The compiler has other options, which are written in `CC`.
+    shop.cc = "sh ../cc.sh -DOTHER";
+    assert_eq!(shop.build(&[]).1, all);
+    assert_eq!(shop.build(&[]).1, "");
+    // A debugger has to find the files of this program, and not those of the other one.
+    let mut other = Watched::new("native_fits_too", PARTS);
+    other.cache = shop.cache;
+    assert_eq!(other.build(&[]).1, "main prices prices_2");
+}
+
+#[test]
+fn what_is_kept_can_be_lost() {
+    let all = "cns cns_start main prices prices_2";
+    let is_all = |shop: &Watched, compiles: &str| {
+        let built = shop.build(&[]);
+        assert_eq!(built, ("3 600 10\n".to_string(), compiles.to_string()));
+    };
+    let mut shop = Watched::new("native_lost", PARTS);
+    is_all(&shop, all);
+    assert_eq!(shop.object_files().len(), 5);
+    // As after a power cut.
+    for file in shop.object_files() {
+        let bytes = std::fs::read(&file).unwrap();
+        std::fs::write(&file, &bytes[..bytes.len() / 2]).unwrap();
+    }
+    is_all(&shop, all);
+    is_all(&shop, "");
+    std::fs::remove_dir_all(&shop.cache).unwrap();
+    is_all(&shop, all);
+    is_all(&shop, "");
+
+    // Without a place for them, it only takes longer.
+    shop.cache = shop.dir.join("cc.sh");
+    is_all(&shop, all);
+    is_all(&shop, all);
+}
+
+#[test]
+fn what_nobody_uses_goes_away() {
+    let shop = Watched::new("native_old", PARTS);
+    shop.build(&[]);
+    let folder = shop.cache.join("cns/native");
+    let set_age = |path: &Path, days: u64| {
+        let file = std::fs::File::options().append(true).open(path).unwrap();
+        let time = SystemTime::now() - Duration::from_secs(days * 24 * 60 * 60);
+        file.set_modified(time).unwrap();
+    };
+    let old = "a".repeat(64) + ".o";
+    let half = "b".repeat(64) + ".12.part";
+    let used = "c".repeat(64) + ".o";
+    // The last two are not from `cns`.
+    let names = [&*old, &half, &used, "notes.o", "notes.txt"];
+    for name in names {
+        std::fs::write(folder.join(name), "").unwrap();
+        set_age(&folder.join(name), if name == used { 29 } else { 31 });
+    }
+    let left = || names.map(|name| folder.join(name).exists());
+    // It looks once a day.
+    assert_eq!(shop.build(&[]).1, "");
+    assert_eq!(left(), [true; 5]);
+    // Using them makes them young again.
+    let objects = shop.object_files();
+    let objects = objects.iter().filter(|file| {
+        let name = file.file_name().unwrap().to_str().unwrap();
+        !names.contains(&name)
+    });
+    let objects: Vec<&PathBuf> = objects.collect();
+    objects.iter().for_each(|file| set_age(file, 29));
+    assert_eq!(shop.build(&[]).1, "");
+    for file in objects {
+        let age = std::fs::metadata(file).unwrap().modified().unwrap();
+        assert!(age.elapsed().unwrap_or_default() < Duration::from_secs(24 * 60 * 60));
+    }
+    set_age(&folder.join("tidied"), 2);
+    assert_eq!(shop.build(&[]).1, "");
+    assert_eq!(left(), [false, false, true, true, true]);
 }
 
 #[test]

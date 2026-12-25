@@ -15,6 +15,7 @@ cns-bytecode.workspace = true
 cns-vm.workspace = true
 cns-system.workspace = true
 ariadne = "0.6.0"
+aws-lc-rs = { version = "1.20.0", default-features = false, features = ["aws-lc-sys"] }
 mio = { version = "1.2.6", features = ["net", "os-poll"] }
 rusqlite = { version = "0.43.0", default-features = false, features = ["bundled", "functions", "hooks", "limits"] }
 rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
@@ -26,7 +27,6 @@ toml = { version = "1.2.3", default-features = false, features = ["std", "parse"
 signal-hook = { version = "0.3.18", default-features = false }
 
 [dev-dependencies]
-aws-lc-rs = { version = "1.20.0", default-features = false, features = ["aws-lc-sys"] }
 httparse = "1.10.1"
 
 [[bin]]

@@ -3,9 +3,14 @@
 //! A local becomes a variable of C, so the C compiler finds registers for them. An object is
 //! a pointer, and is 0 once it was moved or cleared. Every function has one way out, which
 //! frees what it still holds.
+//!
+//! Each file of the source becomes a file of C. Nothing in it says anything about the others,
+//! apart from the functions that it calls. So it only changes, and has to be compiled again,
+//! if its own source does or one of these.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write;
+use std::path::Path;
 
 use cns_bytecode::{CollectionIdx, Effect, Kind as Form, Native, Pos, Ty};
 use cns_sema::hir::{BinOp, FuncId, LocalId, UnOp};
@@ -22,6 +27,17 @@ macro_rules! line {
     }};
 }
 
+/// A file of C.
+#[derive(Clone)]
+pub struct CFile {
+    /// Without the `.c`. No two are the same, even if capital letters do not count.
+    pub name: String,
+    pub code: String,
+    /// Whether it is from a file of the program, and not a part of every program or of the standard
+    /// library.
+    pub is_own: bool,
+}
+
 /// `memory` is how many bytes the program may use.
 pub fn generate(
     bodies: &[Body],
@@ -29,51 +45,46 @@ pub fn generate(
     main: FuncId,
     sources: &Sources,
     memory: usize,
-) -> Result<String, Vec<Diagnostic>> {
+) -> Result<Vec<CFile>, Vec<Diagnostic>> {
     let used = used(bodies, collections, main, sources)?;
-    let mut program = Program {
-        bodies,
-        collections,
-        lines: sources.files().iter().map(Lines::new).collect(),
-        sources,
-        texts: HashMap::new(),
-        constants: String::new(),
-        natives: BTreeMap::new(),
-    };
-    let functions: Vec<String> = used.iter().map(|&func| program.function(func)).collect();
+    let all = All::new(bodies, collections, main, sources, &used);
+    let mut files = vec![CFile {
+        name: START.to_string(),
+        code: start(&all.names[&main], memory),
+        is_own: false,
+    }];
+    for (&source, functions) in &all.functions {
+        let code = File::new(&all).code(functions);
+        files.push(CFile {
+            name: all.files[&source].clone(),
+            code,
+            is_own: !is_std(&sources.files()[source].name),
+        });
+    }
+    Ok(files)
+}
 
-    let mut out = String::from("/* Made by cns. */\n\n");
-    line!(out, "#define CNS_MEMORY ((size_t){memory})");
-    out += "#include \"cns.h\"\n\n";
-    program.lists(&used, &mut out);
-    for &func in &used {
-        let types = &bodies[func].results;
-        if types.len() > 1 {
-            line!(out, "typedef struct {{");
-            for (i, ty) in types.iter().enumerate() {
-                line!(out, "    {}p{i};", program.ty(*ty));
-            }
-            line!(out, "}} R{func};");
-        }
-    }
-    out.push('\n');
-    for declaration in program.natives.values() {
-        line!(out, "{declaration}");
-    }
-    out += &program.constants;
-    out.push('\n');
-    for &func in &used {
-        line!(out, "{};", program.signature(func));
-    }
+/// The files that are in every program. `cns.c` is in `cns-runtime`.
+const START: &str = "cns_start";
+const COMMON: &str = "cns";
+
+const HEAD: &str = "/* Made by cns. */\n\n#include \"cns.h\"\n";
+
+/// The C that starts a program, and has what is different for each of them.
+fn start(main: &str, memory: usize) -> String {
+    let mut out = String::from(HEAD);
+    line!(out, "\nsize_t cns_left = (size_t){memory};");
+    line!(out, "\nvoid {main}(void);");
     line!(out, "\nstatic void cns_program(void) {{");
-    line!(out, "    {}();", name(bodies, main));
+    line!(out, "    {main}();");
     // Only what the program still holds can be left now, and it holds nothing any more.
     line!(out, "#ifdef CNS_WATCH");
-    line!(out, "    if (cns_objects || cns_used) {{");
+    line!(out, "    size_t used = (size_t){memory} - cns_left;");
+    line!(out, "    if (cns_objects || used) {{");
     line!(
         out,
         "        fprintf(stderr, \"%lld objects and %zu bytes are left\\n\", \
-         (long long)cns_objects, cns_used);"
+         (long long)cns_objects, used);"
     );
     line!(out, "        exit(99);");
     line!(out, "    }}");
@@ -83,12 +94,141 @@ pub fn generate(
     line!(out, "    signal(SIGPIPE, SIG_IGN);");
     line!(out, "    return cns_start(cns_program);");
     line!(out, "}}");
-    // Last, as the lines after them would count as those of the source.
-    for function in functions {
-        out.push('\n');
-        out += &function;
+    out
+}
+
+/// What the files of C have in common.
+struct All<'a> {
+    bodies: &'a [Body],
+    collections: &'a [Contents<'a>],
+    sources: &'a Sources,
+    lines: Vec<Lines<'a>>,
+    /// The name of each function in C.
+    names: HashMap<FuncId, String>,
+    /// The functions that go into the C for each file of the source, in their order there.
+    functions: BTreeMap<usize, Vec<FuncId>>,
+    /// The name of the C for a file.
+    files: HashMap<usize, String>,
+    /// Those that are called from another file.
+    shared: BTreeSet<FuncId>,
+}
+
+impl<'a> All<'a> {
+    fn new(
+        bodies: &'a [Body],
+        collections: &'a [Contents<'a>],
+        main: FuncId,
+        sources: &'a Sources,
+        used: &[FuncId],
+    ) -> Self {
+        let source = |func: FuncId| sources.index(bodies[func].name_span);
+        // The numbers of functions change with every new one, but this order does not. Versions of
+        // a generic function have the same place, and other names.
+        let mut used = used.to_vec();
+        used.sort_by_key(|&func| (bodies[func].name_span.start, &bodies[func].name));
+
+        let mut taken = HashSet::from([START.to_string(), COMMON.to_string()]);
+        let mut files = HashMap::new();
+        let mut names = HashMap::new();
+        for &func in &used {
+            let file = files.entry(source(func)).or_insert_with(|| {
+                let name = Path::new(&sources.files()[source(func)].name);
+                let name = plain(&name.file_stem().unwrap_or_default().to_string_lossy());
+                new_name(&name, &mut taken)
+            });
+            // The start is one that nothing in C has.
+            let name = format!("f_{file}_{}", plain(&bodies[func].name));
+            names.insert(func, name);
+        }
+        let mut taken = HashSet::new();
+        for func in &used {
+            let name = new_name(&names[func], &mut taken);
+            names.insert(*func, name);
+        }
+
+        // Each file that calls them gets a copy. Otherwise, the C compiler could not put them into
+        // the place of the call.
+        let small = used.iter().filter(|&&func| func != main);
+        let small: BTreeSet<FuncId> = small
+            .copied()
+            .filter(|&func| is_small(&bodies[func]))
+            .collect();
+        let mut functions: BTreeMap<usize, Vec<FuncId>> = BTreeMap::new();
+        let mut shared = BTreeSet::from([main]);
+        for &func in used.iter().filter(|func| !small.contains(func)) {
+            functions.entry(source(func)).or_default().push(func);
+            let mut called = calls(&bodies[func]);
+            called.retain(|&called| source(called) != source(func) && !small.contains(&called));
+            shared.extend(called);
+        }
+        for functions in functions.values_mut() {
+            let called: BTreeSet<FuncId> = functions
+                .iter()
+                .flat_map(|&func| calls(&bodies[func]))
+                .filter(|func| small.contains(func))
+                .collect();
+            functions.extend(used.iter().filter(|func| called.contains(func)));
+        }
+        All {
+            bodies,
+            collections,
+            sources,
+            lines: sources.files().iter().map(Lines::new).collect(),
+            names,
+            functions,
+            files,
+            shared,
+        }
     }
-    Ok(out)
+}
+
+/// How many statements a function can have to be copied into other files. The C compiler would not
+/// put a longer one into the place of a call anyway.
+const SMALL: usize = 20;
+
+/// Whether to copy a function to where it is called. It must not call others, which would then
+/// be needed there as well. With a loop in it, the call itself takes no time that matters.
+fn is_small(body: &Body) -> bool {
+    let next = skip_empty(&body.blocks);
+    let blocks = reachable(&body.blocks, &next);
+    let statements: usize = blocks.iter().map(|&id| body.blocks[id].stmts.len()).sum();
+    // Every loop has a way back to a block that comes before it, or to itself.
+    let place = |id: BlockId| blocks.iter().position(|&block| block == id);
+    let goes_back = |&id: &BlockId| match redirect(&body.blocks[id].end, &next) {
+        Terminator::Goto(to) => place(to) <= place(id),
+        Terminator::Branch { yes, no, .. } => place(yes).min(place(no)) <= place(id),
+        _ => false,
+    };
+    statements <= SMALL && calls(body).is_empty() && !blocks.iter().any(goes_back)
+}
+
+/// The functions that this one calls.
+fn calls(body: &Body) -> Vec<FuncId> {
+    let blocks = reachable(&body.blocks, &skip_empty(&body.blocks));
+    let stmts = blocks.iter().flat_map(|&id| &body.blocks[id].stmts);
+    let called = stmts.filter_map(|stmt| match stmt.kind {
+        StmtKind::Call { func, .. } | StmtKind::Spawn { func, .. } => Some(func),
+        _ => None,
+    });
+    called.collect()
+}
+
+/// A text as a part of a name in C.
+fn plain(text: &str) -> String {
+    let plain = |c: char| if c.is_ascii_alphanumeric() { c } else { '_' };
+    text.chars().take(60).map(plain).collect()
+}
+
+/// This name, or one with a number at the end if it is taken. Some systems do not know files
+/// apart that only differ in capital letters.
+fn new_name(name: &str, taken: &mut HashSet<String>) -> String {
+    let mut new = name.to_string();
+    let mut count = 1;
+    while !taken.insert(new.to_lowercase()) {
+        count += 1;
+        new = format!("{name}_{count}");
+    }
+    new
 }
 
 /// The functions that `main` leads to, or errors if one of them needs something that native
@@ -250,13 +390,6 @@ fn is_collection(form: Form) -> bool {
     form.is_object() && form != Form::Str
 }
 
-/// The name of a function in C. The number makes it different from all others.
-fn name(bodies: &[Body], func: FuncId) -> String {
-    let plain = |c: char| if c.is_ascii_alphanumeric() { c } else { '_' };
-    let name: String = bodies[func].name.chars().take(40).map(plain).collect();
-    format!("f{func}_{name}")
-}
-
 /// A text of C, with the quotes. Everything that could mean something there is written as a
 /// number.
 fn quoted(text: &str) -> String {
@@ -275,11 +408,12 @@ fn quoted(text: &str) -> String {
     out
 }
 
-struct Program<'a> {
-    bodies: &'a [Body],
-    collections: &'a [Contents<'a>],
-    lines: Vec<Lines<'a>>,
-    sources: &'a Sources,
+/// The C for a file of the source.
+struct File<'a> {
+    all: &'a All<'a>,
+    /// The Lists and Maps that it uses. Their names in C have the position here, and are only
+    /// known in this file.
+    collections: Vec<usize>,
     /// The number of each String in the source.
     texts: HashMap<String, usize>,
     /// The C for these, and for the places in functions.
@@ -288,7 +422,86 @@ struct Program<'a> {
     natives: BTreeMap<String, String>,
 }
 
-impl Program<'_> {
+impl<'a> File<'a> {
+    fn new(all: &'a All<'a>) -> Self {
+        File {
+            all,
+            collections: Vec::new(),
+            texts: HashMap::new(),
+            constants: String::new(),
+            natives: BTreeMap::new(),
+        }
+    }
+
+    fn code(mut self, functions: &[FuncId]) -> String {
+        let bodies = self.all.bodies;
+        let mut known: Vec<FuncId> = functions.to_vec();
+        for func in functions.iter().flat_map(|&func| calls(&bodies[func])) {
+            if !known.contains(&func) {
+                known.push(func);
+            }
+        }
+        for &func in functions {
+            for &ty in &bodies[func].locals {
+                self.collect(ty);
+            }
+        }
+        for &func in &known {
+            let body = &bodies[func];
+            for &ty in body.locals[..body.params].iter().chain(&body.results) {
+                self.collect(ty);
+            }
+        }
+        let code: Vec<String> = functions.iter().map(|&func| self.function(func)).collect();
+
+        let mut out = String::from(HEAD);
+        self.lists(&mut out);
+        for &func in &known {
+            let types = &bodies[func].results;
+            if types.len() > 1 {
+                line!(out, "typedef struct {{");
+                for (i, ty) in types.iter().enumerate() {
+                    line!(out, "    {}p{i};", self.ty(*ty));
+                }
+                line!(out, "}} R_{};", self.all.names[&func]);
+            }
+        }
+        out.push('\n');
+        for declaration in self.natives.values() {
+            line!(out, "{declaration}");
+        }
+        out += &self.constants;
+        out.push('\n');
+        for &func in &known {
+            line!(out, "{};", self.signature(func));
+        }
+        // Last, as the lines after them would count as those of the source.
+        for function in code {
+            out.push('\n');
+            out += &function;
+        }
+        out
+    }
+
+    /// Gives a type its place in `collections`, with all that can be in it.
+    fn collect(&mut self, ty: Ty) {
+        if let Ty::Collection(idx) = ty
+            && !self.collections.contains(&idx.idx())
+        {
+            self.collections.push(idx.idx());
+            for &part in self.all.collections[idx.idx()].parts {
+                self.collect(part);
+            }
+        }
+    }
+
+    /// The number of a List or Map in this file.
+    fn number(&self, idx: CollectionIdx) -> usize {
+        let mut known = self.collections.iter();
+        let found = known.position(|&known| known == idx.idx());
+        found.expect("`code` collected all of them")
+    }
+
     /// The type of a value in C, such that a name can follow.
     fn ty(&self, ty: Ty) -> String {
         match ty {
@@ -296,20 +509,20 @@ impl Program<'_> {
             Ty::Float => "double ".to_string(),
             Ty::Bool => "bool ".to_string(),
             Ty::Str => "cns_text *".to_string(),
-            Ty::Collection(idx) => format!("L{} *", idx.idx()),
+            Ty::Collection(idx) => format!("L{} *", self.number(idx)),
         }
     }
 
     fn result(&self, func: FuncId) -> String {
-        match self.bodies[func].results[..] {
+        match self.all.bodies[func].results[..] {
             [] => "void ".to_string(),
             [ty] => self.ty(ty),
-            _ => format!("R{func} "),
+            _ => format!("R_{} ", self.all.names[&func]),
         }
     }
 
     fn signature(&self, func: FuncId) -> String {
-        let body = &self.bodies[func];
+        let body = &self.all.bodies[func];
         let params = body.locals[..body.params].iter().enumerate();
         let params: Vec<String> = params
             .map(|(i, ty)| format!("{}v{i}", self.ty(*ty)))
@@ -318,24 +531,23 @@ impl Program<'_> {
             true => "void".to_string(),
             false => params.join(", "),
         };
-        let name = name(self.bodies, func);
-        format!("static {}{name}({params})", self.result(func))
+        let word = match self.all.shared.contains(&func) {
+            true => "",
+            false => "static ",
+        };
+        let name = &self.all.names[&func];
+        format!("{word}{}{name}({params})", self.result(func))
     }
 
-    /// Defines the Lists and Maps that these functions use.
-    fn lists(&self, used: &[FuncId], out: &mut String) {
-        let mut found = BTreeSet::new();
-        let locals = used.iter().flat_map(|&func| &self.bodies[func].locals);
-        for &ty in locals {
-            let _ = in_type(ty, self.collections, &mut found);
-        }
+    /// Defines the Lists and Maps of this file.
+    fn lists(&self, out: &mut String) {
         // They can be in each other.
-        for id in &found {
+        for id in 0..self.collections.len() {
             line!(out, "typedef struct L{id} L{id};");
         }
-        for &id in &found {
-            let parts = self.collections[id].parts;
-            let key = match self.collections[id].kind {
+        for (id, &collection) in self.collections.iter().enumerate() {
+            let Contents { parts, kind } = &self.all.collections[collection];
+            let key = match *kind {
                 Kind::Map(key) => Some(key),
                 _ => None,
             };
@@ -423,12 +635,12 @@ impl Program<'_> {
     }
 
     fn function(&mut self, func: FuncId) -> String {
-        let body = &self.bodies[func];
+        let body = &self.all.bodies[func];
         let next = skip_empty(&body.blocks);
         let order = reachable(&body.blocks, &next);
-        let source = self.sources.index(body.name_span);
+        let source = self.all.sources.index(body.name_span);
         let mut emitter = Emitter {
-            program: self,
+            file: self,
             body,
             source,
             out: String::new(),
@@ -448,7 +660,7 @@ impl Program<'_> {
 
 /// Writes the C for one function.
 struct Emitter<'a, 'p> {
-    program: &'a mut Program<'p>,
+    file: &'a mut File<'p>,
     body: &'a Body,
     /// The file it is in.
     source: usize,
@@ -468,7 +680,7 @@ struct Emitter<'a, 'p> {
 impl Emitter<'_, '_> {
     /// The number of a place in the source.
     fn place(&mut self, span: Span) -> usize {
-        let pos = self.program.lines[self.source].pos(span);
+        let pos = self.file.all.lines[self.source].pos(span);
         *self.known.entry((pos.line, pos.col)).or_insert_with(|| {
             self.places.push(pos);
             self.places.len() - 1
@@ -491,13 +703,14 @@ impl Emitter<'_, '_> {
 
     /// The number of the type of a List, and the types of the parts of its elements.
     fn parts(&self, list: LocalId) -> (usize, Vec<Ty>) {
-        let id = self.list(list).expect("only lists have elements").idx();
-        (id, self.program.collections[id].parts.to_vec())
+        let id = self.list(list).expect("only lists have elements");
+        let parts = self.file.all.collections[id.idx()].parts;
+        (self.file.number(id), parts.to_vec())
     }
 
     /// The type of the keys, if this is a Map.
     fn key_type(&self, local: LocalId) -> Option<Ty> {
-        match self.program.collections[self.list(local)?.idx()].kind {
+        match self.file.all.collections[self.list(local)?.idx()].kind {
             Kind::Map(key) => Some(key),
             _ => None,
         }
@@ -533,7 +746,7 @@ impl Emitter<'_, '_> {
             // The old one is freed last, as the new one may be a part of it.
             true => {
                 let drop = drop(ty, "old");
-                let ty = self.program.ty(ty);
+                let ty = self.file.ty(ty);
                 line!(
                     self.out,
                     "    {{ {ty}old = v{dst}; v{dst} = {value}; {drop} }}"
@@ -561,8 +774,8 @@ impl Emitter<'_, '_> {
             }
             Terminator::Return(values) => self.give_back(&values),
             Terminator::Fail(condition) => {
-                let text = self.program.lines[self.source].text(condition);
-                let text = self.program.text(&text);
+                let text = self.file.all.lines[self.source].text(condition);
+                let text = self.file.text(&text);
                 let place = self.place(block.end_span);
                 line!(self.out, "    cns_stop({place}, cns_not_true({text}));");
             }
@@ -572,10 +785,10 @@ impl Emitter<'_, '_> {
 
     /// Says which line of the source comes next.
     fn source_line(&mut self, span: Span) {
-        let line = self.program.lines[self.source].pos(span).line;
+        let line = self.file.all.lines[self.source].pos(span).line;
         if line != self.line {
             self.line = line;
-            let file = &self.program.sources.files()[self.source].name;
+            let file = &self.file.all.sources.files()[self.source].name;
             line!(self.out, "#line {line} {}", quoted(file));
         }
     }
@@ -773,7 +986,7 @@ impl Emitter<'_, '_> {
         match ty.is_object() {
             true => {
                 let drop = drop(ty, "old");
-                let ty = self.program.ty(ty);
+                let ty = self.file.ty(ty);
                 line!(
                     self.out,
                     "    {{ {ty}old = {place}; {place} = {value};{moved} {drop} }}"
@@ -834,12 +1047,12 @@ impl Emitter<'_, '_> {
         let mut moved = String::new();
         let args = args.iter().map(|&arg| self.give(arg, &mut moved));
         let args: Vec<String> = args.collect();
-        let call = format!("{}({})", name(self.program.bodies, func), args.join(", "));
+        let call = format!("{}({})", self.file.all.names[&func], args.join(", "));
         if results.is_empty() {
             line!(self.out, "    {call};{moved}");
             return;
         }
-        let ty = self.program.result(func);
+        let ty = self.file.result(func);
         line!(self.out, "    {{ {ty}r = {call};{moved}");
         for (i, &to) in results.iter().enumerate() {
             // If one is named twice, the last value stays.
@@ -862,10 +1075,12 @@ impl Emitter<'_, '_> {
         };
         let (args, results) = (in_order(args), in_order(results));
         let name = native_name(func);
-        let known = self.program.natives.entry(name.clone());
+        let known = self.file.natives.entry(name.clone());
         known.or_insert_with(|| declare(func));
         let made = results.iter().filter_map(|&to| self.list(to));
-        let mut given: Vec<String> = made.map(|idx| format!("&kind{}", idx.idx())).collect();
+        let mut given: Vec<String> = made
+            .map(|idx| format!("&kind{}", self.file.number(idx)))
+            .collect();
         given.extend(args.iter().map(|arg| format!("v{arg}")));
         if let [to] = results[..] {
             self.set(to, &format!("{name}({})", given.join(", ")));
@@ -873,7 +1088,7 @@ impl Emitter<'_, '_> {
         }
         line!(self.out, "    {{");
         for (i, &to) in results.iter().enumerate() {
-            let ty = self.program.ty(self.body.locals[to]);
+            let ty = self.file.ty(self.body.locals[to]);
             line!(self.out, "    {ty}r{i} = 0;");
             // C would warn about a pointer to another type of List.
             let any = if self.list(to).is_some() {
@@ -916,7 +1131,7 @@ impl Emitter<'_, '_> {
             Rvalue::Float(_) => unreachable!("the lexer makes sure that literals fit"),
             Rvalue::Bool(value) => value.to_string(),
             Rvalue::Str(text) => {
-                let text = self.program.text(text);
+                let text = self.file.text(text);
                 format!("cns_share_text({text})")
             }
             Rvalue::Copy(src) => match self.body.locals[*src] {
@@ -932,7 +1147,8 @@ impl Emitter<'_, '_> {
                 return;
             }
             Rvalue::New => {
-                let id = self.list(dst).expect("checked to be a list").idx();
+                let id = self.list(dst).expect("checked to be a list");
+                let id = self.file.number(id);
                 format!("cns_share(&empty{id})")
             }
             Rvalue::Len(src) => format!("v{src}->head.size"),
@@ -970,7 +1186,7 @@ impl Emitter<'_, '_> {
                     (Ty::Collection(idx), true) => {
                         self.own(*from, span);
                         self.set(dst, &place);
-                        let empty = format!("cns_share(&empty{})", idx.idx());
+                        let empty = format!("cns_share(&empty{})", self.file.number(idx));
                         line!(self.out, "    {place} = {empty};");
                         return;
                     }
@@ -1078,7 +1294,8 @@ impl Emitter<'_, '_> {
 
     /// Puts the function together.
     fn finish(self, func: FuncId) -> String {
-        let (program, body) = (self.program, self.body);
+        let (file, body) = (self.file, self.body);
+        let name = &file.all.names[&func];
         let has_frame = !self.places.is_empty();
         if has_frame {
             let places = self.places.iter();
@@ -1086,29 +1303,29 @@ impl Emitter<'_, '_> {
                 .map(|pos| format!("{{{}, {}}}", pos.line, pos.col))
                 .collect();
             line!(
-                program.constants,
-                "static const cns_place places{func}[] = {{{}}};",
+                file.constants,
+                "static const cns_place places_{name}[] = {{{}}};",
                 places.join(", ")
             );
-            let file = &program.sources.files()[self.source].name;
-            let file = match is_std(file) {
+            let source = &file.all.sources.files()[self.source].name;
+            let source = match is_std(source) {
                 true => "0".to_string(),
-                false => quoted(file),
+                false => quoted(source),
             };
             line!(
-                program.constants,
-                "static const cns_function function{func} = {{{}, {file}, places{func}}};",
+                file.constants,
+                "static const cns_function function_{name} = {{{}, {source}, places_{name}}};",
                 quoted(&body.name)
             );
         }
         let mut out = String::new();
-        line!(out, "{} {{", program.signature(func));
+        line!(out, "{} {{", file.signature(func));
         for (i, &ty) in body.locals.iter().enumerate().skip(body.params) {
             let start = if ty.is_object() { " = 0" } else { "" };
-            line!(out, "    {}v{i}{start};", program.ty(ty));
+            line!(out, "    {}v{i}{start};", file.ty(ty));
         }
         if !body.results.is_empty() {
-            line!(out, "    {}result;", program.result(func));
+            line!(out, "    {}result;", file.result(func));
         }
         if self.calls {
             // The limit leaves enough for functions of a normal size.
@@ -1118,7 +1335,7 @@ impl Emitter<'_, '_> {
         if has_frame {
             line!(
                 out,
-                "    cns_frame frame = {{cns_top, &function{func}, 0}};"
+                "    cns_frame frame = {{cns_top, &function_{name}, 0}};"
             );
             line!(out, "    cns_top = &frame;");
         }

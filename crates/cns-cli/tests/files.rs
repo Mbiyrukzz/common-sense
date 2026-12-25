@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::LazyLock;
 
 /// A folder of its own for a test, with these files in it.
 fn folder(name: &str, files: &[(&str, &str)]) -> PathBuf {
@@ -17,9 +18,13 @@ fn folder(name: &str, files: &[(&str, &str)]) -> PathBuf {
     dir
 }
 
+/// Where object files of native programs are kept. Nothing is there at the start.
+static CACHE: LazyLock<PathBuf> = LazyLock::new(|| folder("cache", &[]));
+
 /// The exit code, stdout and stderr of `cns` in `dir`.
 fn cns(dir: &Path, args: &[&str]) -> (i32, String, String) {
     let mut command = Command::new(env!("CARGO_BIN_EXE_cns"));
+    command.env("XDG_CACHE_HOME", &*CACHE);
     let output = command.args(args).current_dir(dir).output().unwrap();
     let text = |bytes| String::from_utf8(bytes).unwrap();
     let (out, err) = (text(output.stdout), text(output.stderr));

@@ -1,0 +1,41 @@
+// Files and functions that have the same names, also those that native programs use themselves.
+import cns
+import cns_start
+import shop/cns as other
+import shop/main as shop
+
+struct Item { name: String, count: Int }
+
+fn total(items: List<Item>) -> Int {
+    var sum = 0
+    for item in items { sum += item.count }
+    return sum
+}
+
+fn first(items: List<Item>) -> String { return items[0].name }
+
+fn main() {
+    let items = [Item { name: "tea", count: 2 }, Item { name: "cake", count: 1 }]
+    print("${first(items)} ${total(items)}")                         // expect: tea 3
+    let theirs = cns.items(3)
+    print("${cns.first(theirs)} ${cns.total(theirs)}")               // expect: item 0 3
+    print("${other.first(["a", "b"])} ${other.total(["a", "b"])}")   // expect: a and a 2
+    shop.main()                                                      // expect: the main of shop
+    print(cns_start.cns_start("x"))                                  // expect: x starts
+    // Two files that call each other.
+    print("${cns.is_even(10)} ${cns_start.is_odd(10)}")              // expect: true false
+
+    // The same generic function for types from several files.
+    let longest = other.largest(items, count(items))
+    print(longest.len())                                             // expect: 2
+    print(other.largest(theirs, 1).len())                            // expect: 1
+    print(other.largest([1.5, 2.5, 3.5], 5).len())                   // expect: 3
+
+    // Small functions that make something, or hold it for longer.
+    let kept = cns.keep(items[1].name)
+    print("${kept[0]} ${kept.len()}")                                // expect: cake 2
+    let table = cns_start.table("one")
+    print("${table.len()} ${cns_start.limit()}")                     // expect: 1 at most 7
+}
+
+fn count(items: List<Item>) -> Int { return items.len() }

@@ -59,7 +59,8 @@ pub struct ListKind {
 }
 
 unsafe extern "C" {
-    fn cns_left() -> usize;
+    /// How many bytes the program can still use.
+    static cns_left: usize;
     fn cns_new_text(size: usize) -> *mut Text;
     fn cns_new_list(kind: *const ListKind) -> *mut List;
     fn cns_new_map(kind: *const ListKind) -> *mut Map;
@@ -489,8 +490,8 @@ impl MakeText for New {
     }
 
     fn left(&self) -> usize {
-        // SAFETY: this only looks at numbers.
-        unsafe { cns_left() }
+        // SAFETY: there is one thread, and the C does not change it as long as this runs.
+        unsafe { cns_left }
     }
 
     fn text(&self, size: usize, make: impl FnOnce() -> String) -> Result<*mut Text, TrapKind> {

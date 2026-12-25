@@ -1880,7 +1880,18 @@ $ ./game
 ```
 
 This makes a program that needs no `cns` and is many times faster than `cns run`. It needs a C compiler: `cc`, or
-the one that the variable `CC` names. `cns build --c folder` only writes the C, for example to look at it.
+the one that the variable `CC` names.
+
+The C compiler takes most of the time. So each file of the source becomes a file of C, and `cns` keeps what the compiler makes from
+it. The next time, only files that changed are compiled again. All of this is in `~/.cache/cns`, or in `$XDG_CACHE_HOME/cns` if that is
+set. What nobody has used for 30 days is removed, and you can delete the folder at any time.
+
+`cns build --c folder` only writes the C, for example to look at it. The folder should be empty before. This makes a
+program from it:
+
+```
+$ cc -w -O2 -fwrapv -fno-strict-aliasing -ffp-contract=off folder/*.c folder/cns_runtime.o -lm -o game
+```
 
 A native program does the same as `cns run`, with the same output, the same reports and the same exit codes. Only this
 is different:

@@ -1,0 +1,12 @@
+import cns
+
+pub fn cns_start(name: String) -> String { return name + " starts" }
+
+pub fn table(name: String) -> Map<String, Int> { return [name: name.len() - 2] }
+
+pub fn limit() -> String { return "at most 7" }
+
+pub fn is_odd(n: Int) -> Bool {
+    if n == 0 { return false }
+    return cns.is_even(n - 1)
+}

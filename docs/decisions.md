@@ -350,6 +350,14 @@ are looked at.
 
 **Native programs have what a debugger needs.** It takes no time while running and makes them 1 to 3% larger.
 
+**What the C compiler made is kept for all projects in one place.** It could also be in a folder of each project. But a program
+can be a single file, and nobody wants a new folder next to it. Each file there has a name that is made from everything it depends on, so none is
+ever out of date, and two projects can use the same one.
+
+**Small functions are copied into each file that calls them.** The C compiler only looks at one file at a time, and a call between two
+of them would cost more than what a small function does. At first, up to 40 steps of the compiler counted as small. Then a program
+of 10,000 lines ended up in a single file, and each change took 27 seconds instead of 4. Now it is 20, without loops.
+
 **A failed transaction ends at once.** It could also stay open until the program is done with it. But the others would have to
 wait for something that is never kept.
 

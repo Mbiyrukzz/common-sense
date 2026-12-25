@@ -1,0 +1,16 @@
+pub fn first(names: List<String>) -> String { return "${names[0]} and ${names[0]}" }
+
+pub fn total(names: List<String>) -> Int {
+    var sum = 0
+    for name in names { sum += name.len() }
+    return sum
+}
+
+/// As many as there are, but not more than `most`.
+pub fn largest<T>(all: List<T>, most: Int) -> List<T> {
+    var some: List<T> = []
+    for one in all {
+        if some.len() < most { some.push(copy(one)) }
+    }
+    return some
+}

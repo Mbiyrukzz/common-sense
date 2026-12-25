@@ -16,6 +16,8 @@ use cns_bytecode::Module;
 use cns_sema::hir;
 use cns_syntax::{Diagnostic, Sources, is_std};
 
+pub use native::CFile;
+
 /// Compiles a checked program. This fails if a value is used after it was
 /// moved, if a transaction is never committed, or if the program is too large for the bytecode
 /// format.
@@ -54,7 +56,7 @@ pub fn to_c(
     program: &hir::Program,
     sources: &Sources,
     memory: usize,
-) -> Result<String, Vec<Diagnostic>> {
+) -> Result<Vec<CFile>, Vec<Diagnostic>> {
     let layouts = layout::Layouts::new(program);
     let lower = |func| lower::lower(program, &layouts, func);
     let bodies: Vec<mir::Body> = program.funcs.iter().map(lower).collect();

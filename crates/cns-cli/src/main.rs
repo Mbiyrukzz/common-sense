@@ -22,6 +22,7 @@ use std::rc::Rc;
 
 use ariadne::{Color, Config, IndexType, Label, Report, ReportKind};
 use cns_bytecode::{MAGIC, Module, VerifiedModule};
+use cns_ir::CFile;
 use cns_syntax::{Diagnostic, Sources, Text};
 use cns_system::RealClock;
 use cns_system::files::RealDisk;
@@ -235,19 +236,13 @@ fn command(args: &[String]) -> Result<(), Failure> {
                 ));
             }
             if let Some(folder) = options.value("--c") {
-                let name = target
-                    .file
-                    .file_stem()
-                    .unwrap_or_default()
-                    .to_string_lossy();
-                let name = target.project.as_ref().map_or(&*name, |(_, name)| name);
-                for path in native::write(Path::new(folder), name, &to_c(&target, memory)?)? {
+                for path in native::write(Path::new(folder), to_c(&target, memory)?)? {
                     println!("wrote {}", path.display());
                 }
                 return Ok(());
             }
             if native {
-                native::build(&to_c(&target, memory)?, &out)?;
+                native::build(to_c(&target, memory)?, &out)?;
                 println!("wrote {}", out.display());
                 return Ok(());
             }
@@ -395,7 +390,7 @@ fn read_module(target: &Target) -> Result<Module, Failure> {
 
 /// Turns a program into C. Its bytecode is verified as well: that finds mistakes of the
 /// compiler that would be in both.
-fn to_c(target: &Target, memory: usize) -> Result<String, Failure> {
+fn to_c(target: &Target, memory: usize) -> Result<Vec<CFile>, Failure> {
     let Input::Source(text) = read(target)? else {
         return Err(Failure::Other(format!(
             "{} is bytecode; a native program is made from the source",

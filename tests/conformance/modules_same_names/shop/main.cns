@@ -1,0 +1,1 @@
+pub fn main() { print("the main of shop") }

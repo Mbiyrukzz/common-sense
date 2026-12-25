@@ -1,0 +1,24 @@
+import cns_start
+
+pub struct Item { id: Int }
+
+pub fn items(count: Int) -> List<Item> {
+    var items: List<Item> = []
+    for i in 0..count { items.push(Item { id: i }) }
+    return items
+}
+
+pub fn total(items: List<Item>) -> Int {
+    var sum = 0
+    for item in items { sum += item.id }
+    return sum
+}
+
+pub fn first(items: List<Item>) -> String { return "item ${items[0].id}" }
+
+pub fn is_even(n: Int) -> Bool {
+    if n == 0 { return true }
+    return cns_start.is_odd(n - 1)
+}
+
+pub fn keep(name: String) -> List<String> { return [name, "${name}s"] }
