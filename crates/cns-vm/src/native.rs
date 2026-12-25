@@ -10,6 +10,7 @@ use cns_bytecode::{ArgsIdx, Decimal, Files, Function, Native, Reg};
 
 use crate::calendar::{self, Day};
 use crate::decimal::{self, Rounding};
+use crate::disk::read_text;
 use crate::heap::{List, Meter, Object, Slot, Text, object};
 use crate::json;
 use crate::text::{Counted, MakeList, MakeText};
@@ -47,8 +48,8 @@ impl MakeText for Room<'_> {
         self.max
     }
 
-    fn check(&self, size: usize) -> Result<()> {
-        self.meter.check(size)
+    fn left(&self) -> usize {
+        self.meter.left()
     }
 
     fn text(&self, size: usize, make: impl FnOnce() -> String) -> Result<Slot> {
@@ -263,28 +264,6 @@ impl<'a> Registers<'a> {
     }
 }
 
-/// The text in a file, unless it does not fit into a String.
-fn read(path: &str, room: &Room) -> Result<std::result::Result<Slot, FileError>> {
-    let left = room.meter.left();
-    let bytes = match room.disk.read(path, room.max.min(left)) {
-        Ok(bytes) => bytes,
-        Err(error) => return Ok(Err(error)),
-    };
-    // Unlike the text that a program makes, this one is not its own doing.
-    if bytes.len() > room.max {
-        let most = room.max >> 20;
-        let why = format!("the file is larger than a String can be, which is {most} MiB");
-        return Ok(Err(FileError::Failed(why)));
-    }
-    if bytes.len() > left {
-        return Err(TrapKind::OutOfMemory);
-    }
-    match String::from_utf8(bytes) {
-        Ok(text) => room.text(text.len(), || text).map(Ok),
-        Err(_) => Ok(Err(FileError::NotText)),
-    }
-}
-
 /// Calls a native function: takes the arguments from the registers that `args`
 /// lists, and puts what it gives in those of `results`. `caller` has the lists.
 #[inline(never)]
@@ -448,7 +427,7 @@ pub fn call(
         }
 
         Native::ReadFile => {
-            let found = read(regs.str(0), room)?;
+            let found = read_text(room.disk, regs.str(0), room)?;
             regs.give_from_disk(found, || room.copy(""), room)
         }
         Native::WriteFile => {

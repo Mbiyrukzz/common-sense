@@ -190,9 +190,8 @@ fn in_type(ty: Ty, collections: &[Contents], seen: &mut BTreeSet<usize>) -> Opti
 /// What a function of the VM is for, if there is none for native programs yet.
 fn library(func: Native) -> Option<&'static str> {
     match func.effects() {
-        [Effect::Files] => return Some("files"),
         [Effect::Network] => return Some("HTTP"),
-        [] => {}
+        [] | [Effect::Files] => {}
         _ => return Some("databases"),
     }
     // They are named after what they work with.
@@ -200,8 +199,6 @@ fn library(func: Native) -> Option<&'static str> {
     let about = |words: &[&str]| words.iter().any(|word| name.contains(word));
     if about(&["Url", "Request", "Response"]) {
         Some("HTTP")
-    } else if about(&["File"]) {
-        Some("files")
     } else {
         None
     }

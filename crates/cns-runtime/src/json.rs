@@ -136,8 +136,8 @@ impl MakeText for Maker {
         New.longest()
     }
 
-    fn check(&self, size: usize) -> Result<(), TrapKind> {
-        New.check(size)
+    fn left(&self) -> usize {
+        New.left()
     }
 
     fn text(&self, size: usize, make: impl FnOnce() -> String) -> Result<Own<Text>, TrapKind> {

@@ -67,10 +67,6 @@ fn or<T>(value: Result<T, FileError>, other: take T) -> T {
     }
 }
 
-fn log(line: String) {
-    let _ = File.append("cns-test.log", "${line}\n")
-}
-
 fn main() {
     print(read("cns-test.txt"))                 // expect: missing
     match sizes("cns-test.txt") {
@@ -121,11 +117,6 @@ fn main() {
     // expect: forbidden: the system does not allow this
     // expect: not text: this is not text in UTF-8
     // expect: no more paper: no more paper
-
-    scope {
-        for n in 0..3 { spawn log("task ${n}") }
-    }
-    print(read("cns-test.log").split("\n").len())   // expect: 4
 
     // A variable with this name hides the functions, as with other types.
     let File = "x"

@@ -1,174 +1,19 @@
-//! The files that programs use: those of this computer, or a copy of them that is
-//! gone after the run.
+//! The files that simulated runs use: a copy of those of this computer, which is gone after the
+//! run.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
-use std::io::{self, Read, Write};
-use std::path::{Path, PathBuf, is_separator};
+use std::io;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use cns_system::files::{
+    Found, ends_with_name, existing, failed, is_folder, kind, look, names, problem, read, writable,
+};
 use cns_vm::{Disk, FileError};
 
-use crate::real_databases::{OpenFiles, belongs_to, is_database};
-
-/// The files of this computer.
-pub struct RealDisk {
-    pub databases: Rc<OpenFiles>,
-}
-
-impl RealDisk {
-    fn check(&self, path: &str) -> Result<(), FileError> {
-        match self.databases.has(path) {
-            true => Err(is_database()),
-            false => Ok(()),
-        }
-    }
-}
-
-/// Gives the full path for a database at `path`, with a file there, which can be empty. The
-/// program must not have it open yet.
-pub fn database_file(path: &str) -> Result<PathBuf, FileError> {
-    writable(look(path)?, path)?;
-    // Opening it like this changes nothing, but says if that is allowed.
-    let file = OpenOptions::new().append(true).create(true).open(path);
-    file.map_err(problem)?;
-    Path::new(path).canonicalize().map_err(problem)
-}
-
-/// What is at a path.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Found {
-    File,
-    Folder,
-    Nothing,
-}
-
-impl Disk for RealDisk {
-    fn read(&self, path: &str, max: usize) -> Result<Vec<u8>, FileError> {
-        self.check(path)?;
-        existing(look(path)?)?;
-        read(Path::new(path), max)
-    }
-
-    fn write(&self, path: &str, text: &str) -> Result<u64, FileError> {
-        self.check(path)?;
-        writable(look(path)?, path)?;
-        fs::write(path, text).map_err(problem)?;
-        Ok(text.len() as u64)
-    }
-
-    fn append(&self, path: &str, text: &str) -> Result<u64, FileError> {
-        self.check(path)?;
-        writable(look(path)?, path)?;
-        let file = OpenOptions::new().append(true).create(true).open(path);
-        let mut file = file.map_err(problem)?;
-        file.write_all(text.as_bytes()).map_err(problem)?;
-        Ok(file.metadata().map_err(problem)?.len())
-    }
-
-    fn list(&self, folder: &str) -> Result<Vec<String>, FileError> {
-        is_folder(look(folder)?)?;
-        Ok(names(Path::new(folder))?.into_iter().collect())
-    }
-
-    fn remove(&self, path: &str) -> Result<bool, FileError> {
-        self.check(path)?;
-        match look(path)? {
-            Found::File => fs::remove_file(path).map_err(problem).map(|()| true),
-            Found::Folder => Err(failed("this is a folder")),
-            Found::Nothing => Ok(false),
-        }
-    }
-}
-
-fn failed(why: &str) -> FileError {
-    FileError::Failed(why.to_string())
-}
-
-fn problem(error: io::Error) -> FileError {
-    match error.kind() {
-        // The second one is for `notes.txt/more`.
-        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory => FileError::NotFound,
-        io::ErrorKind::PermissionDenied => FileError::NotAllowed,
-        _ => FileError::Failed(error.to_string()),
-    }
-}
-
-/// Opening a pipe can take forever, so this has to be known before.
-fn look(path: impl AsRef<Path>) -> Result<Found, FileError> {
-    match fs::metadata(path) {
-        Ok(about) => kind(about.file_type()),
-        Err(error) => match problem(error) {
-            FileError::NotFound => Ok(Found::Nothing),
-            other => Err(other),
-        },
-    }
-}
-
-fn kind(of: fs::FileType) -> Result<Found, FileError> {
-    if of.is_file() {
-        Ok(Found::File)
-    } else if of.is_dir() {
-        Ok(Found::Folder)
-    } else {
-        Err(failed("this is not a normal file"))
-    }
-}
-
-/// Fails unless there is a file to read.
-fn existing(found: Found) -> Result<(), FileError> {
-    match found {
-        Found::File => Ok(()),
-        Found::Folder => Err(failed("this is a folder")),
-        Found::Nothing => Err(FileError::NotFound),
-    }
-}
-
-/// Fails if there can be no file at `path`.
-fn writable(found: Found, path: &str) -> Result<(), FileError> {
-    match found {
-        Found::Nothing if ends_with_name(Path::new(path)) => Ok(()),
-        _ => existing(found),
-    }
-}
-
-fn is_folder(found: Found) -> Result<(), FileError> {
-    match found {
-        Found::File => Err(failed("this is not a folder")),
-        Found::Folder => Ok(()),
-        Found::Nothing => Err(FileError::NotFound),
-    }
-}
-
-/// False for paths such as `notes/` or `..`, which can only be folders.
-fn ends_with_name(path: &Path) -> bool {
-    // What is not text does not matter for this.
-    let path = path.to_string_lossy();
-    let name = path.rsplit(is_separator).next().unwrap_or_default();
-    !["", ".", ".."].contains(&name)
-}
-
-/// The first `max + 1` bytes of a file.
-fn read(path: &Path, max: usize) -> Result<Vec<u8>, FileError> {
-    let file = fs::File::open(path).map_err(problem)?;
-    let size = file.metadata().map_err(problem)?.len();
-    let size = usize::try_from(size).unwrap_or(usize::MAX);
-    let mut bytes = Vec::with_capacity(size.min(max).saturating_add(1));
-    // The size can be wrong, as for the files in `/proc`.
-    let mut start = file.take((max as u64).saturating_add(1));
-    start.read_to_end(&mut bytes).map_err(problem)?;
-    Ok(bytes)
-}
-
-fn names(folder: &Path) -> Result<BTreeSet<String>, FileError> {
-    let entries = fs::read_dir(folder).map_err(problem)?;
-    let names = entries.map(|entry| {
-        let name = entry.map_err(problem)?.file_name();
-        name.into_string().map_err(|_| FileError::NotText)
-    });
-    names.collect()
-}
+use crate::real_databases::{belongs_to, is_database};
 
 /// How many bytes a `SimulatedDisk` can hold.
 const ROOM: usize = 1 << 30;
@@ -488,7 +333,10 @@ impl Disk for SimulatedDisk {
 // The tests make links, which works differently on other systems.
 #[cfg(all(test, unix))]
 mod tests {
+    use std::collections::BTreeSet;
     use std::os::unix::fs::symlink;
+
+    use cns_system::files::RealDisk;
 
     use super::*;
 
@@ -576,8 +424,7 @@ mod tests {
             let (real, simulated) = (folder("real"), folder("simulated"));
             let before = everything(&simulated);
             let disk = SimulatedDisk::default();
-            let databases = Rc::default();
-            let real_disk = RealDisk { databases };
+            let real_disk = RealDisk::new(|_: &str| Ok(()));
             let mut done = Vec::new();
             for step in 0..30 {
                 let path = PATHS[next(PATHS.len())];

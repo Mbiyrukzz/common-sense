@@ -1,4 +1,4 @@
-//! Runs programs that use files, on the disk and in simulated runs.
+//! Runs programs that use files, on the disk and in simulated runs, and as native programs.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -21,6 +21,24 @@ fn folder(name: &str, files: &[(&str, &str)]) -> PathBuf {
 fn cns(dir: &Path, args: &[&str]) -> (i32, String, String) {
     let mut command = Command::new(env!("CARGO_BIN_EXE_cns"));
     let output = command.args(args).current_dir(dir).output().unwrap();
+    let text = |bytes| String::from_utf8(bytes).unwrap();
+    let (out, err) = (text(output.stdout), text(output.stderr));
+    (output.status.code().unwrap(), out, err)
+}
+
+/// The same for a native program that is made from a file in `dir`.
+fn native(dir: &Path, options: &[&str], program: &str) -> (i32, String, String) {
+    // Not in `dir`, as some tests look at everything that is there.
+    let name = format!("{}-{program}.native", dir.file_name().unwrap().display());
+    let made = dir.with_file_name(name);
+    let args = [&["build", "--native", program], options];
+    let built = cns(
+        dir,
+        &[&args.concat()[..], &["-o", made.to_str().unwrap()]].concat(),
+    );
+    assert_eq!(built.0, 0, "{}", built.2);
+    let output = Command::new(&made).current_dir(dir).output().unwrap();
+    std::fs::remove_file(made).unwrap();
     let text = |bytes| String::from_utf8(bytes).unwrap();
     let (out, err) = (text(output.stdout), text(output.stderr));
     (output.status.code().unwrap(), out, err)
@@ -74,9 +92,6 @@ fn programs_change_files_on_the_disk() {
         ("log.txt", "one\n"),
         ("gone.txt", ""),
     ];
-    let dir = folder("disk", &files);
-    let (code, out, err) = cns(&dir, &["run", "main.cns"]);
-    assert_eq!((code, out.as_str(), err.as_str()), (0, CHANGED, ""));
     let expected = [
         ("log.txt", "one\ntwo\n"),
         ("main.cns", CHANGE),
@@ -84,7 +99,30 @@ fn programs_change_files_on_the_disk() {
         ("old.txt", "changed"),
     ];
     let expected = expected.map(|(name, text)| (name.to_string(), text.to_string()));
-    assert_eq!(content(&dir), expected);
+    for is_native in [false, true] {
+        let dir = folder(if is_native { "disk_native" } else { "disk" }, &files);
+        let (code, out, err) = match is_native {
+            true => native(&dir, &[], "main.cns"),
+            false => cns(&dir, &["run", "main.cns"]),
+        };
+        assert_eq!((code, out.as_str(), err.as_str()), (0, CHANGED, ""));
+        assert_eq!(content(&dir), expected);
+    }
+}
+
+/// This program does everything that there is for files. As a conformance test it only runs with
+/// a simulated disk.
+#[test]
+fn native_programs_use_files_like_others() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/conformance/files.cns");
+    let source = std::fs::read_to_string(path).unwrap();
+    let files = [("files.cns", source.as_str())];
+    let (here, there) = (folder("same", &files), folder("same_native", &files));
+    let result = cns(&here, &["run", "files.cns"]);
+    assert_eq!((result.0, result.2.as_str()), (0, ""));
+    assert!(result.1.lines().count() > 10, "{}", result.1);
+    assert_eq!(native(&there, &[], "files.cns"), result);
+    assert_eq!(content(&there), content(&here));
 }
 
 #[test]
@@ -183,11 +221,19 @@ fn main() {
         let file = std::fs::File::create(dir.join(name)).unwrap();
         file.set_len(size).unwrap();
     }
-    let (code, out, _) = cns(&dir, &["run", "main.cns"]);
     let expected = "3145728\nthe file is larger than a String can be, which is 64 MiB\n";
-    assert_eq!((code, out.as_str()), (0, expected));
-    for options in [&["--memory", "2"][..], &["--memory", "2", "--seed", "1"]] {
-        let (code, out, err) = cns(&dir, &[&["run", "main.cns"], options].concat());
+    for (code, out, _) in [
+        cns(&dir, &["run", "main.cns"]),
+        native(&dir, &[], "main.cns"),
+    ] {
+        assert_eq!((code, out.as_str()), (0, expected));
+    }
+    let limited = ["run", "main.cns", "--memory", "2"];
+    for (code, out, err) in [
+        cns(&dir, &limited),
+        cns(&dir, &[&limited[..], &["--seed", "1"]].concat()),
+        native(&dir, &["--memory", "2"], "main.cns"),
+    ] {
         assert_eq!((code, out.as_str()), (3, ""));
         assert!(err.starts_with("[R0010]"), "{err}");
     }
@@ -197,18 +243,26 @@ fn main() {
     std::fs::write(dir.join("text.cns"), main).unwrap();
     for start in ["", "a"] {
         std::fs::write(dir.join("text"), start.to_string() + &"ü".repeat(1 << 20)).unwrap();
-        let (code, _, err) = cns(&dir, &["run", "text.cns", "--memory", "1"]);
-        assert!(
-            code == 3 && err.starts_with("[R0010]"),
-            "{start}: {code} {err}"
-        );
+        for (code, _, err) in [
+            cns(&dir, &["run", "text.cns", "--memory", "1"]),
+            native(&dir, &["--memory", "1"], "text.cns"),
+        ] {
+            assert!(
+                code == 3 && err.starts_with("[R0010]"),
+                "{start}: {code} {err}"
+            );
+        }
     }
     // What is in the way is not a file, and reading it would never end.
     let main =
         "fn main() { match File.read(\"/dev/zero\") { Ok(_) => print(1), Err(e) => print(e) } }";
     std::fs::write(dir.join("zero.cns"), main).unwrap();
-    let (code, out, _) = cns(&dir, &["run", "zero.cns"]);
-    assert_eq!((code, out.as_str()), (0, "this is not a normal file\n"));
+    for (code, out, _) in [
+        cns(&dir, &["run", "zero.cns"]),
+        native(&dir, &[], "zero.cns"),
+    ] {
+        assert_eq!((code, out.as_str()), (0, "this is not a normal file\n"));
+    }
 }
 
 #[test]
@@ -254,8 +308,11 @@ fn main() {
         "none: not found\nlocked: {read}\nbytes: not text\nfolder: failed: this is a folder\n\
          {added}\nnot text\n"
     );
-    for options in [&["--seed", "1"][..], &[]] {
-        let (code, out, err) = cns(&dir, &[&["run", "main.cns"], options].concat());
+    for (code, out, err) in [
+        cns(&dir, &["run", "main.cns", "--seed", "1"]),
+        cns(&dir, &["run", "main.cns"]),
+        native(&dir, &[], "main.cns"),
+    ] {
         assert_eq!((code, out.as_str()), (0, expected.as_str()), "{err}");
     }
 }

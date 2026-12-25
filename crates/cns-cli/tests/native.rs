@@ -210,7 +210,7 @@ fn every_program_does_the_same() {
     let (same, not_yet) = (same.into_inner(), not_yet.into_inner());
     println!("{same} programs do the same, {not_yet} need what is missing");
     // With more in native programs, this can only go up.
-    assert!(same >= 110, "only {same} programs");
+    assert!(same >= 112, "only {same} programs");
 }
 
 /// `CNS_PROGRAMS` says how many, and `CNS_FIRST` which is the first.
@@ -322,7 +322,7 @@ fn the_library_fits_the_table() {
         }
     }
     assert_eq!(found, functions.len(), "some are not in the table");
-    assert!(found >= 69);
+    assert!(found >= 75);
 }
 
 #[test]

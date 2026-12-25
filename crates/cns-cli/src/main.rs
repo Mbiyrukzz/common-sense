@@ -24,13 +24,14 @@ use ariadne::{Color, Config, IndexType, Label, Report, ReportKind};
 use cns_bytecode::{MAGIC, Module, VerifiedModule};
 use cns_syntax::{Diagnostic, Sources, Text};
 use cns_system::RealClock;
+use cns_system::files::RealDisk;
 use cns_vm::{Host, Limits, SimulatedClock, SimulatedNetwork, Trap, TrapKind};
 
 use crate::databases::{SimulatedDatabases, TemporaryFolder};
-use crate::disk::{RealDisk, SimulatedDisk};
+use crate::disk::SimulatedDisk;
 use crate::network::RealNetwork;
 use crate::project::{Problem, Root, Target};
-use crate::real_databases::{OpenFiles, RealDatabases};
+use crate::real_databases::{OpenFiles, RealDatabases, is_database};
 
 const USAGE: &str = "\
 Common Sense
@@ -179,10 +180,14 @@ fn command(args: &[String]) -> Result<(), Failure> {
                     let network = &RealNetwork::new();
                     let files = Rc::<OpenFiles>::default();
                     let databases = RealDatabases::new(Rc::clone(&files), network.events());
+                    let disk = RealDisk::new(|path: &str| match files.has(path) {
+                        true => Err(is_database()),
+                        false => Ok(()),
+                    });
                     let host = Host {
                         out: &mut io::stdout().lock(),
                         clock,
-                        disk: &RealDisk { databases: files },
+                        disk: &disk,
                         network,
                         databases: Rc::new(databases),
                         // Whoever started the program is not there for each request.

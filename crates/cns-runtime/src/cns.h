@@ -529,8 +529,8 @@ static __attribute__((noinline, unused)) cns_list *cns_list_for(const cns_kind *
 
 /* For the library, which makes Lists, and Maps with Strings as their keys. */
 
-void cns_need(size_t size) {
-    cns_check(size);
+size_t cns_left(void) {
+    return CNS_MEMORY - cns_used;
 }
 
 cns_list *cns_new_list(const cns_kind *kind) {

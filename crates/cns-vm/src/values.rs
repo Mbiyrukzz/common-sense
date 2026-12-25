@@ -112,8 +112,8 @@ impl MakeText for Maker<'_> {
         self.room.longest()
     }
 
-    fn check(&self, size: usize) -> Result<()> {
-        self.room.check(size)
+    fn left(&self) -> usize {
+        self.room.left()
     }
 
     fn text(&self, size: usize, make: impl FnOnce() -> String) -> Result<Slot> {

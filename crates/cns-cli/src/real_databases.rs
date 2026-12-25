@@ -17,10 +17,10 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use cns_system::files::database_file;
 use cns_vm::{Answer, Databases, Done, Event, FileError, Query, Refused, SqlError, Value, Wants};
 
 use crate::databases::{OwnFiles, TemporaryFolder, cannot_open, why_not, with_end};
-use crate::disk;
 use crate::sql::failed;
 use crate::sqlite::{Asked, Kind, Sqlite};
 
@@ -926,7 +926,7 @@ impl RealDatabases {
                 return Err(cannot_open(path, &why_not(is_database())));
             }
         }
-        let at = disk::database_file(path);
+        let at = database_file(path);
         let at = at.map_err(|error| cannot_open(path, &why_not(error)))?;
         self.store(at, None)
     }

@@ -7,6 +7,7 @@
 
 mod calendar;
 mod decimals;
+mod files;
 mod json;
 mod objects;
 mod text;

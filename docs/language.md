@@ -1890,7 +1890,7 @@ is different:
   R0010 can come a little earlier or later than with `cns run`.
 - `--seed`, `--budget` and the other options of `run` do not exist. Look for mistakes with `cns run`.
 
-Not everything can be in a native program yet. These are missing: tasks, channels, files, HTTP and databases. Using one of them, also by way of a package, is an error:
+Not everything can be in a native program yet. These are missing: tasks, channels, HTTP and databases. Using one of them, also by way of a package, is an error:
 
 ```
 [E0701] Error: native programs cannot use tasks yet

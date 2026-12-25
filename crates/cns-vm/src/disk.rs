@@ -2,6 +2,9 @@
 
 use std::fmt;
 
+use crate::TrapKind;
+use crate::text::MakeText;
+
 /// The files that a program can use. Whoever runs it decides which these are.
 ///
 /// Paths are as the program wrote them. Nothing but normal files can be read and
@@ -37,7 +40,7 @@ pub enum FileError {
 
 impl FileError {
     /// Which variant it is, and the String that comes with it.
-    pub(crate) fn parts(&self) -> (i64, &str) {
+    pub fn parts(&self) -> (i64, &str) {
         match self {
             FileError::NotFound => (0, ""),
             FileError::NotAllowed => (1, ""),
@@ -47,7 +50,7 @@ impl FileError {
     }
 
     /// The other way round.
-    pub(crate) fn from_parts(variant: i64, why: &str) -> Self {
+    pub fn from_parts(variant: i64, why: &str) -> Self {
         match variant {
             0 => FileError::NotFound,
             1 => FileError::NotAllowed,
@@ -65,6 +68,32 @@ impl fmt::Display for FileError {
             FileError::NotText => "this is not text in UTF-8",
             FileError::Failed(why) => why,
         })
+    }
+}
+
+/// The text in a file, unless it does not fit into a String.
+pub fn read_text<M: MakeText>(
+    disk: &dyn Disk,
+    path: &str,
+    make: &M,
+) -> Result<Result<M::Text, FileError>, TrapKind> {
+    let (max, left) = (make.longest(), make.left());
+    let bytes = match disk.read(path, max.min(left)) {
+        Ok(bytes) => bytes,
+        Err(error) => return Ok(Err(error)),
+    };
+    // Unlike the text that a program makes, this one is not its own doing.
+    if bytes.len() > max {
+        let most = max >> 20;
+        let why = format!("the file is larger than a String can be, which is {most} MiB");
+        return Ok(Err(FileError::Failed(why)));
+    }
+    if bytes.len() > left {
+        return Err(TrapKind::OutOfMemory);
+    }
+    match String::from_utf8(bytes) {
+        Ok(text) => make.text(text.len(), || text).map(Ok),
+        Err(_) => Ok(Err(FileError::NotText)),
     }
 }
 

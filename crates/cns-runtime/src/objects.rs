@@ -59,7 +59,7 @@ pub struct ListKind {
 }
 
 unsafe extern "C" {
-    fn cns_need(size: usize);
+    fn cns_left() -> usize;
     fn cns_new_text(size: usize) -> *mut Text;
     fn cns_new_list(kind: *const ListKind) -> *mut List;
     fn cns_new_map(kind: *const ListKind) -> *mut Map;
@@ -488,10 +488,9 @@ impl MakeText for New {
         MAX_TEXT
     }
 
-    fn check(&self, size: usize) -> Result<(), TrapKind> {
-        // SAFETY: this only compares numbers, and stops the program if there is not enough.
-        unsafe { cns_need(size) };
-        Ok(())
+    fn left(&self) -> usize {
+        // SAFETY: this only looks at numbers.
+        unsafe { cns_left() }
     }
 
     fn text(&self, size: usize, make: impl FnOnce() -> String) -> Result<*mut Text, TrapKind> {

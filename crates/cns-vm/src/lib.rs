@@ -40,7 +40,7 @@ pub use clock::{Clock, SimulatedClock};
 pub use cns_bytecode::Pos;
 use databases::Link;
 pub use databases::{Answer, Databases, Done, NoDatabases, Query, Refused, SqlError, Value, Wants};
-pub use disk::{Disk, FileError, NoDisk};
+pub use disk::{Disk, FileError, NoDisk, read_text};
 pub use heap::float_order;
 use heap::{Given, Handle, Key, List, Map, Meter, Object, Slot, Text, give, object};
 pub use http::{

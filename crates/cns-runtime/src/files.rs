@@ -1,0 +1,84 @@
+//! Files, by their path. All of these give a Result: 0 and the value, or 1 and the parts of a
+//! `FileError`. The place of what is missing is empty.
+
+use cns_system::files::RealDisk;
+use cns_vm::text::{MakeList, MakeText};
+use cns_vm::{Disk, FileError, read_text};
+
+use crate::objects::{List, ListKind, New, NewList, Str, Text, for_c};
+use crate::or_stop;
+
+/// Nothing is in the way of using them.
+fn disk() -> impl Disk {
+    RealDisk::new(|_: &str| Ok(()))
+}
+
+/// Writes whether something went wrong, and what. Gives the value otherwise.
+fn give_error<T>(
+    found: Result<T, FileError>,
+    is_error: &mut i64,
+    kind: &mut i64,
+    why: &mut *mut Text,
+) -> Option<T> {
+    let error = found.as_ref().err();
+    let (variant, text) = error.map_or((0, ""), FileError::parts);
+    *is_error = error.is_some().into();
+    *kind = variant;
+    *why = or_stop(New.copy(text));
+    found.ok()
+}
+
+/// The same for the size of a file, which has the place of the kind of error.
+fn give_size(
+    found: Result<u64, FileError>,
+    is_error: &mut i64,
+    size: &mut i64,
+    why: &mut *mut Text,
+) {
+    if let Some(found) = give_error(found, is_error, size, why) {
+        *size = i64::try_from(found).unwrap_or(i64::MAX);
+    }
+}
+
+for_c! {
+    fn cns_read_file(
+        path: Str, is_error: &mut i64, kind: &mut i64, text: &mut *mut Text, why: &mut *mut Text,
+    ) {
+        let found = or_stop(read_text(&disk(), path.str(), &New));
+        let found = give_error(found, is_error, kind, why);
+        *text = found.unwrap_or_else(|| or_stop(New.copy("")));
+    }
+
+    fn cns_write_file(
+        path: Str, text: Str, is_error: &mut i64, size: &mut i64, why: &mut *mut Text,
+    ) {
+        give_size(disk().write(path.str(), text.str()), is_error, size, why);
+    }
+
+    fn cns_append_file(
+        path: Str, text: Str, is_error: &mut i64, size: &mut i64, why: &mut *mut Text,
+    ) {
+        give_size(disk().append(path.str(), text.str()), is_error, size, why);
+    }
+
+    fn cns_list_folder(
+        lists: *const ListKind, path: Str,
+        is_error: &mut i64, kind: &mut i64, names: &mut *mut List, why: &mut *mut Text,
+    ) {
+        let found = give_error(disk().list(path.str()), is_error, kind, why);
+        let found = found.unwrap_or_default();
+        *names = or_stop(NewList(lists).list(found.iter()));
+    }
+
+    fn cns_remove_file(
+        path: Str, is_error: &mut i64, there: &mut bool, kind: &mut i64, why: &mut *mut Text,
+    ) {
+        let found = give_error(disk().remove(path.str()), is_error, kind, why);
+        *there = found.unwrap_or(false);
+    }
+
+    fn cns_file_error_to_string(kind: i64, why: Str) -> *mut Text {
+        let error = FileError::from_parts(kind, why.str());
+        or_stop(New.copy(&error.to_string()))
+    }
+}

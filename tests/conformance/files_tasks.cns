@@ -1,0 +1,16 @@
+// options: --now 2026-01-01T00:00:00Z
+// Several tasks add lines to the same file. As in files.cns, it only exists in memory.
+
+fn log(line: String) {
+    let _ = File.append("cns-test.log", "${line}\n")
+}
+
+fn main() {
+    scope {
+        for n in 0..3 { spawn log("task ${n}") }
+    }
+    match File.read("cns-test.log") {
+        Ok(text) => print(text.split("\n").len())   // expect: 4
+        Err(error) => print(error)
+    }
+}

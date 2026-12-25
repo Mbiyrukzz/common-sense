@@ -14,8 +14,16 @@ pub trait MakeText {
     /// How many bytes a string can have.
     fn longest(&self) -> usize;
 
+    /// How many bytes of memory the program can still use.
+    fn left(&self) -> usize;
+
     /// Fails if there is no memory for this many bytes more.
-    fn check(&self, size: usize) -> Result<()>;
+    fn check(&self, size: usize) -> Result<()> {
+        match size > self.left() {
+            true => Err(TrapKind::OutOfMemory),
+            false => Ok(()),
+        }
+    }
 
     /// A new string of `size` bytes, which `make` returns.
     fn text(&self, size: usize, make: impl FnOnce() -> String) -> Result<Self::Text>;
