@@ -6,10 +6,12 @@
 //! somebody else.
 
 mod calendar;
+mod clock;
 mod decimals;
 mod files;
 mod json;
 mod objects;
+mod tasks;
 mod text;
 
 use std::cell::RefCell;
@@ -54,6 +56,9 @@ struct Frame {
     at: u32,
 }
 
+/// If this is in `at`, the calls before it are those of a task that was started there.
+const STARTED: u32 = 1 << 31;
+
 #[repr(C)]
 #[derive(Clone, Copy, PartialEq)]
 #[expect(dead_code, reason = "made in C")]
@@ -94,29 +99,47 @@ unsafe extern "C" {
 /// Strings that all have the same one.
 static HASHES: LazyLock<RandomState> = LazyLock::new(RandomState::new);
 
-/// The active calls as lines of a report, innermost first.
-fn trace() -> Vec<String> {
+/// The active calls from this one on as lines of a report, innermost first. After those of a task
+/// come the ones that led to it.
+///
+/// # Safety
+/// This has to be a frame of a call that is still active, or nothing.
+unsafe fn trace(top: *const Frame) -> Vec<String> {
     // SAFETY: the compiler ends each name with a zero, and none is ever freed.
     let text = |chars: *const c_char| unsafe { CStr::from_ptr(chars) }.to_string_lossy();
-    // SAFETY: only one thread runs the program, and it is here. A frame is on the stack as long
-    // as its function is active, and those further up are active for even longer.
+    // SAFETY: a frame is on the stack as long as its function is active, and those further up are
+    // active for even longer. So is the function that started a task.
     let calls = unsafe {
-        let frames = std::iter::successors(cns_top.as_ref(), |frame| frame.up.as_ref());
-        frames.map(|frame| (&*frame.function, frame.at as usize))
+        let frames = std::iter::successors(top.as_ref(), |frame| frame.up.as_ref());
+        frames.map(|frame| (&*frame.function, frame.at))
     };
-    let calls = calls.filter(|(function, _)| !function.source.is_null());
-    call_lines(calls, |(function, at)| {
+    // Calls inside of the standard library are left out, but not that a task was started there.
+    let mut started = false;
+    let calls = calls.filter_map(|(function, at)| {
+        started |= at & STARTED != 0;
+        let is_shown = !function.source.is_null();
+        is_shown.then(|| (function, at & !STARTED, std::mem::take(&mut started)))
+    });
+    call_lines(calls, |(function, at, started)| {
         // SAFETY: `at` is always one of the places of the function.
-        let Place { line, column } = unsafe { *function.places.add(at) };
+        let Place { line, column } = unsafe { *function.places.add(at as usize) };
         let pos = Pos { line, col: column };
         let source = text(function.source);
-        format!("{}{}", text(function.name), place(&source, Some(pos)))
+        let from = if started { "a task from " } else { "" };
+        format!("{from}{}{}", text(function.name), place(&source, Some(pos)))
     })
 }
 
 fn stop(kind: TrapKind) -> ! {
+    // SAFETY: only one thread runs the program, and it is here.
+    let lines = unsafe { trace(cns_top) };
+    stop_at(kind, lines)
+}
+
+/// Stops the program, and shows these calls.
+fn stop_at(kind: TrapKind, calls: Vec<String>) -> ! {
     let mut report = kind.headline();
-    for line in trace() {
+    for line in calls {
         report += "\n";
         report += &line;
     }

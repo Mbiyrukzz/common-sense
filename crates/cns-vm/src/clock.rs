@@ -21,6 +21,7 @@ pub trait Clock {
 pub struct SimulatedClock {
     start: i64,
     elapsed: Cell<i64>,
+    step: i64,
 }
 
 impl SimulatedClock {
@@ -29,7 +30,14 @@ impl SimulatedClock {
         SimulatedClock {
             start,
             elapsed: Cell::new(0),
+            step: 0,
         }
+    }
+
+    /// The same, but `elapsed` moves it by this much each time. The VM looks before each turn if
+    /// somebody waits for a certain time. So a test can stop a task at any of them.
+    pub fn with_step(self, step: i64) -> Self {
+        SimulatedClock { step, ..self }
     }
 }
 
@@ -39,6 +47,7 @@ impl Clock for SimulatedClock {
     }
 
     fn elapsed(&self) -> i64 {
+        self.elapsed.set(self.elapsed.get() + self.step);
         self.elapsed.get()
     }
 

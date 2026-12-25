@@ -1,9 +1,9 @@
 //! Dates, times and durations. In C, each of them is an Int, as in `cns_vm::calendar`.
 
-use cns_system::unix_time;
 use cns_vm::calendar::{self, Day};
 use cns_vm::text::MakeText;
 
+use crate::clock::with_clock;
 use crate::objects::{New, Str, Text, for_c};
 use crate::or_stop;
 use crate::text::give_option;
@@ -66,7 +66,7 @@ for_c! {
     }
 
     fn cns_now() -> i64 {
-        calendar::from_clock(unix_time())
+        calendar::from_clock(with_clock(|clock| clock.now()))
     }
 
     fn cns_time_date(time: i64) -> i64 {

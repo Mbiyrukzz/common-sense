@@ -5,180 +5,20 @@
 
 #[allow(dead_code)]
 mod common;
+#[allow(dead_code)]
+#[path = "common/native.rs"]
+mod native;
 #[path = "common/programs.rs"]
 mod programs;
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use cns_bytecode::{Kind, Native};
+use native::{CACHE, Checked, build_watched, check, cns, in_parallel, scratch, text};
 use programs::random_program;
-
-/// Where these tests keep object files. Nothing is there when they start.
-static CACHE: LazyLock<PathBuf> = LazyLock::new(|| scratch("cache"));
-
-fn cns(args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_cns"))
-        .args(args)
-        .env("XDG_CACHE_HOME", &*CACHE)
-        .output()
-        .expect("cns should start")
-}
-
-fn text(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(bytes).into_owned()
-}
-
-/// A folder that is empty.
-fn scratch(name: &str) -> PathBuf {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join("native")
-        .join(name);
-    // Left over from the last time.
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
-}
-
-/// The exit code, the output and the report of a program. How many calls fit is different, so
-/// a report about too many is cut off after the first one.
-fn result(output: &Output) -> (Option<i32>, String, String) {
-    let mut report = text(&output.stderr);
-    if report.starts_with("[R0003]") {
-        report = report.lines().take(2).collect::<Vec<_>>().join("\n");
-    }
-    (output.status.code(), text(&output.stdout), report)
-}
-
-/// Calls the C compiler such that the program watches itself.
-fn compile_watched(args: &[&Path]) -> Result<(), String> {
-    let output = Command::new("cc")
-        .args(["-std=gnu11", "-O1", "-w", "-DCNS_WATCH"])
-        .args(["-fsanitize=undefined", "-fsanitize-trap=undefined"])
-        .args(["-fno-strict-aliasing", "-ffp-contract=off"])
-        .args(args)
-        .output()
-        .unwrap();
-    match output.status.success() {
-        true => Ok(()),
-        false => Err(format!("C does not compile:\n{}", text(&output.stderr))),
-    }
-}
-
-/// The C that is the same for all programs.
-static COMMON: LazyLock<PathBuf> = LazyLock::new(|| {
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../cns-runtime/src/cns.c");
-    let object = scratch("common").join("cns.o");
-    compile_watched(&["-c".as_ref(), &source, "-o".as_ref(), &object]).unwrap();
-    object
-});
-
-/// Makes a program that watches itself from the C in a folder.
-fn build_watched(folder: &Path, out: &Path) -> Result<(), String> {
-    let files = std::fs::read_dir(folder).unwrap();
-    let files = files.map(|file| file.unwrap().path());
-    let is_c = |file: &PathBuf| file.extension().is_some_and(|extension| extension == "c");
-    let mut files: Vec<PathBuf> = files.filter(is_c).collect();
-    files.retain(|file| !file.ends_with("cns.c"));
-    files.extend([COMMON.clone(), folder.join("cns_runtime.o")]);
-    let mut args: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
-    args.extend(["-o".as_ref(), out, "-lm".as_ref()]);
-    compile_watched(&args)
-}
-
-#[derive(Debug, PartialEq)]
-enum Checked {
-    Same,
-    /// It needs something that native programs do not have yet.
-    NotYet,
-    /// It has errors, or needs an option of `cns run`.
-    Other,
-}
-
-/// Compares a native program with the VM. `folder` is for files, and `memory` has options that
-/// both understand.
-fn check(
-    program: &Path,
-    folder: &Path,
-    budget: Option<&str>,
-    memory: &[&str],
-) -> Result<Checked, String> {
-    let path = program.to_str().unwrap();
-    let mut args = vec!["run"];
-    args.extend(budget.iter().flat_map(|&budget| ["--budget", budget]));
-    args.extend(memory);
-    args.push(path);
-
-    let native = folder.join("native");
-    let build = |rest: &[&str]| cns(&[&["build", path], memory, rest].concat());
-    let built = build(&["--native", "-o", native.to_str().unwrap()]);
-    if !built.status.success() {
-        let report = text(&built.stderr);
-        let codes = report.lines().filter(|line| line.starts_with("[E"));
-        let all_missing = codes.clone().all(|line| line.starts_with("[E0701]"));
-        return match (built.status.code(), codes.count() > 0) {
-            (Some(1), true) if all_missing => Ok(Checked::NotYet),
-            (Some(1), true) if !cns(&["check", path]).status.success() => Ok(Checked::Other),
-            _ => Err(format!("does not build:\n{report}")),
-        };
-    }
-    let wanted = result(&cns(&args));
-    if wanted.2.starts_with("[R0006]") {
-        return Ok(Checked::Other);
-    }
-    let found = result(&Command::new(&native).output().unwrap());
-    if found != wanted {
-        return Err(format!("in the VM:\n{wanted:?}\nnative:\n{found:?}"));
-    }
-
-    let written = build(&["--c", folder.to_str().unwrap()]);
-    assert!(written.status.success(), "{}", text(&written.stderr));
-    let watched = folder.join("watched");
-    build_watched(folder, &watched)?;
-    let found = result(&Command::new(&watched).output().unwrap());
-    if found != wanted {
-        return Err(format!(
-            "in the VM:\n{wanted:?}\nnative and watched:\n{found:?}"
-        ));
-    }
-    std::fs::remove_file(native).unwrap();
-    std::fs::remove_file(watched).unwrap();
-    Ok(Checked::Same)
-}
-
-/// Calls `run` with every number below `count`, several at a time, and collects the errors.
-fn in_parallel(count: usize, run: impl Fn(usize) -> Result<(), String> + Sync) {
-    let next = AtomicUsize::new(0);
-    let failures = Mutex::new(Vec::new());
-    let workers = std::thread::available_parallelism().map_or(1, usize::from);
-    std::thread::scope(|scope| {
-        for _ in 0..workers {
-            scope.spawn(|| {
-                loop {
-                    let i = next.fetch_add(1, Ordering::Relaxed);
-                    if i >= count {
-                        break;
-                    }
-                    if let Err(error) = run(i) {
-                        failures.lock().unwrap().push(error);
-                    }
-                }
-            });
-        }
-    });
-    let failures = failures.into_inner().unwrap();
-    let shown: Vec<&String> = failures.iter().take(3).collect();
-    let shown = shown.iter().map(|error| format!("{error}\n"));
-    assert!(
-        failures.is_empty(),
-        "{} failed, such as\n{}",
-        failures.len(),
-        shown.collect::<String>()
-    );
-}
 
 /// All test programs and examples, by the file they start with.
 fn programs() -> Vec<PathBuf> {
@@ -210,15 +50,10 @@ fn every_program_does_the_same() {
         let options = source
             .lines()
             .find_map(|line| line.strip_prefix("// options: "));
-        let options: Vec<&str> = options.unwrap_or_default().split(' ').collect();
-        let memory = match options[..] {
-            [""] => &[],
-            ["--memory", _] => &options[..],
-            _ => return Ok(()),
-        };
+        let options: Vec<&str> = options.unwrap_or_default().split_whitespace().collect();
         let folder = dir.join(i.to_string());
         std::fs::create_dir(&folder).unwrap();
-        let checked = check(program, &folder, None, memory);
+        let checked = check(program, &folder, &options);
         let checked = checked.map_err(|error| format!("{}: {error}", program.display()))?;
         match checked {
             Checked::Same => same.fetch_add(1, Ordering::Relaxed),
@@ -230,7 +65,7 @@ fn every_program_does_the_same() {
     let (same, not_yet) = (same.into_inner(), not_yet.into_inner());
     println!("{same} programs do the same, {not_yet} need what is missing");
     // With more in native programs, this can only go up.
-    assert!(same >= 113, "only {same} programs");
+    assert!(same >= 138, "only {same} programs");
 }
 
 /// `CNS_PROGRAMS` says how many, and `CNS_FIRST` which is the first.
@@ -247,7 +82,7 @@ fn random_programs_do_the_same() {
         std::fs::create_dir(&folder).unwrap();
         let program = folder.join("main.cns");
         std::fs::write(&program, random_program(seed as u64)).unwrap();
-        let checked = check(&program, &folder, Some("1000000"), &[]);
+        let checked = check(&program, &folder, &["--budget", "1000000"]);
         let checked = checked.map_err(|error| format!("{}: {error}", program.display()))?;
         if checked == Checked::NotYet {
             return Err(format!("{} needs too much", program.display()));
@@ -361,7 +196,7 @@ fn text_arrives_as_it_was() {
     source += "    assert(\"*/ \\\\\" == \"??/\")\n}\n";
     let program = dir.join("main.cns");
     std::fs::write(&program, source).unwrap();
-    assert_eq!(check(&program, &dir, None, &[]), Ok(Checked::Same));
+    assert_eq!(check(&program, &dir, &[]), Ok(Checked::Same));
 }
 
 /// The exit code, stdout and stderr of `cns build` in a folder.
@@ -407,8 +242,9 @@ fn where_a_program_goes() {
     assert_eq!(run("shop/shop"), "shop\n");
 
     let (code, out, _) = build(&shop, &["--c", "made"], None);
-    let made = ["cns_start.c", "main.c", "cns.c", "cns.h", "cns_runtime.o"];
-    let wrote: String = made.map(|name| format!("wrote made/{name}\n")).concat();
+    let common = ["cns.c", "cns_tasks.c", "cns.h", "cns_runtime.o"];
+    let made = ["cns_start.c", "main.c"].into_iter().chain(common);
+    let wrote: String = made.map(|name| format!("wrote made/{name}\n")).collect();
     assert_eq!((code, out), (0, wrote));
     build_watched(&shop.join("made"), &shop.join("again")).unwrap();
     assert_eq!(run("shop/again"), "shop\n");
@@ -497,7 +333,11 @@ fn only_what_changed_is_compiled_again() {
         let (printed, compiled) = shop.build(options);
         assert_eq!((printed.trim_end(), &*compiled), (prints, compiles));
     };
-    built(&[], "3 600 10", "cns cns_start main prices prices_2");
+    built(
+        &[],
+        "3 600 10",
+        "cns cns_start cns_tasks main prices prices_2",
+    );
     let program = || std::fs::read(shop.dir.join("shop/shop")).unwrap();
     let first = program();
     built(&[], "3 600 10", "");
@@ -525,12 +365,23 @@ fn only_what_changed_is_compiled_again() {
     built(&[], "9 60 15", "main prices_2");
     shop.change("main.cns", "}\n", "}\n// The end.\n");
     built(&[], "9 60 15", "");
+
+    // Now others can have their turn while these files calculate.
+    let sum = "parts.sum(4, 10)";
+    shop.change("main.cns", "fn main() {\n", "fn main() {\n    scope {\n");
+    shop.change("main.cns", ")}\")\n", ")}\")\n    }\n");
+    let task = format!("    scope {{\n        let sum = spawn {sum}\n");
+    shop.change("main.cns", "    scope {\n", &task);
+    shop.change("main.cns", &format!("${{{sum}}}"), "${sum.wait()}");
+    built(&[], "9 60 15", "cns_start main prices prices_2");
+    shop.change("parts/prices.cns", "i * by", "i * by + 1");
+    built(&[], "9 64 15", "prices_2");
 }
 
 #[test]
 fn what_is_kept_fits() {
     let mut shop = Watched::new("native_fits", PARTS);
-    let all = "cns cns_start main prices prices_2";
+    let all = "cns cns_start cns_tasks main prices prices_2";
     assert_eq!(shop.build(&[]).1, all);
     // The compiler has other options, which are written in `CC`.
     shop.cc = "sh ../cc.sh -DOTHER";
@@ -544,14 +395,14 @@ fn what_is_kept_fits() {
 
 #[test]
 fn what_is_kept_can_be_lost() {
-    let all = "cns cns_start main prices prices_2";
+    let all = "cns cns_start cns_tasks main prices prices_2";
     let is_all = |shop: &Watched, compiles: &str| {
         let built = shop.build(&[]);
         assert_eq!(built, ("3 600 10\n".to_string(), compiles.to_string()));
     };
     let mut shop = Watched::new("native_lost", PARTS);
     is_all(&shop, all);
-    assert_eq!(shop.object_files().len(), 5);
+    assert_eq!(shop.object_files().len(), 6);
     // As after a power cut.
     for file in shop.object_files() {
         let bytes = std::fs::read(&file).unwrap();
@@ -612,14 +463,16 @@ fn what_nobody_uses_goes_away() {
 
 #[test]
 fn what_can_go_wrong_when_building() {
-    let tasks = "import std/http\n\nfn main() {\n    scope {\n        let one = spawn two()\n        \
-                 let other = spawn two()\n        print(one.wait() + other.wait())\n    }\n}\n\n\
-                 fn two() -> Int { return 2 }\n";
+    let http = "import std/http\n\nfn main() {\n    print(size(\"http://localhost:1\"))\n    \
+                print(size(\"http://localhost:2\"))\n}\n\n\
+                fn size(url: String) -> Int {\n    match http.get(url) {\n        \
+                Ok(response) => return response.body.len()\n        \
+                Err(_) => return 0\n    }\n}\n";
     let dir = common::folder(
         "native_errors",
         &[
             ("hello.cns", "fn main() { print(1) }"),
-            ("tasks.cns", tasks),
+            ("http.cns", http),
             ("wrong.cns", "fn main() { print(x) }"),
             ("folder/notes.txt", ""),
             ("hello.cns.d/notes.txt", ""),
@@ -653,15 +506,19 @@ fn what_can_go_wrong_when_building() {
     fails(&args, None, 2, "--c only writes C");
     let args = ["--memory", "1", "hello.cns"];
     fails(&args, None, 2, "--memory is for --native and --c");
+    let args = ["--tasks", "1", "hello.cns"];
+    fails(&args, None, 2, "--tasks is for --native and --c");
     let args = ["--native", "--memory", "some", "hello.cns"];
     fails(&args, None, 2, "invalid memory size `some`");
+    let args = ["--native", "--tasks", "-1", "hello.cns"];
+    fails(&args, None, 2, "invalid number `-1`");
     let wrong = fails(&["--native", "wrong.cns"], None, 1, "wrong.cns:1:19");
     assert!(!wrong.contains("E0701"));
 
     // Each thing that is missing is reported once, at the first place that needs it.
-    let missing = fails(&["--native", "tasks.cns"], None, 1, "[E0701]");
-    assert!(missing.contains("native programs cannot use tasks yet"));
-    assert!(missing.contains("tasks.cns:4:5"));
+    let missing = fails(&["--native", "http.cns"], None, 1, "[E0701]");
+    assert!(missing.contains("native programs cannot use HTTP yet"));
+    assert!(missing.contains("http.cns:9:11"), "{missing}");
     assert!(missing.contains("1 error\n"));
 
     assert_eq!(build(&dir, &["hello.cns"], None).0, 0);
@@ -734,7 +591,7 @@ fn main() {
     for (most, fits) in [("20", true), ("100", false)] {
         let program = dir.join("main.cns");
         std::fs::write(&program, source.replace("MOST", most)).unwrap();
-        let checked = check(&program, &dir, None, &["--memory", "4"]);
+        let checked = check(&program, &dir, &["--memory", "4"]);
         assert_eq!(checked, Ok(Checked::Same));
         let output = cns(&["run", "--memory", "4", program.to_str().unwrap()]);
         assert_eq!(output.status.success(), fits);

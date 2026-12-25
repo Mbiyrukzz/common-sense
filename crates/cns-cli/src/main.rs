@@ -22,7 +22,7 @@ use std::rc::Rc;
 
 use ariadne::{Color, Config, IndexType, Label, Report, ReportKind};
 use cns_bytecode::{MAGIC, Module, VerifiedModule};
-use cns_ir::CFile;
+use cns_ir::{CFile, NativeLimits};
 use cns_syntax::{Diagnostic, Sources, Text};
 use cns_system::RealClock;
 use cns_system::files::RealDisk;
@@ -52,7 +52,8 @@ Options for build:
                           faster. This needs a C compiler. It cannot do
                           everything yet, and says so
   --c <folder>            Only write the C for that, and what it needs
-  --memory <mb>           As for run, for a program of its own
+  --memory <mb>, --tasks <n>
+                          As for run, for a program of its own
 
 Options for run:
   --budget <n>            Stop after n calls and loop iterations
@@ -135,10 +136,7 @@ fn command(args: &[String]) -> Result<(), Failure> {
                 limits.budget = Some(budget);
             }
             limits.max_memory = options.memory()?;
-            if let Some(n) = options.value("--tasks") {
-                let tasks = n.parse().map_err(|_| format!("invalid number `{n}`"))?;
-                limits.max_tasks = tasks;
-            }
+            limits.max_tasks = options.tasks()?;
             let seed = options.value("--seed").map(|n| {
                 let seed = n.parse::<u64>();
                 seed.map_err(|_| format!("invalid seed `{n}`; it is a number from 0 on"))
@@ -212,13 +210,23 @@ fn command(args: &[String]) -> Result<(), Failure> {
             Ok(())
         }
         "build" => {
-            let options = Options::parse(rest, &["-o", "--c", "--memory"], &["--native"])?;
+            let limits = ["--memory", "--tasks"];
+            let options =
+                Options::parse(rest, &[&["-o", "--c"][..], &limits].concat(), &["--native"])?;
             let native = options.has("--native");
-            let memory = options.memory()?;
-            if options.value("--memory").is_some() && !native && options.value("--c").is_none() {
-                let message = "--memory is for --native and --c; give it to `cns run` for bytecode";
-                return Err(Failure::Other(message.to_string()));
+            let limit = limits.iter().find(|limit| options.value(limit).is_some());
+            if let Some(limit) = limit
+                && !native
+                && options.value("--c").is_none()
+            {
+                return Err(Failure::Other(format!(
+                    "{limit} is for --native and --c; give it to `cns run` for bytecode"
+                )));
             }
+            let limits = NativeLimits {
+                memory: options.memory()?,
+                tasks: options.tasks()?,
+            };
             if options.value("--c").is_some() && (native || options.value("-o").is_some()) {
                 let message = "--c only writes C; use it without --native and -o";
                 return Err(Failure::Other(message.to_string()));
@@ -236,13 +244,13 @@ fn command(args: &[String]) -> Result<(), Failure> {
                 ));
             }
             if let Some(folder) = options.value("--c") {
-                for path in native::write(Path::new(folder), to_c(&target, memory)?)? {
+                for path in native::write(Path::new(folder), to_c(&target, limits)?)? {
                     println!("wrote {}", path.display());
                 }
                 return Ok(());
             }
             if native {
-                native::build(to_c(&target, memory)?, &out)?;
+                native::build(to_c(&target, limits)?, &out)?;
                 println!("wrote {}", out.display());
                 return Ok(());
             }
@@ -335,6 +343,13 @@ impl Options {
         bytes.ok_or(format!("invalid memory size `{n}`"))
     }
 
+    fn tasks(&self) -> Result<usize, String> {
+        let Some(n) = self.value("--tasks") else {
+            return Ok(Limits::default().max_tasks);
+        };
+        n.parse().map_err(|_| format!("invalid number `{n}`"))
+    }
+
     fn target(&self) -> Result<Target, Problem> {
         match &self.file {
             Some(file) => Ok(Target {
@@ -390,7 +405,7 @@ fn read_module(target: &Target) -> Result<Module, Failure> {
 
 /// Turns a program into C. Its bytecode is verified as well: that finds mistakes of the
 /// compiler that would be in both.
-fn to_c(target: &Target, memory: usize) -> Result<Vec<CFile>, Failure> {
+fn to_c(target: &Target, limits: NativeLimits) -> Result<Vec<CFile>, Failure> {
     let Input::Source(text) = read(target)? else {
         return Err(Failure::Other(format!(
             "{} is bytecode; a native program is made from the source",
@@ -399,7 +414,7 @@ fn to_c(target: &Target, memory: usize) -> Result<Vec<CFile>, Failure> {
     };
     let compiled = compile(target, text, false)?;
     let sources = &compiled.source.sources;
-    let code = cns_ir::to_c(&compiled.checked, sources, memory);
+    let code = cns_ir::to_c(&compiled.checked, sources, limits);
     let code = code.map_err(|diags| reject(&diags, sources))?;
     verify(compiled.module, &target.file)?;
     Ok(code)

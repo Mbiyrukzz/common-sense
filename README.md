@@ -83,8 +83,9 @@ at the same time, or that was left by a crash, is copied for a simulated run as 
 What random transactions in many tasks see and do is the same as if one ran after the other, even if some fail or are stopped anywhere.
 Queries and transactions do the same in real runs. A program that changes a database is killed again and again, and what it was told is
 always there. With a stand-in for the disk, this also holds if the power fails.
-Native programs do the same as the VM, also random ones, and watch their own memory while they are tested. `CNS_PROGRAMS=1000
-cargo test --test native random` tries more of them. The programs in `tests/speed` are for measuring.
+Native programs do the same as the VM, also random ones, and watch their own memory while they are tested. Their tasks take turns
+in the same order, and leave nothing behind, wherever they are stopped. `CNS_PROGRAMS=1000 cargo test --test native random` tries
+more programs, and with `native_tasks` more of those with tasks. The ones in `tests/speed` are for measuring.
 
 ## Documents
 

@@ -16,7 +16,7 @@ use cns_bytecode::Module;
 use cns_sema::hir;
 use cns_syntax::{Diagnostic, Sources, is_std};
 
-pub use native::CFile;
+pub use native::{CFile, NativeLimits};
 
 /// Compiles a checked program. This fails if a value is used after it was
 /// moved, if a transaction is never committed, or if the program is too large for the bytecode
@@ -50,16 +50,15 @@ pub fn compile(program: &hir::Program, sources: &Sources) -> Result<Module, Vec<
 }
 
 /// Turns a program into C, for a native one. It has to be one that `compile` accepts. This
-/// fails if the program uses something that native programs do not have yet. `memory` is how many
-/// bytes it may use.
+/// fails if the program uses something that native programs do not have yet.
 pub fn to_c(
     program: &hir::Program,
     sources: &Sources,
-    memory: usize,
+    limits: NativeLimits,
 ) -> Result<Vec<CFile>, Vec<Diagnostic>> {
     let layouts = layout::Layouts::new(program);
     let lower = |func| lower::lower(program, &layouts, func);
     let bodies: Vec<mir::Body> = program.funcs.iter().map(lower).collect();
     let collections = layouts.collections();
-    native::generate(&bodies, &collections, program.main, sources, memory)
+    native::generate(&bodies, &collections, program.main, sources, limits)
 }

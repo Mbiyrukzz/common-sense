@@ -1,0 +1,241 @@
+//! Building native programs, and comparing them with the VM.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{LazyLock, Mutex};
+
+/// Where these tests keep object files. Nothing is there when they start.
+pub static CACHE: LazyLock<PathBuf> = LazyLock::new(|| scratch("cache"));
+
+pub fn cns(args: &[&str]) -> Output {
+    cns_in(Path::new("."), args)
+}
+
+fn cns_in(dir: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_cns"))
+        .args(args)
+        .current_dir(dir)
+        .env("XDG_CACHE_HOME", &*CACHE)
+        .output()
+        .expect("cns should start")
+}
+
+pub fn text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+/// A folder that is empty. Each file of tests has its own.
+pub fn scratch(name: &str) -> PathBuf {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(env!("CARGO_CRATE_NAME"))
+        .join(name);
+    // Left over from the last time.
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// The exit code, the output and the report of a program.
+pub type Outcome = (Option<i32>, String, String);
+
+/// How many calls fit is different, so a report about too many is cut off after the first one. A
+/// simulated run says that the files on the disk have not changed, which is no part of it.
+pub fn outcome(output: &Output) -> Outcome {
+    let mut report = text(&output.stderr);
+    if report.starts_with("[R0003]") {
+        report = report.lines().take(2).collect::<Vec<_>>().join("\n");
+    }
+    if let Some(at) = report.find("This run was simulated") {
+        report.truncate(at);
+    }
+    (output.status.code(), text(&output.stdout), report)
+}
+
+/// Calls the C compiler such that the program watches itself.
+fn compile_watched(args: &[&Path]) -> Result<(), String> {
+    let output = Command::new("cc")
+        .args(["-std=gnu11", "-O1", "-w", "-DCNS_WATCH"])
+        .args(["-fsanitize=undefined", "-fsanitize-trap=undefined"])
+        .args(["-fno-strict-aliasing", "-ffp-contract=off"])
+        .args(args)
+        .output()
+        .unwrap();
+    match output.status.success() {
+        true => Ok(()),
+        false => Err(format!("C does not compile:\n{}", text(&output.stderr))),
+    }
+}
+
+/// The C that is the same for all programs.
+static COMMON: LazyLock<[PathBuf; 2]> = LazyLock::new(|| {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../cns-runtime/src");
+    let folder = scratch("common");
+    ["cns", "cns_tasks"].map(|name| {
+        let source = source.join(name).with_extension("c");
+        let object = folder.join(name).with_extension("o");
+        compile_watched(&["-c".as_ref(), &source, "-o".as_ref(), &object]).unwrap();
+        object
+    })
+});
+
+/// Makes a program that watches itself from the C in a folder.
+pub fn build_watched(folder: &Path, out: &Path) -> Result<(), String> {
+    let files = std::fs::read_dir(folder).unwrap();
+    let files = files.map(|file| file.unwrap().path());
+    let is_c = |file: &PathBuf| file.extension().is_some_and(|extension| extension == "c");
+    let mut files: Vec<PathBuf> = files.filter(is_c).collect();
+    files.retain(|file| !file.ends_with("cns.c") && !file.ends_with("cns_tasks.c"));
+    files.extend(COMMON.iter().cloned());
+    files.push(folder.join("cns_runtime.o"));
+    let mut args: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
+    args.extend(["-o".as_ref(), out, "-lm".as_ref()]);
+    compile_watched(&args)
+}
+
+/// What the clock and the order of tasks depend on in a run that is always the same.
+#[derive(Clone, Copy, Debug)]
+pub struct Simulated {
+    /// What the clock shows first, in microseconds.
+    pub now: i64,
+    /// How far it moves whenever a task looks how much time has passed.
+    pub step: i64,
+    pub seed: Option<u64>,
+}
+
+/// Runs a program that watches itself.
+pub fn run_simulated(program: &Path, dir: &Path, simulated: Simulated) -> Outcome {
+    let Simulated { now, step, seed } = simulated;
+    let mut command = Command::new(program);
+    command.current_dir(dir);
+    command.env("CNS_NOW", now.to_string());
+    command.env("CNS_STEP", step.to_string());
+    if let Some(seed) = seed {
+        command.env("CNS_SEED", seed.to_string());
+    }
+    outcome(&command.output().unwrap())
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Checked {
+    Same,
+    /// It needs something that native programs do not have yet.
+    NotYet,
+    /// It has errors, or needs an option that only the VM has.
+    Other,
+}
+
+/// What `cns run` shows with `--seed` if there is no `--now`.
+const SEED_TIME: &str = "2000-01-01T00:00:00Z";
+
+/// Compares a native program with the VM. `folder` is for files, and `options` are those for
+/// `cns run`.
+pub fn check(program: &Path, folder: &Path, options: &[&str]) -> Result<Checked, String> {
+    let program = program.canonicalize().unwrap();
+    let path = program.to_str().unwrap();
+    let (mut both, mut only_vm, mut now) = (Vec::new(), Vec::new(), None);
+    for option in options.chunks(2) {
+        match option {
+            ["--memory" | "--tasks", _] => both.extend(option),
+            ["--budget", _] => only_vm.extend(option),
+            ["--now", time] => now = Some(*time),
+            _ => return Ok(Checked::Other),
+        }
+    }
+
+    let native = folder.join("native");
+    let build = |rest: &[&str]| cns(&[&["build", path], &both[..], rest].concat());
+    let built = build(&["--native", "-o", native.to_str().unwrap()]);
+    if !built.status.success() {
+        let report = text(&built.stderr);
+        let codes = report.lines().filter(|line| line.starts_with("[E"));
+        let all_missing = codes.clone().all(|line| line.starts_with("[E0701]"));
+        return match (built.status.code(), codes.count() > 0) {
+            (Some(1), true) if all_missing => Ok(Checked::NotYet),
+            (Some(1), true) if !cns(&["check", path]).status.success() => Ok(Checked::Other),
+            _ => Err(format!("does not build:\n{report}")),
+        };
+    }
+    let run = |dir: &Path, options: &[&str]| {
+        let output = cns_in(
+            dir,
+            &[&["run"], &both[..], &only_vm, options, &[path]].concat(),
+        );
+        outcome(&output)
+    };
+    let same = |wanted: &Outcome, found: &Outcome, what: &str| match wanted == found {
+        true => Ok(()),
+        false => Err(format!("in the VM:\n{wanted:?}\n{what}:\n{found:?}")),
+    };
+    // Others can only be compared with a clock that both can set.
+    let usual = now.is_none().then(|| run(Path::new("."), &[]));
+    if let Some(wanted) = &usual {
+        if wanted.2.starts_with("[R0006]") {
+            return Ok(Checked::Other);
+        }
+        let output = Command::new(&native).output().unwrap();
+        same(wanted, &outcome(&output), "native")?;
+    }
+
+    let written = build(&["--c", folder.to_str().unwrap()]);
+    assert!(written.status.success(), "{}", text(&written.stderr));
+    let watched = folder.join("watched");
+    build_watched(folder, &watched)?;
+    if let Some(wanted) = &usual {
+        let output = Command::new(&watched).output().unwrap();
+        same(wanted, &outcome(&output), "native and watched")?;
+    }
+    let start = std::fs::read_to_string(folder.join("cns_start.c")).unwrap();
+    if now.is_some() || start.contains("cns_start_tasks") {
+        // In the usual order, and in some others.
+        let time = now.unwrap_or(SEED_TIME);
+        let files = folder.join("files");
+        for seed in [None, Some(1), Some(2), Some(3), Some(4)] {
+            // Only the program really changes files.
+            let _ = std::fs::remove_dir_all(&files);
+            std::fs::create_dir(&files).unwrap();
+            let number = seed.map(|seed| seed.to_string());
+            let mut options = vec!["--now", time];
+            options.extend(number.iter().flat_map(|seed| ["--seed", seed]));
+            let wanted = run(&files, &options);
+            let now = cns_vm::parse_time(time).unwrap();
+            let simulated = Simulated { now, step: 0, seed };
+            let found = run_simulated(&watched, &files, simulated);
+            same(&wanted, &found, &format!("native with {simulated:?}"))?;
+        }
+    }
+    std::fs::remove_file(native).unwrap();
+    std::fs::remove_file(watched).unwrap();
+    Ok(Checked::Same)
+}
+
+/// Calls `run` with every number below `count`, several at a time, and collects the errors.
+pub fn in_parallel(count: usize, run: impl Fn(usize) -> Result<(), String> + Sync) {
+    let next = AtomicUsize::new(0);
+    let failures = Mutex::new(Vec::new());
+    let workers = std::thread::available_parallelism().map_or(1, usize::from);
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    if i >= count {
+                        break;
+                    }
+                    if let Err(error) = run(i) {
+                        failures.lock().unwrap().push(error);
+                    }
+                }
+            });
+        }
+    });
+    let failures = failures.into_inner().unwrap();
+    let shown: Vec<&String> = failures.iter().take(3).collect();
+    let shown = shown.iter().map(|error| format!("{error}\n"));
+    assert!(
+        failures.is_empty(),
+        "{} failed, such as\n{}",
+        failures.len(),
+        shown.collect::<String>()
+    );
+}

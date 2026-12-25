@@ -20,7 +20,13 @@ use crate::databases::TemporaryFolder;
 const HEADER: &str = include_str!("../../cns-runtime/src/cns.h");
 
 /// The C that is the same for all programs.
-const COMMON: &str = include_str!("../../cns-runtime/src/cns.c");
+const COMMON: [(&str, &str); 2] = [
+    ("cns", include_str!("../../cns-runtime/src/cns.c")),
+    (
+        "cns_tasks",
+        include_str!("../../cns-runtime/src/cns_tasks.c"),
+    ),
+];
 
 /// The functions that are in Rust, as an object file or a library.
 const RUNTIME: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/cns_runtime.o"));
@@ -39,11 +45,11 @@ const OPTIONS: &[&str] = &[
 ];
 
 fn with_common(mut files: Vec<CFile>) -> Vec<CFile> {
-    files.push(CFile {
-        name: "cns".to_string(),
-        code: COMMON.to_string(),
+    files.extend(COMMON.map(|(name, code)| CFile {
+        name: name.to_string(),
+        code: code.to_string(),
         is_own: false,
-    });
+    }));
     files
 }
 

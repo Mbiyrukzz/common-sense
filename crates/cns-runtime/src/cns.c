@@ -1,4 +1,4 @@
-/* What is there once in each native program: the memory of Strings, Lists and Maps. It is the
+/* What is there once in each native program: the memory of Strings, Lists, Maps and Channels. It is the
    same for all programs, so it does not have to be compiled for each of them. */
 
 #include "cns.h"
@@ -69,10 +69,25 @@ cns_text *cns_new_text(size_t size) {
 
 static void cns_free_map(cns_list *map);
 
-/* Frees the memory of a List or Map, but not what it refers to. */
+static void cns_free_handle(cns_handle *handle) {
+    /* The task goes on, but nobody can ask for its results. */
+    if (handle->task) handle->task->handle = 0;
+    cns_free(handle, sizeof(cns_handle) + handle->head.kind->item);
+}
+
+static void cns_free_channel(cns_channel *channel) {
+    if (channel->items) cns_free(channel->items, channel->head.room * channel->head.kind->item);
+    cns_free(channel, sizeof(cns_channel));
+}
+
+/* Frees the memory of a List or anything like it, but not what it refers to. */
 static void cns_free_memory(cns_list *list) {
-    if (list->kind->is_map) cns_free_map(list);
-    else cns_free(list, cns_list_size(list->kind, list->room));
+    switch (list->kind->form) {
+    case CNS_LIST: return cns_free(list, cns_list_size(list->kind, list->room));
+    case CNS_MAP: return cns_free_map(list);
+    case CNS_TASK: return cns_free_handle((cns_handle *)list);
+    case CNS_CHANNEL: return cns_free_channel((cns_channel *)list);
+    }
 }
 
 /* Frees without recursion, as Lists can be nested deeper than the stack can go. */

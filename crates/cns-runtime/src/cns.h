@@ -1,6 +1,6 @@
-/* What the C of every native program starts with: Strings, Lists, Maps, the active calls, and the
-   functions that are in Rust. `lib.rs` has the other side of those. Here is what has to be fast,
-   so that it can become a part of each function. The rest is in `cns.c`.
+/* What the C of every native program starts with: Strings, Lists, Maps, tasks, the active calls, and
+   the functions that are in Rust. `lib.rs` has the other side of those. Here is what has to be fast,
+   so that it can become a part of each function. The rest is in `cns.c` and `cns_tasks.c`.
 
    A String, List or Map counts how many places refer to it, and is freed with the last one.
    Whoever changes a List or Map makes a copy first if there are others. So programs cannot tell
@@ -36,9 +36,12 @@ typedef struct {
 typedef struct cns_frame {
     const struct cns_frame *up;
     const cns_function *function;
-    /* Which of the places it is at. */
+    /* Which of the places it is at. With CNS_STARTED, that is where it started the task to which the
+       calls before this one belong. */
     uint32_t at;
 } cns_frame;
+
+#define CNS_STARTED (UINT32_C(1) << 31)
 
 /* The innermost call. */
 extern const cns_frame *cns_top;
@@ -77,6 +80,8 @@ typedef struct {
 } cns_part;
 
 int cns_start(void (*program)(void));
+/* For tests: lets the environment decide about the order of tasks and the clock. */
+void cns_simulate(void);
 
 /* What the language calls is not here: the C of a program declares what it needs of that. */
 
@@ -191,7 +196,7 @@ typedef struct cns_kind {
     void (*drop)(cns_list *);
     /* Whether there are other Lists or Maps in it. */
     bool nests;
-    bool is_map;
+    enum { CNS_LIST, CNS_MAP, CNS_TASK, CNS_CHANNEL } form;
 } cns_kind;
 
 /* Frees one that nothing refers to any more. */
@@ -323,6 +328,114 @@ cns_map *cns_copy_map(cns_map *map, int64_t room);
             owned = (void *)cns_copy_map(&owned->map, owned->head.room);   \
         }                                                                  \
     } while (0)
+
+/* Tasks. Each has a stack of its own, and they take turns.
+
+   A task can be stopped at each point where another one can have its turn. Then its functions
+   return one after another, and each frees what it still holds, as always. So all functions here
+   that give a bool say whether that is so, unless something else is written there. */
+
+typedef struct cns_task cns_task;
+
+/* What a program has of a task: a List that gets its only element when the task is done. That is
+   what it gives. */
+typedef struct {
+    cns_list head;
+    /* Missing once it has ended. */
+    cns_task *task;
+} cns_handle;
+
+/* A Channel. Its values are in a ring, so `head.size` counts them from `first` on, and `head.room` is
+   how many places there are now. */
+typedef struct {
+    cns_list head;
+    /* How many values it may have. */
+    int64_t most;
+    int64_t first;
+    char *items;
+    bool closed;
+    /* Those that wait for it, in the order in which they came. If it is empty, they want to receive,
+       and if it is full, to send. Otherwise there are none. */
+    cns_task *waiting, *last_waiting;
+} cns_channel;
+
+struct cns_task {
+    /* The next three are only right while another task has its turn. */
+    const cns_frame *top;
+    char *limit;
+    void *stack;
+    /* Who this is for `tasks.rs`. */
+    struct {
+        size_t index;
+        uint64_t stamp;
+    } id;
+    /* Runs the function that was called with `spawn`. */
+    void (*run)(cns_task *);
+    void *args;
+    /* Missing if the program has lost it, and for the first task. */
+    cns_handle *handle;
+    /* Where it was started. */
+    cns_frame origin;
+    /* The channel that it waits for, what it wants to send or where it wants to have it, and whether
+       somebody else has done that. */
+    cns_channel *channel;
+    void *value;
+    bool is_done;
+    /* The others that wait for the same channel, or the next one to stop. */
+    cns_task *before, *after;
+};
+
+/* How many steps are left of this turn: calls, loops, and uses of channels and files. */
+extern int64_t cns_turn;
+/* Whether the task that is running has been stopped. */
+extern bool cns_stopping;
+
+/* Lets the others have their turns, before a step that needs this much. */
+bool cns_end_turn(int64_t needs);
+
+static inline bool cns_steps(int64_t count) {
+    cns_turn -= count;
+    return cns_rare(cns_turn < 0) && cns_end_turn(count);
+}
+
+/* About how many comparisons it takes to sort this many. */
+static inline int64_t cns_sorting(int64_t size) {
+    return size > 0 ? size * (63 - __builtin_clzll(size)) : 0;
+}
+
+/* To be called at the start of a program with tasks. There may be this many besides the first one. */
+void cns_start_tasks(int64_t most);
+
+void cns_open_scope(void);
+void cns_open_limited(int64_t limit);
+/* Waits for the tasks in the scope. */
+bool cns_join_scope(void);
+/* Stops them. */
+void cns_cancel_scope(void);
+/* Starts a task in the innermost scope that runs `run`, which finds `args` bytes at `task->args`. Gives
+   0 if the current task was stopped. */
+cns_task *cns_spawn(const cns_kind *kind, size_t args, void (*run)(cns_task *));
+/* Where the results of a task go, or 0 if nobody can ask for them. */
+void *cns_results(cns_task *task);
+/* Waits until the task is done. Then its results are in the handle. */
+bool cns_wait(cns_handle *handle);
+/* The same, but not longer than this. */
+bool cns_wait_at_most(cns_handle *handle, int64_t duration, bool *is_done);
+void cns_cancel(cns_handle *handle);
+bool cns_sleep(int64_t duration);
+
+cns_channel *cns_new_channel(const cns_kind *kind, int64_t size);
+/* These two give whether it happened. If not, there is nothing any more to receive, or this task was
+   stopped. It can also be stopped after it happened. */
+bool cns_send(cns_channel *channel, void *value);
+bool cns_receive(cns_channel *channel, void *value);
+bool cns_close(cns_channel *channel);
+
+static inline void *cns_channel_item(const cns_channel *channel, int64_t at) {
+    int64_t place = channel->first + at;
+    if (place >= channel->head.room) place -= channel->head.room;
+    return channel->items + place * channel->head.kind->item;
+}
 
 /* Numbers. */
 

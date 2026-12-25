@@ -4,9 +4,12 @@
 //! a pointer, and is 0 once it was moved or cleared. Every function has one way out, which
 //! frees what it still holds.
 //!
+//! A task can be stopped wherever others can have their turn. Then a function goes there early,
+//! and so does the one that called it.
+//!
 //! Each file of the source becomes a file of C. Nothing in it says anything about the others,
-//! apart from the functions that it calls. So it only changes, and has to be compiled again,
-//! if its own source does or one of these.
+//! apart from the functions that it calls, and whether the program starts tasks. So it only
+//! changes, and has to be compiled again, if its own source does or one of these.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write;
@@ -38,19 +41,28 @@ pub struct CFile {
     pub is_own: bool,
 }
 
-/// `memory` is how many bytes the program may use.
+/// What a native program may use.
+#[derive(Clone, Copy)]
+pub struct NativeLimits {
+    /// How many bytes.
+    pub memory: usize,
+    /// How many tasks at once, besides the first one.
+    pub tasks: usize,
+}
+
 pub fn generate(
     bodies: &[Body],
     collections: &[Contents],
     main: FuncId,
     sources: &Sources,
-    memory: usize,
+    limits: NativeLimits,
 ) -> Result<Vec<CFile>, Vec<Diagnostic>> {
     let used = used(bodies, collections, main, sources)?;
     let all = All::new(bodies, collections, main, sources, &used);
+    let uses_tasks = used.iter().any(|&func| uses_tasks(&bodies[func]));
     let mut files = vec![CFile {
         name: START.to_string(),
-        code: start(&all.names[&main], memory),
+        code: start(&all.names[&main], limits, uses_tasks),
         is_own: false,
     }];
     for (&source, functions) in &all.functions {
@@ -64,18 +76,26 @@ pub fn generate(
     Ok(files)
 }
 
-/// The files that are in every program. `cns.c` is in `cns-runtime`.
+/// The files that are in every program. The last two are in `cns-runtime`.
 const START: &str = "cns_start";
-const COMMON: &str = "cns";
+const COMMON: [&str; 2] = ["cns", "cns_tasks"];
+
+/// Whether `cns_tasks.c` knows how to change from one task to another on this processor.
+const HAS_TASKS: bool = cfg!(target_arch = "x86_64");
 
 const HEAD: &str = "/* Made by cns. */\n\n#include \"cns.h\"\n";
 
 /// The C that starts a program, and has what is different for each of them.
-fn start(main: &str, memory: usize) -> String {
+fn start(main: &str, limits: NativeLimits, uses_tasks: bool) -> String {
+    let NativeLimits { memory, tasks } = limits;
     let mut out = String::from(HEAD);
     line!(out, "\nsize_t cns_left = (size_t){memory};");
     line!(out, "\nvoid {main}(void);");
     line!(out, "\nstatic void cns_program(void) {{");
+    if uses_tasks {
+        let tasks = i64::try_from(tasks).unwrap_or(i64::MAX);
+        line!(out, "    cns_start_tasks({tasks});");
+    }
     line!(out, "    {main}();");
     // Only what the program still holds can be left now, and it holds nothing any more.
     line!(out, "#ifdef CNS_WATCH");
@@ -92,6 +112,9 @@ fn start(main: &str, memory: usize) -> String {
     line!(out, "}}\n");
     line!(out, "int main(void) {{");
     line!(out, "    signal(SIGPIPE, SIG_IGN);");
+    line!(out, "#ifdef CNS_WATCH");
+    line!(out, "    cns_simulate();");
+    line!(out, "#endif");
     line!(out, "    return cns_start(cns_program);");
     line!(out, "}}");
     out
@@ -111,6 +134,10 @@ struct All<'a> {
     files: HashMap<usize, String>,
     /// Those that are called from another file.
     shared: BTreeSet<FuncId>,
+    /// Whether the program starts tasks. Only then does a turn have to end.
+    has_tasks: bool,
+    /// The functions in which a turn can end, and a task be stopped.
+    takes_steps: HashSet<FuncId>,
 }
 
 impl<'a> All<'a> {
@@ -127,7 +154,8 @@ impl<'a> All<'a> {
         let mut used = used.to_vec();
         used.sort_by_key(|&func| (bodies[func].name_span.start, &bodies[func].name));
 
-        let mut taken = HashSet::from([START.to_string(), COMMON.to_string()]);
+        let mut taken = HashSet::from([START.to_string()]);
+        taken.extend(COMMON.map(str::to_string));
         let mut files = HashMap::new();
         let mut names = HashMap::new();
         for &func in &used {
@@ -169,10 +197,15 @@ impl<'a> All<'a> {
                 .collect();
             functions.extend(used.iter().filter(|func| called.contains(func)));
         }
+        let has_tasks = used.iter().any(|&func| spawns(&bodies[func]));
+        let takes_steps = used.iter().copied();
+        let takes_steps = takes_steps.filter(|&func| has_tasks && takes_steps_in(&bodies[func]));
         All {
             bodies,
             collections,
             sources,
+            has_tasks,
+            takes_steps: takes_steps.collect(),
             lines: sources.files().iter().map(Lines::new).collect(),
             names,
             functions,
@@ -186,12 +219,24 @@ impl<'a> All<'a> {
 /// put a longer one into the place of a call anyway.
 const SMALL: usize = 20;
 
+/// How many bytes a function that calls no others can need without looking whether they are there.
+const LARGE: usize = 16 << 10;
+
 /// Whether to copy a function to where it is called. It must not call others, which would then
 /// be needed there as well. With a loop in it, the call itself takes no time that matters.
 fn is_small(body: &Body) -> bool {
+    statements(body).count() <= SMALL && calls(body).is_empty() && !has_loop(body)
+}
+
+/// All that can be reached.
+fn statements(body: &Body) -> impl Iterator<Item = &Stmt> {
+    let blocks = reachable(&body.blocks, &skip_empty(&body.blocks));
+    blocks.into_iter().flat_map(|id| &body.blocks[id].stmts)
+}
+
+fn has_loop(body: &Body) -> bool {
     let next = skip_empty(&body.blocks);
     let blocks = reachable(&body.blocks, &next);
-    let statements: usize = blocks.iter().map(|&id| body.blocks[id].stmts.len()).sum();
     // Every loop has a way back to a block that comes before it, or to itself.
     let place = |id: BlockId| blocks.iter().position(|&block| block == id);
     let goes_back = |&id: &BlockId| match redirect(&body.blocks[id].end, &next) {
@@ -199,14 +244,50 @@ fn is_small(body: &Body) -> bool {
         Terminator::Branch { yes, no, .. } => place(yes).min(place(no)) <= place(id),
         _ => false,
     };
-    statements <= SMALL && calls(body).is_empty() && !blocks.iter().any(goes_back)
+    blocks.iter().any(goes_back)
 }
 
-/// The functions that this one calls.
+fn spawns(body: &Body) -> bool {
+    statements(body).any(|stmt| matches!(stmt.kind, StmtKind::Spawn { .. }))
+}
+
+/// Whether this needs `cns_tasks.c`.
+fn uses_tasks(body: &Body) -> bool {
+    statements(body).any(|stmt| is_for_tasks(&stmt.kind))
+}
+
+fn is_for_tasks(stmt: &StmtKind) -> bool {
+    matches!(
+        stmt,
+        StmtKind::OpenScope { .. }
+            | StmtKind::JoinScope
+            | StmtKind::CancelScope
+            | StmtKind::Spawn { .. }
+            | StmtKind::Wait { .. }
+            | StmtKind::WaitAtMost { .. }
+            | StmtKind::Cancel(_)
+            | StmtKind::Sleep(_)
+            | StmtKind::Send { .. }
+            | StmtKind::Receive { .. }
+            | StmtKind::Close(_)
+            | StmtKind::Assign(_, Rvalue::Channel(_))
+    )
+}
+
+/// Whether a turn can end in this function, if the program has tasks. These are the places where
+/// it does in the VM, so both take turns in the same order.
+fn takes_steps_in(body: &Body) -> bool {
+    let takes_steps = |stmt: &Stmt| match &stmt.kind {
+        StmtKind::Call { .. } | StmtKind::Sort(_) => true,
+        StmtKind::Native { func, .. } => !func.effects().is_empty(),
+        kind => is_for_tasks(kind),
+    };
+    statements(body).any(takes_steps) || has_loop(body)
+}
+
+/// The functions that this one calls, or starts as a task.
 fn calls(body: &Body) -> Vec<FuncId> {
-    let blocks = reachable(&body.blocks, &skip_empty(&body.blocks));
-    let stmts = blocks.iter().flat_map(|&id| &body.blocks[id].stmts);
-    let called = stmts.filter_map(|stmt| match stmt.kind {
+    let called = statements(body).filter_map(|stmt| match stmt.kind {
         StmtKind::Call { func, .. } | StmtKind::Spawn { func, .. } => Some(func),
         _ => None,
     });
@@ -249,20 +330,18 @@ fn used(
     while let Some((func, called)) = work.pop() {
         order.push(func);
         let body = &bodies[func];
-        for id in reachable(&body.blocks, &skip_empty(&body.blocks)) {
-            for stmt in &body.blocks[id].stmts {
-                let at = called.unwrap_or(stmt.span);
-                if let Some(what) = not_yet(stmt, body, collections)
-                    && !missing.iter().any(|(known, _)| *known == what)
-                {
-                    missing.push((what, at));
-                }
-                if let StmtKind::Call { func, .. } | StmtKind::Spawn { func, .. } = stmt.kind
-                    && !std::mem::replace(&mut seen[func], true)
-                {
-                    let is_in_std = in_std(bodies[func].name_span);
-                    work.push((func, is_in_std.then_some(at)));
-                }
+        for stmt in statements(body) {
+            let at = called.unwrap_or(stmt.span);
+            if let Some(what) = not_yet(stmt, body, collections)
+                && !missing.iter().any(|(known, _)| *known == what)
+            {
+                missing.push((what, at));
+            }
+            if let StmtKind::Call { func, .. } | StmtKind::Spawn { func, .. } = stmt.kind
+                && !std::mem::replace(&mut seen[func], true)
+            {
+                let is_in_std = in_std(bodies[func].name_span);
+                work.push((func, is_in_std.then_some(at)));
             }
         }
     }
@@ -280,51 +359,28 @@ fn used(
 
 /// What a statement needs that is still missing here.
 fn not_yet(stmt: &Stmt, body: &Body, collections: &[Contents]) -> Option<&'static str> {
-    let (dst, value) = match &stmt.kind {
-        StmtKind::Assign(dst, value) => (*dst, value),
-        StmtKind::Native { func, .. } => return library(*func),
-        StmtKind::OpenScope { .. }
-        | StmtKind::JoinScope
-        | StmtKind::CancelScope
-        | StmtKind::Spawn { .. }
-        | StmtKind::Wait { .. }
-        | StmtKind::WaitAtMost { .. }
-        | StmtKind::Cancel(_)
-        | StmtKind::Sleep(_) => return Some("tasks"),
-        StmtKind::Send { .. } | StmtKind::Receive { .. } | StmtKind::Close(_) => {
-            return Some("channels");
-        }
-        _ => return None,
-    };
-    match value {
-        Rvalue::Channel(_) => Some("channels"),
-        // Every other collection starts as an empty one somewhere.
-        Rvalue::New => {
-            let mut seen = BTreeSet::new();
-            in_type(body.locals[dst], collections, &mut seen)
+    match &stmt.kind {
+        kind if is_for_tasks(kind) && !HAS_TASKS => Some("tasks"),
+        StmtKind::Native { func, .. } => library(*func),
+        // Every connection starts as an empty one somewhere.
+        StmtKind::Assign(dst, Rvalue::New) => {
+            let has_links = has_links(body.locals[*dst], collections, &mut BTreeSet::new());
+            has_links.then_some("databases")
         }
         _ => None,
     }
 }
 
-/// The same for a type, with all that can be in it.
-fn in_type(ty: Ty, collections: &[Contents], seen: &mut BTreeSet<usize>) -> Option<&'static str> {
+/// Whether there can be connections to databases in this.
+fn has_links(ty: Ty, collections: &[Contents], seen: &mut BTreeSet<usize>) -> bool {
     let Ty::Collection(idx) = ty else {
-        return None;
+        return false;
     };
-    if !seen.insert(idx.idx()) {
-        return None;
-    }
     let contents = &collections[idx.idx()];
-    match contents.kind {
-        Kind::List | Kind::Map(_) => {
-            let mut parts = contents.parts.iter();
-            parts.find_map(|&part| in_type(part, collections, seen))
-        }
-        Kind::Task => Some("tasks"),
-        Kind::Channel => Some("channels"),
-        Kind::Link => Some("databases"),
-    }
+    let mut parts = contents.parts.iter();
+    seen.insert(idx.idx())
+        && (matches!(contents.kind, Kind::Link)
+            || parts.any(|&part| has_links(part, collections, seen)))
 }
 
 /// What a function of the VM is for, if there is none for native programs yet.
@@ -420,6 +476,8 @@ struct File<'a> {
     constants: String,
     /// The functions of the library that it calls, with their declarations.
     natives: BTreeMap<String, String>,
+    /// The functions that call what it starts as tasks, by their names.
+    starts: BTreeMap<String, String>,
 }
 
 impl<'a> File<'a> {
@@ -430,6 +488,7 @@ impl<'a> File<'a> {
             texts: HashMap::new(),
             constants: String::new(),
             natives: BTreeMap::new(),
+            starts: BTreeMap::new(),
         }
     }
 
@@ -474,6 +533,10 @@ impl<'a> File<'a> {
         out.push('\n');
         for &func in &known {
             line!(out, "{};", self.signature(func));
+        }
+        for start in self.starts.values() {
+            out.push('\n');
+            out += start;
         }
         // Last, as the lines after them would count as those of the source.
         for function in code {
@@ -560,17 +623,23 @@ impl<'a> File<'a> {
             }
             line!(out, "}} E{id};");
             line!(out, "struct L{id} {{");
-            match key {
-                Some(_) => line!(out, "    union {{ cns_list head; cns_map map; }};"),
-                None => line!(out, "    cns_list head;"),
+            match kind {
+                Kind::Map(_) => line!(out, "    union {{ cns_list head; cns_map map; }};"),
+                Kind::Task => line!(out, "    union {{ cns_list head; cns_handle handle; }};"),
+                Kind::Channel => line!(out, "    union {{ cns_list head; cns_channel channel; }};"),
+                Kind::List | Kind::Link => line!(out, "    cns_list head;"),
             }
-            line!(out, "    E{id} items[];");
+            if !matches!(kind, Kind::Channel) {
+                line!(out, "    E{id} items[];");
+            }
             line!(out, "}};");
             let objects = parts.iter().enumerate().filter(|(_, ty)| ty.is_object());
             let objects: Vec<(usize, Ty)> = objects.map(|(i, ty)| (i, *ty)).collect();
             let has_objects = !objects.is_empty() || key == Some(Ty::Str);
+            // Nobody makes a copy of the others.
+            let is_copied = matches!(kind, Kind::List | Kind::Map(_));
             for verb in ["share", "drop"] {
-                if !has_objects {
+                if !has_objects || (verb == "share" && !is_copied) {
                     continue;
                 }
                 line!(out, "static void {verb}{id}(cns_list *head) {{");
@@ -581,37 +650,53 @@ impl<'a> File<'a> {
                     "head->size"
                 };
                 line!(out, "    for (int64_t i = 0; i < {count}; i++) {{");
-                if let Some(key) = key {
-                    line!(out, "        if (!list->items[i].entry.there) continue;");
-                    if key == Ty::Str {
+                match kind {
+                    Kind::Channel => {
                         line!(
                             out,
-                            "        cns_{verb}_text(list->items[i].entry.key.text);"
+                            "        E{id} *item = cns_channel_item(&list->channel, i);"
                         );
+                    }
+                    _ => line!(out, "        E{id} *item = &list->items[i];"),
+                }
+                if let Some(key) = key {
+                    line!(out, "        if (!item->entry.there) continue;");
+                    if key == Ty::Str {
+                        line!(out, "        cns_{verb}_text(item->entry.key.text);");
                     }
                 }
                 for &(i, ty) in &objects {
                     let kind = if ty == Ty::Str { "_text" } else { "" };
-                    line!(out, "        cns_{verb}{kind}(list->items[i].p{i});");
+                    line!(out, "        cns_{verb}{kind}(item->p{i});");
                 }
                 line!(out, "    }}");
                 line!(out, "}}");
             }
-            let functions = match has_objects {
-                true => format!("share{id}, drop{id}"),
-                false => "0, 0".to_string(),
+            let functions = match (has_objects, is_copied) {
+                (true, true) => format!("share{id}, drop{id}"),
+                (true, false) => format!("0, drop{id}"),
+                (false, _) => "0, 0".to_string(),
             };
             let nests = objects.iter().any(|(_, ty)| *ty != Ty::Str);
-            let is_map = key.is_some();
+            let form = match kind {
+                Kind::List | Kind::Link => "LIST",
+                Kind::Map(_) => "MAP",
+                Kind::Task => "TASK",
+                Kind::Channel => "CHANNEL",
+            };
             line!(
                 out,
-                "static const cns_kind kind{id} = {{sizeof(E{id}), {functions}, {nests}, {is_map}}};"
+                "static const cns_kind kind{id} = \
+                 {{sizeof(E{id}), {functions}, {nests}, CNS_{form}}};"
             );
-            // All empty ones are this one, until something is added.
-            line!(
-                out,
-                "static L{id} empty{id} = {{.head = {{.refs = 1, .kind = &kind{id}}}}};"
-            );
+            // All empty ones are this one, until something is added. Nothing ever comes out of
+            // such a Channel, and nobody ends such a task.
+            let head = format!(".head = {{.refs = 1, .kind = &kind{id}}}");
+            let empty = match kind {
+                Kind::Channel => format!(".channel = {{{head}, .most = 1, .closed = true}}"),
+                _ => head,
+            };
+            line!(out, "static L{id} empty{id} = {{{empty}}};");
         }
     }
 
@@ -648,7 +733,9 @@ impl<'a> File<'a> {
             known: HashMap::new(),
             line: 0,
             calls: false,
-            results: 0,
+            values: 0,
+            stops: false,
+            order: order.iter().enumerate().map(|(i, &id)| (id, i)).collect(),
         };
         for (i, &id) in order.iter().enumerate() {
             let end = redirect(&body.blocks[id].end, &next);
@@ -673,8 +760,12 @@ struct Emitter<'a, 'p> {
     line: u32,
     /// Whether it calls other functions of the program.
     calls: bool,
-    /// How many values it gets back from all these calls.
-    results: usize,
+    /// How many values it needs memory for, besides those in locals.
+    values: usize,
+    /// Whether it can end early because the task was stopped.
+    stops: bool,
+    /// The position of each block.
+    order: HashMap<BlockId, usize>,
 }
 
 impl Emitter<'_, '_> {
@@ -756,6 +847,32 @@ impl Emitter<'_, '_> {
         }
     }
 
+    /// Lets other tasks have their turn before a step, if there can be any.
+    fn steps(&mut self, count: &str) {
+        if self.file.all.has_tasks {
+            self.or_stopped(&format!("cns_steps({count})"));
+        }
+    }
+
+    /// Leaves the function if this is true, because the task was stopped.
+    fn or_stopped(&mut self, condition: &str) {
+        self.stops = true;
+        line!(self.out, "    if ({condition}) goto stopped;");
+    }
+
+    /// The same, for what does not say it.
+    fn unless_stopped(&mut self) {
+        self.or_stopped("cns_rare(cns_stopping)");
+    }
+
+    /// Goes on with another block. In a loop, that is a step.
+    fn go_to(&mut self, from: BlockId, to: BlockId) {
+        if self.order[&to] <= self.order[&from] {
+            self.steps("1");
+        }
+        line!(self.out, "    goto b{to};");
+    }
+
     fn block(&mut self, id: BlockId, block: &Block, end: Terminator, next: Option<BlockId>) {
         line!(self.out, "b{id}:;");
         for stmt in &block.stmts {
@@ -765,11 +882,13 @@ impl Emitter<'_, '_> {
         self.source_line(block.end_span);
         match end {
             Terminator::Goto(to) if next == Some(to) => {}
-            Terminator::Goto(to) => line!(self.out, "    goto b{to};"),
+            Terminator::Goto(to) => self.go_to(id, to),
             Terminator::Branch { cond, yes, no } => {
-                line!(self.out, "    if (v{cond}) goto b{yes};");
+                line!(self.out, "    if (v{cond}) {{");
+                self.go_to(id, yes);
+                line!(self.out, "    }}");
                 if next != Some(no) {
-                    line!(self.out, "    goto b{no};");
+                    self.go_to(id, no);
                 }
             }
             Terminator::Return(values) => self.give_back(&values),
@@ -953,6 +1072,7 @@ impl Emitter<'_, '_> {
                     [Ty::Int, Ty::Int] => ("decimals", "(void *)&"),
                     _ => unreachable!("nothing else can be sorted"),
                 };
+                self.steps(&format!("cns_sorting(v{list}->head.size)"));
                 self.own(*list, span);
                 line!(
                     self.out,
@@ -964,17 +1084,52 @@ impl Emitter<'_, '_> {
                 args,
                 results,
             } => self.native(*func, args, results, span),
-            StmtKind::OpenScope { .. }
-            | StmtKind::JoinScope
-            | StmtKind::CancelScope
-            | StmtKind::Spawn { .. }
-            | StmtKind::Wait { .. }
-            | StmtKind::WaitAtMost { .. }
-            | StmtKind::Cancel(_)
-            | StmtKind::Sleep(_)
-            | StmtKind::Send { .. }
-            | StmtKind::Receive { .. }
-            | StmtKind::Close(_) => unreachable!("`used` looked for these"),
+            StmtKind::OpenScope { limit: None } => line!(self.out, "    cns_open_scope();"),
+            StmtKind::OpenScope { limit: Some(limit) } => {
+                self.at(span);
+                line!(self.out, "    cns_open_limited(v{limit});");
+            }
+            StmtKind::JoinScope => {
+                self.at(span);
+                self.or_stopped("cns_join_scope()");
+            }
+            StmtKind::CancelScope => line!(self.out, "    cns_cancel_scope();"),
+            StmtKind::Spawn { task, func, args } => self.spawn(*task, *func, args, span),
+            StmtKind::Wait { task, results } => {
+                self.at(span);
+                self.or_stopped(&format!("cns_wait(&v{task}->handle)"));
+                for (i, &to) in results.iter().enumerate() {
+                    self.set(to, &format!("v{task}->items->p{i}"));
+                }
+                line!(self.out, "    v{task}->head.size = 0;");
+                line!(self.out, "    cns_drop(v{task}); v{task} = 0;");
+            }
+            StmtKind::WaitAtMost {
+                done,
+                task,
+                duration,
+            } => {
+                self.at(span);
+                line!(self.out, "    {{ bool is_done;");
+                self.or_stopped(&format!(
+                    "cns_wait_at_most(&v{task}->handle, v{duration}, &is_done)"
+                ));
+                line!(self.out, "    v{done} = is_done; }}");
+            }
+            StmtKind::Cancel(task) => {
+                line!(self.out, "    cns_cancel(&v{task}->handle);");
+                line!(self.out, "    cns_drop(v{task}); v{task} = 0;");
+            }
+            StmtKind::Sleep(duration) => {
+                self.at(span);
+                self.or_stopped(&format!("cns_sleep(v{duration})"));
+            }
+            StmtKind::Send { channel, values } => self.send(*channel, values, span),
+            StmtKind::Receive { channel, results } => self.receive(*channel, results, span),
+            StmtKind::Close(channel) => {
+                self.at(span);
+                self.or_stopped(&format!("cns_close(&v{channel}->channel)"));
+            }
         }
     }
 
@@ -1040,20 +1195,154 @@ impl Emitter<'_, '_> {
         }
     }
 
-    fn call(&mut self, func: FuncId, args: &[LocalId], results: &[LocalId], span: Span) {
+    /// Starts a task that calls a function.
+    fn spawn(&mut self, task: LocalId, func: FuncId, args: &[LocalId], span: Span) {
         self.at(span);
         self.calls = true;
-        self.results += results.len();
+        self.values += args.len();
+        let (id, parts) = self.parts(task);
+        let name = self.file.all.names[&func].clone();
+        if !self.file.starts.contains_key(&name) {
+            let start = self.start(func, id, &parts);
+            self.file.starts.insert(name.clone(), start);
+        }
+        line!(
+            self.out,
+            "    {{ cns_task *task = cns_spawn(&kind{id}, sizeof(A_{name}), start_{name});"
+        );
+        self.or_stopped("!task");
+        let mut moved = String::new();
+        let args = args.iter().map(|&arg| self.give(arg, &mut moved));
+        let args: Vec<String> = args.collect();
+        line!(
+            self.out,
+            "    *(A_{name} *)task->args = (A_{name}){{{}}};{moved}",
+            args.join(", ")
+        );
+        self.set(task, "(void *)task->handle");
+        line!(self.out, "    }}");
+    }
+
+    /// The C that a task runs to call its function: it brings the arguments there, and the results
+    /// to where whoever waits for them looks.
+    fn start(&self, func: FuncId, id: usize, parts: &[Ty]) -> String {
+        let name = &self.file.all.names[&func];
+        let body = &self.file.all.bodies[func];
+        let params = || body.locals[..body.params].iter().enumerate();
+        let mut out = String::new();
+        line!(out, "typedef struct {{");
+        for (i, ty) in params() {
+            line!(out, "    {}p{i};", self.file.ty(*ty));
+        }
+        line!(out, "}} A_{name};");
+        line!(out, "static void start_{name}(cns_task *task) {{");
+        line!(out, "    A_{name} *args = task->args;");
+        line!(out, "    if (cns_stopping) {{");
+        for (i, ty) in params().filter(|(_, ty)| ty.is_object()) {
+            line!(out, "        {}", drop(*ty, &format!("args->p{i}")));
+        }
+        line!(out, "        return;");
+        line!(out, "    }}");
+        let args: Vec<String> = params().map(|(i, _)| format!("args->p{i}")).collect();
+        let result = match parts {
+            [] => String::new(),
+            _ => format!("{}r = ", self.file.result(func)),
+        };
+        line!(out, "    {result}{name}({});", args.join(", "));
+        line!(out, "    if (cns_stopping) return;");
+        line!(out, "    E{id} *to = cns_results(task);");
+        let value = |i: usize| match parts.len() {
+            1 => "r".to_string(),
+            _ => format!("r.p{i}"),
+        };
+        line!(out, "    if (to) {{");
+        for i in 0..parts.len() {
+            line!(out, "        to->p{i} = {};", value(i));
+        }
+        line!(out, "    }} else {{");
+        for (i, ty) in parts.iter().enumerate().filter(|(_, ty)| ty.is_object()) {
+            line!(out, "        {}", drop(*ty, &value(i)));
+        }
+        line!(out, "    }}");
+        line!(out, "}}");
+        out
+    }
+
+    fn send(&mut self, channel: LocalId, values: &[LocalId], span: Span) {
+        self.at(span);
+        self.values += values.len();
+        let (id, _) = self.parts(channel);
+        let mut moved = String::new();
+        let given = values.iter().map(|&value| self.give(value, &mut moved));
+        let given: Vec<String> = given.collect();
+        line!(self.out, "    {{ E{id} value = {{{}}};", given.join(", "));
+        line!(
+            self.out,
+            "    if (cns_send(&v{channel}->channel, &value)) {{{moved} }} else {{"
+        );
+        // Then the Lists are still here, and only the Strings were counted.
+        for (i, &value) in values.iter().enumerate() {
+            if self.body.locals[value] == Ty::Str {
+                line!(self.out, "    cns_drop_text(value.p{i});");
+            }
+        }
+        line!(self.out, "    }} }}");
+        self.unless_stopped();
+    }
+
+    /// Writes an Option: 0 and the value, or 1 if there is nothing any more.
+    fn receive(&mut self, channel: LocalId, results: &[LocalId], span: Span) {
+        self.at(span);
+        self.values += results.len();
+        let (id, _) = self.parts(channel);
+        let (&tag, values) = results.split_first().expect("an Option has a tag");
+        line!(self.out, "    {{ E{id} value;");
+        line!(
+            self.out,
+            "    if (cns_receive(&v{channel}->channel, &value)) {{"
+        );
+        line!(self.out, "    v{tag} = 0;");
+        for (i, &to) in values.iter().enumerate() {
+            self.set(to, &format!("value.p{i}"));
+        }
+        line!(self.out, "    }} else {{");
+        self.unless_stopped();
+        line!(self.out, "    v{tag} = 1;");
+        for &to in values {
+            let nothing = match self.body.locals[to] {
+                Ty::Str => format!("cns_share_text({})", self.file.text("")),
+                Ty::Collection(idx) => format!("cns_share(&empty{})", self.file.number(idx)),
+                _ => "0".to_string(),
+            };
+            self.set(to, &nothing);
+        }
+        line!(self.out, "    }} }}");
+        self.unless_stopped();
+    }
+
+    fn call(&mut self, func: FuncId, args: &[LocalId], results: &[LocalId], span: Span) {
+        self.steps("1");
+        self.at(span);
+        self.calls = true;
+        self.values += results.len();
         let mut moved = String::new();
         let args = args.iter().map(|&arg| self.give(arg, &mut moved));
         let args: Vec<String> = args.collect();
         let call = format!("{}({})", self.file.all.names[&func], args.join(", "));
+        let can_stop = self.file.all.takes_steps.contains(&func);
         if results.is_empty() {
             line!(self.out, "    {call};{moved}");
+            if can_stop {
+                self.unless_stopped();
+            }
             return;
         }
         let ty = self.file.result(func);
         line!(self.out, "    {{ {ty}r = {call};{moved}");
+        if can_stop {
+            // Then there are no results.
+            self.unless_stopped();
+        }
         for (i, &to) in results.iter().enumerate() {
             // If one is named twice, the last value stays.
             match results.len() {
@@ -1066,6 +1355,10 @@ impl Emitter<'_, '_> {
 
     /// Calls a function of the library, which leaves its arguments as they are.
     fn native(&mut self, func: Native, args: &[LocalId], results: &[LocalId], span: Span) {
+        if !func.effects().is_empty() {
+            // Tasks share the files, so it matters when they use them.
+            self.steps("1");
+        }
         self.at(span);
         // The table has all numbers before all objects.
         let in_order = |locals: &[LocalId]| {
@@ -1217,12 +1510,18 @@ impl Emitter<'_, '_> {
                 let parts: Vec<String> = parts.iter().map(|&part| self.part(part)).collect();
                 let count = parts.len();
                 assert!(count > 0, "a String of nothing is a constant");
+                // Each of them says what it is.
+                self.values += 2 * count;
                 format!(
                     "cns_format((const cns_part[]){{{}}}, {count})",
                     parts.join(", ")
                 )
             }
-            Rvalue::Channel(_) => unreachable!("`used` looked for these"),
+            Rvalue::Channel(size) => {
+                self.at(span);
+                let (id, _) = self.parts(dst);
+                format!("(void *)cns_new_channel(&kind{id}, v{size})")
+            }
         };
         self.set(dst, &value);
     }
@@ -1327,9 +1626,9 @@ impl Emitter<'_, '_> {
         if !body.results.is_empty() {
             line!(out, "    {}result;", file.result(func));
         }
-        if self.calls {
-            // The limit leaves enough for functions of a normal size.
-            let size = 8 * (body.locals.len() + self.results);
+        // The limit leaves enough for functions of a normal size.
+        let size = 8 * (body.locals.len() + self.values);
+        if self.calls || size > LARGE {
             line!(out, "    cns_needs_stack({size});");
         }
         if has_frame {
@@ -1340,6 +1639,14 @@ impl Emitter<'_, '_> {
             line!(out, "    cns_top = &frame;");
         }
         out += &self.out;
+        if self.stops {
+            line!(out, "stopped:;");
+            match body.results.len() {
+                0 => {}
+                1 => line!(out, "    result = 0;"),
+                _ => line!(out, "    result = (R_{name}){{0}};"),
+            }
+        }
         line!(out, "leave:;");
         for (i, &ty) in body.locals.iter().enumerate() {
             if ty.is_object() {
