@@ -1648,10 +1648,11 @@ fn work() -> Result<List<Item>, sql.Error> {
 | `db.all(query)` | a List with all [rows](#rows) |
 | `db.first(query)` | the first row, as an Option |
 | `db.run(query)` | how many rows were added, changed or removed, for a query that gives none |
+| `db.begin()` | a [transaction](#transactions), for several queries that belong together |
 
 - All of them give a Result with a [`sql.Error`](#what-can-go-wrong).
 - A query happens as a whole, or not at all. Between two of them, other tasks can change something. So `sell` looks at the
-  count in the same query that changes it.
+  count in the same query that changes it. If one query is not enough, it takes a [transaction](#transactions).
 - A `sql.Database` can be copied and given to tasks, and is always the same database. It is closed when nobody has it any
   more.
 - Whoever opens a database has the [effect](#effects) `sql`, and with `sql.open` also `fs`. Queries only have `sql`.
@@ -1729,6 +1730,52 @@ fn tables() -> List<Sql> {
 - Foreign keys are checked. During the steps, this happens at the end. So a step can remove a table to which others refer, if
   there is a new one with this name afterwards.
 
+### Transactions
+
+Several queries can count as one. What a transaction does is only there for others after `commit`, and then all of it at once:
+
+```
+fn move_money(db: sql.Database, from: Int, to: Int, amount: Int) -> Result<Int, sql.Error> {
+    let change = db.begin()?
+    change.run(sql"update accounts set balance = balance + ${amount} where id = ${to}")?
+    change.run(sql"update accounts set balance = balance - ${amount} where id = ${from}")?
+    return change.commit()
+}
+```
+
+If the second query fails, for example because no balance can be below 0, the `?` leaves the function. Then there was no `commit`,
+so the first one has not happened either. The same goes for an early `return`, and if the task is stopped, such as after a
+[time limit](#time-limits).
+
+| Call | Gives |
+|---|---|
+| `change.all(query)`, `change.first(query)`, `change.run(query)` | the same as for a database, but also with what the transaction has changed so far |
+| `change.commit()` | how many rows were added, changed or removed in all |
+
+- **Use the transaction for everything that belongs to it,** also for reading. Something that was read before `begin` can be different by
+  now. `--seeds` finds programs that do this, and those without a transaction.
+- Only one transaction at a time can change a database, and `begin` waits for its turn. So does everything else that changes
+  something, but reading does not have to wait.
+- Whoever has waited for 10 seconds gets `Again`, and nothing has happened. This is also what comes of using `db` for a change while the
+  same task has a transaction, as that would have to wait for itself.
+- So a transaction should be short. It is better to get a page from the network before `begin` than after it.
+- After an error, everything is undone, and the transaction gives the same error for all that follows. It takes a new one to try again.
+- A `sql.Transaction` has one owner, like a List, but cannot be copied. `commit` takes it, so it cannot be used afterwards.
+- A function with a parameter `change: sql.Transaction` does a part of something larger. If it ends the transaction, it has to `take` it.
+  So does a task that gets one.
+
+Without a `commit`, a transaction does nothing. So it is an error if a function never commits one, and does not give it to somebody who
+could:
+
+```
+fn delete(db: sql.Database, name: String) -> Result<Int, sql.Error> {
+    let change = db.begin()?    // error: `change` is never committed
+    return change.run(sql"delete from items where name = ${name}")
+}
+```
+
+It is fine to commit only sometimes, for example after looking at what the queries gave.
+
 ### What can go wrong
 
 | `sql.Error` | Means |
@@ -1740,24 +1787,24 @@ fn tables() -> List<Sql> {
 | `NoAnswer(why)` | the connection broke, and nobody knows whether it has happened |
 | `Failed(why)` | anything else, such as a mistake in the query |
 
-Only with `NoAnswer`, something can have happened. `Again`, `NotSent` and `NoAnswer` do not come from SQLite in a simulated run. The
-texts never contain a value, as that could be a password.
+Only with `NoAnswer`, something can have happened. `NotSent` and `NoAnswer` do not come from SQLite. The texts never contain a value,
+as that could be a password.
 
-A query cannot do what would get in the way of others: `begin` and `commit`, `attach`, `vacuum`, `temp` tables, and `pragma`s that
-change something. Instead of `last_insert_rowid()`, there is `returning`:
+A query cannot do what would get in the way of others: `begin` and `commit`, for which there are [transactions](#transactions),
+`attach`, `vacuum`, `temp` tables, and `pragma`s that change something. Instead of `last_insert_rowid()`, there is `returning`:
 
 ```
 let id: Option<Int> = db.first(sql"insert into users (name) values (${name}) returning id")?
 ```
 
-If `all` or `first` is used for such a query and the rows do not fit the type, there is an error, but the change stays.
+If the rows of such a query do not fit the type, there is an error, and the change is undone.
 
 ### Databases in simulated runs
 
 A program works with a copy of the database in a temporary folder. The real file stays as it is, also if other programs use
 it at the same time, and `cns` says at the end that it would have changed. With `--seeds`, each seed starts with the same data.
 
-- Each call takes a millisecond. Meanwhile, others can go on.
+- Each call takes a millisecond. Meanwhile, others can go on. If several wait for a transaction to end, the seed decides who is next.
 - `random()`, `randomblob()`, `current_timestamp` and `'now'` in a query follow the seed and the clock of the run.
 - What a query does counts for `--budget` too.
 

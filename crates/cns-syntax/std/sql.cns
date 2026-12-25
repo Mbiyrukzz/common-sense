@@ -132,9 +132,12 @@ fn list_to<T: Column>(list: List<T>, kind: Int) -> Sql {
 struct Answer {
     // How many rows are different now.
     changed: Int
+    // If this is true, the change only stays after `finish(change)`.
+    is_open: Bool
     columns: List<String>
     // One row after another.
     cells: List<Cell>
+    change: OwnLink
 }
 
 // Where the columns with these names are.
@@ -319,11 +322,59 @@ pub struct Database {
         let answer = ask(self.link, 0, finished(query), query.values)?
         return Ok(answer.changed)
     }
+
+    // Starts a transaction. This waits until nobody else changes the database.
+    pub fn begin(self) -> Result<Transaction, Error> {
+        return Ok(Transaction { link: start(self.link)? })
+    }
 }
 
+// Queries that count together. The others see what they changed after `commit`, and never if
+// there is none. After an error, all that follows gives the same error.
+pub struct Transaction {
+    private link: OwnLink
+
+    // These are the same as for a database.
+    pub fn all<T: Row>(self, query: Sql) -> Result<List<T>, Error> {
+        return read_in(self.link, ask_in(self.link, 1, finished(query), query.values)?)
+    }
+
+    pub fn first<T: Row>(self, query: Sql) -> Result<Option<T>, Error> {
+        var all: List<T> = read_in(self.link, ask_in(self.link, 2, finished(query), query.values)?)?
+        if all.len() == 0 { return Ok(None) }
+        return Ok(Some(all.remove(0)))
+    }
+
+    pub fn run(self, query: Sql) -> Result<Int, Error> {
+        let answer = ask_in(self.link, 0, finished(query), query.values)?
+        return Ok(answer.changed)
+    }
+
+    // Keeps all changes, and tells how many rows that were.
+    pub fn commit(take self) -> Result<Int, Error> { return finish(self.link) }
+}
+
+// If the query has changed something, that only stays if the program can read what it gave.
 fn read<T: Row>(answer: Answer) -> Result<List<T>, Error> {
     let found: Result<List<T>, String> = rows(answer)
-    return match found { Ok(all) => Ok(all), Err(why) => Err(Error.Failed(why)) }
+    match found {
+        Ok(all) => {
+            if answer.is_open { let _ = finish(answer.change)? }
+            return Ok(all)
+        }
+        Err(why) => return Err(Error.Failed(why))
+    }
+}
+
+fn read_in<T: Row>(link: OwnLink, answer: Answer) -> Result<List<T>, Error> {
+    let found: Result<List<T>, String> = rows(answer)
+    match found {
+        Ok(all) => return Ok(all)
+        Err(why) => {
+            fail(link, why)
+            return Err(Error.Failed(why))
+        }
+    }
 }
 
 // The SQLite database in this file, which is made if it is not there. `steps` lead to the tables
@@ -348,7 +399,8 @@ fn texts_of(steps: List<Sql>) -> Result<List<String>, Error> {
     return Ok(all)
 }
 
-// These are part of the VM. A Link is what a program has of a database.
+// These are part of the VM. A Link is what a program has of a database, and an OwnLink of a
+// transaction. That cannot be copied, and undoes the transaction when it is gone.
 
 fn open_file(path: String, steps: List<String>) -> Result<Link, Error>
 
@@ -356,3 +408,12 @@ fn open_memory(steps: List<String>) -> Result<Link, Error>
 
 // `wants` is 0 for no rows, 1 for all and 2 for the first one.
 fn ask(link: Link, wants: Int, texts: List<String>, values: List<Cell>) -> Result<Answer, Error>
+
+fn ask_in(link: OwnLink, wants: Int, texts: List<String>, values: List<Cell>) -> Result<Answer, Error>
+
+fn start(link: Link) -> Result<OwnLink, Error>
+
+// Gives how many rows were changed.
+fn finish(link: OwnLink) -> Result<Int, Error>
+
+fn fail(link: OwnLink, why: String)

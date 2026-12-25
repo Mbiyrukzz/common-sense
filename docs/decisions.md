@@ -350,7 +350,19 @@ are looked at.
 
 **Native programs have what a debugger needs.** It takes no time while running and makes them 1 to 3% larger.
 
+**A failed transaction ends at once.** It could also stay open until the program is done with it. But the others would have to
+wait for something that is never kept.
+
+**After an error, a transaction gives the same one for everything.** So a program that ignores one of its Results cannot commit the
+rest. PostgreSQL does the same, but its later errors no longer say what went wrong.
+
+**The compiler only asks whether a transaction can be committed at all.** On some paths, a missing `commit` is right: that is how
+a function changes its mind. A warning for each of those would mostly be wrong.
+
+**Waiting for a database ends after 10 seconds.** A task that waits for its own transaction would otherwise wait forever, and one that
+waits for another would hold up a request for longer than most clients do.
+
 ## Next, in order
 
 The [roadmap](roadmap.md) has the goals and the order. The first step for [native programs](native.md) is done, and they
-were fast enough. Next are transactions and real databases, as [databases](databases.md#steps) says.
+were fast enough. Transactions are done as well. Next are databases in real runs, as [databases](databases.md#steps) says.

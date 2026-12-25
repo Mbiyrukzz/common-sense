@@ -1,0 +1,158 @@
+// What a transaction does happens as a whole, or not at all.
+// options: --now 2026-12-24T09:30:00Z
+import std/sql
+
+fn tables() -> List<Sql> {
+    return [
+        sql"create table items (name text primary key, count int not null check (count >= 0)) strict",
+        sql"create table parts (
+            id integer primary key,
+            item text not null references items deferrable initially deferred) strict",
+    ]
+}
+
+struct Item: sql.Row { name: String, count: Int }
+
+// These count as well, and only change something together with what the caller does.
+fn count(change: sql.Transaction) -> Result<Int, sql.Error> {
+    let found: Option<Int> = change.first(sql"select count(*) from items")?
+    return Ok(match found { Some(count) => count, None => -1 })
+}
+
+fn outside(db: sql.Database) -> Result<Int, sql.Error> {
+    let found: Option<Int> = db.first(sql"select count(*) from items")?
+    return Ok(match found { Some(count) => count, None => -1 })
+}
+
+fn add(change: sql.Transaction, name: String, count: Int) -> Result<Int, sql.Error> {
+    return change.run(sql"insert into items values (${name}, ${count})")
+}
+
+fn end(change: take sql.Transaction) -> Result<Int, sql.Error> { return change.commit() }
+
+fn show(what: String, result: Result<Int, sql.Error>) {
+    match result { Ok(value) => print("${what}: ${value}"), Err(error) => print("${what}: ${error}") }
+}
+
+fn leaves_early(db: sql.Database) -> Result<Int, sql.Error> {
+    let change = db.begin()?
+    add(change, "coffee", 1)?
+    if count(change)? > 0 { return Ok(count(change)?) }
+    return change.commit()
+}
+
+fn fails(db: sql.Database) -> Result<Int, sql.Error> {
+    let change = db.begin()?
+    add(change, "coffee", 1)?
+    add(change, "tea", 1)?
+    return change.commit()
+}
+
+// The first error stays, whatever comes after it.
+fn goes_on_after_an_error(db: sql.Database) -> Result<Int, sql.Error> {
+    let change = db.begin()?
+    add(change, "coffee", 1)?
+    show("below 0", add(change, "milk", -1))
+    show("after it", add(change, "sugar", 1))
+    show("reading", count(change))
+    // It is over, so nobody has to wait for it.
+    show("others", db.run(sql"insert into items values ('juice', 3)"))
+    return change.commit()
+}
+
+fn wrong_rows(db: sql.Database) -> Result<Int, sql.Error> {
+    let change = db.begin()?
+    add(change, "coffee", 1)?
+    let names: Result<List<Int>, sql.Error> = change.all(sql"select name from items order by name")
+    match names { Ok(_) => print("?"), Err(error) => print(error) }
+    return change.commit()
+}
+
+// The first query of these has already changed something when the program sees the rows.
+fn wrong_rows_outside(db: sql.Database) -> Result<Int, sql.Error> {
+    let all: Result<List<Int>, sql.Error> = db.all(sql"delete from items returning name")
+    match all { Ok(_) => print("?"), Err(error) => print(error) }
+    let first: Result<Option<Bool>, sql.Error> = db.first(sql"insert into items values ('a', 7), ('b', 8) returning count")
+    match first { Ok(_) => print("?"), Err(error) => print(error) }
+    return outside(db)
+}
+
+// Whether the item is there is only checked at the end.
+fn late(db: sql.Database, item: String) -> Result<Int, sql.Error> {
+    let change = db.begin()?
+    change.run(sql"insert into parts (item) values ('milk')")?
+    add(change, item, 1)?
+    return change.commit()
+}
+
+fn new_table(db: sql.Database, stays: Bool) -> Result<Int, sql.Error> {
+    let change = db.begin()?
+    change.run(sql"create table new (id int primary key) strict")?
+    change.run(sql"insert into new values (1), (2)")?
+    if !stays { return Ok(0) }
+    return change.commit()
+}
+
+fn is_there(db: sql.Database, name: String) -> Result<Int, sql.Error> {
+    let found: Option<Int> = db.first(sql"select count(*) from pragma_table_list where name = ${name}")?
+    return Ok(match found { Some(count) => count, None => -1 })
+}
+
+fn work() -> Result<Int, sql.Error> {
+    let db = sql.memory(tables())?
+    let change = db.begin()?
+    show("add", add(change, "tea", 5)) // expect: add: 1
+    show("inside", count(change)) // expect: inside: 1
+    show("outside", outside(db)) // expect: outside: 0
+    let items: List<Item> = change.all(sql"select * from items")?
+    print("${items[0].name} ${items[0].count}") // expect: tea 5
+    change.run(sql"update items set count = count + 1")?
+    show("commit", end(change)) // expect: commit: 2
+    show("outside", outside(db)) // expect: outside: 1
+
+    show("early", leaves_early(db)) // expect: early: 2
+    show("outside", outside(db)) // expect: outside: 1
+    show("fails", fails(db)) // expect: fails: there is already one with the same items.name
+    show("outside", outside(db)) // expect: outside: 1
+    show("goes on", goes_on_after_an_error(db))
+    // expect: below 0: this is not allowed: CHECK constraint failed: count >= 0
+    // expect: after it: this is not allowed: CHECK constraint failed: count >= 0
+    // expect: reading: this is not allowed: CHECK constraint failed: count >= 0
+    // expect: others: 1
+    // expect: goes on: this is not allowed: CHECK constraint failed: count >= 0
+    show("outside", outside(db)) // expect: outside: 2
+
+    show("wrong rows", wrong_rows(db))
+    // expect: expected a whole number, found a text
+    // expect: wrong rows: expected a whole number, found a text
+    show("outside", wrong_rows_outside(db))
+    // expect: expected a whole number, found a text
+    // expect: expected a boolean, or 0 or 1, found another whole number
+    // expect: outside: 2
+
+    show("late", late(db, "water")) // expect: late: this is not allowed: FOREIGN KEY constraint failed
+    show("outside", outside(db)) // expect: outside: 2
+    show("in time", late(db, "milk")) // expect: in time: 2
+    show("outside", outside(db)) // expect: outside: 3
+
+    show("undone", new_table(db, false)) // expect: undone: 0
+    show("new", is_there(db, "new")) // expect: new: 0
+    show("done", new_table(db, true)) // expect: done: 2
+    show("new", is_there(db, "new")) // expect: new: 1
+
+    // A query cannot end it.
+    let last = db.begin()?
+    show("query", last.run(sql"commit"))
+    // expect: query: `begin`, `commit` and the like cannot be used in a query; for a transaction, there is `db.begin()`
+    show("commit", last.commit())
+    // expect: commit: `begin`, `commit` and the like cannot be used in a query; for a transaction, there is `db.begin()`
+
+    // It goes on when nobody has the database any more.
+    let kept = begin_elsewhere()?
+    show("kept", kept.run(sql"insert into items values ('a', 1), ('b', 2)")) // expect: kept: 2
+    return kept.commit()
+}
+
+fn begin_elsewhere() -> Result<sql.Transaction, sql.Error> { return sql.memory(tables())?.begin() }
+
+fn main() { show("all", work()) } // expect: all: 2

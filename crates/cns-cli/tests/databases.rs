@@ -866,8 +866,22 @@ fn kinds() -> Vec<(&'static str, Vec<(String, cns_vm::Value)>)> {
 struct Recorder(RefCell<Vec<(Vec<String>, Vec<cns_vm::Value>)>>);
 
 impl cns_vm::Databases for Recorder {
-    fn open(&self, _: Option<&str>, _: &[&str], _: i64) -> Result<u64, cns_vm::SqlError> {
+    fn open(&self, _: Option<&str>, _: &[&str], _: i64) -> Result<u64, cns_vm::Refused> {
         Ok(0)
+    }
+
+    fn begin(&self, _: u64) -> Result<u64, cns_vm::Refused> {
+        Ok(0)
+    }
+
+    fn commit(&self, _: u64) -> Result<u64, cns_vm::Refused> {
+        Ok(0)
+    }
+
+    fn fail(&self, _: u64, _: cns_vm::SqlError) {}
+
+    fn count_over(&self) -> u64 {
+        0
     }
 
     fn ask(
@@ -1360,8 +1374,13 @@ impl Drop for Endless {
 #[cfg(unix)]
 #[test]
 fn nothing_is_left_behind() {
-    let open = "import std/sql\nfn main() {\n    let a = sql.open(\"a.db\", [])\n    \
-                let b = sql.memory([])\n    ";
+    // The transaction is still there at the end.
+    let open = "import std/sql\n\
+                fn begin(db: Result<sql.Database, sql.Error>) -> Result<sql.Transaction, sql.Error> {\n    \
+                return db?.begin()\n}\n\
+                fn main() {\n    let a = sql.open(\"a.db\", [])\n    \
+                let b = [begin(sql.memory([]))]\n    \
+                match begin(sql.memory([])) { Ok(change) => { let _ = change.commit() }, Err(_) => { } }\n    ";
     let files = [
         ("works.cns", format!("{open}\n}}\n")),
         ("stops.cns", format!("{open}assert(false)\n}}\n")),
@@ -1400,6 +1419,12 @@ fn nothing_is_left_behind() {
     let running = start();
     let folders = left_over(&dir);
     assert_eq!(folders.len(), 1);
+    // Those that the program can no longer use are already gone. This is the third one.
+    let start = Instant::now();
+    while folders[0].join("0/3.db").exists() || !folders[0].join("0/1.db").exists() {
+        assert!(start.elapsed() < Duration::from_secs(20));
+        std::thread::sleep(Duration::from_millis(5));
+    }
     let about = std::fs::metadata(&folders[0]).unwrap().permissions();
     // Nobody else can look into it.
     assert_eq!(

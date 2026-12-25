@@ -1,0 +1,38 @@
+// A transaction has one owner, who can end it.
+import std/sql
+
+struct Import { change: sql.Transaction, count: Int }
+
+fn uses(change: sql.Transaction) {}
+fn commits(change: take sql.Transaction) { let _ = change.commit() }
+
+fn borrowed(change: sql.Transaction) { let _ = change.commit() }        // expect-error: E0320
+
+fn copies(change: take sql.Transaction) {
+    let second = copy(change)                                           // expect-error: E0350
+}
+
+fn copies_more(all: take Import) {
+    let second = copy(all)                                              // expect-error: E0350
+}
+
+fn from_a_list(all: List<sql.Transaction>) {
+    for change in all { let _ = change.commit() }                       // expect-error: E0320
+}
+
+// The function goes on with it, so the task would have a second one.
+fn for_a_task(change: take sql.Transaction) {
+    scope {
+        spawn uses(change)                                              // expect-error: E0350
+        spawn commits(change)
+    }
+}
+
+// What it is made of is nobody's business.
+fn made(change: take sql.Transaction) {
+    let _ = change.link                                                 // expect-error: E0338
+    let own: sql.OwnLink = change                                       // expect-error: E0304
+    let new = sql.Transaction {}                                        // expect-error: E0338
+}
+
+fn main() {}

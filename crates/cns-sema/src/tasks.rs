@@ -88,6 +88,9 @@ impl Checker<'_, '_> {
             };
             if self.types.holds_task(value.ty) {
                 self.leaves_scope(value.span, "given to another task", "give it the result");
+            } else if matches!(value.kind, ExprKind::Place(_)) || value.is_borrowed() {
+                // The function only reads it, so the task would get a copy.
+                self.check_copied(value.ty, value.span);
             }
             values.push(value);
         }
@@ -223,21 +226,28 @@ impl Checker<'_, '_> {
         );
     }
 
-    /// Reports a copy of something that can hold a Task.
+    /// Reports a copy of something that has only one owner.
     pub fn check_copied(&mut self, ty: Type, span: Span) -> bool {
-        let holds = self.types.holds_task(ty);
-        if holds {
-            self.diags.push(
-                Diagnostic::new(
-                    "E0350",
-                    span,
-                    "a Task cannot be copied",
-                    format!("this is {}", self.types.name(ty)),
-                )
-                .help("only one place can wait for a task; copy its result instead"),
-            );
-        }
-        !holds
+        let Some(what) = self.types.only_one(ty) else {
+            return true;
+        };
+        let help = match what {
+            OnlyOne::Task => "only one place can wait for a task; copy its result instead",
+            OnlyOne::Transaction => {
+                "only one place can end a transaction; a function can use it without a copy, or \
+                 `take` it"
+            }
+        };
+        self.diags.push(
+            Diagnostic::new(
+                "E0350",
+                span,
+                format!("{} cannot be copied", what.name()),
+                format!("this is {}", self.types.name(ty)),
+            )
+            .help(help),
+        );
+        false
     }
 
     /// Reports the Results that nobody looks at, because their task is in a

@@ -74,7 +74,7 @@ fn main() {
     let _ = steps.pop()
     steps.push(sql"begin")
     attempt(path, steps)
-    // expect: step 9: `begin`, `commit` and the like cannot be used in a query, as all tasks have the same connection
+    // expect: step 9: `begin`, `commit` and the like cannot be used in a query; for a transaction, there is `db.begin()`
     let _ = steps.pop()
     steps.push(sql"insert into people values (${7}, 'x', null)")
     attempt(path, steps) // expect: step 9 has a value in it, but it always has to be the same

@@ -1,0 +1,117 @@
+// A transaction only does something if there is a commit.
+import std/sql
+
+fn forgets(db: sql.Database) -> Result<Int, sql.Error> {
+    let change = db.begin()?                                            // expect-error: E0503
+    change.run(sql"delete from t")?
+    return Ok(1)
+}
+
+fn nameless(db: sql.Database) -> Result<Int, sql.Error> {
+    return db.begin()?.run(sql"delete from t")                          // expect-error: E0503
+}
+
+fn thrown_away(db: sql.Database) { let _ = db.begin() }                 // expect-error: E0503
+
+fn in_a_match(db: sql.Database) {
+    match db.begin() {                                                  // expect-error: E0503
+        Ok(change) => { let _ = change.run(sql"delete from t") }
+        Err(_) => {}
+    }
+}
+
+// This cannot be meant: whoever calls it can no longer commit it.
+fn taken(change: take sql.Transaction) -> Result<Int, sql.Error> {      // expect-error: E0503
+    return change.run(sql"delete from t")
+}
+
+fn uses(change: sql.Transaction) -> Result<Int, sql.Error> { return change.run(sql"delete from t") }
+
+// Those that only use it leave it to this one.
+fn lends(db: sql.Database) -> Result<Int, sql.Error> {
+    let change = db.begin()?                                            // expect-error: E0503
+    uses(change)?
+    return uses(change)
+}
+
+fn from_a_task(db: sql.Database) -> Result<Int, sql.Error> {
+    scope {
+        let task = spawn db.begin()
+        let change = task.wait()?                                       // expect-error: E0503
+        return uses(change)
+    }
+}
+
+fn itself(change: take sql.Transaction) -> sql.Transaction { return change }
+
+fn from_other_places(change: take sql.Transaction, inbox: Channel<sql.Transaction>) {
+    scope {
+        let same = (spawn itself(change)).wait()                        // expect-error: E0503
+        let _ = uses(same)
+    }
+    match inbox.receive() {                                             // expect-error: E0503
+        Some(sent) => { let _ = uses(sent) }
+        None => {}
+    }
+}
+
+fn still_a_result(db: sql.Database) {
+    let result = db.begin()                                             // expect-error: E0503
+    match result { Ok(change) => { let _ = uses(change) }, Err(_) => {} }
+}
+
+fn after_the_end(db: sql.Database) -> Result<Int, sql.Error> {
+    let change = db.begin()?
+    change.commit()?
+    return uses(change)                                                 // expect-error: E0501
+}
+
+fn twice(db: sql.Database) -> Result<Int, sql.Error> {
+    let change = db.begin()?
+    for i in 0..2 { change.commit()? }                                  // expect-error: E0501
+    return Ok(0)
+}
+
+// Nothing is wrong with the rest.
+
+fn commits(change: take sql.Transaction) -> Result<Int, sql.Error> { return change.commit() }
+
+fn gives(db: sql.Database) -> Result<Int, sql.Error> {
+    let change = db.begin()?
+    uses(change)?
+    return commits(change)
+}
+
+fn sometimes(db: sql.Database, really: Bool) -> Result<Int, sql.Error> {
+    let change = db.begin()?
+    let count = uses(change)?
+    if really { return change.commit() }
+    return Ok(count)
+}
+
+fn begins(db: sql.Database) -> Result<sql.Transaction, sql.Error> {
+    let change = db.begin()?
+    uses(change)?
+    return Ok(change)
+}
+
+struct Import { change: sql.Transaction, count: Int }
+
+fn keeps(db: sql.Database) -> Result<Import, sql.Error> {
+    let change = db.begin()?
+    return Ok(Import { change: change, count: 0 })
+}
+
+fn in_a_list(db: sql.Database) -> Result<Int, sql.Error> {
+    var all: List<sql.Transaction> = []
+    let change = db.begin()?
+    all.push(change)
+    return all.remove(0).commit()
+}
+
+fn for_a_task(db: sql.Database) -> Result<Int, sql.Error> {
+    let change = db.begin()?
+    scope { return (spawn commits(change)).wait() }
+}
+
+fn main() {}

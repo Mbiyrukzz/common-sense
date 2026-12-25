@@ -10,13 +10,15 @@ pub mod mir;
 mod native;
 mod ownership;
 mod tasks;
+mod transactions;
 
 use cns_bytecode::Module;
 use cns_sema::hir;
-use cns_syntax::{Diagnostic, Sources};
+use cns_syntax::{Diagnostic, Sources, is_std};
 
 /// Compiles a checked program. This fails if a value is used after it was
-/// moved, or if the program is too large for the bytecode format.
+/// moved, if a transaction is never committed, or if the program is too large for the bytecode
+/// format.
 pub fn compile(program: &hir::Program, sources: &Sources) -> Result<Module, Vec<Diagnostic>> {
     let layouts = layout::Layouts::new(program);
     let lower = |func| lower::lower(program, &layouts, func);
@@ -26,9 +28,15 @@ pub fn compile(program: &hir::Program, sources: &Sources) -> Result<Module, Vec<
     // known. If that is right, so is each version of it.
     let written = program.funcs.iter().zip(&bodies);
     let written = written.filter(|(func, _)| !func.is_instance);
-    let mut mistakes: Vec<Diagnostic> = written
-        .flat_map(|(_, body)| ownership::check(body))
-        .collect();
+    let mut mistakes = Vec::new();
+    for (func, body) in written {
+        mistakes.extend(ownership::check(body));
+        let file = &sources.files()[sources.index(func.name_span)].name;
+        // `commit` itself has nobody to give the transaction to.
+        if !is_std(file) {
+            mistakes.extend(transactions::check(func, body, program, &layouts));
+        }
+    }
     let generic = program.generic.iter().map(lower);
     mistakes.extend(generic.flat_map(|body| ownership::check(&body)));
     if !mistakes.is_empty() {

@@ -1,5 +1,5 @@
 use cns_bytecode::{CollectionIdx, Ty};
-use cns_sema::hir::{Compound, Place, Program, Step, Type};
+use cns_sema::hir::{Compound, OnlyOne, Place, Program, Step, Type};
 
 /// Where structs and enums keep their values. Everything inside a value is
 /// spread out over a run of slots; in a function, a slot is a local.
@@ -17,8 +17,8 @@ pub struct Layouts<'p> {
     compound: Compound<'p>,
     structs: Vec<Option<StructLayout>>,
     enums: Vec<Option<EnumLayout>>,
-    /// The slot types of all lists, then of all maps, tasks and channels, and then that of a
-    /// Link if the program needs it.
+    /// The slot types of all lists, then of all maps, tasks and channels, and then those of
+    /// the two kinds of Link if the program needs them.
     slots: Vec<Ty>,
     /// The collections by their numbers in bytecode. Those that contain a type
     /// parameter are at the end, and do not get into the bytecode.
@@ -77,9 +77,10 @@ impl<'p> Layouts<'p> {
         let channels = program.channels.iter().enumerate();
         let channels = channels.map(|(id, channel)| (Type::Channel(id), channel.is_open));
         let mut fields = program.structs.iter().flat_map(|s| &s.fields);
-        let link = fields.any(|field| field.ty == Type::Link);
-        let link = link.then_some((Type::Link, false));
-        let all = lists.chain(maps).chain(tasks).chain(channels).chain(link);
+        let has_links = fields.any(|field| field.ty == Type::Link);
+        let links = [(Type::Link, false), (Type::OwnLink, false)].into_iter();
+        let links = links.filter(|_| has_links);
+        let all = lists.chain(maps).chain(tasks).chain(channels).chain(links);
         let all: Vec<(Type, bool)> = all.collect();
         let (mut order, mut slots) = (Vec::new(), vec![Ty::Int; all.len()]);
         let mut closed = 0;
@@ -180,7 +181,8 @@ impl<'p> Layouts<'p> {
                 let before = self.lists.len() + self.maps.len() + self.tasks.len();
                 &self.slots[before + id..][..1]
             }
-            Type::Link => &self.slots[self.slots.len() - 1..],
+            Type::Link => &self.slots[self.slots.len() - 2..][..1],
+            Type::OwnLink => &self.slots[self.slots.len() - 1..],
             // Only in generic functions, which are not run. All that counts is
             // that there is something to keep track of.
             Type::Param(_) => &[Ty::Int],
@@ -195,7 +197,7 @@ impl<'p> Layouts<'p> {
         let used = self.order[..self.closed].iter();
         used.map(|&ty| {
             let (kind, item) = match ty {
-                Type::Link => (Kind::Link, Type::Unit),
+                Type::Link | Type::OwnLink => (Kind::Link, Type::Unit),
                 Type::List(id) => (Kind::List, self.lists[id]),
                 Type::Map(id) => {
                     let (key, value) = self.maps[id];
@@ -277,15 +279,21 @@ impl<'p> Layouts<'p> {
     pub fn moves(&self, ty: Type) -> bool {
         match ty {
             Type::Struct(id) => self.structs[id].as_ref().expect("laid out").moves,
-            Type::List(_) | Type::Map(_) | Type::Task(_) => true,
+            Type::List(_) | Type::Map(_) | Type::Task(_) | Type::OwnLink => true,
             Type::Enum(id) => self.enums[id].as_ref().expect("laid out").moves,
             Type::Param(id) => self.params[id],
             _ => false,
         }
     }
 
-    pub fn can_copy(&self, ty: Type) -> bool {
-        !self.compound.holds_task(ty)
+    /// Why a value of this type cannot be copied, if that is so.
+    pub fn only_one(&self, ty: Type) -> Option<OnlyOne> {
+        self.compound.only_one(ty)
+    }
+
+    /// Whether this is the slot of a transaction.
+    pub fn is_transaction(&self, slot: Ty) -> bool {
+        matches!(slot, Ty::Collection(idx) if self.collection(idx) == Type::OwnLink)
     }
 }
 

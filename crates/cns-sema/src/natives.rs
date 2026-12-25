@@ -227,6 +227,10 @@ const IN_STD: &[(&str, &str, Native)] = &[
     ("std/sql", "open_file", Native::OpenDatabase),
     ("std/sql", "open_memory", Native::OpenMemory),
     ("std/sql", "ask", Native::AskDatabase),
+    ("std/sql", "ask_in", Native::AskDatabase),
+    ("std/sql", "start", Native::BeginTransaction),
+    ("std/sql", "finish", Native::CommitTransaction),
+    ("std/sql", "fail", Native::FailTransaction),
 ];
 
 pub fn in_std(module: &str, name: &str) -> Option<Native> {

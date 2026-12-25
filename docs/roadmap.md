@@ -36,8 +36,8 @@ Each has a way to tell whether it is reached.
 | A request is sent twice after a lost answer | yes |
 | Something counts as done, although nobody has seen it | yes |
 | Two tasks undo each other's changes to a file | yes |
-| Half of a change stays in the database | with [transactions](databases.md#transactions) |
-| Two transactions overwrite each other | with [transactions](databases.md#transactions) |
+| Half of a change stays in the database | yes |
+| Two transactions overwrite each other | yes |
 | The program ends in the middle, and starts again with what is there | planned for [0.7](#07-real-programs-rely-on-it) |
 | An interrupt comes at the wrong moment | planned for [0.5](#05-the-low-level-part) |
 
@@ -71,7 +71,7 @@ The first step of [native programs](native.md#steps): numbers, structs, function
 ### 0.2: a service that keeps its data
 
 1. [JSON from structs and back](json.md). *Done.*
-2. [Databases](databases.md#steps), steps 1 to 3: queries, transactions, and SQLite in real runs. The first is *done*.
+2. [Databases](databases.md#steps), steps 1 to 3: queries, transactions, and SQLite in real runs. The first two are *done*.
 
 *Done when* `examples/stock` keeps its stock and orders in SQLite, and can be killed at any moment without losing an order.
 

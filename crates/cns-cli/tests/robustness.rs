@@ -100,27 +100,42 @@ impl Disk for Memory {
 }
 
 /// Databases that have an answer for everything, whether it makes sense or not. Each word in a
-/// query is the name of a column.
+/// query is the name of a column. Now and then, somebody else is using them, also for longer than
+/// a program waits.
 #[derive(Default)]
 struct Parrot {
+    /// How many databases and transactions the program has.
     open: Cell<usize>,
     asked: Cell<usize>,
 }
 
+impl Parrot {
+    fn count(&self) -> usize {
+        let asked = self.asked.get() + 1;
+        self.asked.set(asked);
+        asked
+    }
+}
+
 impl Databases for Parrot {
-    fn open(&self, path: Option<&str>, steps: &[&str], _: i64) -> Result<u64, SqlError> {
+    fn open(&self, path: Option<&str>, steps: &[&str], _: i64) -> Result<u64, Refused> {
         if path == Some("") {
-            return Err(SqlError::Again(steps.concat()));
+            return Err(SqlError::Again(steps.concat()).into());
+        }
+        if self.count().is_multiple_of(5) {
+            return Err(Refused::Busy);
         }
         self.open.set(self.open.get() + 1);
         Ok(steps.len() as u64)
     }
 
     fn ask(&self, id: u64, query: &Query, now: i64) -> Result<Answer, Refused> {
-        let asked = self.asked.get() + 1;
-        self.asked.set(asked);
+        let asked = self.count();
         if asked.is_multiple_of(7) {
             return Err(SqlError::Exists(id.to_string()).into());
+        }
+        if asked % 16 > 12 {
+            return Err(Refused::Busy);
         }
         let text = query.texts.join(" ");
         let words = text.split(|c: char| !c.is_alphanumeric() && c != '_');
@@ -146,6 +161,7 @@ impl Databases for Parrot {
             changed: asked as u64,
             columns,
             values: Vec::new(),
+            open: None,
             steps: asked as u64 * 10,
         };
         let mut room = query.room;
@@ -153,7 +169,34 @@ impl Databases for Parrot {
             room = room.checked_sub(value.size()).ok_or(Refused::NoRoom)?;
             answer.values.push(value.clone());
         }
+        if asked.is_multiple_of(3) {
+            self.open.set(self.open.get() + 1);
+            answer.open = Some(asked as u64);
+        }
         Ok(answer)
+    }
+
+    fn begin(&self, id: u64) -> Result<u64, Refused> {
+        if self.count().is_multiple_of(4) {
+            return Err(Refused::Busy);
+        }
+        self.open.set(self.open.get() + 1);
+        Ok(id + 1)
+    }
+
+    fn commit(&self, id: u64) -> Result<u64, Refused> {
+        match self.count() % 5 {
+            0 => Err(SqlError::NoAnswer(id.to_string()).into()),
+            1 => Err(Refused::Busy),
+            _ => Ok(u64::MAX),
+        }
+    }
+
+    fn fail(&self, _: u64, _: SqlError) {}
+
+    fn count_over(&self) -> u64 {
+        // Those who wait look again only sometimes.
+        self.asked.get() as u64 / 10
     }
 
     fn close(&self, _: u64) {

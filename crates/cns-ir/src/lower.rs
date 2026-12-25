@@ -215,7 +215,7 @@ impl Lower<'_> {
             first,
             count,
             name,
-            can_copy: self.layouts.can_copy(ty),
+            only_one: self.layouts.only_one(ty),
             span,
         });
     }
@@ -226,7 +226,7 @@ impl Lower<'_> {
             first: ALIASES + alias,
             count: 1,
             name,
-            can_copy: true,
+            only_one: None,
             span,
         });
     }

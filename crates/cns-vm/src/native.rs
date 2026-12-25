@@ -165,7 +165,7 @@ impl<'a> Registers<'a> {
     /// Writes everything that the function gives.
     pub fn give_all<const W: usize, const O: usize>(
         &mut self,
-        words: [i64; W],
+        words: [impl Into<Word>; W],
         objects: [Slot; O],
     ) {
         debug_assert_eq!(self.results.len(), W + O);
@@ -490,6 +490,9 @@ pub fn call(
         | Native::Exchange
         | Native::OpenDatabase
         | Native::OpenMemory
-        | Native::AskDatabase => unreachable!("the main loop hands these over"),
+        | Native::AskDatabase
+        | Native::BeginTransaction
+        | Native::CommitTransaction
+        | Native::FailTransaction => unreachable!("the main loop hands these over"),
     }
 }

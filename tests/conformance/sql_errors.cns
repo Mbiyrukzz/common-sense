@@ -80,9 +80,9 @@ fn main() {
     run(db, sql"attach 'other.db' as other") // expect: failed: `attach`, `detach` and `vacuum` cannot be used here
     run(db, sql"vacuum into 'other.db'") // expect: failed: `attach`, `detach` and `vacuum` cannot be used here
     run(db, sql"begin")
-    // expect: failed: `begin`, `commit` and the like cannot be used in a query, as all tasks have the same connection
+    // expect: failed: `begin`, `commit` and the like cannot be used in a query; for a transaction, there is `db.begin()`
     run(db, sql"savepoint a")
-    // expect: failed: `begin`, `commit` and the like cannot be used in a query, as all tasks have the same connection
+    // expect: failed: `begin`, `commit` and the like cannot be used in a query; for a transaction, there is `db.begin()`
     run(db, sql"create temp table x (a int) strict")
     // expect: failed: nothing can be `temp`, as the next query can have another connection
     run(db, sql"pragma foreign_keys = off") // expect: failed: a `pragma` can only be used to look at something

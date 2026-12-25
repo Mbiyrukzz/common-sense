@@ -1,0 +1,192 @@
+// Only one transaction at a time can change a database. The others wait, but not forever.
+// options: --now 2026-12-24T09:30:00Z
+import std/sql
+
+fn tables() -> List<Sql> { return [sql"create table steps (id integer primary key, name text not null) strict"] }
+
+fn add(change: sql.Transaction, name: String) -> Result<Int, sql.Error> {
+    return change.run(sql"insert into steps (name) values (${name})")
+}
+
+fn names(db: sql.Database) -> String {
+    let all: Result<List<String>, sql.Error> = db.all(sql"select name from steps order by id")
+    return match all { Ok(all) => "${all.len()} ${all.join(" ")}".trim(), Err(error) => "${error}" }
+}
+
+struct Clock {
+    start: Time
+
+    fn show(self, what: String, result: Result<Int, sql.Error>) {
+        let end = match result { Ok(value) => "${value}", Err(error) => "${error}" }
+        print("${Time.now() - self.start} ${what}: ${end}")
+    }
+
+    // Those for tasks.
+    fn slow(self, db: sql.Database, name: String, seconds: Int) {
+        self.show(name, slow(db, name, Duration.seconds(seconds)))
+    }
+    fn later(self, db: sql.Database, name: String) {
+        sleep(Duration.seconds(1))
+        self.slow(db, name, 0)
+    }
+    fn delete(self, db: sql.Database, name: String) {
+        sleep(Duration.milliseconds(500))
+        self.show("without ${name}", db.run(sql"delete from steps where name = ${name}"))
+    }
+    fn delete_rows(self, db: sql.Database, name: String) {
+        sleep(Duration.milliseconds(500))
+        let ids: Result<List<Int>, sql.Error> = db.all(sql"delete from steps where name = ${name} returning id")
+        self.show("without ${name}", match ids { Ok(ids) => Ok(ids.len()), Err(error) => Err(error) })
+    }
+}
+
+fn new_clock() -> Clock { return Clock { start: Time.now() } }
+
+// Two rows with some time in between.
+fn slow(db: sql.Database, name: String, pause: Duration) -> Result<Int, sql.Error> {
+    let change = db.begin()?
+    add(change, "${name}1")?
+    sleep(pause)
+    add(change, "${name}2")?
+    return change.commit()
+}
+
+fn turns(db: sql.Database) {
+    let clock = new_clock()
+    scope {
+        spawn clock.slow(db, "a", 1)
+        spawn clock.slow(db, "b", 1)
+        spawn clock.delete(db, "a1")
+        spawn clock.delete_rows(db, "b1")
+        // Reading does not wait, and never sees the half of something.
+        for i in 0..5 {
+            sleep(Duration.milliseconds(500))
+            print("${Time.now() - clock.start} ${names(db)}")
+        }
+    }
+}
+
+fn never_ends(db: sql.Database) -> Result<Int, sql.Error> {
+    let change = db.begin()?
+    add(change, "never")?
+    sleep(Duration.hours(1))
+    return change.commit()
+}
+
+// However a task ends, its transaction is over.
+fn stopped(db: sql.Database) {
+    let clock = new_clock()
+    scope {
+        let task = spawn never_ends(db)
+        spawn clock.later(db, "limit")
+        match task.wait_at_most(Duration.seconds(5)) { Some(_) => print("?"), None => {} }
+    }
+    scope {
+        let task = spawn never_ends(db)
+        spawn clock.later(db, "cancel")
+        sleep(Duration.seconds(2))
+        task.cancel()
+    }
+    leaves(db)
+    clock.slow(db, "left", 0)
+    print(names(db))
+}
+
+fn leaves(db: sql.Database) {
+    scope {
+        let _ = spawn never_ends(db)
+        sleep(Duration.seconds(1))
+        return
+    }
+}
+
+// Those in line do not lose their place when others stop waiting.
+fn gives_up(db: sql.Database) {
+    let clock = new_clock()
+    scope {
+        spawn clock.slow(db, "c", 3)
+        sleep(Duration.seconds(1))
+        let first = spawn clock.slow(db, "d", 3)
+        sleep(Duration.seconds(1))
+        spawn clock.slow(db, "e", 3)
+        first.cancel()
+    }
+    print(names(db))
+}
+
+fn rows(db: sql.Database) -> Result<Int, sql.Error> {
+    let ids: List<Int> = db.all(sql"delete from steps returning id")?
+    return Ok(ids.len())
+}
+
+fn second(db: sql.Database) -> Result<Int, sql.Error> {
+    let change = db.begin()?
+    return change.commit()
+}
+
+// Nobody can wait for oneself.
+fn own(db: sql.Database, other: sql.Database) -> Result<Int, sql.Error> {
+    let clock = new_clock()
+    let change = db.begin()?
+    add(change, "own")?
+    clock.show("another database", second(other))
+    clock.show("run", db.run(sql"delete from steps"))
+    clock.show("all", rows(db))
+    clock.show("begin", second(db))
+    return change.commit()
+}
+
+// The time counts from the beginning, even if others had a turn in between.
+fn ten_seconds(db: sql.Database) {
+    let clock = new_clock()
+    scope {
+        for i in 0..5 { spawn clock.slow(db, "${i}", 3) }
+        sleep(Duration.seconds(2))
+        spawn clock.delete(db, "01")
+    }
+}
+
+fn work() -> Result<Int, sql.Error> {
+    let db = sql.memory(tables())?
+    turns(db)
+    // expect: 0.5s 0
+    // expect: 1.001s 0
+    // expect: 1.004s a: 2
+    // expect: 1.502s 2 a1 a2
+    // expect: 2.003s 2 a1 a2
+    // expect: 2.007s b: 2
+    // expect: 2.007s without a1: 1
+    // expect: 2.008s without b1: 1
+    // expect: 2.504s 2 a2 b2
+    db.run(sql"delete from steps")?
+    stopped(db)
+    // expect: 5.003s limit: 2
+    // expect: 7.006s cancel: 2
+    // expect: 8.01s left: 2
+    // expect: 6 limit1 limit2 cancel1 cancel2 left1 left2
+    db.run(sql"delete from steps")?
+    gives_up(db)
+    // expect: 3.004s c: 2
+    // expect: 6.007s e: 2
+    // expect: 4 c1 c2 e1 e2
+    let clock = new_clock()
+    clock.show("own", own(db, sql.memory(tables())?))
+    // expect: 0.004s another database: 0
+    // expect: 10.005s run: others were in the way: the database was busy with other transactions for 10 seconds
+    // expect: 20.006s all: others were in the way: the database was busy with other transactions for 10 seconds
+    // expect: 30.007s begin: others were in the way: the database was busy with other transactions for 10 seconds
+    // expect: 30.009s own: 1
+    db.run(sql"delete from steps")?
+    ten_seconds(db)
+    // expect: 3.004s 0: 2
+    // expect: 6.007s 1: 2
+    // expect: 9.01s 2: 2
+    // expect: 10.001s 4: others were in the way: the database was busy with other transactions for 10 seconds
+    // expect: 12.013s 3: 2
+    // expect: 12.013s without 01: 1
+    return Ok(0)
+}
+
+fn main() {
+    match work() { Ok(_) => print("done"), Err(error) => print("failed: ${error}") } // expect: done
+}

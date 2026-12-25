@@ -26,13 +26,27 @@ pub trait Databases {
         path: Option<&str>,
         steps: &[&str],
         now: i64,
-    ) -> std::result::Result<u64, SqlError>;
+    ) -> std::result::Result<u64, Refused>;
 
-    /// Carries out a query in the database with this number.
+    /// Carries out a query in the database or transaction with this number.
     fn ask(&self, id: u64, query: &Query, now: i64) -> std::result::Result<Answer, Refused>;
 
-    /// The program can no longer use this database.
+    /// Starts a transaction in the database with this number, and gives a number for it.
+    fn begin(&self, id: u64) -> std::result::Result<u64, Refused>;
+
+    /// Keeps what a transaction has done. Gives how many rows were added, changed or removed.
+    fn commit(&self, id: u64) -> std::result::Result<u64, Refused>;
+
+    /// Undoes a transaction. All that the program still does with it gives this error.
+    fn fail(&self, id: u64, why: SqlError);
+
+    /// The program can no longer use this database or transaction. This undoes a transaction
+    /// that is not over yet.
     fn close(&self, id: u64);
+
+    /// How many transactions are over. Whoever was told `Busy` can try again when this is
+    /// another number.
+    fn count_over(&self) -> u64;
 }
 
 /// A query, as a program puts it together.
@@ -84,6 +98,8 @@ pub struct Answer {
     pub columns: Vec<String>,
     /// One row after another.
     pub values: Vec<Value>,
+    /// The query has changed something, but this only stays after a `commit` with this number.
+    pub open: Option<u64>,
     /// How much work it was, see `Query::steps`.
     pub steps: u64,
 }
@@ -96,6 +112,8 @@ pub enum Refused {
     NoRoom,
     /// It was more work than `Query::steps`.
     NoSteps,
+    /// Somebody else is changing this database, so nothing has happened.
+    Busy,
 }
 
 /// Why something did not work. Programs know this as `sql.Error`. The texts never have a value
@@ -235,6 +253,9 @@ impl Drop for Link {
 /// as they do with a real database.
 const TIME: i64 = 1_000;
 
+/// How long a call waits for the others who change the same database, in microseconds.
+const IN_LINE: i64 = 10_000_000;
+
 impl<'m> Vm<'m, '_> {
     /// Runs one of the native functions that use a database.
     pub fn databases(
@@ -244,90 +265,200 @@ impl<'m> Vm<'m, '_> {
         results: ArgsIdx,
         at: &mut At<'m>,
     ) -> Result<()> {
-        if !self.tasks.time_is_up(TIME, self.host.clock.elapsed()) {
+        if func == Native::FailTransaction {
+            let (words, objects) = self.stack.window(*at);
+            let regs = Registers::new(func, args, results, at.func, words, objects);
+            if let Some((id, databases)) = &object(regs.slot(0)).link().to {
+                databases.fail(*id, SqlError::Failed(regs.str(1).to_string()));
+            }
+            return Ok(());
+        }
+        // Whoever comes back from the line has already taken this time.
+        let in_line = self.tasks.is_in_line();
+        let now = self.host.clock.elapsed();
+        if !in_line && !self.tasks.time_is_up(TIME, now) {
             return self.wait(Waits::ForTime, at);
         }
+        let is_late = in_line && self.tasks.time_is_up(IN_LINE, now);
+        if self.use_database(func, args, results, *at, is_late)? {
+            self.tasks.leave_line();
+            return Ok(());
+        }
+        if !in_line {
+            // Sets the alarm.
+            self.tasks.time_is_up(IN_LINE, now);
+        }
+        self.tasks.stand_in_line();
+        self.wait(Waits::ForDatabase, at)
+    }
+
+    /// Gives false if somebody else is changing the database, and nothing has happened. If the
+    /// program has waited long enough for that, it gets an error instead.
+    fn use_database(
+        &mut self,
+        func: Native,
+        args: ArgsIdx,
+        results: ArgsIdx,
+        at: At<'m>,
+        is_late: bool,
+    ) -> Result<bool> {
         let databases = Rc::clone(&self.host.databases);
         let now = self.host.clock.now();
         let left = self.steps_left();
         let room = Room::new(&self.meter, self.limits, &self.host);
-        let (words, objects) = self.stack.window(*at);
+        let (words, objects) = self.stack.window(at);
         let mut regs = Registers::new(func, args, results, at.func, words, objects);
         let texts = |slot| {
             let texts = object(slot).objects().iter();
             texts.map(|text| object(text).str()).collect::<Vec<_>>()
         };
-        if func != Native::AskDatabase {
-            let (path, steps) = match func {
-                Native::OpenDatabase => (Some(regs.str(0)), texts(regs.slot(1))),
-                _ => (None, texts(regs.slot(0))),
-            };
-            let opened = databases.open(path, &steps, now);
-            let to = opened.as_ref().ok().map(|&id| (id, databases));
-            let link = Object::Link(Link::new(to, room.meter)?);
-            let (variant, why) = opened.as_ref().err().map_or((0, ""), SqlError::parts);
-            let failed = i64::from(opened.is_err());
-            regs.give_all([failed, variant], [link.into(), room.copy(why)?]);
-            return Ok(());
-        }
-
-        let values = object(regs.slot(3));
-        let (words, _) = values.words().as_chunks();
-        let values = words.iter().zip(values.objects());
-        let values = values.map(|(&words, text)| Value::from_cell(words, object(text).str()));
-        let query = Query {
-            wants: match regs.int(0) {
-                0 => Wants::Nothing,
-                1 => Wants::AllRows,
-                _ => Wants::FirstRow,
-            },
-            texts: texts(regs.slot(2)),
-            values: values.collect(),
-            room: room.meter.left(),
-            max_text: room.max,
-            steps: left,
+        // The number of a database or transaction.
+        let find = |slot| match object(slot).link().to {
+            Some((id, _)) => Ok(id),
+            None => Err(SqlError::Failed("there is no such database".to_string())),
         };
-        let result = match &object(regs.slot(1)).link().to {
-            Some((id, databases)) => databases.ask(*id, &query, now),
-            None => Err(SqlError::Failed("there is no such database".to_string()).into()),
+        let result = match func {
+            Native::OpenDatabase => databases
+                .open(Some(regs.str(0)), &texts(regs.slot(1)), now)
+                .map(Done::Opened),
+            Native::OpenMemory => databases
+                .open(None, &texts(regs.slot(0)), now)
+                .map(Done::Opened),
+            Native::BeginTransaction => find(regs.slot(0))
+                .map_err(Refused::from)
+                .and_then(|id| databases.begin(id))
+                .map(Done::Opened),
+            Native::CommitTransaction => find(regs.slot(0))
+                .map_err(Refused::from)
+                .and_then(|id| databases.commit(id))
+                .map(Done::Committed),
+            _ => {
+                let values = object(regs.slot(3));
+                let (words, _) = values.words().as_chunks();
+                let values = words.iter().zip(values.objects());
+                let values =
+                    values.map(|(&words, text)| Value::from_cell(words, object(text).str()));
+                let query = Query {
+                    wants: match regs.int(0) {
+                        0 => Wants::Nothing,
+                        1 => Wants::AllRows,
+                        _ => Wants::FirstRow,
+                    },
+                    texts: texts(regs.slot(2)),
+                    values: values.collect(),
+                    room: room.meter.left(),
+                    max_text: room.max,
+                    steps: left,
+                };
+                find(regs.slot(1))
+                    .map_err(Refused::from)
+                    .and_then(|id| databases.ask(id, &query, now))
+                    .map(Done::Answered)
+            }
         };
-        let (answer, error) = match result {
-            Ok(answer) => (answer, None),
-            Err(Refused::Error(error)) => (Answer::default(), Some(error)),
+        let (done, error) = match result {
+            Ok(done) => (done, None),
+            Err(Refused::Error(error)) => (Done::Nothing, Some(error)),
             Err(Refused::NoRoom) => return Err(TrapKind::OutOfMemory),
             Err(Refused::NoSteps) => return Err(TrapKind::BudgetSpent),
+            Err(Refused::Busy) if !is_late => return Ok(false),
+            Err(Refused::Busy) => {
+                let why = "the database was busy with other transactions for 10 seconds";
+                (Done::Nothing, Some(SqlError::Again(why.to_string())))
+            }
         };
-        let nothing = room.copy("")?;
-        let mut cells = List::new(CELL, room.meter)?;
-        for value in &answer.values {
-            let (words, text) = value.cell(&nothing, &room)?;
-            cells.push_parts(words, [text])?;
-        }
-        let columns = room.list(answer.columns.iter())?;
+
+        let failed = i64::from(error.is_some());
         let (variant, why) = error.as_ref().map_or((0, ""), SqlError::parts);
-        let changed = i64::try_from(answer.changed).unwrap_or(i64::MAX);
-        regs.give_all(
-            [i64::from(error.is_some()), changed, variant],
-            [columns, Object::List(cells).into(), room.copy(why)?],
-        );
-        self.pay(answer.steps);
-        Ok(())
+        // Comes first, as this closes it if there is not enough memory for the rest.
+        let link = |id: Option<u64>| {
+            let to = id.map(|id| (id, Rc::clone(&databases)));
+            Link::new(to, room.meter).map(|link| Slot::from(Object::Link(link)))
+        };
+        match func {
+            Native::AskDatabase => {
+                let answer = match done {
+                    Done::Answered(answer) => answer,
+                    _ => Answer::default(),
+                };
+                let is_open = answer.open.is_some();
+                let change = link(answer.open)?;
+                let nothing = room.copy("")?;
+                let mut cells = List::new(CELL, room.meter)?;
+                for value in &answer.values {
+                    let (words, text) = value.cell(&nothing, &room)?;
+                    cells.push_parts(words, [text])?;
+                }
+                let columns = room.list(answer.columns.iter())?;
+                let changed = i64::try_from(answer.changed).unwrap_or(i64::MAX);
+                let words: [Word; 4] = [
+                    failed.into(),
+                    changed.into(),
+                    is_open.into(),
+                    variant.into(),
+                ];
+                let cells = Object::List(cells).into();
+                let why = room.copy(why)?;
+                regs.give_all(words, [columns, cells, change, why]);
+                self.pay(answer.steps);
+            }
+            Native::CommitTransaction => {
+                let changed = match done {
+                    Done::Committed(changed) => i64::try_from(changed).unwrap_or(i64::MAX),
+                    _ => 0,
+                };
+                regs.give_all([failed, changed.max(variant)], [room.copy(why)?]);
+            }
+            _ => {
+                let opened = match done {
+                    Done::Opened(id) => Some(id),
+                    _ => None,
+                };
+                let opened = link(opened)?;
+                regs.give_all([failed, variant], [opened, room.copy(why)?]);
+            }
+        }
+        Ok(true)
     }
+}
+
+/// What came of a call.
+enum Done {
+    /// There is a new database or transaction with this number.
+    Opened(u64),
+    Committed(u64),
+    Answered(Answer),
+    /// There was an error.
+    Nothing,
 }
 
 /// For programs that may not use any databases.
 pub struct NoDatabases;
 
+const NONE_HERE: &str = "there are no databases here";
+
 impl Databases for NoDatabases {
-    fn open(&self, _: Option<&str>, _: &[&str], _: i64) -> std::result::Result<u64, SqlError> {
-        let why = "there are no databases here";
-        Err(SqlError::Failed(why.to_string()))
+    fn open(&self, _: Option<&str>, _: &[&str], _: i64) -> std::result::Result<u64, Refused> {
+        Err(SqlError::Failed(NONE_HERE.to_string()).into())
     }
 
     fn ask(&self, _: u64, _: &Query, _: i64) -> std::result::Result<Answer, Refused> {
-        let why = "there are no databases here";
-        Err(SqlError::Failed(why.to_string()).into())
+        Err(SqlError::Failed(NONE_HERE.to_string()).into())
     }
 
+    fn begin(&self, _: u64) -> std::result::Result<u64, Refused> {
+        Err(SqlError::Failed(NONE_HERE.to_string()).into())
+    }
+
+    fn commit(&self, _: u64) -> std::result::Result<u64, Refused> {
+        Err(SqlError::Failed(NONE_HERE.to_string()).into())
+    }
+
+    fn fail(&self, _: u64, _: SqlError) {}
+
     fn close(&self, _: u64) {}
+
+    fn count_over(&self) -> u64 {
+        0
+    }
 }

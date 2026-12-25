@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 
-use cns_sema::hir::LocalId;
+use cns_sema::hir::{LocalId, OnlyOne};
 use cns_syntax::Diagnostic;
 
 use crate::mir::{BlockId, Body, Event, EventKind};
@@ -100,9 +100,12 @@ fn report(used: &Event, by: &Event) -> Diagnostic {
         .note(by.span, "changed here")
         .help(format!("use `{name}` before the change"));
     }
-    let help = match by.can_copy {
-        true => format!("to keep it, move a copy instead: `copy({moved})`"),
-        false => "a Task has one owner, and gives its result once".to_string(),
+    let help = match by.only_one {
+        None => format!("to keep it, move a copy instead: `copy({moved})`"),
+        Some(OnlyOne::Task) => "a Task has one owner, and gives its result once".to_string(),
+        Some(OnlyOne::Transaction) => {
+            "a Transaction has one owner, and is over after `commit`".to_string()
+        }
     };
     if used.span == by.span {
         return Diagnostic::new(

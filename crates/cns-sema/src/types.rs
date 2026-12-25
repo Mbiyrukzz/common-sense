@@ -7,8 +7,8 @@ use cns_syntax::ast::{self, Ident, Path, TypeExpr};
 use cns_syntax::{Diagnostic, HIDDEN, Program, SQL, STD_SQL, Span};
 
 use crate::hir::{
-    Channel, Compound, Constraint, Enum, EnumId, EnumKind, Field, List, Map, Param, ParamId,
-    Struct, StructId, Task, TraitId, Type, Variant,
+    Channel, Compound, Constraint, Enum, EnumId, EnumKind, Field, List, Map, OnlyOne, Param,
+    ParamId, Struct, StructId, Task, TraitId, Type, Variant,
 };
 use crate::methods::TO_STRING;
 use crate::names::closest;
@@ -38,7 +38,7 @@ pub const FILE: &str = "File";
 pub const CHANNEL: &str = "Channel";
 
 /// Only for `std/sql`.
-const LINK: &str = "Link";
+const LINKS: [(&str, Type); 2] = [("Link", Type::Link), ("OwnLink", Type::OwnLink)];
 
 /// What messages call the type that has a trait. It cannot be written.
 const SELF: &str = "Self";
@@ -878,8 +878,10 @@ impl<'a> Types<'a> {
             diags.push(self.not_at_path(module, &ty.name.name));
             return Type::Error;
         }
-        if name == LINK && Some(self.module) == self.sql {
-            return Type::Link;
+        if Some(self.module) == self.sql
+            && let Some((_, link)) = LINKS.iter().find(|(known, _)| *known == name)
+        {
+            return *link;
         }
         let builtin = GENERICS.iter().find(|(known, ..)| *known == name);
         let primitive = PRIMITIVES.iter().find(|(known, _)| *known == name);
@@ -1006,6 +1008,11 @@ impl<'a> Types<'a> {
         self.compound().holds_task(ty)
     }
 
+    /// Why a value of this type cannot be copied, if that is so.
+    pub fn only_one(&self, ty: Type) -> Option<OnlyOne> {
+        self.compound().only_one(ty)
+    }
+
     fn compound(&self) -> Compound<'_> {
         Compound {
             structs: &self.structs,
@@ -1014,6 +1021,7 @@ impl<'a> Types<'a> {
             maps: &self.maps,
             tasks: &self.tasks,
             channels: &self.channels,
+            has_transactions: self.sql.is_some(),
         }
     }
 
@@ -1710,7 +1718,8 @@ impl<'a> Types<'a> {
         }
         match ty {
             Type::Param(id) => self.params[id].name.clone(),
-            Type::Link => LINK.to_string(),
+            Type::Link => LINKS[0].0.to_string(),
+            Type::OwnLink => LINKS[1].0.to_string(),
             Type::Unit => "nothing".to_string(),
             Type::Error => "unknown".to_string(),
             Type::Struct(_) | Type::Enum(_) | Type::Trait(_) => self.home_name(ty),
@@ -1764,7 +1773,7 @@ impl<'a> Types<'a> {
     pub fn moves(&self, ty: Type) -> bool {
         match ty {
             Type::Struct(id) => self.structs[id].moves(),
-            Type::List(_) | Type::Map(_) | Type::Task(_) => true,
+            Type::List(_) | Type::Map(_) | Type::Task(_) | Type::OwnLink => true,
             Type::Enum(id) => self.enums[id].moves,
             Type::Param(id) => self.params[id].moves(),
             _ => false,

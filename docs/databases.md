@@ -196,7 +196,7 @@ change.run(sql"update accounts set balance = balance + ${amount} where id = ${to
 change.commit()?
 ```
 
-- It has `all`, `first` and `run` like a Database.
+- It has `all`, `first` and `run` like a Database. `commit` gives the number of rows that were changed in all.
 - `commit` takes the transaction, so the compiler finds everything that uses it afterwards. It cannot be copied.
 - A function that never commits a transaction, and does not give it to another one either, is an error.
 - It also ends if its task is stopped, for example because a request took too long.
@@ -299,8 +299,6 @@ for effects](effects.md) says, where databases are a part of `net`.
   Preparing a query with a join takes 67 µs.
 - Images and other bytes need a type that does not exist yet.
 - Rows arrive all at once, not as a stream.
-- If a query with `returning` changes something, and the rows do not fit the type, the change stays although there is an error.
-  With the second step, `all` and `first` can use a transaction for that.
 - `current_timestamp` in SQLite is a text that a Time does not read, `2026-12-24 09:30:00`. The program can give the Time.
 - With SQLite, only one computer can use the database.
 
@@ -382,7 +380,7 @@ JSON](json.md#steps) comes before them.
 1. *Done.* `sql"..."`, `sql.open` and `sql.memory` with their steps, `all`, `first`, `run`, `sql.Row`, and the effect `sql`,
    in simulated runs. A real run says that it is not supported yet. *Test:* random queries give the same as the SQLite of
    Python. Every text arrives as it was, whatever is in it. The real file never changes, and each seed starts the same.
-2. Transactions. *Test:* random transfers between accounts keep their sum with every seed. If a task is stopped at any
+2. *Done.* Transactions. *Test:* random transfers between accounts keep their sum with every seed. If a task is stopped at any
    point, nothing is left half done. A program that forgets the transaction is found.
 3. Real runs, with threads and shared commits. *Test:* the same results as in simulated runs. The program is killed at random
    moments under load: everything that got an `Ok` is there afterwards, and nothing is there by half.

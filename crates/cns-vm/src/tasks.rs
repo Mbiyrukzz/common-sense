@@ -120,6 +120,8 @@ pub enum Waits {
     ForRoom,
     /// For a request or an answer.
     ForNetwork,
+    /// For others who change the same database.
+    ForDatabase,
 }
 
 /// A moment at which a task goes on, whatever it waits for.
@@ -141,6 +143,8 @@ struct Task<'m> {
     /// Set when an instruction that waits for some time first runs, and gone when
     /// it is over.
     alarm: Option<Alarm>,
+    /// Whether the instruction waits, or has waited, for others who change a database.
+    in_line: bool,
     /// How much the next instruction takes from the budget.
     needs: u64,
     /// The open scopes, innermost last.
@@ -198,6 +202,11 @@ pub struct Tasks<'m> {
     calls: usize,
     registers: usize,
     order: Order,
+    /// Those that wait for others who change a database, in the order in which they came. Can
+    /// still name tasks that do something else now.
+    line: Vec<TaskId>,
+    /// How many transactions were over when these last had a turn.
+    seen_over: u64,
 }
 
 impl<'m> Tasks<'m> {
@@ -212,6 +221,7 @@ impl<'m> Tasks<'m> {
             },
             waits: Waits::No,
             alarm: None,
+            in_line: false,
             needs: 0,
             scopes: Vec::new(),
             waiter: None,
@@ -230,6 +240,8 @@ impl<'m> Tasks<'m> {
             calls: 0,
             registers: 0,
             order: Order::new(seed),
+            line: Vec::new(),
+            seen_over: 0,
         }
     }
 
@@ -314,6 +326,38 @@ impl<'m> Tasks<'m> {
     /// The current instruction no longer has to wait.
     pub fn forget_alarm(&mut self) {
         self.current().alarm = None;
+    }
+
+    /// Whether the current instruction has already waited for others who change a database.
+    pub fn is_in_line(&mut self) -> bool {
+        self.current().in_line
+    }
+
+    /// The current task is told when a transaction is over.
+    pub fn stand_in_line(&mut self) {
+        self.current().in_line = true;
+        self.line.push(self.me());
+    }
+
+    /// The current instruction has got its turn, or gives up.
+    pub fn leave_line(&mut self) {
+        let task = self.current();
+        task.in_line = false;
+        task.alarm = None;
+    }
+
+    /// Lets those in line try again if a transaction is over since they last did. They keep
+    /// their order.
+    fn call_next(&mut self, over: u64) {
+        if self.line.is_empty() || std::mem::replace(&mut self.seen_over, over) == over {
+            return;
+        }
+        for id in std::mem::take(&mut self.line) {
+            let waits = self.find(id).map(|task| task.waits);
+            if waits == Some(Waits::ForDatabase) {
+                self.enqueue(id.index);
+            }
+        }
     }
 
     /// Lets the current task know when this one is done.
@@ -583,6 +627,7 @@ impl<'m> Vm<'m, '_> {
         {
             self.tasks.enqueue(index);
         }
+        self.tasks.call_next(self.host.databases.count_over());
         self.look_outside(now);
     }
 
@@ -943,6 +988,7 @@ impl<'m> Vm<'m, '_> {
             },
             waits: Waits::No,
             alarm: None,
+            in_line: false,
             needs: 0,
             scopes: Vec::new(),
             waiter: None,

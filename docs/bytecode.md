@@ -73,8 +73,9 @@ The instruction set is defined in one table in
 - Databases are behind `Host` too, as `Databases`. The VM only hands over queries, as texts with values between them, and
   makes objects out of the rows. SQLite is in `crates/cns-cli/src/sqlite.rs`, and `sql.rs` there knows how each kind of
   database wants to get a query.
-- A Link is an object that stands for an open database. It has no parts, and copying it gives the same one. When the last reference
-  is gone, `Host` is told to close it. A `sql.Database` is a struct with a Link.
+- A Link is an object that stands for an open database or a transaction. It has no parts, and copying it gives the same one. When the
+  last reference is gone, `Host` is told to close it, which undoes a transaction without a `commit`. A `sql.Database` is a struct with
+  a Link, and so is a `sql.Transaction`. That the second one cannot be copied is up to the compiler.
 - A call to a database waits for a millisecond, and runs the query at the end of it. The instructions of SQLite count for the
   budget, in steps of 1,000.
 - When all tasks wait and one of them needs the network, the VM waits there. Otherwise it waits with the clock. After

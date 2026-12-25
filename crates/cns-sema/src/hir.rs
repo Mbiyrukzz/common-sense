@@ -44,6 +44,8 @@ pub enum Type {
     Channel(ChannelId),
     /// What a program has of a database. Only the standard library can name this.
     Link,
+    /// The same for a transaction. It has one owner.
+    OwnLink,
     /// A type that a generic function or type leaves open.
     Param(ParamId),
     /// Only for what a type parameter asks for. No value has this type.
@@ -89,6 +91,7 @@ impl Program {
             maps: &self.maps,
             tasks: &self.tasks,
             channels: &self.channels,
+            has_transactions: true,
         }
     }
 }
@@ -166,11 +169,41 @@ pub struct Compound<'a> {
     pub maps: &'a [Map],
     pub tasks: &'a [Task],
     pub channels: &'a [Channel],
+    /// False if no type has one, which saves looking for it.
+    pub has_transactions: bool,
+}
+
+/// What cannot be copied, because it ends when its owner says so.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OnlyOne {
+    Task,
+    Transaction,
+}
+
+impl OnlyOne {
+    pub fn name(self) -> &'static str {
+        match self {
+            OnlyOne::Task => "a Task",
+            OnlyOne::Transaction => "a Transaction",
+        }
+    }
 }
 
 impl Compound<'_> {
+    /// Why a value of this type cannot be copied, if that is so.
+    pub fn only_one(self, ty: Type) -> Option<OnlyOne> {
+        let own = |ty| ty == Type::OwnLink;
+        if self.holds_task(ty) {
+            Some(OnlyOne::Task)
+        } else if self.has_transactions && self.can_hold(ty, own) {
+            Some(OnlyOne::Transaction)
+        } else {
+            None
+        }
+    }
+
     /// True if there can be a Task somewhere in a value of this type. Such a value
-    /// has to stay in the scope of the task, and cannot be copied.
+    /// has to stay in the scope of the task.
     pub fn holds_task(self, ty: Type) -> bool {
         !self.tasks.is_empty() && self.can_hold(ty, |ty| matches!(ty, Type::Task(_)))
     }

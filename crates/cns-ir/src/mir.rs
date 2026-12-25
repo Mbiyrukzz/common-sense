@@ -1,5 +1,5 @@
 use cns_bytecode::{Native, Ty};
-use cns_sema::hir::{BinOp, FuncId, LocalId, UnOp};
+use cns_sema::hir::{BinOp, FuncId, LocalId, OnlyOne, UnOp};
 use cns_syntax::Span;
 
 pub type BlockId = usize;
@@ -35,8 +35,8 @@ pub struct Event {
     pub count: usize,
     /// The place as written in the source.
     pub name: String,
-    /// False if there can be a Task in the value.
-    pub can_copy: bool,
+    /// Why the value cannot be copied, if that is so.
+    pub only_one: Option<OnlyOne>,
     pub span: Span,
 }
 

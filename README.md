@@ -80,6 +80,7 @@ server of Python, if there is one. With `--faults`, programs that pay twice are 
 right pass. Values of random types go into JSON and back, and if one place in the JSON is broken, the message names
 exactly this place. Random queries give what the SQLite of Python gives for them, if there is one. A database that others change
 at the same time, or that was left by a crash, is copied for a simulated run as it was at one moment, and stays as it is.
+What random transactions in many tasks see and do is the same as if one ran after the other, even if some fail or are stopped anywhere.
 Native programs do the same as the VM, also random ones, and watch their own memory while they are tested. `CNS_PROGRAMS=1000
 cargo test --test native random` tries more of them. The programs in `tests/speed` are for measuring.
 

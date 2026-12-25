@@ -243,8 +243,18 @@ natives! {
     0x81 OpenMemory(Strs) -> (Int, Int, Link, Str)
     /// Carries out a query. This gets 0 if there should be no rows, 1 for all rows, or 2 for the
     /// first one, then the texts of the query, and the values between these. Gives how many rows
-    /// were changed, the names of the columns, and the values of all rows.
-    0x82 AskDatabase(Int, Link, Strs, Cells) -> (Int, Int, Int, Strs, Cells, Str)
+    /// were changed, whether that waits for a `CommitTransaction`, the names of the columns, the
+    /// values of all rows, and the transaction to commit. The link can be that of a transaction.
+    0x82 AskDatabase(Int, Link, Strs, Cells) -> (Int, Int, Bool, Int, Strs, Cells, Link, Str)
+    /// Starts a transaction as soon as nobody else changes this database. It is undone when the
+    /// last reference to it is gone.
+    0x83 BeginTransaction(Link) -> (Int, Int, Link, Str)
+    /// Keeps what a transaction has done, and ends it. Gives how many rows were changed, in the
+    /// place of the kind of error.
+    0x84 CommitTransaction(Link) -> (Int, Int, Str)
+    /// Undoes a transaction, because the program cannot use what a query gave. All that comes
+    /// afterwards fails for this reason.
+    0x85 FailTransaction(Link, Str) -> ()
 }
 
 /// What a program can do to the world outside of it.
@@ -277,7 +287,9 @@ impl Native {
             ReadFile | WriteFile | AppendFile | ListFolder | RemoveFile => &[Effect::Files],
             Listen | NextRequest | TakeRequest | GiveResponse | Exchange => &[Effect::Network],
             OpenDatabase => &[Effect::Files, Effect::Databases],
-            OpenMemory | AskDatabase => &[Effect::Databases],
+            OpenMemory | AskDatabase | BeginTransaction | CommitTransaction | FailTransaction => {
+                &[Effect::Databases]
+            }
             _ => &[],
         }
     }

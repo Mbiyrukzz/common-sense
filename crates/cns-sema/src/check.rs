@@ -25,9 +25,14 @@ const BUILTINS: &[&str] = &[
     "sleep",
     "assert",
 ];
-/// How to get a Task from where it cannot be moved from. It cannot be copied.
-const TAKE_OUT: &str = "take it out of the List or Map first, with `remove`; \
-                        to wait for a whole List, write `tasks.wait_all()`";
+/// How to get something from where it cannot be moved from, if it cannot be copied.
+fn take_out(what: OnlyOne) -> String {
+    let first = "take it out of the List or Map first, with `remove`";
+    match what {
+        OnlyOne::Task => format!("{first}; to wait for a whole List, write `tasks.wait_all()`"),
+        OnlyOne::Transaction => first.to_string(),
+    }
+}
 /// Variants of the built-in enums, which are written without the enum's name.
 pub const BUILTIN_VARIANTS: &[&str] = &["Some", "None", "Ok", "Err"];
 
@@ -1499,8 +1504,8 @@ impl<'a> Checker<'a, '_> {
                         format!("use `copy({text})`"),
                     ),
                 };
-                if self.types.holds_task(expr.ty) {
-                    help = TAKE_OUT.to_string();
+                if let Some(what) = self.types.only_one(expr.ty) {
+                    help = take_out(what);
                 } else if matches!(&expr.kind, ExprKind::Element(e) if e.path.is_empty()) {
                     help += ", or take it out with `remove`";
                 }
@@ -1528,16 +1533,17 @@ impl<'a> Checker<'a, '_> {
             if local.span != expr.span {
                 diag = diag.note(local.span, "still belongs to the collection");
             }
-            let help = match self.types.holds_task(expr.ty) {
-                true => TAKE_OUT.to_string(),
-                false => format!("use `copy({text})`"),
+            let help = match self.types.only_one(expr.ty) {
+                Some(what) => take_out(what),
+                None => format!("use `copy({text})`"),
             };
             self.diags.push(diag.help(help));
         }
         if let Binding::Param(mode @ (Mode::Read | Mode::Mut)) = local.binding {
             let text = self.place_name(place);
             let mut help = Vec::new();
-            if !self.types.holds_task(expr.ty) {
+            let only_one = self.types.only_one(expr.ty);
+            if only_one.is_none() {
                 help.push(format!("use `copy({text})`"));
             }
             // A `mut` parameter goes back to the caller, so `take` is no option.
@@ -1549,8 +1555,13 @@ impl<'a> Checker<'a, '_> {
                     "declare the parameter as `{}: take {ty}`",
                     local.name
                 ));
-            } else if help.is_empty() {
-                help.push(TAKE_OUT.to_string());
+            } else if let Some(what) = only_one {
+                help.push(match what {
+                    OnlyOne::Task => take_out(what),
+                    OnlyOne::Transaction => {
+                        "let the caller end it, or declare the parameter with `take`".to_string()
+                    }
+                });
             }
             self.diags.push(
                 Diagnostic::new(

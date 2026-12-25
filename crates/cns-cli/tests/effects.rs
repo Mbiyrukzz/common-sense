@@ -616,6 +616,15 @@ fn memory() { let _ = sql.memory([]) }
 fn all(db: sql.Database) { let rows: Result<List<Row>, sql.Error> = db.all(sql"a") }
 fn first(db: sql.Database) { let row: Result<Option<Int>, sql.Error> = db.first(sql"a") }
 fn run(db: sql.Database) { let _ = db.run(sql"a") }
+fn begin(db: sql.Database) -> Result<sql.Transaction, sql.Error> { return db.begin() }
+
+struct Change {
+    change: sql.Transaction
+    fn all(self) { let rows: Result<List<Row>, sql.Error> = self.change.all(sql"a") }
+    fn first(self) { let row: Result<Option<Int>, sql.Error> = self.change.first(sql"a") }
+    fn run(self) { let _ = self.change.run(sql"a") }
+    fn commit(take self) { let _ = self.change.commit() }
+}
 
 enum Color: sql.Row { Red }
 struct Row: sql.Row { color: Color }
@@ -656,7 +665,8 @@ fn main() { }
             assert_eq!(way.is_some(), has.contains(&effect));
             let Some(way) = way else { continue };
             if func.in_std.is_none() {
-                assert!(way.target().ends_with(&format!(".{}", func.name)));
+                let name = func.name.rsplit('.').next().unwrap();
+                assert!(way.target().ends_with(&format!(".{name}")));
                 assert_eq!(way.steps.len(), 1);
                 found.insert(format!("{effect} {}", way.target()), way.to);
             }
@@ -676,17 +686,24 @@ fn main() { }
         "net http.serve",
         "net http.serve_with",
         "sql sql.Database.all",
+        "sql sql.Database.begin",
         "sql sql.Database.first",
         "sql sql.Database.run",
+        "sql sql.Transaction.all",
+        "sql sql.Transaction.commit",
+        "sql sql.Transaction.first",
+        "sql sql.Transaction.run",
         "sql sql.memory",
         "sql sql.open",
     ];
     assert_eq!(targets, expected);
-    // The others are only of use with the number that `Listen` gives.
+    // Most of the others are only of use with the number that `Listen` gives. The last one never
+    // comes first.
     let inside = [
         Native::NextRequest,
         Native::TakeRequest,
         Native::GiveResponse,
+        Native::FailTransaction,
     ];
     for native in Native::ALL
         .iter()

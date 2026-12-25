@@ -9,11 +9,11 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 
-use cns_vm::{Answer, Databases, FileError, Query, Refused, SqlError};
+use cns_vm::{Answer, Databases, FileError, Query, Refused, SqlError, Wants};
 
 use crate::disk::{Copied, Original, SimulatedDisk};
 use crate::sql::failed;
-use crate::sqlite::{Simulated, Sqlite};
+use crate::sqlite::{Asked, Simulated, Sqlite};
 
 /// The databases of a real run.
 pub struct RealDatabases;
@@ -22,15 +22,29 @@ const NOT_YET: &str =
     "databases only work in simulated runs so far; start the program with `--now` or `--seed`";
 
 impl Databases for RealDatabases {
-    fn open(&self, _: Option<&str>, _: &[&str], _: i64) -> Result<u64, SqlError> {
-        Err(failed(NOT_YET))
+    fn open(&self, _: Option<&str>, _: &[&str], _: i64) -> Result<u64, Refused> {
+        Err(failed(NOT_YET).into())
     }
 
     fn ask(&self, _: u64, _: &Query, _: i64) -> Result<Answer, Refused> {
         Err(failed(NOT_YET).into())
     }
 
+    fn begin(&self, _: u64) -> Result<u64, Refused> {
+        Err(failed(NOT_YET).into())
+    }
+
+    fn commit(&self, _: u64) -> Result<u64, Refused> {
+        Err(failed(NOT_YET).into())
+    }
+
+    fn fail(&self, _: u64, _: SqlError) {}
+
     fn close(&self, _: u64) {}
+
+    fn count_over(&self) -> u64 {
+        0
+    }
 }
 
 /// The databases of one simulated run. Those in files are copies.
@@ -40,9 +54,18 @@ pub struct SimulatedDatabases {
     seed: u64,
     /// Only there once the program needs them.
     own: OnceCell<Own>,
-    open: RefCell<HashMap<u64, Rc<Open>>>,
-    /// How many there were so far, open or not.
+    open: RefCell<HashMap<u64, Known>>,
+    /// How many numbers there were so far.
     count: Cell<u64>,
+    /// How many transactions are over.
+    over: Cell<u64>,
+}
+
+/// What can be behind a number.
+#[derive(Clone)]
+enum Known {
+    Database(Rc<Open>),
+    Transaction(Rc<Transaction>),
 }
 
 /// What a run has for itself.
@@ -53,9 +76,51 @@ struct Own {
 }
 
 struct Open {
+    /// For everything that is not in a transaction.
     database: Sqlite,
+    /// For the next transaction. It has another connection, so that the rest does not see what
+    /// was changed before the `commit`. There can only be one at a time.
+    spare: RefCell<Option<Sqlite>>,
+    has_transaction: Cell<bool>,
+    path: PathBuf,
     /// Missing for those without a file, as far as the program knows.
     copied: Option<Rc<Copied>>,
+    /// Removes the files after the connections are closed.
+    _files: Option<OwnFiles>,
+}
+
+/// The files of a database that nobody can open again.
+struct OwnFiles(PathBuf);
+
+impl Drop for OwnFiles {
+    fn drop(&mut self) {
+        remove(&self.0);
+    }
+}
+
+struct Transaction {
+    of: Rc<Open>,
+    state: RefCell<State>,
+}
+
+enum State {
+    /// With the number of rows that it has added, changed or removed.
+    Open(Sqlite, Cell<u64>),
+    /// There was an error. It was undone, and only gives this error now.
+    Failed(SqlError),
+    Over,
+}
+
+impl Open {
+    /// Notes that the real file would be another one now, if this is so.
+    fn note_changes(&self, database: &Sqlite, changed: u64) {
+        if let Some(copied) = &self.copied
+            && !copied.is_changed.get()
+            && (changed > 0 || database.has_new_tables())
+        {
+            copied.is_changed.set(true);
+        }
+    }
 }
 
 impl SimulatedDatabases {
@@ -67,6 +132,7 @@ impl SimulatedDatabases {
             own: OnceCell::new(),
             open: RefCell::default(),
             count: Cell::new(0),
+            over: Cell::new(0),
         }
     }
 
@@ -85,8 +151,35 @@ impl SimulatedDatabases {
         Ok(self.own.get_or_init(|| own))
     }
 
-    fn find(&self, id: u64) -> Option<Rc<Open>> {
-        self.open.borrow().get(&id).cloned()
+    fn find(&self, id: u64) -> Result<Known, SqlError> {
+        let known = self.open.borrow().get(&id).cloned();
+        known.ok_or_else(|| failed("this database is closed"))
+    }
+
+    fn find_transaction(&self, id: u64) -> Result<Rc<Transaction>, SqlError> {
+        match self.find(id)? {
+            Known::Transaction(transaction) => Ok(transaction),
+            Known::Database(_) => Err(failed("this is no transaction")),
+        }
+    }
+
+    fn new_number(&self) -> u64 {
+        let id = self.count.get();
+        self.count.set(id + 1);
+        id
+    }
+
+    /// Ends a transaction, unless it is already over. Whatever was not committed is undone.
+    fn end(&self, transaction: &Transaction, state: State) {
+        let mut now = transaction.state.borrow_mut();
+        if let State::Open(database, _) = std::mem::replace(&mut *now, state) {
+            // If it cannot be undone, closing the connection does it.
+            if database.roll_back().is_ok() {
+                transaction.of.spare.replace(Some(database));
+            }
+            transaction.of.has_transaction.set(false);
+            self.over.set(self.over.get() + 1);
+        }
     }
 }
 
@@ -103,10 +196,9 @@ fn no_folder(error: io::Error) -> SqlError {
 }
 
 impl Databases for SimulatedDatabases {
-    fn open(&self, path: Option<&str>, steps: &[&str], now: i64) -> Result<u64, SqlError> {
+    fn open(&self, path: Option<&str>, steps: &[&str], now: i64) -> Result<u64, Refused> {
         let own = self.own()?;
-        let id = self.count.get();
-        self.count.set(id + 1);
+        let id = self.new_number();
         let new = own.folder.join(format!("{id}.db"));
         let (at, copied) = match path {
             None => (new, None),
@@ -127,6 +219,7 @@ impl Databases for SimulatedDatabases {
                 (copied.at.clone(), Some(copied))
             }
         };
+        let files = copied.is_none().then(|| OwnFiles(at.clone()));
         let database = Sqlite::open(&at, &own.simulated).map_err(|error| match (path, error) {
             (Some(path), SqlError::Failed(why)) => cannot_open(path, &why),
             (_, error) => error,
@@ -136,32 +229,116 @@ impl Databases for SimulatedDatabases {
         {
             copied.is_changed.set(true);
         }
-        let open = Rc::new(Open { database, copied });
-        self.open.borrow_mut().insert(id, open);
+        let open = Rc::new(Open {
+            database,
+            spare: RefCell::new(None),
+            has_transaction: Cell::new(false),
+            path: at,
+            copied,
+            _files: files,
+        });
+        self.open.borrow_mut().insert(id, Known::Database(open));
         Ok(id)
     }
 
     fn ask(&self, id: u64, query: &Query, now: i64) -> Result<Answer, Refused> {
-        let Some(open) = self.find(id) else {
-            return Err(failed("this database is closed").into());
+        let transaction = match self.find(id)? {
+            Known::Transaction(transaction) => transaction,
+            Known::Database(open) => {
+                // SQLite would say the same, but only after it has read the query.
+                if open.has_transaction.get() && query.wants == Wants::Nothing {
+                    return Err(Refused::Busy);
+                }
+                return match open.database.ask(query, now)? {
+                    Asked::Answer(answer) => {
+                        open.note_changes(&open.database, answer.changed);
+                        Ok(answer)
+                    }
+                    Asked::NeedsTransaction => {
+                        let change = self.begin(id)?;
+                        let mut answer = self.ask(change, query, now).inspect_err(|_| {
+                            self.close(change);
+                        })?;
+                        answer.open = Some(change);
+                        Ok(answer)
+                    }
+                };
+            }
         };
-        let answer = open.database.ask(query, now)?;
-        if let Some(copied) = &open.copied
-            && !copied.is_changed.get()
-            && (answer.changed > 0 || open.database.has_new_tables())
-        {
-            copied.is_changed.set(true);
+        let result = match &*transaction.state.borrow() {
+            State::Open(database, changed) => {
+                let answer = database.ask_within(query, now);
+                let more = answer.as_ref().map_or(0, |answer| answer.changed);
+                changed.set(changed.get() + more);
+                answer
+            }
+            State::Failed(error) => return Err(error.clone().into()),
+            State::Over => return Err(failed("this transaction is over").into()),
+        };
+        if let Err(Refused::Error(error)) = &result {
+            self.end(&transaction, State::Failed(error.clone()));
         }
-        Ok(answer)
+        result
+    }
+
+    fn begin(&self, id: u64) -> Result<u64, Refused> {
+        let Known::Database(open) = self.find(id)? else {
+            return Err(failed("a transaction cannot start another one").into());
+        };
+        // Without this, each try would need a new connection.
+        if open.has_transaction.get() {
+            return Err(Refused::Busy);
+        }
+        let database = match open.spare.take() {
+            Some(database) => database,
+            None => Sqlite::open(&open.path, &self.own()?.simulated)?,
+        };
+        if let Err(refused) = database.begin() {
+            open.spare.replace(Some(database));
+            return Err(refused);
+        }
+        open.has_transaction.set(true);
+        let transaction = Transaction {
+            of: open,
+            state: RefCell::new(State::Open(database, Cell::new(0))),
+        };
+        let id = self.new_number();
+        let known = Known::Transaction(Rc::new(transaction));
+        self.open.borrow_mut().insert(id, known);
+        Ok(id)
+    }
+
+    fn commit(&self, id: u64) -> Result<u64, Refused> {
+        let transaction = self.find_transaction(id)?;
+        let result = match &*transaction.state.borrow() {
+            State::Open(database, changed) => database.commit().map(|()| {
+                transaction.of.note_changes(database, changed.get());
+                changed.get()
+            }),
+            State::Failed(error) => Err(error.clone()),
+            State::Over => Err(failed("this transaction is over")),
+        };
+        self.end(&transaction, State::Over);
+        result.map_err(Refused::from)
+    }
+
+    fn fail(&self, id: u64, why: SqlError) {
+        if let Ok(transaction) = self.find_transaction(id)
+            && matches!(*transaction.state.borrow(), State::Open(..))
+        {
+            self.end(&transaction, State::Failed(why));
+        }
     }
 
     fn close(&self, id: u64) {
         let closed = self.open.borrow_mut().remove(&id);
-        // Nobody can open it again.
-        if let (Some(Open { copied: None, .. }), Some(own)) = (closed.as_deref(), self.own.get()) {
-            drop(closed);
-            remove(&own.folder.join(format!("{id}.db")));
+        if let Some(Known::Transaction(transaction)) = closed {
+            self.end(&transaction, State::Over);
         }
+    }
+
+    fn count_over(&self) -> u64 {
+        self.over.get()
     }
 }
 

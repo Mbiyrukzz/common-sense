@@ -3,6 +3,7 @@
 use std::cell::Cell;
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use cns_vm::{Answer, Query, Random, Refused, SqlError, Value, Wants};
 use rusqlite::config::DbConfig;
@@ -22,6 +23,14 @@ const ROOM: i64 = 1 << 30;
 
 /// The longest text that SQLite can have, unless it is built differently.
 const LONGEST: usize = 1_000_000_000;
+
+/// What a query gives that is not in a transaction.
+pub enum Asked {
+    Answer(Answer),
+    /// It changes something and gives rows. So it needs a transaction, which only stays if the
+    /// program can read the rows. Nothing has happened yet.
+    NeedsTransaction,
+}
 
 /// A connection to a database.
 pub struct Sqlite {
@@ -85,6 +94,8 @@ impl Sqlite {
         let state = Arc::new(Mutex::new(state));
         let open = || {
             let mut connection = Connection::open(path)?;
+            // All tasks are in one thread, so nobody else could go on in the meantime.
+            connection.busy_timeout(Duration::ZERO)?;
             // Otherwise, a wrong name in quotes is a text.
             connection.set_db_config(DbConfig::SQLITE_DBCONFIG_DQS_DML, false)?;
             connection.set_db_config(DbConfig::SQLITE_DBCONFIG_DQS_DDL, false)?;
@@ -122,7 +133,7 @@ impl Sqlite {
 
     /// Carries out the steps that this database has not had yet, all or none. Tells if there
     /// were any.
-    pub fn catch_up(&self, steps: &[&str], now: i64) -> Result<bool, SqlError> {
+    pub fn catch_up(&self, steps: &[&str], now: i64) -> Result<bool, Refused> {
         let had = self.steps_had().map_err(|error| what_is_wrong(&error))?;
         // Moving the lines of a query to the right does not change it.
         let words = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -132,7 +143,8 @@ impl Sqlite {
                     "step {} is not the one that this database has had; to change something, add \
                      a new step at the end",
                     i + 1
-                )));
+                ))
+                .into());
             }
         }
         let Some(new) = steps.get(had.len()..) else {
@@ -141,7 +153,8 @@ impl Sqlite {
                  too old for it",
                 had.len(),
                 steps.len()
-            )));
+            ))
+            .into());
         };
         if new.is_empty() {
             return Ok(false);
@@ -171,8 +184,10 @@ impl Sqlite {
         self.ours("pragma foreign_keys = on")?;
         match result {
             Ok(()) => Ok(true),
-            Err(Refused::Error(error)) => Err(error),
-            Err(_) => Err(failed("the steps take too much memory or time")),
+            Err(Refused::NoRoom | Refused::NoSteps) => {
+                Err(failed("the steps take too much memory or time").into())
+            }
+            Err(other) => Err(other),
         }
     }
 
@@ -225,8 +240,47 @@ impl Sqlite {
     }
 
     /// Carries out a query. All of it happens, or nothing.
-    pub fn ask(&self, query: &Query, now: i64) -> Result<Answer, Refused> {
-        self.carry_out(query, now, |run| self.in_transaction(run))
+    pub fn ask(&self, query: &Query, now: i64) -> Result<Asked, Refused> {
+        let gives_rows = query.wants != Wants::Nothing;
+        let mut needs_transaction = false;
+        let answer = self.carry_out(query, now, |run| {
+            needs_transaction = gives_rows;
+            match gives_rows {
+                true => Ok(Answer::default()),
+                false => self.in_transaction(run),
+            }
+        })?;
+        Ok(match needs_transaction {
+            true => Asked::NeedsTransaction,
+            false => Asked::Answer(answer),
+        })
+    }
+
+    /// Carries out a query after `begin`. If there is an error, a part of it can have happened.
+    pub fn ask_within(&self, query: &Query, now: i64) -> Result<Answer, Refused> {
+        self.carry_out(query, now, |run| run())
+    }
+
+    /// Starts a transaction, unless another connection has one that changes something.
+    pub fn begin(&self) -> Result<(), Refused> {
+        let _ours = self.as_ours();
+        let begun = self.connection.execute_batch("begin immediate");
+        begun.map_err(|error| match error.sqlite_error_code() {
+            Some(ErrorCode::DatabaseBusy) => Refused::Busy,
+            _ => what_is_wrong(&error).into(),
+        })
+    }
+
+    pub fn commit(&self) -> Result<(), SqlError> {
+        self.ours("commit")
+    }
+
+    /// Undoes everything since `begin`. Some errors have already done this.
+    pub fn roll_back(&self) -> Result<(), SqlError> {
+        match self.connection.is_autocommit() {
+            true => Ok(()),
+            false => self.ours("rollback"),
+        }
     }
 
     /// Tells whether there are other tables than when this was called the last time.
@@ -337,6 +391,7 @@ impl Sqlite {
             changed: 0,
             columns,
             values,
+            open: None,
             steps: 0,
         })
     }
@@ -369,14 +424,13 @@ impl Sqlite {
     }
 
     fn in_transaction<T>(&self, run: impl FnOnce() -> Result<T, Refused>) -> Result<T, Refused> {
-        self.ours("begin immediate")?;
+        self.begin()?;
         let result = run().and_then(|value| {
-            self.ours("commit")?;
+            self.commit()?;
             Ok(value)
         });
-        // Some errors have already ended it.
-        if result.is_err() && !self.connection.is_autocommit() {
-            self.ours("rollback")?;
+        if result.is_err() {
+            self.roll_back()?;
         }
         result
     }
@@ -470,6 +524,7 @@ fn in_step(position: usize, error: Refused) -> SqlError {
             | SqlError::Failed(why),
         ) => why,
         Refused::NoRoom | Refused::NoSteps => "this takes too much memory or time".to_string(),
+        Refused::Busy => unreachable!("the steps have the only transaction"),
     };
     failed(format!("step {position}: {why}"))
 }
@@ -513,8 +568,8 @@ fn allowed(about: &AuthContext, state: &Shared) -> Authorization {
         }
         AuthAction::Attach { .. } | AuthAction::Detach { .. } => OTHER_FILES,
         AuthAction::Transaction { .. } | AuthAction::Savepoint { .. } => {
-            "`begin`, `commit` and the like cannot be used in a query, as all tasks have the same \
-             connection"
+            "`begin`, `commit` and the like cannot be used in a query; for a transaction, there is \
+             `db.begin()`"
         }
         AuthAction::CreateTempTable { .. }
         | AuthAction::CreateTempView { .. }
@@ -654,7 +709,7 @@ mod tests {
         let simulated = Simulated::new(1).unwrap();
         let database = Sqlite::open(Path::new(":memory:"), &simulated).unwrap();
         let steps = ["create table t (n int not null) strict"];
-        assert_eq!(database.catch_up(&steps, 0), Ok(true));
+        assert!(matches!(database.catch_up(&steps, 0), Ok(true)));
         let ask = |text, wants, room| {
             let query = Query {
                 wants,
@@ -664,7 +719,7 @@ mod tests {
                 max_text: 100,
                 steps: u64::MAX,
             };
-            database.ask(&query, 0)
+            database.ask_within(&query, 0)
         };
         let row = Value::Int(1).size();
         // Only the first row takes up something, but all of them are added.
