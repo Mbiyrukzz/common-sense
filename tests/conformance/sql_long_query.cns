@@ -1,0 +1,29 @@
+// After a query with much work, it is the turn of the others.
+// options: --now 2026-12-24T09:30:00Z
+import std/sql
+
+fn sum(db: sql.Database, most: Int) -> Int {
+    let sum: Result<Option<Int>, sql.Error> = db.first(sql"
+        with recursive n(i) as (select 1 union all select i + 1 from n where i < ${most})
+        select sum(i) from n")
+    return match sum { Ok(sum) => match sum { Some(sum) => sum, None => 0 }, Err(_) => -1 }
+}
+
+fn work(db: sql.Database, name: String, most: Int) {
+    let sum = sum(db, most)
+    print("${name} ${sum}")
+}
+
+fn main() {
+    let db = match sql.memory([]) { Ok(db) => db, Err(error) => { print(error); return } }
+    // Both are ready at the same time.
+    scope {
+        spawn work(db, "first", 10)              // expect: first 55
+        spawn work(db, "second", 11)             // expect: second 66
+    }
+    scope {
+        spawn work(db, "long", 20_000)
+        spawn work(db, "short", 10)              // expect: short 55
+    }
+    // expect: long 200010000
+}

@@ -480,6 +480,14 @@ struct Shop: http.Service {
 }
 
 fn sell(db: sql.Database, request: http.Request) -> Result<Int, sql.Error> {
+    if request.is("GET", "/holds") {
+        scope {
+            let begun: Channel<Bool> = Channel.new(1)
+            let holds = spawn hold(db, begun)
+            let _ = begun.receive()
+            return Ok(divide(0) + holds.wait()?)
+        }
+    }
     let change = db.begin()?
     change.run(sql"insert into sales values (1)")?
     if request.is("GET", "/sleep") { sleep(Duration.microseconds(200)) }
@@ -498,6 +506,15 @@ fn sell(db: sql.Database, request: http.Request) -> Result<Int, sql.Error> {
 
 fn add(db: sql.Database) -> Int {
     return match db.run(sql"insert into others values (1)") { Ok(count) => count, Err(_) => 1 }
+}
+
+// Is stopped before that ends.
+fn hold(db: sql.Database, begun: Channel<Bool>) -> Result<Int, sql.Error> {
+    let change = db.begin()?
+    change.run(sql"insert into others values (3)")?
+    begun.send(true)
+    sleep(Duration.seconds(100))
+    return change.commit()
 }
 
 fn divide(by: Int) -> Int { return 1 / by }
@@ -533,5 +550,150 @@ fn main() {
     }
     show(count(db, sql"sales"))
     show(count(db, sql"others"))
+}
+"#;
+
+/// Before each step of this service, there is only a certain number of bytes left. For each run, that
+/// is a few more, and the clock says which run it is.
+pub const EXACT: &str = r#"import std/http
+import std/sql
+
+struct Row: sql.Row { id: Int, item: String, more: String }
+
+// Needs no memory for its answers, except for what is on its way.
+struct Other: http.Service {
+    headers: List<http.Header>
+    text: String
+
+    fn answer(self, request: http.Request) -> http.Response {
+        if request.is("GET", "/headers") { return http.Response { status: 200, headers: copy(self.headers), body: "" } }
+        if request.is("GET", "/text") { return http.Response { status: 200, headers: [], body: self.text } }
+        return http.Response { status: 200, headers: [], body: "" }
+    }
+}
+
+struct Shop: http.Service {
+    db: sql.Database
+    headers: List<http.Header>
+    text: String
+
+    fn answer(self, request: http.Request) -> http.Response {
+        var places: Map<String, Int> = [:]
+        if request.is("GET", "/remove") { places = many(100) }
+        let names = places.keys()
+        let size = size(request)
+        var taken: List<String> = []
+        for _ in 0..size / 1_024 { taken.push(self.text.slice(0, 1_000)) }
+        let last = self.text.slice(0, size % 1_024)
+
+        var is_right = false
+        if request.is("GET", "/headers") { is_right = get("headers") == 33 }
+        if request.is("GET", "/text") { is_right = get("text") == 20_000 }
+        if request.is("GET", "/send") { is_right = send(self.headers) == 200 }
+        if request.is("GET", "/rows") { is_right = is_done(rows(self.db)) }
+        if request.is("GET", "/change") { is_right = is_done(change(self.db)) }
+        if request.is("GET", "/begin") { is_right = is_done(begin(self.db)) }
+        if request.is("GET", "/map") { is_right = many(100).len() == 100 }
+        if request.is("GET", "/remove") { is_right = removed(places, names) == 1 }
+        return http.text(200, "${is_right} ${taken.len() * 1_024 + last.len() == size}")
+    }
+}
+
+fn size(request: http.Request) -> Int {
+    match request.query("size") {
+        Some(size) => { match size.parse_int() { Some(size) => return size, None => { } } }
+        None => { }
+    }
+    return 0
+}
+
+fn get(path: String) -> Int {
+    return match http.get("http://localhost:8081/${path}") {
+        Ok(got) => got.headers.len() + got.body.len()
+        Err(_) => 0
+    }
+}
+
+fn send(headers: List<http.Header>) -> Int {
+    var request = http.Request.new("GET", "http://localhost:8081/nothing")
+    request.headers = copy(headers)
+    return match http.send(request, Duration.seconds(30)) { Ok(got) => got.status, Err(_) => 0 }
+}
+
+fn is_done(result: Result<Bool, sql.Error>) -> Bool {
+    return match result { Ok(is_done) => is_done, Err(_) => false }
+}
+
+fn rows(db: sql.Database) -> Result<Bool, sql.Error> {
+    let rows: List<Row> = db.all(sql"select id, item, more from sales")?
+    return Ok(rows.len() == 100)
+}
+
+fn change(db: sql.Database) -> Result<Bool, sql.Error> {
+    let change = db.begin()?
+    let rows: List<Row> = change.all(sql"update sales set item = 'coffee' returning id, item, more")?
+    change.commit()?
+    return Ok(rows.len() == 100)
+}
+
+fn begin(db: sql.Database) -> Result<Bool, sql.Error> {
+    return Ok(db.begin()?.commit()? == 0)
+}
+
+fn many(count: Int) -> Map<String, Int> {
+    var places: Map<String, Int> = [:]
+    for i in 0..count { places["${i}"] = i }
+    return places
+}
+
+// Always works, however little memory there is.
+fn removed(places: take Map<String, Int>, names: List<String>) -> Int {
+    var rest = places
+    for name in names { if name != "5" { let _ = rest.remove(name) } }
+    return rest.len()
+}
+
+fn ask(path: String, size: Int) {
+    match http.get("http://localhost:8080/${path}?size=${size}") {
+        Ok(got) => print("${got.status} ${got.body}")
+        Err(error) => print(error)
+    }
+}
+
+fn main() {
+    let run = (Time.now() - Time.from_unix(0)).in_microseconds()
+    var text = "0123456789abcdef"
+    while text.len() < 20_000 { text += text }
+    text = text.slice(0, 20_000)
+    var headers = [http.Header { name: "X-Small", value: "?" }]
+    while headers.len() < 33 { headers.push(copy(headers[0])) }
+    let tables = [
+        sql"create table sales (id integer primary key, item text not null, more text not null) strict",
+        sql"
+            insert into sales (item, more) with recursive n(i) as (select 1 union all select i + 1 from n where i < 100)
+            select 'tea', 'number ' || i from n",
+        sql"update sales set more = hex(zeroblob(6000)) where id in (1, 50)"
+    ]
+    let db = match sql.memory(tables) { Ok(db) => db, Err(error) => { print(error); return } }
+    scope {
+        let other = spawn http.serve(8081, Other { headers: copy(headers), text: text })
+        let shop = spawn http.serve(8080, Shop { db: db, headers: headers, text: text })
+        // At first, not even this much fits.
+        let most = 1_002_600
+        ask("headers", most - run * 20)
+        ask("text", most - run * 60)
+        ask("send", most - run * 20)
+        ask("rows", most - run * 80)
+        ask("change", most - run * 80)
+        ask("begin", most - run * 2)
+        ask("map", most - run * 16)
+        // This one has a Map and a List before that.
+        ask("remove", most - 7_000 - run * 8)
+        // Nobody still has a transaction.
+        ask("change", 0)
+        shop.cancel()
+        other.cancel()
+    }
+    print("end")
 }
 "#;

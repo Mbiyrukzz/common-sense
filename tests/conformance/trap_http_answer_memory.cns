@@ -1,0 +1,21 @@
+// An answer counts as well, together with the text that it is made of.
+// options: --now 2026-12-24T09:30:00Z --memory 30
+import std/http
+
+struct Large: http.Service {
+    text: String
+
+    fn answer(self, request: http.Request) -> http.Response {
+        return http.text(200, self.text)
+    }
+}
+
+fn main() {
+    var text = "x"
+    while text.len() < 16_000_000 { text += text }
+    scope {
+        let server = spawn http.serve(8080, Large { text: text }) // expect-trap: R0010
+        let _ = http.get("http://localhost:8080/")
+        server.cancel()
+    }
+}

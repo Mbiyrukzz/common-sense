@@ -49,8 +49,13 @@ void cns_free(void *bytes, size_t size) {
 }
 
 void *cns_resize(void *bytes, size_t from, size_t to) {
+    /* For a moment, both are there. That does not count, as it is not so in other programs. */
+    size_t old = from + CNS_OBJECT;
+    cns_needs(to - from);
+    cns_left += old;
     void *larger = cns_allocate(to);
-    memcpy(larger, bytes, from < to ? from : to);
+    cns_left -= old;
+    memcpy(larger, bytes, from);
     cns_free(bytes, from);
     return larger;
 }

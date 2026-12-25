@@ -1,0 +1,37 @@
+// A server that may not start more tasks waits until there are fewer.
+// options: --now 2026-12-24T09:30:00Z --tasks 9
+import std/http
+
+struct Slow: http.Service {
+    name: String
+
+    fn answer(self, request: http.Request) -> http.Response {
+        sleep(Duration.milliseconds(10))
+        return http.text(200, "${self.name} ${request.part(0)}")
+    }
+}
+
+fn get(number: Int) -> String {
+    return match http.get("http://localhost:8080/${number}") {
+        Ok(got) => got.body
+        Err(error) => "${error}"
+    }
+}
+
+fn main() {
+    let start = Time.now()
+    scope {
+        let server = spawn http.serve(8080, Slow { name: "tea" })
+        // With `main`, these six and the server, there is only room for one answer at first.
+        let clients = [spawn get(1), spawn get(2), spawn get(3), spawn get(4), spawn get(5), spawn get(6)]
+        for got in clients.wait_all() { print(got) }
+        server.cancel()
+    }
+    // expect: tea 1
+    // expect: tea 2
+    // expect: tea 3
+    // expect: tea 4
+    // expect: tea 5
+    // expect: tea 6
+    print((Time.now() - start).in_milliseconds()) // expect: 31
+}

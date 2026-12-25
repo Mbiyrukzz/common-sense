@@ -20,7 +20,8 @@ use cns_bytecode::{Effect, Kind, Native};
 use native::{CACHE, Checked, build_watched, check, cns, in_parallel, scratch, text};
 use programs::random_program;
 
-/// All test programs and examples, by the file they start with.
+/// All test programs and examples, by the file they start with. With `CNS_ONLY`, those whose path contains
+/// this.
 fn programs() -> Vec<PathBuf> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut programs = Vec::new();
@@ -34,6 +35,9 @@ fn programs() -> Vec<PathBuf> {
                 programs.push(path);
             }
         }
+    }
+    if let Ok(only) = std::env::var("CNS_ONLY") {
+        programs.retain(|program| program.to_string_lossy().contains(&only));
     }
     programs.sort();
     programs
@@ -67,7 +71,8 @@ fn every_program_does_the_same() {
     let same = same.into_inner();
     println!("{same} programs do the same");
     // The others have errors, or need a budget.
-    assert!(same >= 160, "only {same} programs");
+    let is_enough = same >= 160 || std::env::var_os("CNS_ONLY").is_some();
+    assert!(is_enough, "only {same} programs");
 }
 
 /// `CNS_PROGRAMS` says how many, and `CNS_FIRST` which is the first.

@@ -16,13 +16,14 @@ mod services;
 mod transactions;
 
 use std::collections::BTreeSet;
+use std::path::Path;
 use std::process::Command;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use common::Random;
 use native::{Both, Simulated, in_parallel, outcome, run_simulated, scratch, watched};
-use services::{FAILING, FULL, LATE, SALES, STOPPED, WORLD};
+use services::{EXACT, FAILING, FULL, LATE, SALES, STOPPED, WORLD};
 
 /// How many programs a test makes, and the first one. `CNS_PROGRAMS` and `CNS_FIRST` change that.
 fn programs(usual: usize) -> (usize, usize) {
@@ -180,7 +181,7 @@ fn a_request_can_be_late_at_every_turn() {
     let is_done = |out: &str| !out.contains("503");
     stopped_everywhere("late", &(WORLD.to_string() + LATE), false, is_done);
     let asks = [
-        "sleep", "end", "fail", "tasks", "wrong", "", "sleep", "tasks",
+        "sleep", "end", "holds", "fail", "tasks", "wrong", "", "sleep", "tasks",
     ];
     let asks = asks.map(|path| format!("spawn get(\"{path}\"), "));
     let sales = SALES.replace("CLIENTS", &asks.concat());
@@ -214,14 +215,35 @@ fn a_request_can_call_too_deep() {
     });
 }
 
-/// A native program needs other sizes than the VM, so this cannot compare them. But it has to go on,
-/// and free everything, wherever in a request there is not enough.
+/// Runs a program with little memory, and gives what it prints and at which places requests failed. A
+/// native program needs other sizes than the VM, so nothing can compare them. But it has to go on, and
+/// free everything, wherever in a request there is not enough. Gives nothing if that was elsewhere.
+fn run_full(
+    program: &Path,
+    dir: &Path,
+    simulated: Simulated,
+) -> Option<(Vec<String>, Vec<String>)> {
+    let (code, out, report) = run_simulated(program, dir, simulated);
+    let goes_on = "The server goes on\n";
+    let errors = report.matches("[R0010]").count();
+    assert_eq!(errors, report.matches('[').count(), "{report}");
+    if code == Some(3) {
+        assert!(!report.ends_with(goes_on), "{simulated:?} {report}");
+        return None;
+    }
+    assert_eq!(code, Some(0), "{simulated:?} {report}");
+    assert_eq!(errors, report.matches(goes_on).count(), "{report}");
+    let lines: Vec<&str> = report.lines().collect();
+    let first = |two: &[&str]| two[0].starts_with("[R0010]").then(|| two[1].to_string());
+    let places = lines.windows(2).filter_map(first).collect();
+    Some((out.lines().map(str::to_string).collect(), places))
+}
+
 #[test]
 fn memory_can_run_out_anywhere() {
     let dir = scratch("full");
     let program = watched(&dir, FULL, &["--memory", "1"]);
-    let places = Mutex::new(BTreeSet::new());
-    let failed = AtomicUsize::new(0);
+    let all = Mutex::new((0, BTreeSet::new()));
     in_parallel(800, |i| {
         let simulated = Simulated {
             now: 930_000 + i as i64 * 83,
@@ -229,39 +251,73 @@ fn memory_can_run_out_anywhere() {
             goes_on: true,
             ..Simulated::default()
         };
-        let (code, out, report) = run_simulated(&program, &dir, simulated);
-        let goes_on = "The server goes on\n";
-        let count = report.matches(goes_on).count();
-        assert_eq!(
-            report.matches("[R0010]").count(),
-            report.matches('[').count()
-        );
-        if code == Some(3) {
-            // It was not in a request.
-            assert!(!report.ends_with(goes_on), "{simulated:?} {report}");
+        let Some((answers, places)) = run_full(&program, &dir, simulated) else {
             return Ok(());
-        }
-        assert_eq!(code, Some(0), "{simulated:?} {report}");
-        let answers: Vec<&str> = out.lines().collect();
-        assert_eq!(answers.len(), 7, "{simulated:?} {out}");
-        let is_right = |line: &&&str| line.starts_with("200 [\"5 12");
+        };
+        assert_eq!(answers.len(), 7, "{simulated:?} {answers:?}");
+        let is_right = |line: &&String| line.starts_with("200 [\"5 12");
         let right = answers.iter().filter(is_right).count();
-        assert_eq!(right + count, 6, "{simulated:?} {out} {report}");
-        failed.fetch_add(count, Ordering::Relaxed);
-        let mut lines = report.lines();
-        while let Some(line) = lines.next() {
-            if line.starts_with("[R0010]") {
-                places
-                    .lock()
-                    .unwrap()
-                    .insert(lines.next().unwrap().to_string());
-            }
-        }
+        assert_eq!(right + places.len(), 6, "{simulated:?} {answers:?}");
+        let mut all = all.lock().unwrap();
+        all.0 += places.len();
+        all.1.extend(places);
         Ok(())
     });
-    let (places, failed) = (places.into_inner().unwrap(), failed.into_inner());
+    let (failed, places) = all.into_inner().unwrap();
     println!("{failed} requests failed, at {} places", places.len());
     assert!(failed > 1_000 && places.len() > 25, "{failed} {places:#?}");
+}
+
+/// Before each step, a certain number of bytes is left, and in each run a few more. So the memory runs
+/// out in the middle of every step: between two results of a call, or between two parts of a Map.
+#[test]
+fn memory_can_run_out_after_every_byte() {
+    let dir = scratch("exact");
+    let program = watched(&dir, EXACT, &["--memory", "1"]);
+    let steps = [
+        "headers", "text", "send", "rows", "change", "begin", "map", "remove",
+    ];
+    // How often each of them worked.
+    let worked = steps.map(|_| AtomicUsize::new(0));
+    let runs = 800;
+    in_parallel(runs, |i| {
+        let simulated = Simulated {
+            now: i as i64,
+            goes_on: true,
+            ..Simulated::default()
+        };
+        let Some((answers, places)) = run_full(&program, &dir, simulated) else {
+            // One of the servers could not even start a task.
+            return Ok(());
+        };
+        let (answers, last) = answers.split_at(steps.len());
+        // The last request has enough again.
+        assert_eq!(last, ["200 true true", "end"], "{simulated:?}");
+        // How many failed, and in how many of them it was the other service that had not enough. If the
+        // request does not even arrive there, nobody reports that.
+        let (mut failed, mut elsewhere) = (0, 0);
+        for (i, answer) in answers.iter().enumerate() {
+            match answer.as_str() {
+                "200 true true" => {
+                    worked[i].fetch_add(1, Ordering::Relaxed);
+                }
+                "200 false true" if i < 3 => elsewhere += 1,
+                "500 " => failed += 1,
+                _ => panic!("{} with {simulated:?}: {answer}", steps[i]),
+            }
+        }
+        let possible = failed..=failed + elsewhere;
+        let is_right = possible.contains(&places.len());
+        assert!(is_right, "{simulated:?} {answers:?} {places:?}");
+        // Removing something needs no memory.
+        let removed = places.iter().find(|place| place.contains("in removed "));
+        assert_eq!(removed, None, "{simulated:?}");
+        Ok(())
+    });
+    let worked = worked.map(AtomicUsize::into_inner);
+    println!("{steps:?} worked {worked:?} times");
+    let is_enough = |&count: &usize| count > 10 && count < runs - 50;
+    assert!(worked.iter().all(is_enough), "{worked:?}");
 }
 
 #[test]
