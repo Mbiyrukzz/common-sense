@@ -3,19 +3,20 @@
 //     cns run
 //     curl localhost:8080/stock/tea
 //     curl localhost:8080/orders -d '{"item": "tea", "count": 4}'
+//
+// The stock and the orders are in the file shop.db, and are still there the next time. To start
+// again with all the tea, delete it.
 
 import std/http
+import std/sql
 import shop
 
 fn main() {
-    let asks: Channel<shop.Ask> = Channel.new(100)
-    scope {
-        spawn shop.keep_stock(asks)
-        match http.serve(8080, shop.Shop { asks: asks }) {
+    match sql.open("shop.db", shop.tables()) {
+        Ok(db) => match http.serve(8080, shop.Shop { db: db }) {
             Ok(count) => print("answered ${count} requests")
             Err(message) => print("cannot start: ${message}")
         }
-        // Ends the task that keeps the stock.
-        asks.close()
+        Err(error) => print("cannot start: ${error}")
     }
 }

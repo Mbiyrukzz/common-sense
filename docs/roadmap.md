@@ -75,6 +75,9 @@ The first step of [native programs](native.md#steps): numbers, structs, function
 
 *Done when* `examples/stock` keeps its stock and orders in SQLite, and can be killed at any moment without losing an order.
 
+*Done on 2026-12-25.* A test kills it at least 20 times while customers order. At nearly every kill, some orders were on the disk, but the
+customers had no answer yet. In the end, every answer was true, and nothing was sold twice.
+
 ### 0.3: native programs
 
 [The other steps](native.md#steps): the whole language, on Linux and macOS, for processors by Intel, AMD and ARM.

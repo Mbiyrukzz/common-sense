@@ -1,12 +1,14 @@
 //! Starts services and talks to them over the network of this computer.
 #![cfg(unix)]
 
+use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::atomic::{AtomicU16, Ordering};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use cns_vm::Request;
@@ -1145,19 +1147,33 @@ fn a_second_signal_ends_the_program_at_once() {
     }
 }
 
+/// A file of the project in `examples`.
+fn example(name: &str) -> String {
+    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/stock/src");
+    std::fs::read_to_string(example.join(name)).unwrap()
+}
+
+/// A folder with the shop of the example, without a database from an earlier test.
+fn example_folder(name: &str, shop: &str) -> PathBuf {
+    let dir = folder(name, "");
+    for file in ["shop.db", "shop.db-wal", "shop.db-shm"] {
+        let _ = std::fs::remove_file(dir.join(file));
+    }
+    std::fs::write(dir.join("shop.cns"), shop).unwrap();
+    dir
+}
+
 /// The project in `examples`, with another port.
 #[test]
 fn the_example_works() {
-    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/stock/src");
-    let read = |name: &str| std::fs::read_to_string(example.join(name)).unwrap();
-    let main = read("main.cns").replace("8080", "PORT");
-    std::fs::write(folder("example", "").join("shop.cns"), read("shop.cns")).unwrap();
+    let main = example("main.cns").replace("8080", "PORT");
+    let dir = example_folder("example", &example("shop.cns"));
     let server = Server::start("example", &main);
     assert_eq!(get(&server, "/stock/tea").body, "10");
-    let customer = folder("customer", &read("customer.cns"));
-    let buying = read("buying.cns").replace("8080", &server.port.to_string());
+    let customer = folder("customer", &example("customer.cns"));
+    let buying = example("buying.cns").replace("8080", &server.port.to_string());
     std::fs::write(customer.join("buying.cns"), buying).unwrap();
-    std::fs::write(customer.join("shop.cns"), read("shop.cns")).unwrap();
+    std::fs::write(customer.join("shop.cns"), example("shop.cns")).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_cns"))
         .args(["run", "main.cns"])
         .current_dir(customer)
@@ -1169,13 +1185,137 @@ fn the_example_works() {
     assert_eq!(get(&server, "/stock/tea").body, "2");
     assert_eq!(server.stop().out, "answered 5 requests\n");
 
+    // Everything is in this one file, and still there the next time.
+    assert!(dir.join("shop.db").exists());
+    assert!(!dir.join("shop.db-wal").exists() && !dir.join("shop.db-shm").exists());
+    let server = Server::start("example", &main);
+    assert_eq!(get(&server, "/stock/tea").body, "2");
+    assert_eq!(server.stop().out, "answered 1 requests\n");
+
     let output = Command::new(env!("CARGO_BIN_EXE_cns"))
         .args(["run", "--seeds", "50", "test.cns"])
-        .current_dir(example)
+        .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/stock/src"))
         .output()
         .unwrap();
     let out = String::from_utf8(output.stdout).unwrap();
     assert_eq!(out, "no seed from 1 to 50 stops the program\n");
+}
+
+/// Sends an order, and gives the status. Without an answer, nobody knows what came of it.
+fn order(port: u16, id: &str, item: &str, count: i64) -> std::io::Result<u16> {
+    let body = format!(r#"{{"id": "{id}", "item": "{item}", "count": {count}}}"#);
+    let length = body.len();
+    let mut stream = TcpStream::connect(("127.0.0.1", port))?;
+    // Nothing here takes that long, unless it hangs.
+    stream.set_read_timeout(Some(Duration::from_secs(20)))?;
+    write!(
+        stream,
+        "POST /orders HTTP/1.1\r\nhost: a\r\nconnection: close\r\ncontent-length: {length}\r\n\r\n{body}"
+    )?;
+    let mut answer = String::new();
+    match stream.read_to_string(&mut answer) {
+        Err(error) if error.kind() == ErrorKind::WouldBlock => panic!("no answer for {id}"),
+        result => result?,
+    };
+    let status = answer.strip_prefix("HTTP/1.1 ").and_then(|it| it.get(..3));
+    match status {
+        Some(status) if answer.contains("\r\n\r\n") => Ok(status.parse().unwrap()),
+        _ => Err(ErrorKind::UnexpectedEof.into()),
+    }
+}
+
+/// The example is killed again and again while customers order. They try again until they have
+/// an answer. In the end, every answer has to be true, and nothing is there twice.
+#[test]
+fn the_example_loses_no_order() {
+    const TEA: i64 = 1_000_000;
+    let main = example("main.cns").replace("8080", "PORT");
+    // There is always enough tea, and soon no green tea.
+    let shop = example("shop.cns");
+    let large = shop.replace("('tea', 10)", &format!("('tea', {TEA})"));
+    assert_ne!(shop, large);
+    let dir = example_folder("killed", &large);
+
+    let port = AtomicU16::new(0);
+    let is_over = AtomicBool::new(false);
+    // Orders without an answer, and all others with their status.
+    let interrupted = AtomicUsize::new(0);
+    let answers: Mutex<BTreeMap<String, (String, i64, u16)>> = Mutex::default();
+    let customer = |me: usize| {
+        let mut random = Random::new(me);
+        for i in 0.. {
+            if is_over.load(Ordering::SeqCst) {
+                return;
+            }
+            let id = format!("{me}-{i}");
+            let item = ["tea", "green tea"][random.below(2)];
+            let count = 1 + random.below(3) as i64;
+            // Nothing here takes that long, unless something has failed.
+            let end = Instant::now() + Duration::from_secs(60);
+            let status = loop {
+                assert!(Instant::now() < end, "no answer for {id}");
+                match order(port.load(Ordering::SeqCst), &id, item, count) {
+                    Ok(status) => break status,
+                    // Nobody is there until the next start.
+                    Err(error) if error.kind() == ErrorKind::ConnectionRefused => {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                    Err(_) => {
+                        interrupted.fetch_add(1, Ordering::SeqCst);
+                    }
+                }
+            };
+            let answer = (item.to_string(), count, status);
+            answers.lock().unwrap().insert(id, answer);
+        }
+    };
+    let ended = std::thread::scope(|scope| {
+        let mut random = Random::new(100);
+        let mut server = Server::start("killed", &main);
+        port.store(server.port, Ordering::SeqCst);
+        let customers: Vec<_> = (0..8).map(|me| scope.spawn(move || customer(me))).collect();
+        let mut kills = 0;
+        while kills < 20 || interrupted.load(Ordering::SeqCst) < 50 {
+            // At any moment, which is not always right after an answer.
+            let enough = answers.lock().unwrap().len() + random.below(30);
+            while answers.lock().unwrap().len() <= enough {
+                assert!(!customers.iter().any(|customer| customer.is_finished()));
+                std::thread::yield_now();
+            }
+            std::thread::sleep(Duration::from_micros(random.below(5_000) as u64));
+            drop(server);
+            kills += 1;
+            server = Server::start("killed", &main);
+            port.store(server.port, Ordering::SeqCst);
+        }
+        is_over.store(true, Ordering::SeqCst);
+        for customer in customers {
+            customer.join().unwrap();
+        }
+        server.stop()
+    });
+    // Problems with the database would be here too.
+    assert_eq!(ended.out.lines().count(), 1, "{}", ended.out);
+
+    let db = rusqlite::Connection::open(dir.join("shop.db")).unwrap();
+    let mut orders = db
+        .prepare("select id, item, count, case is_sold when 1 then 201 else 409 end from orders")
+        .unwrap();
+    let orders = orders.query_map((), |row| {
+        Ok((row.get(0)?, (row.get(1)?, row.get(2)?, row.get(3)?)))
+    });
+    let orders: Vec<(String, (String, i64, u16))> = orders.unwrap().map(Result::unwrap).collect();
+    let answers = answers.into_inner().unwrap();
+    assert_eq!(orders.len(), answers.len());
+    assert_eq!(BTreeMap::from_iter(orders), answers);
+    for (item, start) in [("tea", TEA), ("green tea", 3)] {
+        let sold = answers.values().filter(|it| it.0 == item && it.2 == 201);
+        let sold: i64 = sold.map(|it| it.1).sum();
+        let query = "select count from items where name = ?";
+        let left: i64 = db.query_row(query, [item], |row| row.get(0)).unwrap();
+        assert_eq!(left, start - sold, "{item}");
+    }
+    assert!(answers.values().any(|it| it.2 == 201) && answers.values().any(|it| it.2 == 409));
 }
 
 /// An IPv6 address has brackets in a URL, and in `host` as well.

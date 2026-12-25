@@ -41,8 +41,8 @@ a database.
 
 Without a file, these work on the project in the current folder: the one with a
 `common.toml`, which starts at `src/main.cns`. `examples/stock` is one, with a service that answers
-requests. `examples/shop` uses the packages in `examples/money` and `examples/receipts`, and allows
-the second one to use files.
+requests and keeps its data in a database. `examples/shop` uses the packages in `examples/money` and
+`examples/receipts`, and allows the second one to use files.
 
 Exit codes: 0 success, 1 the code has errors, 2 `cns` was misused or could not
 read a file, 3 the program was stopped while running.

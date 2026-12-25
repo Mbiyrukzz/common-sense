@@ -404,7 +404,8 @@ fn check_faults((code, out, err): &(i32, String, String), counts: &mut BTreeMap<
     assert!(seen.is_empty(), "{seen:?}");
 }
 
-/// The example checks itself, and notices if the service forgets the ids.
+/// The example checks itself. It notices if the service forgets the ids, and if it can stop
+/// between taking something from the stock and keeping the order.
 #[test]
 fn the_example_works() {
     let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/stock/src");
@@ -412,18 +413,74 @@ fn the_example_works() {
     let args = ["--seeds", "1000", "--faults", "faults.cns"];
     assert_eq!(cns(&example, &args), all_good(1_000));
 
-    let shop = read("shop.cns");
-    let forgets = shop.replace("Some(id) => done[id] = enough", "Some(id) => {}");
-    assert_ne!(shop, forgets);
-    let [buying, faults] = ["buying.cns", "faults.cns"].map(read);
-    let files = [
-        ("shop.cns", forgets.as_str()),
-        ("buying.cns", &buying),
-        ("faults.cns", &faults),
+    let forgets = [("values (${order.id}, ", "values (null, ")];
+    let in_parts = [
+        ("let change = db.begin()?", "let change = db"),
+        ("change.commit()?", ""),
+        ("change: sql.Transaction", "change: sql.Database"),
     ];
-    let (code, _, err) = cns(&folder("forgets", &files), &args);
-    assert_eq!(code, 3);
-    assert!(err.contains("[R0021] Stopped: "), "{err}");
+    let mistakes = [("forgets", &forgets[..]), ("in-parts", &in_parts)];
+    for (name, changes) in mistakes {
+        let mut shop = read("shop.cns");
+        for (from, to) in changes {
+            assert_eq!(shop.matches(from).count(), 1, "{from}");
+            shop = shop.replace(from, to);
+        }
+        let [buying, faults] = ["buying.cns", "faults.cns"].map(read);
+        let files = [
+            ("shop.cns", shop.as_str()),
+            ("buying.cns", &buying),
+            ("faults.cns", &faults),
+        ];
+        let (code, _, err) = cns(&folder(name, &files), &args);
+        assert_eq!(code, 3, "{name}: {err}");
+        assert!(err.contains("[R0021] Stopped: "), "{name}: {err}");
+    }
+}
+
+/// A status such as 503 is not a no. The customer of the example tries again, and gives up
+/// without saying that nothing was ordered.
+#[test]
+fn a_customer_tries_again_if_the_service_has_a_problem() {
+    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/stock/src");
+    let read = |name: &str| std::fs::read_to_string(example.join(name)).unwrap();
+    let source = r#"import std/http
+import buying
+struct Busy: http.Service {
+    statuses: Channel<Int>
+    fn answer(self, request: http.Request) -> http.Response {
+        return http.text(match self.statuses.receive() { Some(status) => status, None => 503 }, "answer")
+    }
+}
+fn show(outcome: buying.Outcome) {
+    match outcome { Ordered => print("ordered"), NotOrdered(why) => print("no: ${why}"), Unknown => print("unknown") }
+}
+fn main() {
+    let statuses: Channel<Int> = Channel.new(10)
+    for status in [503, 500, 201, 503, 409] { statuses.send(status) }
+    scope {
+        let server = spawn http.serve(8080, Busy { statuses: statuses })
+        show(buying.order("a", "tea", 1))
+        show(buying.order("b", "tea", 1))
+        statuses.close()
+        show(buying.order("c", "tea", 1))
+        server.cancel()
+    }
+}
+"#;
+    let [buying, shop] = ["buying.cns", "shop.cns"].map(read);
+    let files = [
+        ("main.cns", source),
+        ("buying.cns", &buying),
+        ("shop.cns", &shop),
+    ];
+    let busy = "503 answer, trying again\n";
+    let out = format!(
+        "{busy}500 answer, trying again\nordered\n{busy}no: answer\n{}unknown\n",
+        busy.repeat(5)
+    );
+    let result = cns(&folder("busy", &files), &["--seed", "1", "main.cns"]);
+    assert_eq!(result, (0, out, String::new()));
 }
 
 /// Otherwise, some faults would only happen with some orders of the tasks.

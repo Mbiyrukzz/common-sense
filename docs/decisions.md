@@ -383,5 +383,5 @@ second until those that read are done. If that is not enough, they try it again 
 ## Next, in order
 
 The [roadmap](roadmap.md) has the goals and the order. The first step for [native programs](native.md) is done, and they
-were fast enough. [Databases](databases.md#steps) with SQLite are done as well, also in real runs. What is left for version 0.2 is a
-database in `examples/stock`.
+were fast enough. [Databases](databases.md#steps) with SQLite are done as well, and `examples/stock` keeps its data in one. So version
+0.2 is done. Next is 0.3, the other steps for native programs. It starts with step 2: maps, Strings, decimals, dates, JSON and files.

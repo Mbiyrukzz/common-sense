@@ -801,7 +801,8 @@ fn main() {
 - What a module contains is written after its name: the last part of the path, or
   the name given with `as`. A variable with the same name hides the module.
 - Names of modules consist of `a` to `z`, digits and `_`.
-- `import std/http` imports a module of the standard library. This is the only one so far, see [HTTP](#http).
+- `import std/http` imports a module of the standard library. There are two so far: `std/http` for [HTTP](#http), and
+  `std/sql` for [databases](#databases).
 - Files can import each other.
 
 Other modules can use only what is declared with `pub`:
@@ -1397,8 +1398,12 @@ Ctrl-C, or the signal `SIGTERM`, stops the service. It then takes no new request
 Ctrl-C ends it at once. If the service cannot start, for example because another program uses the port, `http.serve` gives
 an `Err` that says why.
 
-`self` cannot change in `answer`, as all requests use it at the same time. Data that changes belongs to a task, and requests
-ask that one through a [channel](#channels). `examples/stock` does this, and has a test.
+`self` cannot change in `answer`, as all requests use it at the same time. So data that changes has to be somewhere else:
+
+- What has to be there the next time belongs in a [database](#databases). `examples/stock` does this. It can be killed at any
+  moment without losing an order, and has tests.
+- Anything else can belong to a task, and requests ask that one through a [channel](#channels), as in
+  `examples/warehouse.cns`.
 
 ### Requests and responses
 
@@ -1527,8 +1532,9 @@ enum Error {
 ```
 
 The Strings say why, and the error has them as its text form. After `NotSent`, a request can be sent again. After
-`NoAnswer`, nobody knows whether it did something. Any status is an `Ok`, also 404 and 500. `examples/stock` has a
-customer who orders something and deals with all of these. [`--faults`](#requests-that-go-wrong) shows whether a program does.
+`NoAnswer`, nobody knows whether it did something. Any status is an `Ok`, also 404 and 500. From 500 on, the service has a
+problem, and may have done something or not. `examples/stock` has a customer who orders something and deals with all of
+these. [`--faults`](#requests-that-go-wrong) shows whether a program does.
 
 - If the time is up, it is a `NotSent` as long as there was no connection, and a `NoAnswer` after that.
 - A redirect is an answer like the others, with the new URL in the header `location`. It is not followed.

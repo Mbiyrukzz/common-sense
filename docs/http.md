@@ -53,8 +53,8 @@ Only programs on the same computer can reach the service, unless the [settings](
 
 ### Data that changes
 
-`self` cannot change, as all requests read it at the same time. As everywhere, data that changes belongs to one task,
-and the others ask it through a channel:
+`self` cannot change, as all requests read it at the same time. What has to be there the next time belongs in a
+[database](databases.md). As everywhere, other data that changes belongs to one task, and the others ask it through a channel:
 
 ```
 struct Shop: http.Service {

@@ -1,14 +1,7 @@
-// A service that sells tea.
+// A service that sells tea. What is left, and who has ordered what, is in a database.
 
 import std/http
-
-// The task that keeps the stock gets these from all requests.
-pub enum Ask {
-    // The answer is how many are left, or nothing if we do not sell this.
-    Count(String, Channel<Option<Int>>)
-    // The answer is whether there were enough.
-    Take(Order, Channel<Bool>)
-}
+import std/sql
 
 // If a customer gets no answer, the order may have arrived or not. With an id, they can send it
 // again: the same id gets the same answer, and nothing is taken twice.
@@ -18,32 +11,40 @@ pub struct Order: FromJson + ToJson {
     count: Int
 }
 
-pub fn keep_stock(asks: Channel<Ask>) {
-    var stock = ["tea": 10, "green tea": 3]
-    var done: Map<String, Bool> = [:]
-    // Ends when the channel is closed.
-    for ask in asks {
-        match ask {
-            Count(item, answer) => answer.send(stock.get(item))
-            Take(order, answer) => {
-                let known = match order.id { Some(id) => done.get(id), None => None }
-                let enough = match known { Some(enough) => enough, None => sell(mut stock, order) }
-                match order.id { Some(id) => done[id] = enough, None => {} }
-                answer.send(enough)
-            }
-        }
-    }
+// If something here has to change later, it takes a new step at the end.
+pub fn tables() -> List<Sql> {
+    return [
+        sql"create table items (name text primary key, count int not null check (count >= 0)) strict",
+        // `is_sold` is 0 if there was not enough left.
+        sql"create table orders (id text unique, item text not null, count int not null, is_sold int not null) strict",
+        sql"insert into items values ('tea', 10), ('green tea', 3)",
+    ]
 }
 
-fn sell(stock: mut Map<String, Int>, order: Order) -> Bool {
-    let there = match stock.get(order.item) { Some(there) => there, None => 0 }
-    if there < order.count { return false }
-    stock[order.item] = there - order.count
-    return true
+// Whether there was enough. The stock and the order change together, or not at all.
+fn place(db: sql.Database, order: Order) -> Result<Bool, sql.Error> {
+    let change = db.begin()?
+    // Without an id, this finds nothing.
+    let known: Option<Bool> = change.first(sql"select is_sold from orders where id = ${order.id}")?
+    let is_sold = match known { Some(is_sold) => is_sold, None => sell(change, order)? }
+    // Also if the order was known, as the first one can still be on its way to the disk.
+    change.commit()?
+    return Ok(is_sold)
+}
+
+fn sell(change: sql.Transaction, order: Order) -> Result<Bool, sql.Error> {
+    let changed = change.run(sql"
+        update items set count = count - ${order.count}
+        where name = ${order.item} and count >= ${order.count}")?
+    let is_sold = changed == 1
+    change.run(sql"
+        insert into orders (id, item, count, is_sold)
+        values (${order.id}, ${order.item}, ${order.count}, ${is_sold})")?
+    return Ok(is_sold)
 }
 
 pub struct Shop: http.Service {
-    asks: Channel<Ask>
+    db: sql.Database
 
     fn answer(self, request: http.Request) -> http.Response {
         if request.is("GET", "/stock/_") { return self.count(request.part(1)) }
@@ -52,14 +53,14 @@ pub struct Shop: http.Service {
     }
 
     fn count(self, item: String) -> http.Response {
-        let answer: Channel<Option<Int>> = Channel.new(1)
-        self.asks.send(Ask.Count(item, answer))
-        match answer.receive() {
-            Some(found) => match found {
-                Some(count) => return http.json(200, count)
-                None => return http.text(404, "we do not sell ${item}")
+        let found: Result<Option<Int>, sql.Error> = self.db.first(sql"
+            select count from items where name = ${item}")
+        return match found {
+            Ok(count) => match count {
+                Some(count) => http.json(200, count)
+                None => http.text(404, "we do not sell ${item}")
             }
-            None => return http.Response.new(500)
+            Err(error) => later(error)
         }
     }
 
@@ -69,16 +70,20 @@ pub struct Shop: http.Service {
             // Such as `count: missing`.
             Err(message) => return http.text(400, message)
         }
-        let answer: Channel<Bool> = Channel.new(1)
-        self.asks.send(Ask.Take(order, answer))
-        match answer.receive() {
-            Some(enough) => {
-                if enough { return http.Response.new(201) }
+        match place(self.db, order) {
+            Ok(is_sold) => {
+                if is_sold { return http.Response.new(201) }
                 return http.text(409, "there is not enough left")
             }
-            None => return http.Response.new(500)
+            Err(error) => return later(error)
         }
     }
+}
+
+// The database did not work. Customers only learn that they should try again.
+fn later(error: sql.Error) -> http.Response {
+    print(error)
+    return http.text(503, "try again later")
 }
 
 fn read_order(body: String) -> Result<Order, String> {

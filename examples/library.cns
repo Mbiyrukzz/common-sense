@@ -1,6 +1,4 @@
 // A library that lends books, with a database.
-//
-// Databases only work in simulated runs so far: cns run --seed 1 examples/library.cns
 import std/sql
 
 enum State: sql.Row { Free as "free", Lent as "lent" }

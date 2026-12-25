@@ -1,11 +1,12 @@
-// Lets customers order while the network has faults, and checks that nothing is ordered twice
-// or forgotten. Each seed has other faults:
+// Lets customers order while the network has faults and the shop breaks down again and again,
+// and checks that nothing is ordered twice or forgotten. Each seed has other faults:
 //
 //     cns run --seeds 1000 --faults src/faults.cns
 
 import buying
 import shop
 import std/http
+import std/sql
 
 // How many are left. Asking again does no harm.
 fn left(item: String) -> Int {
@@ -18,21 +19,22 @@ fn left(item: String) -> Int {
     return 0
 }
 
-fn main() {
-    let asks: Channel<shop.Ask> = Channel.new(100)
+fn test(db: sql.Database) {
     scope {
-        spawn shop.keep_stock(asks)
-        let server = spawn http.serve(8080, shop.Shop { asks: asks })
-        var outcomes: List<buying.Outcome> = []
-        scope {
-            let customers = [
-                spawn buying.order("a", "tea", 1),
-                spawn buying.order("b", "tea", 2),
-                spawn buying.order("c", "tea", 3),
-                spawn buying.order("d", "tea", 4),
-            ]
-            outcomes = customers.wait_all()
+        let customers = [
+            spawn buying.order("a", "tea", 1),
+            spawn buying.order("b", "tea", 2),
+            spawn buying.order("c", "tea", 3),
+            spawn buying.order("d", "tea", 4),
+        ]
+        // Whatever the shop is doing, it stops in the middle of it.
+        for i in 1..20 {
+            let server = spawn http.serve(8080, shop.Shop { db: db })
+            sleep(Duration.milliseconds(i))
+            server.cancel()
         }
+        let server = spawn http.serve(8080, shop.Shop { db: db })
+        let outcomes = customers.wait_all()
         // Some requests arrive when nobody expects them any more.
         sleep(Duration.minutes(5))
         var most = 10
@@ -48,6 +50,15 @@ fn main() {
         print("${left} left")
         assert(left >= least && left <= most)
         server.cancel()
-        asks.close()
+    }
+}
+
+fn main() {
+    match sql.memory(shop.tables()) {
+        Ok(db) => test(db)
+        Err(error) => {
+            print(error)
+            assert(false)
+        }
     }
 }

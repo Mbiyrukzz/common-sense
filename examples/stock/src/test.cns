@@ -3,14 +3,24 @@
 //     cns run --seeds 100 src/test.cns
 
 import std/http
+import std/sql
 import shop
 
 // Gives the status.
-fn order(item: String, count: Int) -> Int {
-    let order = shop.Order { id: None, item: item, count: count }
+fn order(id: Option<String>, count: Int) -> Int {
+    let order = shop.Order { id: id, item: "tea", count: count }
     return match http.post("http://localhost:8080/orders", order) {
         Ok(response) => response.status
         Err(_) => 0
+    }
+}
+
+// Sends the same order three times at the same time, and gives all statuses.
+fn order_thrice(id: Option<String>, count: Int) -> String {
+    scope {
+        var statuses = [spawn order(id, count), spawn order(id, count), spawn order(id, count)].wait_all()
+        statuses.sort()
+        return "${statuses[0]} ${statuses[1]} ${statuses[2]}"
     }
 }
 
@@ -21,33 +31,38 @@ fn get(path: String) -> String {
     }
 }
 
-fn main() {
-    let asks: Channel<shop.Ask> = Channel.new(100)
+fn test(db: sql.Database) {
+    let tea_shop = shop.Shop { db: db }
+
+    // `answer` is a method like any other, so most tests need no network.
+    let wrong = tea_shop.answer(http.Request.new("POST", "/orders").with_json(["item": "tea"]))
+    assert(wrong.status == 400 && wrong.body == "count: missing")
+    assert(tea_shop.answer(http.Request.new("DELETE", "/stock/tea")).status == 404)
+
     scope {
-        spawn shop.keep_stock(asks)
-        let tea_shop = shop.Shop { asks: asks }
+        let server = spawn http.serve(8080, tea_shop)
+        assert(get("/stock/${http.encode("green tea")}") == "200 3")
+        assert(get("/stock/coffee") == "404 we do not sell coffee")
 
-        // `answer` is a method like any other, so most tests need no network.
-        let wrong = tea_shop.answer(http.Request.new("POST", "/orders").with_json(["item": "tea"]))
-        assert(wrong.status == 400 && wrong.body == "count: missing")
-        assert(tea_shop.answer(http.Request.new("DELETE", "/stock/tea")).status == 404)
+        // Three want four of ten. Whoever is last gets none.
+        assert(order_thrice(None, 4) == "201 201 409")
+        assert(get("/stock/tea") == "200 2")
+        // With an id, it is one order that arrives three times.
+        assert(order_thrice(Some("a"), 1) == "201 201 201")
+        assert(get("/stock/tea") == "200 1")
+        // An order that came to nothing stays like that too.
+        assert(order_thrice(Some("b"), 2) == "409 409 409")
+        assert(get("/stock/tea") == "200 1")
+        server.cancel()
+    }
+}
 
-        scope {
-            let server = spawn http.serve(8080, tea_shop)
-            print(get("/stock/${http.encode("green tea")}"))
-            print(get("/stock/coffee"))
-
-            // Three want four of ten at the same time. Whoever is last gets none.
-            var results: List<Int> = []
-            scope {
-                results = [spawn order("tea", 4), spawn order("tea", 4), spawn order("tea", 4)].wait_all()
-            }
-            results.sort()
-            print(results.len())
-            for status in results { print(status) }
-            print(get("/stock/tea"))
-            server.cancel()
+fn main() {
+    match sql.memory(shop.tables()) {
+        Ok(db) => test(db)
+        Err(error) => {
+            print(error)
+            assert(false)
         }
-        asks.close()
     }
 }

@@ -18,7 +18,10 @@ pub fn order(id: String, item: String, count: Int) -> Outcome {
         match http.post("http://localhost:8080/orders", order) {
             Ok(response) => {
                 if response.is_ok() { return Outcome.Ordered }
-                return Outcome.NotOrdered(response.body)
+                // From 500 on, the service has a problem, and does not say no.
+                if response.status < 500 { return Outcome.NotOrdered(response.body) }
+                may_be_there = true
+                print("${response.status} ${response.body}, trying again")
             }
             Err(error) => {
                 match error {
@@ -28,9 +31,9 @@ pub fn order(id: String, item: String, count: Int) -> Outcome {
                     BadAnswer(_) => may_be_there = true
                 }
                 print("${error}, trying again")
-                sleep(Duration.seconds(1))
             }
         }
+        sleep(Duration.seconds(1))
     }
     if may_be_there { return Outcome.Unknown }
     return Outcome.NotOrdered("nobody is there")
