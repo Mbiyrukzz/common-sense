@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use cns_vm::Response;
 use socket2::{Domain, SockRef, Socket, Type};
 
+#[allow(dead_code)]
 #[path = "common/certificates.rs"]
 mod certificates;
 

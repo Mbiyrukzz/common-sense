@@ -397,7 +397,7 @@ confirmed, this is not right. It costs 9 to 20 ms for each commit on my laptop, 
   others. For passwords and TLS, `aws-lc-rs` and `rustls` are there already.
 - For a server, there is a thread for each connection, up to ten. At first, the plan was to use the event loop that HTTP has. But that is for
   10,000 connections, and here there are ten. With threads, the code for SQLite could stay: a line of calls, and threads that take the
-  next one. A program that connects to PostgreSQL takes up 7.5 MB, twice as much as one with SQLite only, because of TLS.
+  next one. A program that connects to a server takes up 7.4 MB, twice as much as one with SQLite only, because of TLS.
 - Each query goes out in one piece with its values, and with `begin` and `commit` if it needs them. So a change takes one trip to the
   server and back. After an error, the server ignores the rest of the piece, and that includes the `commit`.
 - What `all` and `first` ask is only allowed to read. If the server says that this is not enough, it runs again in a transaction, and that is
@@ -406,6 +406,14 @@ confirmed, this is not right. It costs 9 to 20 ms for each commit on my laptop, 
   both, the program remembers what it was.
 - With PostgreSQL on the same laptop, and without waiting for its disk, one task gets 6,000 rows by their key in a second, or makes 5,000
   changes, or 1,500 transactions with three queries. With 100 tasks, it is 16,000, 10,700 and 3,800.
+- With MySQL, it is 8,000, 6,000 and 2,000 for one task, and 22,000, 14,000 and 4,700 for 100. In its protocol, each command has an
+  answer of its own. But several can go out at once, so a change also takes one trip: `start transaction`, the change and `commit`. If
+  the change fails, there is nothing to commit.
+- For a value without a type, MySQL gives a text, or a number with too many digits. So each value says what it is, as in
+  `cast(? as signed)`. It still finds rows by their index.
+- MySQL can only stop a query from another connection. That one takes the place of the first, which is ended with all that it had
+  open. By then, the number of the first could belong to somebody else if there are several servers at the same address. So this looks at
+  the name that each server gives itself.
 - MariaDB speaks the same protocol as MySQL, and a first query worked. But it does not say soon enough who waits for whom,
   so simulated runs with it need another way.
 - The examples here compile today with a stand-in for `std/sql`, except for `sql"..."`, the two traits, and `?` where it has to
@@ -425,7 +433,7 @@ JSON](json.md#steps) comes before them.
    moments under load: everything that got an `Ok` is there afterwards, and nothing is there by half.
 4. *Done.* `Env.get` with its effect `env`, and `sql.connect` for PostgreSQL. *Test:* random programs give the same with SQLite and
    PostgreSQL. Connections break after every byte, and `NoAnswer` and `NotSent` are always right.
-5. `sql.connect` for MySQL. *Test:* the same as for PostgreSQL, and a program that ends in the middle of any step is noticed.
+5. *Done.* `sql.connect` for MySQL. *Test:* the same as for PostgreSQL, and a program that ends in the middle of any step is noticed.
 6. Simulated runs with both servers. *Test:* as in 2, and random programs give the same twice for each seed, also on
    a computer that is busy. Nothing is left behind on the server, and its other databases stay as they were.
 7. `--faults` for all three. *Test:* a program that gives up after `Again`, or repeats a payment after `NoAnswer`, is found.

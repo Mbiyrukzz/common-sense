@@ -3,6 +3,7 @@
 //! The thread waits in the system most of the time, but looks now and then whether anybody still
 //! needs what it does.
 
+use std::borrow::Cow;
 use std::io::{self, ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::time::{Duration, Instant};
@@ -51,6 +52,38 @@ impl Watch<'_> {
             Some(until) if Instant::now() >= until => Err(Broken::Late),
             _ => Ok(()),
         }
+    }
+}
+
+/// What is in a message, of which one thing after another is taken away.
+pub struct Parts<'a>(pub &'a [u8]);
+
+impl<'a> Parts<'a> {
+    pub fn take(&mut self, count: usize) -> Option<&'a [u8]> {
+        let (taken, rest) = self.0.split_at_checked(count)?;
+        self.0 = rest;
+        Some(taken)
+    }
+
+    pub fn number<const N: usize>(&mut self) -> Option<[u8; N]> {
+        self.take(N)?.try_into().ok()
+    }
+
+    /// The highest byte comes first, as PostgreSQL writes them.
+    pub fn short(&mut self) -> Option<u16> {
+        self.number().map(u16::from_be_bytes)
+    }
+
+    pub fn long(&mut self) -> Option<u32> {
+        self.number().map(u32::from_be_bytes)
+    }
+
+    /// Up to a byte that is 0.
+    pub fn text(&mut self) -> Option<Cow<'a, str>> {
+        let end = self.0.iter().position(|&byte| byte == 0)?;
+        let text = self.take(end)?;
+        self.take(1)?;
+        Some(String::from_utf8_lossy(text))
     }
 }
 
@@ -174,6 +207,10 @@ impl Wire {
         if self.came.len() - self.used < count {
             self.came.drain(..self.used);
             self.used = 0;
+            // A long value has come and gone.
+            if self.came.capacity() > PIECE << 6 && self.came.len() < PIECE {
+                self.came.shrink_to(PIECE);
+            }
             while self.came.len() < count {
                 self.read(count - self.came.len(), watch)?;
             }

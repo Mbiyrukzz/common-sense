@@ -8,17 +8,17 @@
 //! before all of it has gone out, nothing has happened.
 
 use std::borrow::Cow;
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use aws_lc_rs::constant_time::verify_slices_are_equal;
 use aws_lc_rs::{digest, hmac, pbkdf2, rand};
 use cns_vm::{Answer, Query, Refused, SqlError, Value, Wants};
 
-use crate::servers::{Target, dial};
-use crate::sql::{Dialect, failed, in_step, new_steps, render};
-use crate::wire::{Broken, PIECE, Watch, Wire};
-use crate::words;
+use crate::servers::{Connection, Prepared, Target, check_wants, dial, not_sent, our_query, why};
+use crate::sql::{Dialect, failed, in_step, new_steps};
+use crate::wire::{Broken, PIECE, Parts, Watch, Wire};
 
 const VERSION: i32 = 3 << 16;
 const WANTS_TLS: i32 = 80_877_103;
@@ -39,6 +39,9 @@ const TRUSTED: Duration = Duration::from_secs(10);
 
 /// How long it can take to stop a query. After that, the connection is not used any more.
 const TO_STOP: Duration = Duration::from_secs(5);
+
+/// When to ask for that once more. Each time, it takes twice as long.
+const STOP_AGAIN: Duration = Duration::from_millis(50);
 
 /// The rules for each connection. A server can be set up in other ways, and then a query would do
 /// something else.
@@ -65,9 +68,13 @@ const TABLE: &str =
 const LOCK: &str = "select pg_advisory_lock(7163386643391144051)";
 const UNLOCK: &str = "select pg_advisory_unlock(7163386643391144051)";
 
+/// How many queries to know something about.
+const KNOWN: usize = 1_000;
+
 pub struct Postgres {
     wire: Wire,
     target: Arc<Target>,
+    known: Arc<Known>,
     /// What somebody has to say to stop a query of this connection.
     key: Vec<u8>,
     /// What the server has said last: `I` if there is no transaction, `T` in one, and `E` in one
@@ -79,37 +86,32 @@ pub struct Postgres {
     idle_since: Instant,
 }
 
-/// A query in the words of PostgreSQL.
-pub struct Prepared<'q> {
-    pub text: String,
-    values: Vec<Cow<'q, Value>>,
-    query: &'q Query<'q>,
-}
+/// Which queries gave rows when they ran in a transaction. That never changes, and all connections to
+/// a database share it.
+#[derive(Default)]
+pub struct Known(Mutex<HashMap<String, bool>>);
 
-impl<'q> Prepared<'q> {
-    pub fn new(query: &'q Query<'q>) -> Result<Self, SqlError> {
-        words::check(&query.texts)?;
-        Self::unchecked(query)
+impl Known {
+    fn queries(&self) -> MutexGuard<'_, HashMap<String, bool>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// For queries of our own, which can do everything.
-    fn unchecked(query: &'q Query<'q>) -> Result<Self, SqlError> {
-        let (text, values) = render(Dialect::Postgres, &query.texts, query.values)?;
-        if values.len() > usize::from(u16::MAX) {
-            return Err(failed(
-                "a query for PostgreSQL can have at most 65535 values",
-            ));
+    fn gives_rows(&self, query: &Prepared) -> Option<bool> {
+        self.queries().get(&query.text).copied()
+    }
+
+    fn learn(&self, query: &Prepared, gives_rows: bool) {
+        let mut queries = self.queries();
+        // A program can put a new query together each time.
+        if queries.len() >= KNOWN {
+            queries.clear();
         }
-        Ok(Prepared {
-            text,
-            values,
-            query,
-        })
+        queries.insert(query.text.clone(), gives_rows);
     }
 }
 
-/// What a query gives that is not in a transaction.
-pub enum Asked {
+/// What a query gives that may only read.
+enum Asked {
     Answer(Answer),
     /// It changes something, so nothing has happened yet.
     NeedsTransaction,
@@ -248,36 +250,6 @@ fn read_value(kind: u32, bytes: &[u8]) -> Result<Value, &'static str> {
 fn read_time(text: &str) -> Option<i64> {
     let (date, time) = text.strip_suffix("+00")?.split_once(' ')?;
     cns_vm::parse_time(&format!("{date}T{time}Z"))
-}
-
-/// What is in a message.
-struct Parts<'a>(&'a [u8]);
-
-impl<'a> Parts<'a> {
-    fn take(&mut self, count: usize) -> Option<&'a [u8]> {
-        let (taken, rest) = self.0.split_at_checked(count)?;
-        self.0 = rest;
-        Some(taken)
-    }
-
-    fn number<const N: usize>(&mut self) -> Option<[u8; N]> {
-        self.take(N)?.try_into().ok()
-    }
-
-    fn short(&mut self) -> Option<u16> {
-        self.number().map(u16::from_be_bytes)
-    }
-
-    fn long(&mut self) -> Option<u32> {
-        self.number().map(u32::from_be_bytes)
-    }
-
-    fn text(&mut self) -> Option<Cow<'a, str>> {
-        let end = self.0.iter().position(|&byte| byte == 0)?;
-        let text = self.take(end)?;
-        self.take(1)?;
-        Some(String::from_utf8_lossy(text))
-    }
 }
 
 /// An error, as the server describes it.
@@ -469,16 +441,7 @@ impl Outcome {
 
     /// What the program gets, if it is what it wanted.
     fn answer(self, wants: Wants) -> Result<Answer, SqlError> {
-        match (wants, &self.columns) {
-            (Wants::Nothing, Some(_)) => {
-                let why = "this query gives rows, so it needs `all` or `first`";
-                return Err(failed(why));
-            }
-            (Wants::AllRows | Wants::FirstRow, None) => {
-                return Err(failed("this query gives no rows, so it needs `run`"));
-            }
-            _ => {}
-        }
+        check_wants(wants, self.columns.is_some())?;
         Ok(Answer {
             changed: self.changed,
             columns: self.columns.unwrap_or_default(),
@@ -495,10 +458,15 @@ fn not_postgres() -> Broken {
 
 impl Postgres {
     /// Connects to the server, and signs in.
-    pub fn connect(target: &Arc<Target>, watch: Watch) -> Result<Self, SqlError> {
+    pub fn connect(
+        target: &Arc<Target>,
+        known: &Arc<Known>,
+        watch: Watch,
+    ) -> Result<Self, SqlError> {
         let mut postgres = Postgres {
             wire: dial(target, watch)?,
             target: Arc::clone(target),
+            known: Arc::clone(known),
             key: Vec::new(),
             status: b'I',
             will_begin: false,
@@ -796,23 +764,8 @@ impl Postgres {
         Ok(true)
     }
 
-    /// Whether it can be used for something new.
-    pub fn is_usable(&mut self) -> bool {
-        if self.is_broken || self.status != b'I' || self.wire.has_news() {
-            return false;
-        }
-        if self.idle_since.elapsed() < TRUSTED {
-            return true;
-        }
-        let watch = Watch {
-            is_gone: &|| false,
-            until: Some(Instant::now() + TO_STOP),
-        };
-        self.run(Batch::default().sync(), None, watch).is_ok()
-    }
-
     /// Carries out a query that is not in a transaction, if it changes nothing.
-    pub fn read(&mut self, query: &Prepared, watch: Watch) -> Result<Asked, Refused> {
+    fn only_read(&mut self, query: &Prepared, watch: Watch) -> Result<Asked, Refused> {
         let wants = query.query.wants;
         let most = i32::from(wants == Wants::FirstRow);
         let mut batch = Batch::default();
@@ -824,14 +777,9 @@ impl Postgres {
         }
     }
 
-    /// The next query starts a transaction.
-    pub fn begin(&mut self) {
-        self.will_begin = true;
-    }
-
     /// Carries out a query in a transaction, and ends this if `commits` is true. After an error,
     /// it has to be rolled back.
-    pub fn change(
+    fn change_and(
         &mut self,
         query: &Prepared,
         commits: bool,
@@ -855,51 +803,32 @@ impl Postgres {
         batch
     }
 
-    pub fn commit(&mut self, watch: Watch) -> Result<(), Refused> {
-        // There was no query in it.
-        if std::mem::take(&mut self.will_begin) {
-            return Ok(());
-        }
-        let mut batch = Batch::default();
-        batch.commit();
-        let outcome = self.run(batch.sync(), None, watch)?;
-        match outcome.is_committed {
-            true => Ok(()),
-            false => Err(failed("the server has undone this transaction").into()),
-        }
-    }
-
-    /// Undoes whatever has not been committed.
-    pub fn roll_back(&mut self) {
-        self.will_begin = false;
-        if self.is_broken || self.status == b'I' {
-            return;
-        }
-        let mut batch = Batch::default();
-        batch.ours("rollback");
-        let watch = Watch {
-            is_gone: &|| false,
-            until: Some(Instant::now() + TO_STOP),
-        };
-        if self.run(batch.sync(), None, watch).is_err() {
-            self.is_broken = true;
-        }
-    }
-
-    /// Stops the query that runs now. For that, one has to connect once more.
+    /// Stops the query that runs now. The server ignores this if it has not started the query yet, and
+    /// says nothing about it. So it hears it again until the query is over.
     fn stop(&mut self) {
-        let watch = Watch {
-            is_gone: &|| false,
-            until: Some(Instant::now() + TO_STOP),
+        let until = Instant::now() + TO_STOP;
+        let mut pause = STOP_AGAIN;
+        let is_over = loop {
+            let soon = until.min(Instant::now() + pause);
+            match self.ask_to_stop(until).and_then(|()| self.skip_rest(soon)) {
+                Err(Broken::Late) if soon < until => pause *= 2,
+                result => break result.is_ok(),
+            }
         };
-        self.is_broken = self.try_to_stop(watch).is_err();
+        self.is_broken = !is_over;
     }
 
-    fn try_to_stop(&mut self, watch: Watch) -> Result<(), Broken> {
+    /// For this, one has to connect once more.
+    fn ask_to_stop(&mut self, until: Instant) -> Result<(), Broken> {
+        let watch = Watch {
+            is_gone: &|| false,
+            until: Some(until),
+        };
         let to = self.wire.to().map_err(|_| Broken::Gone)?;
         let mut other = Postgres {
             wire: Wire::connect(to, TO_STOP).map_err(|_| Broken::Gone)?,
             target: Arc::clone(&self.target),
+            known: Arc::clone(&self.known),
             key: Vec::new(),
             status: b'I',
             will_begin: false,
@@ -917,36 +846,27 @@ impl Postgres {
         other.send(&bytes, watch)?;
         // After this, the query knows. Before it, a later one could be stopped instead.
         match other.head(watch) {
-            Err(Broken::Lost(_)) => {}
-            _ => return Err(Broken::Late),
+            Err(Broken::Lost(_)) => Ok(()),
+            _ => Err(Broken::Gone),
         }
+    }
+
+    /// Reads the rest of what a query gives, if that comes soon enough.
+    fn skip_rest(&mut self, until: Instant) -> Result<(), Broken> {
+        let watch = Watch {
+            is_gone: &|| false,
+            until: Some(until),
+        };
         let nothing = our_query(Wants::Nothing, &[], &[]);
-        // The rest of what the query still gives.
         let mut outcome = Outcome {
             error: Some(Trouble::Other(Refused::Busy)),
             ..Outcome::default()
         };
-        while self.read_next(&mut outcome, Some(&nothing), watch)? {}
+        while self.read_next(&mut outcome, Some(&nothing), watch)? {
+            // There can be rows all the time.
+            watch.look()?;
+        }
         Ok(())
-    }
-
-    /// Carries out the steps that this database has not had yet, all or none.
-    pub fn catch_up(&mut self, steps: &[&str], watch: Watch) -> Result<(), Refused> {
-        let had = self.steps_had(watch)?;
-        if new_steps(&had, steps)?.is_empty() {
-            return Ok(());
-        }
-        // Other programs can start at the same time, and only one of them can do it.
-        self.ours(LOCK, watch)?;
-        let result = self.carry_out(steps, watch);
-        if result.is_err() {
-            self.roll_back();
-        }
-        // If it stays locked, this ends with the connection.
-        if !self.is_broken && self.ours(UNLOCK, watch).is_err() {
-            self.is_broken = true;
-        }
-        result
     }
 
     fn carry_out(&mut self, steps: &[&str], watch: Watch) -> Result<(), Refused> {
@@ -981,7 +901,7 @@ impl Postgres {
     /// Asks for something that changes nothing.
     fn ours(&mut self, text: &str, watch: Watch) -> Result<Vec<Value>, Refused> {
         let query = our_query(Wants::AllRows, &[text], &[]);
-        match self.read(&Prepared::unchecked(&query)?, watch)? {
+        match self.only_read(&Prepared::unchecked(Dialect::Postgres, &query)?, watch)? {
             Asked::Answer(answer) => Ok(answer.values),
             Asked::NeedsTransaction => unreachable!("none of our queries changes anything"),
         }
@@ -989,41 +909,115 @@ impl Postgres {
 
     fn step(&mut self, texts: &[&str], values: &[Value], watch: Watch) -> Result<(), Refused> {
         let query = our_query(Wants::Nothing, texts, values);
-        let answer = self.change(&Prepared::new(&query)?, false, watch);
+        let query = Prepared::new(Dialect::Postgres, &query, true)?;
+        let answer = self.change_and(&query, false, watch);
         answer.map(|_| ())
     }
+}
 
-    /// Ends the connection. What was not committed is undone.
-    pub fn close(self) {
+impl Connection for Postgres {
+    fn is_usable(&mut self) -> bool {
+        if self.is_broken || self.status != b'I' || self.wire.has_news() {
+            return false;
+        }
+        if self.idle_since.elapsed() < TRUSTED {
+            return true;
+        }
+        let watch = Watch {
+            is_gone: &|| false,
+            until: Some(Instant::now() + TO_STOP),
+        };
+        self.run(Batch::default().sync(), None, watch).is_ok()
+    }
+
+    fn read(&mut self, query: &Prepared, watch: Watch) -> Result<(Answer, bool), Refused> {
+        if self.known.gives_rows(query) != Some(true)
+            && let Asked::Answer(answer) = self.only_read(query, watch)?
+        {
+            return Ok((answer, false));
+        }
+        self.begin();
+        let answer = self.change_and(query, false, watch)?;
+        self.known.learn(query, true);
+        Ok((answer, true))
+    }
+
+    fn run(&mut self, query: &Prepared, watch: Watch) -> Result<Answer, Refused> {
+        // If it gives rows, that is an error, and must not change anything. The first time, only the
+        // server knows.
+        let commits = self.known.gives_rows(query) == Some(false);
+        self.begin();
+        let answer = self.change_and(query, commits, watch)?;
+        if !commits {
+            self.known.learn(query, false);
+            self.commit(watch)?;
+        }
+        Ok(answer)
+    }
+
+    fn begin(&mut self) {
+        self.will_begin = true;
+    }
+
+    fn change(&mut self, query: &Prepared, watch: Watch) -> Result<Answer, Refused> {
+        self.change_and(query, false, watch)
+    }
+
+    fn commit(&mut self, watch: Watch) -> Result<(), Refused> {
+        // There was no query in it.
+        if std::mem::take(&mut self.will_begin) {
+            return Ok(());
+        }
+        let mut batch = Batch::default();
+        batch.commit();
+        let outcome = self.run(batch.sync(), None, watch)?;
+        match outcome.is_committed {
+            true => Ok(()),
+            false => Err(failed("the server has undone this transaction").into()),
+        }
+    }
+
+    fn roll_back(&mut self) {
+        self.will_begin = false;
+        if self.is_broken || self.status == b'I' {
+            return;
+        }
+        let mut batch = Batch::default();
+        batch.ours("rollback");
+        let watch = Watch {
+            is_gone: &|| false,
+            until: Some(Instant::now() + TO_STOP),
+        };
+        if self.run(batch.sync(), None, watch).is_err() {
+            self.is_broken = true;
+        }
+    }
+
+    fn catch_up(&mut self, steps: &[&str], watch: Watch) -> Result<(), Refused> {
+        let had = self.steps_had(watch)?;
+        if new_steps(&had, steps)?.is_empty() {
+            return Ok(());
+        }
+        // Other programs can start at the same time, and only one of them can do it.
+        self.ours(LOCK, watch)?;
+        let result = self.carry_out(steps, watch);
+        if result.is_err() {
+            self.roll_back();
+        }
+        // If it stays locked, this ends with the connection.
+        if !self.is_broken && self.ours(UNLOCK, watch).is_err() {
+            self.is_broken = true;
+        }
+        result
+    }
+
+    fn close(self: Box<Self>) {
         if !self.is_broken {
             let mut last = Batch::default();
             last.add(b'X', |_| {});
             self.wire.close(&last.bytes);
         }
     }
-}
-
-fn our_query<'a>(wants: Wants, texts: &[&'a str], values: &'a [Value]) -> Query<'a> {
-    Query {
-        wants,
-        texts: texts.to_vec(),
-        values,
-        room: usize::MAX,
-        max_text: usize::MAX,
-        steps: 0,
-    }
-}
-
-fn why(broken: Broken) -> String {
-    match broken {
-        Broken::Lost(why) => why,
-        Broken::Late => "it does not answer".to_string(),
-        Broken::Gone => "nobody waits for it any more".to_string(),
-    }
-}
-
-fn not_sent(broken: Broken) -> SqlError {
-    SqlError::NotSent(why(broken))
 }
 
 /// How a client and a server show each other that both know the password, without saying it.

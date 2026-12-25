@@ -440,6 +440,20 @@ better since 2017, and warns about the old way since version 18.
 **No URL can turn off TLS for another computer.** Most programs have a setting for that, and it stays after the test for which it was
 needed. A certificate of your own takes one more word in the URL.
 
+**The queries for MySQL say of which type a value is.** Without that, `select ${5}` gave a text or a Decimal, depending on the query.
+Now each value is in a `cast`, except for texts and in a few places where MySQL only takes the value itself, such as after `limit`.
+
+**A step for MySQL is written down before it starts.** MySQL cannot undo a `create table`. If the note only came afterwards, a program that
+ended in between would do the step again, and fail or change something twice. Now it finds a step that was started and never
+finished. It could try to find out how far that got, but it would be a guess, and about somebody's data.
+
+**MySQL from 8.0.19 on, and not MariaDB.** Older versions do not say in which table something exists already, and nobody makes them safe any
+more. MariaDB has other ways to keep passwords, sort texts and wait for others. It would be a fourth database, with all tests.
+
+**On the same computer, a false server could get a password for MySQL.** MySQL only shows its own key, and nobody can tell whose it is. PostgreSQL
+has to prove that it knows the password as well. With TLS on the same computer, each test database would need a certificate. So it is for
+those who ask for it with `ssl-mode`.
+
 **Whatever a server says can be wrong.** It can be a false one, or something in between can change it. So a length only counts when so
 much has come. A test that changed single bytes found that a program stopped because of a row of 4 GB that did not exist.
 
@@ -448,4 +462,4 @@ much has come. A test that changed single bytes found that a program stopped bec
 The [roadmap](roadmap.md) has the goals and the order. The first step for [native programs](native.md) showed that they
 are fast enough. [Databases](databases.md#steps) with SQLite are done as well, and `examples/stock` keeps its data in one. So version
 0.2 is done. So is 0.3, the other steps for native programs, on Linux with processors by Intel, AMD and ARM. macOS is still to be tried. Next is
-0.4. Its first part is done, PostgreSQL, and MySQL comes next.
+0.4. Its first parts are done, PostgreSQL and MySQL. Simulated runs with both come next.

@@ -19,7 +19,7 @@ pub fn config() -> Result<Arc<ClientConfig>, String> {
         return Ok(config.clone());
     }
     // Otherwise some servers would start with HTTP/2.
-    let config = config_with(system_roots()?, b"http/1.1");
+    let config = config_with(system_roots()?, Some(b"http/1.1"));
     Ok(CONFIG.get_or_init(|| config).clone())
 }
 
@@ -40,8 +40,8 @@ fn system_roots() -> Result<RootCertStore, String> {
     Ok(roots)
 }
 
-/// `language` is what both sides speak when the connection is there.
-fn config_with(roots: RootCertStore, language: &[u8]) -> Arc<ClientConfig> {
+/// `language` is what both sides speak when the connection is there, if there is a name for it.
+fn config_with(roots: RootCertStore, language: Option<&[u8]>) -> Arc<ClientConfig> {
     let provider = Arc::new(aws_lc_rs::default_provider());
     // The first random number takes up to a third of a second. The first connection would
     // need one, and all others would have to wait for that. If there is none, the
@@ -51,7 +51,7 @@ fn config_with(roots: RootCertStore, language: &[u8]) -> Arc<ClientConfig> {
         .with_safe_default_protocol_versions()
         .expect("the provider has what these versions need");
     let mut config = builder.with_root_certificates(roots).with_no_client_auth();
-    config.alpn_protocols = vec![language.to_vec()];
+    config.alpn_protocols = language.map(<[u8]>::to_vec).into_iter().collect();
     Arc::new(config)
 }
 
@@ -67,16 +67,29 @@ fn connect_with(config: Arc<ClientConfig>, host: &str) -> Result<ClientConnectio
     ClientConnection::new(config, name).map_err(|error| why(&error))
 }
 
-/// The same for a database with PostgreSQL. If there is a file with certificates, only those count,
-/// and nobody else whom the system trusts.
-pub fn connect_postgres(host: &str, trusted: Option<&Path>) -> Result<ClientConnection, String> {
-    static CONFIG: OnceLock<Arc<ClientConfig>> = OnceLock::new();
-    let config = match (trusted, CONFIG.get()) {
-        (Some(path), _) => config_with(roots_in(path)?, b"postgresql"),
+/// What PostgreSQL calls its language. There is no name for that of MySQL.
+pub const POSTGRES: &[u8] = b"postgresql";
+
+/// The same for a database. If there is a file with certificates, only those count, and nobody
+/// else whom the system trusts.
+pub fn connect_database(
+    host: &str,
+    trusted: Option<&Path>,
+    language: Option<&[u8]>,
+) -> Result<ClientConnection, String> {
+    static WITH_LANGUAGE: OnceLock<Arc<ClientConfig>> = OnceLock::new();
+    static WITHOUT: OnceLock<Arc<ClientConfig>> = OnceLock::new();
+    let known = if language.is_some() {
+        &WITH_LANGUAGE
+    } else {
+        &WITHOUT
+    };
+    let config = match (trusted, known.get()) {
+        (Some(path), _) => config_with(roots_in(path)?, language),
         (None, Some(config)) => config.clone(),
         (None, None) => {
-            let config = config_with(system_roots()?, b"postgresql");
-            CONFIG.get_or_init(|| config).clone()
+            let config = config_with(system_roots()?, language);
+            known.get_or_init(|| config).clone()
         }
     };
     connect_with(config, host)

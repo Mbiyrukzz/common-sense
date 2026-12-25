@@ -89,9 +89,12 @@ more programs, with `native_tasks` more of those with tasks, and with `native_ou
 request frees all that the request had, also if memory runs out anywhere in it. All tests of the real server, the client and real databases
 run a second time with native programs. `tests/arm/run.sh` does all of this for ARM, in an emulator. The programs in `tests/speed` are for measuring.
 
-`tests/postgres/run.sh` starts a server with PostgreSQL and runs the tests that need one. Without it, `cargo test` leaves them out.
+`tests/postgres/run.sh` starts a server with PostgreSQL and runs the tests that need one, and `tests/mysql/run.sh` does this with MySQL.
+Without them, `cargo test` leaves these tests out.
 Random programs do the same there as with SQLite. When a connection breaks, after any byte in either direction, the program knows what
-has happened. False servers learn nothing, not even the password.
+has happened. False servers on another computer learn nothing, as the connection has to be secure. On this computer, one with
+PostgreSQL does not get the password either. With MySQL it could, see the [language reference](docs/language.md#mysql). If a program
+ends in the middle of changing the tables in MySQL, the next one notices.
 
 ## Documents
 

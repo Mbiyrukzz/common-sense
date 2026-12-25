@@ -3,26 +3,27 @@
 //! There are up to ten connections for each, and a thread for every one of them. A thread takes the
 //! next call from the line. If that starts a transaction, it stays with it until the end.
 
-use std::collections::HashMap;
+use std::borrow::Cow;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
-use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use cns_vm::{Answer, Refused, SqlError, Wants};
+use cns_vm::{Answer, Query, Refused, SqlError, Value, Wants};
 use rustls::ClientConnection;
 
 use crate::calls::{Call, Job, Line, Question, Reply, Step, Teller, What, no_thread, start};
 use crate::client::find;
+use crate::mysql::Mysql;
 use crate::network::plain_host;
-use crate::postgres::{Asked, Postgres, Prepared};
+use crate::postgres::{Known, Postgres};
 use crate::real_databases::{Ending, Server};
-use crate::sql::failed;
-use crate::tls;
-use crate::wire::{Watch, Wire};
+use crate::sql::{Dialect, failed, render};
+use crate::wire::{Broken, Watch, Wire};
+use crate::{tls, words};
 
 /// How many connections there can be to the same database.
 const CONNECTIONS: usize = 10;
@@ -34,12 +35,121 @@ const TO_CONNECT: Duration = Duration::from_secs(10);
 const TO_TRY: Duration = Duration::from_secs(10);
 const LONGEST_PAUSE: Duration = Duration::from_millis(50);
 
-/// How many queries to know something about.
-const KNOWN: usize = 1_000;
+/// One connection to a server. The threads treat all kinds of databases in the same way, and
+/// this is what these differ in.
+///
+/// `SqlError::NotSent` always means that nothing has happened, and `NoAnswer` that nobody knows. If
+/// one of these comes, the connection is of no use any more.
+pub trait Connection {
+    /// Whether it can be used for something new. The server can have ended it.
+    fn is_usable(&mut self) -> bool;
+
+    /// Carries out a query that gives rows, and is not in a transaction. If the second value is
+    /// true, it has changed something, and is in a transaction that waits for its end.
+    fn read(&mut self, query: &Prepared, watch: Watch) -> Result<(Answer, bool), Refused>;
+
+    /// Carries out a query that gives no rows, and is not in a transaction.
+    fn run(&mut self, query: &Prepared, watch: Watch) -> Result<Answer, Refused>;
+
+    /// The next query starts a transaction.
+    fn begin(&mut self);
+
+    /// Carries out a query in a transaction. After an error, it has to be rolled back.
+    fn change(&mut self, query: &Prepared, watch: Watch) -> Result<Answer, Refused>;
+
+    fn commit(&mut self, watch: Watch) -> Result<(), Refused>;
+
+    /// Undoes whatever has not been committed.
+    fn roll_back(&mut self);
+
+    /// Carries out the steps that this database has not had yet.
+    fn catch_up(&mut self, steps: &[&str], watch: Watch) -> Result<(), Refused>;
+
+    /// Ends the connection. What was not committed is undone.
+    fn close(self: Box<Self>);
+}
+
+/// A query in the words of the server.
+pub struct Prepared<'q> {
+    pub query: &'q Query<'q>,
+    pub text: String,
+    pub values: Vec<Cow<'q, Value>>,
+    /// Whether it is about rows, and not about tables and the like. Only MySQL cares.
+    pub is_about_rows: bool,
+}
+
+impl<'q> Prepared<'q> {
+    pub fn new(
+        dialect: Dialect,
+        query: &'q Query<'q>,
+        in_transaction: bool,
+    ) -> Result<Self, SqlError> {
+        let is_about_rows = words::check(dialect, &query.texts, in_transaction)?;
+        Ok(Prepared {
+            is_about_rows,
+            ..Self::unchecked(dialect, query)?
+        })
+    }
+
+    /// For queries of our own, which can do everything.
+    pub fn unchecked(dialect: Dialect, query: &'q Query<'q>) -> Result<Self, SqlError> {
+        let (text, values) = render(dialect, &query.texts, query.values)?;
+        if values.len() > usize::from(u16::MAX) {
+            let name = dialect.name();
+            return Err(failed(format!(
+                "a query for {name} can have at most 65535 values"
+            )));
+        }
+        Ok(Prepared {
+            query,
+            text,
+            values,
+            is_about_rows: true,
+        })
+    }
+}
+
+/// A query that no program has written.
+pub fn our_query<'a>(wants: Wants, texts: &[&'a str], values: &'a [Value]) -> Query<'a> {
+    Query {
+        wants,
+        texts: texts.to_vec(),
+        values,
+        room: usize::MAX,
+        max_text: usize::MAX,
+        steps: 0,
+    }
+}
+
+/// Checks that a query has given what the program wanted.
+pub fn check_wants(wants: Wants, gives_rows: bool) -> Result<(), SqlError> {
+    match (wants, gives_rows) {
+        (Wants::Nothing, true) => Err(failed(
+            "this query gives rows, so it needs `all` or `first`",
+        )),
+        (Wants::AllRows | Wants::FirstRow, false) => {
+            Err(failed("this query gives no rows, so it needs `run`"))
+        }
+        _ => Ok(()),
+    }
+}
+
+pub fn why(broken: Broken) -> String {
+    match broken {
+        Broken::Lost(why) => why,
+        Broken::Late => "it does not answer".to_string(),
+        Broken::Gone => "nobody waits for it any more".to_string(),
+    }
+}
+
+pub fn not_sent(broken: Broken) -> SqlError {
+    SqlError::NotSent(why(broken))
+}
 
 /// Which database it is, and how to get there.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Target {
+    pub dialect: Dialect,
     /// An IPv6 address has its brackets.
     host: String,
     port: u16,
@@ -53,7 +163,8 @@ pub struct Target {
 }
 
 const LOOKS_LIKE: &str = "the URL of a database looks like \
-                          `postgres://user:password@host:5432/database`";
+                          `postgres://user:password@host:5432/database` or \
+                          `mysql://user:password@host:3306/database`";
 
 /// Reads what is written as `%40` and the like.
 fn decode(text: &str) -> Option<String> {
@@ -82,11 +193,11 @@ impl Target {
         let Some((scheme, rest)) = url.split_once("://") else {
             return Err(wrong("there is no `://` in this one"));
         };
-        match scheme {
-            "postgres" | "postgresql" => {}
-            "mysql" => return Err(failed("`sql.connect` does not know MySQL yet")),
+        let (dialect, usual_port) = match scheme {
+            "postgres" | "postgresql" => (Dialect::Postgres, 5432),
+            "mysql" => (Dialect::Mysql, 3306),
             _ => return Err(wrong("this one starts in another way")),
-        }
+        };
         let (rest, settings) = rest.split_once('?').unwrap_or((rest, ""));
         let (place, database) = rest.split_once('/').unwrap_or((rest, ""));
         let Some((who, place)) = place.rsplit_once('@') else {
@@ -102,15 +213,19 @@ impl Target {
             Some((host, port)) => (host, Some(port)),
             None => (place, None),
         };
-        let port = port.map_or(Some(5432), |port| port.parse().ok());
+        let port = port.map_or(Some(usual_port), |port| port.parse().ok());
         let port = port.ok_or_else(|| wrong("the port is not a number"))?;
         let decode = |text| decode(text).ok_or_else(|| wrong("there is a `%` in a wrong place"));
         let user = decode(user)?;
         let mut target = Target {
+            dialect,
             host: decode(host)?,
             port,
             password: password.map(decode).transpose()?,
             database: match database {
+                "" if dialect == Dialect::Mysql => {
+                    return Err(wrong("the name of the database is missing"));
+                }
                 "" => user.clone(),
                 name => decode(name)?,
             },
@@ -123,18 +238,32 @@ impl Target {
         }
         for setting in settings.split('&').filter(|setting| !setting.is_empty()) {
             let (name, value) = setting.split_once('=').unwrap_or((setting, ""));
-            match (name, value) {
-                // The certificate always has to be right, so all of these are the same.
-                ("sslmode", "require" | "verify-ca" | "verify-full") => target.always_tls = true,
-                ("sslmode", "disable" | "allow" | "prefer") => {}
-                ("sslrootcert", path) => {
-                    target.trusted = Some(decode(path)?.into());
-                    target.always_tls = true;
-                }
-                _ => {
-                    let why = "after the `?`, there can only be `sslmode` and `sslrootcert`";
-                    return Err(failed(why));
-                }
+            // As the programs that come with these databases call them.
+            let (mode, trusted) = match dialect {
+                Dialect::Mysql => ("ssl-mode", "ssl-ca"),
+                _ => ("sslmode", "sslrootcert"),
+            };
+            let is_known = if name == trusted {
+                target.trusted = Some(decode(value)?.into());
+                target.always_tls = true;
+                true
+            } else {
+                let value = value.to_ascii_lowercase();
+                let always_tls = match (dialect, value.as_str()) {
+                    // The certificate always has to be right, so all of these are the same.
+                    (Dialect::Postgres, "require" | "verify-ca" | "verify-full")
+                    | (Dialect::Mysql, "required" | "verify_ca" | "verify_identity") => Some(true),
+                    (Dialect::Postgres, "disable" | "allow" | "prefer")
+                    | (Dialect::Mysql, "disabled" | "preferred") => Some(false),
+                    _ => None,
+                };
+                target.always_tls |= always_tls == Some(true);
+                name == mode && always_tls.is_some()
+            };
+            if !is_known {
+                return Err(failed(format!(
+                    "after the `?`, there can only be `{mode}` and `{trusted}`"
+                )));
             }
         }
         Ok(target)
@@ -152,7 +281,11 @@ impl Target {
     }
 
     pub fn tls(&self) -> Result<ClientConnection, String> {
-        tls::connect_postgres(&self.host, self.trusted.as_deref())
+        let language = match self.dialect {
+            Dialect::Postgres => Some(tls::POSTGRES),
+            _ => None,
+        };
+        tls::connect_database(&self.host, self.trusted.as_deref(), language)
     }
 
     /// The addresses of the server.
@@ -219,8 +352,8 @@ struct Shared {
     target: Arc<Target>,
     line: Line<Job>,
     teller: Teller,
-    /// Queries that have changed something, and whether these give rows. That never changes.
-    known: Mutex<HashMap<String, bool>>,
+    /// Only for PostgreSQL.
+    known: Arc<Known>,
 }
 
 /// Gives what stands for the server in a URL.
@@ -230,7 +363,7 @@ pub fn open(url: &str, teller: &Teller, ending: &Ending) -> Result<Rc<dyn Server
             target: Arc::new(Target::new(url)?),
             line: Line::new(),
             teller: teller.clone(),
-            known: Mutex::default(),
+            known: Arc::default(),
         }),
         threads: Default::default(),
         ending: Rc::clone(ending),
@@ -267,7 +400,7 @@ impl Drop for Remote {
 /// One of the threads, with its connection.
 struct Worker<'a> {
     shared: &'a Shared,
-    connection: Option<Postgres>,
+    connection: Option<Box<dyn Connection>>,
 }
 
 impl<'a> Worker<'a> {
@@ -321,7 +454,7 @@ impl<'a> Worker<'a> {
     fn with_connection<T>(
         &mut self,
         call: &Call,
-        run: impl Fn(&mut Postgres, Watch) -> Result<T, Refused>,
+        run: impl Fn(&mut dyn Connection, Watch) -> Result<T, Refused>,
     ) -> Result<T, Refused> {
         loop {
             let is_new = self.connect(call)?;
@@ -347,35 +480,24 @@ impl<'a> Worker<'a> {
             is_gone: &|| call.is_gone(),
             until: Some(Instant::now() + TO_CONNECT),
         };
-        self.connection = Some(Postgres::connect(&self.shared.target, watch)?);
+        let Shared { target, known, .. } = self.shared;
+        self.connection = Some(match target.dialect {
+            Dialect::Mysql => Box::new(Mysql::connect(target, watch)?),
+            _ => Box::new(Postgres::connect(target, known, watch)?),
+        });
         Ok(true)
     }
 
-    fn connected(&mut self) -> &mut Postgres {
-        self.connection.as_mut().expect("`connect` comes first")
-    }
-
-    /// Whether a query that changes something gives rows, if it ran before.
-    fn gives_rows(&self, query: &Prepared) -> Option<bool> {
-        let known = self.shared.known.lock();
-        let known = known.unwrap_or_else(PoisonError::into_inner);
-        known.get(&query.text).copied()
-    }
-
-    fn learn(&self, query: &Prepared, gives_rows: bool) {
-        let known = self.shared.known.lock();
-        let mut known = known.unwrap_or_else(PoisonError::into_inner);
-        // A program can put a new query together each time.
-        if known.len() >= KNOWN {
-            known.clear();
-        }
-        known.insert(query.text.clone(), gives_rows);
+    fn connected(&mut self) -> &mut dyn Connection {
+        let connection = self.connection.as_mut();
+        connection.expect("`connect` comes first").as_mut()
     }
 
     /// Carries out a query that is not in a transaction.
     fn ask(&mut self, call: &Call, question: &Question) {
         let query = question.query();
-        let result = Prepared::new(&query).map_err(Refused::from);
+        let result = Prepared::new(self.shared.target.dialect, &query, false);
+        let result = result.map_err(Refused::from);
         let result = result.and_then(|query| self.try_often(call, &query, question.wants));
         match result {
             Ok((answer, false)) => self.tell(call, Ok(Reply::Answered(answer, None))),
@@ -392,8 +514,8 @@ impl<'a> Worker<'a> {
         }
     }
 
-    /// Carries out a query, and does it again if others were in the way. PostgreSQL is careful, and
-    /// often says so when two queries only use the same part of a table. Nothing has happened then,
+    /// Carries out a query, and does it again if others were in the way. Databases are careful, and
+    /// often say so when two queries only use the same part of a table. Nothing has happened then,
     /// and the program has seen nothing.
     fn try_often(
         &mut self,
@@ -405,8 +527,10 @@ impl<'a> Worker<'a> {
         let mut pause = Duration::from_millis(1);
         loop {
             let result = match wants {
-                Wants::Nothing => self.run(call, query).map(|answer| (answer, false)),
-                _ => self.read(call, query),
+                Wants::Nothing => self
+                    .with_connection(call, |connection, watch| connection.run(query, watch))
+                    .map(|answer| (answer, false)),
+                _ => self.with_connection(call, |connection, watch| connection.read(query, watch)),
             };
             let was_in_the_way = matches!(result, Err(Refused::Error(SqlError::Again(_))));
             if !was_in_the_way || call.is_gone() || Instant::now() >= until {
@@ -418,43 +542,10 @@ impl<'a> Worker<'a> {
         }
     }
 
-    /// Carries out a query that gives rows. If the second value is true, there is a transaction
-    /// that waits for its end.
-    fn read(&mut self, call: &Call, query: &Prepared) -> Result<(Answer, bool), Refused> {
-        if self.gives_rows(query) != Some(true) {
-            let asked =
-                self.with_connection(call, |connection, watch| connection.read(query, watch));
-            if let Asked::Answer(answer) = asked? {
-                return Ok((answer, false));
-            }
-        }
-        let answer = self.with_connection(call, |connection, watch| {
-            connection.begin();
-            connection.change(query, false, watch)
-        })?;
-        self.learn(query, true);
-        Ok((answer, true))
-    }
-
-    /// Carries out a query that gives no rows, and commits it.
-    fn run(&mut self, call: &Call, query: &Prepared) -> Result<Answer, Refused> {
-        // If it does give some, that is an error, and must not change anything. The first time,
-        // only the server knows.
-        let commits = self.gives_rows(query) == Some(false);
-        let answer = self.with_connection(call, |connection, watch| {
-            connection.begin();
-            connection.change(query, commits, watch)
-        })?;
-        if !commits {
-            self.learn(query, false);
-            self.connected().commit(watch(&|| call.is_gone()))?;
-        }
-        Ok(answer)
-    }
-
     /// Does what the program says until the transaction is over. It has already changed some
     /// rows.
     fn transaction(&mut self, to_do: &Receiver<Step>, mut changed: u64) {
+        let dialect = self.shared.target.dialect;
         while let Ok(Step { call, what }) = to_do.recv() {
             let is_gone = || call.is_gone();
             let watch = watch(&is_gone);
@@ -463,9 +554,9 @@ impl<'a> Worker<'a> {
                 None => connection.commit(watch).map(|()| Reply::Committed(changed)),
                 Some(question) => {
                     let query = question.query();
-                    let answer = Prepared::new(&query)
+                    let answer = Prepared::new(dialect, &query, true)
                         .map_err(Refused::from)
-                        .and_then(|query| connection.change(&query, false, watch));
+                        .and_then(|query| connection.change(&query, watch));
                     answer.map(|answer| {
                         changed += answer.changed;
                         Reply::Answered(answer, None)
@@ -512,6 +603,7 @@ mod tests {
     fn urls_say_where_the_database_is() {
         let simple =
             |host: &str, port, user: &str, password: Option<&str>, database: &str| Target {
+                dialect: Dialect::Postgres,
                 host: host.to_string(),
                 port,
                 user: user.to_string(),
@@ -547,6 +639,21 @@ mod tests {
         let secure = target("postgres://me@h/d?sslmode=require&sslrootcert=/a%20b.pem").unwrap();
         assert!(secure.always_tls);
         assert_eq!(secure.trusted, Some("/a b.pem".into()));
+
+        let mysql = target("mysql://me:secret@h/d?ssl-mode=PREFERRED").unwrap();
+        let wanted = Target {
+            dialect: Dialect::Mysql,
+            ..simple("h", 3306, "me", Some("secret"), "d")
+        };
+        assert_eq!(mysql, wanted);
+        let secure = target("mysql://me@h/d?ssl-ca=/a.pem").unwrap();
+        assert!(secure.always_tls);
+        assert_eq!(secure.trusted, Some("/a.pem".into()));
+        assert!(
+            target("mysql://me@h/d?ssl-mode=REQUIRED")
+                .unwrap()
+                .always_tls
+        );
     }
 
     #[test]
@@ -555,7 +662,23 @@ mod tests {
             ("", "no `://`"),
             ("me:secret@localhost", "no `://`"),
             ("http://me:secret@h/d", "in another way"),
-            ("mysql://me:secret@h/d", "does not know MySQL yet"),
+            ("mysql://me:secret@h", "the name of the database is missing"),
+            (
+                "mysql://me:secret@h/",
+                "the name of the database is missing",
+            ),
+            (
+                "mysql://me:secret@h/d?sslmode=require",
+                "only be `ssl-mode`",
+            ),
+            (
+                "mysql://me:secret@h/d?ssl-mode=require",
+                "only be `ssl-mode`",
+            ),
+            (
+                "postgres://me:secret@h/d?sslmode=required",
+                "only be `sslmode`",
+            ),
             ("postgres://secret", "the user is missing"),
             ("postgres://:secret@h", "is empty"),
             ("postgres://me:secret@/d", "is empty"),

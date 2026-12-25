@@ -95,7 +95,7 @@ customers had no answer yet. In the end, every answer was true, and nothing was 
 
 This is the first launch, as a preview that says so.
 
-1. The other steps for [databases](databases.md#steps): `Env.get` with the effect `env` and PostgreSQL, which are *done*, then MySQL,
+1. The other steps for [databases](databases.md#steps): `Env.get` with the effect `env`, PostgreSQL and MySQL, which are *done*, then
    simulated runs with both servers, and `--faults` for databases.
 2. Everything around the language: a licence, `cns` to download for Linux and macOS, and tests that run by themselves for each change.
 3. For each day: `cns new`, `cns test`, which finds the tests and runs them with many seeds, and `cns fmt`.

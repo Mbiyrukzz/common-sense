@@ -8,6 +8,7 @@ pub mod databases;
 pub mod disk;
 pub mod files;
 pub mod http1;
+mod mysql;
 pub mod network;
 mod postgres;
 pub mod real_databases;

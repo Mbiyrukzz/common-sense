@@ -1639,8 +1639,8 @@ These can happen, all equally often. What takes longer does so by a millisecond 
 
 ## Databases
 
-`import std/sql` is for databases. SQLite keeps a whole database in one file and needs no server. PostgreSQL is a
-[server](#databases-on-a-server), for larger services. The [design](databases.md) says what comes next.
+`import std/sql` is for databases. SQLite keeps a whole database in one file and needs no server. PostgreSQL and MySQL are
+[servers](#databases-on-a-server), for larger services. The [design](databases.md) says what comes next.
 
 ```
 import std/sql
@@ -1672,7 +1672,7 @@ fn work() -> Result<List<Item>, sql.Error> {
 |---|---|
 | `sql.open(path, steps)` | the database in this file, which is made if it is not there |
 | `sql.memory(steps)` | a new one, only for this program |
-| `sql.connect(url, steps)` | one on a [server](#databases-on-a-server) with PostgreSQL |
+| `sql.connect(url, steps)` | one on a [server](#databases-on-a-server) with PostgreSQL or MySQL |
 | `db.all(query)` | a List with all [rows](#rows) |
 | `db.first(query)` | the first row, as an Option |
 | `db.run(query)` | how many rows were added, changed or removed, for a query that gives none |
@@ -1721,18 +1721,18 @@ A struct with `sql.Row` takes each field from the column with the same name. The
 `select count(*) as total`. If there is only one column, a row can also be a value, as in
 `let count: Option<Int> = db.first(sql"select count(*) from items")?`.
 
-| Type | In SQLite | In PostgreSQL | When reading |
-|---|---|---|---|
-| Int | `int` | `bigint`, and the smaller ones | |
-| Float | `real` | `float8`, `real` | an Int is fine too |
-| String | `text` | `text`, and [some others](#databases-on-a-server) | |
-| Bool | `int` | `boolean` | in SQLite, 0 or 1 |
-| Decimal | `text` with all digits | `numeric` | an Int is fine too, but not a Float, as this can have lost digits |
-| Date | `text`, `2026-12-24` | `date` | |
-| Time | `text`, `2026-12-24T09:30:00.000000Z` | `timestamptz` | |
-| Json | `text` | `jsonb`, `json` | |
-| an enum with `sql.Row` | `text` with the name of the variant, or the one behind [`as`](#json-from-structs-and-back) | `text`, or an `enum` | any other text is an error |
-| `Option<T>` | `null`, or the value | the same | |
+| Type | In SQLite | In PostgreSQL | In MySQL | When reading |
+|---|---|---|---|---|
+| Int | `int` | `bigint`, and the smaller ones | `bigint`, and the smaller ones | |
+| Float | `real` | `float8`, `real` | `double`, `float` | an Int is fine too |
+| String | `text` | `text`, and [some others](#postgresql) | `text`, `varchar`, and [some others](#mysql) | |
+| Bool | `int` | `boolean` | `boolean` | in SQLite and MySQL, 0 or 1 |
+| Decimal | `text` with all digits | `numeric` | `decimal(20, 2)` | an Int is fine too, but not a Float, as this can have lost digits |
+| Date | `text`, `2026-12-24` | `date` | `date` | |
+| Time | `text`, `2026-12-24T09:30:00.000000Z` | `timestamptz` | `datetime(6)`, `timestamp(6)` | |
+| Json | `text` | `jsonb`, `json` | `json` | |
+| an enum with `sql.Row` | `text` with the name of the variant, or the one behind [`as`](#json-from-structs-and-back) | `text`, or an `enum` | `text`, `varchar`, or an `enum` | any other text is an error |
+| `Option<T>` | `null`, or the value | the same | the same | |
 
 - Columns for which there is no field are ignored. A field for which there is no column is an error, even if there are no rows.
 - `null` is an error if the field is not an Option.
@@ -1744,7 +1744,7 @@ A struct with `sql.Row` takes each field from the column with the same name. The
 ### Tables
 
 `steps` lead to the tables that the program needs. The database remembers which it has had, in the table `cns_steps`. `open`
-does the others, all or none:
+does the others, all or none, except in [MySQL](#mysql):
 
 ```
 fn tables() -> List<Sql> {
@@ -1787,7 +1787,7 @@ so the first one has not happened either. The same goes for an early `return`, a
 - **Use the transaction for everything that belongs to it,** also for reading. Something that was read before `begin` can be different by
   now. `--seeds` finds programs that do this, and those without a transaction.
 - In SQLite, only one transaction at a time can change a database, and `begin` waits for its turn. So does everything else that
-  changes something, but reading does not have to wait. In PostgreSQL, many of them run
+  changes something, but reading does not have to wait. On a server, many of them run
   [at the same time](#databases-on-a-server).
 - **What a transaction has read is only certain after its `commit`,** also if it has changed nothing. Before that, it can have seen
   something that is not on the disk yet. So `commit` before telling others about it.
@@ -1826,8 +1826,9 @@ Only with `NoAnswer`, something can have happened. With SQLite, it means that th
 more until it is opened again. `NotSent` does not come from SQLite. The texts never contain a value, as that could be a password.
 
 A query cannot do what would get in the way of others: `begin` and `commit`, for which there are [transactions](#transactions),
-`vacuum`, and `temp` tables. In SQLite, this includes `attach` and `pragma`s that change something, and in PostgreSQL `set`, `listen`,
-`copy` and all else that is for one connection. Instead of `last_insert_rowid()` or `lastval()`, there is `returning`:
+`vacuum`, and `temp` tables. In SQLite, this includes `attach` and `pragma`s that change something, and on a server `set`, `listen`,
+`copy`, `lock tables` and all else that is for one connection. Instead of `last_insert_rowid()` or `lastval()`, there is `returning`,
+except in [MySQL](#mysql):
 
 ```
 let id: Option<Int> = db.first(sql"insert into users (name) values (${name}) returning id")?
@@ -1858,7 +1859,7 @@ command for that.
 
 ### Databases on a server
 
-`sql.connect(url, steps)` gives a database on a server with PostgreSQL. The rest is the same as above:
+`sql.connect(url, steps)` gives a database on a server with PostgreSQL or MySQL. The rest is the same as above:
 
 ```
 fn main() {
@@ -1870,7 +1871,7 @@ fn main() {
 }
 ```
 
-The URL looks like `postgres://user:password@host:5432/database`. In a name or password, `@` is written as `%40`, `/` as `%2F` and `%` as
+The URL looks like `postgres://user:password@host:5432/database` or `mysql://user:password@host:3306/database`. In a name or password, `@` is written as `%40`, `/` as `%2F` and `%` as
 `%25`. It has a password in it, so it should come from the [environment](#environment-variables). No error shows any part of it, except for
 the names of the user, the host and the database.
 
@@ -1905,27 +1906,83 @@ give an `Again`.
 **Who can listen.** A server on another computer needs TLS, with a certificate that is right for the host in the URL. Nothing turns
 that off. On the same computer, it goes without. At the end of the URL, there can be:
 
-| | |
-|---|---|
-| `?sslmode=require` | uses TLS on the same computer as well |
-| `?sslrootcert=/path/to/file.pem` | trusts only those who are in this file, for a server with a certificate of your own |
+| For PostgreSQL | For MySQL | |
+|---|---|---|
+| `?sslmode=require` | `?ssl-mode=required` | uses TLS on the same computer as well |
+| `?sslrootcert=/path/to/file.pem` | `?ssl-ca=/path/to/file.pem` | trusts only those who are in this file, for a server with a certificate of your own |
 
-The password has to be kept as `scram-sha-256`, which is usual since PostgreSQL 14. Then the server also has to show that it knows
-the password. The older `md5` is an error. If the server wants the password itself, it only gets it with TLS.
+If there are both, `&` is between them. If a server wants the password itself, it only gets it with TLS.
 
-**Values.** A String acts like a text in quotes. So it also fits for a `uuid`, `inet` or `interval` and is checked there. Where PostgreSQL cannot
-tell what it should be, write `${name}::text`. The other types are sent as those in the [table](#rows).
+**Steps.** If several programs start at once, one of them does the steps, and the others wait for that. If it takes longer than 10 seconds,
+they get `Again`.
 
+`cns run` with `--seed`, `--seeds` or `--now` cannot use a server yet: `sql.connect` gives `Failed` there. For tests, there is `sql.memory`, as
+long as the queries are those of SQLite.
+
+#### PostgreSQL
+
+- A String acts like a text in quotes. So it also fits for a `uuid`, `inet` or `interval` and is checked there. Where PostgreSQL cannot
+  tell what it should be, write `${name}::text`. The other types are sent as those in the [table](#rows).
 - Columns of other types arrive as a String, such as `uuid`, `interval` or a list. Only `bytea` is an error.
 - A `timestamp` without a time zone does not say which moment is meant, so it cannot be a Time. Use `timestamptz` instead.
 - Dates before the year 1 or after 9999, `infinity`, and a `numeric` that is `NaN` are errors.
 - PostgreSQL cannot keep a text with the character `\0`.
+- All steps are one transaction, so they cannot have `create index concurrently`.
+- The password has to be kept as `scram-sha-256`, which is usual since PostgreSQL 14. Then the server also has to show that it knows
+  the password. The older `md5` is an error.
 
-**Steps.** If several programs start at once, one of them does the steps, and the others wait for that. If it takes longer than 10 seconds,
-they get `Again`. All steps are one transaction, so they cannot have `create index concurrently`.
+#### MySQL
 
-`cns run` with `--seed`, `--seeds` or `--now` cannot use a server yet: `sql.connect` gives `Failed` there. For tests, there is `sql.memory`, as
-long as the queries are those of SQLite.
+It has to be version 8.0.19 or newer. MariaDB has the same roots, but works in other ways by now, so it is an error.
+
+**The id of a new row.** MySQL has no `returning`. Instead, ask for it in the same transaction. Without one, this is an error, as it could be
+the id of another task:
+
+```
+fn add(db: sql.Database, name: String) -> Result<Int, sql.Error> {
+    let change = db.begin()?
+    let _ = change.run(sql"insert into users (name) values (${name})")?
+    let id: Option<Int> = change.first(sql"select last_insert_id()")?
+    let _ = change.commit()?
+    return Ok(match id { Some(id) => id, None => 0 })
+}
+```
+
+**Tables cannot be undone.** Whatever is not about rows, such as `create table`, ends a transaction in MySQL. So it is an error in one, and each of
+the `steps` counts on its own. If a program ends in the middle of such a step, nobody knows how far it got. Then `sql.connect` gives a
+`Failed` until somebody has had a look at the database. It says what to do in `cns_steps` in either case, whether the step is done or
+not. For steps that only change rows, this cannot happen.
+
+**Texts.** Usually, MySQL finds that `'TEA' = 'tea'`, and that `'é' = 'e'`. This is also the case for a `primary key` or `unique`. For texts that
+have to be the same, the table or the whole database says so:
+
+```
+sql"create table items (name varchar(100) primary key, count int not null) collate utf8mb4_0900_bin"
+```
+
+**Values.**
+
+- A `datetime` has no time zone. Here it is always UTC. Without `(6)`, it is rounded to seconds, and a `decimal` without `(20, 2)` or the like
+  to whole numbers.
+- Columns with an `enum`, a `set` or a `time` arrive as a String. Those with bytes, such as `blob` and `binary`, are errors.
+- In a query, a String is a text, and the other types are sent as those in the [table](#rows). A Decimal can have up to 30 digits after
+  the point.
+- A `bigint unsigned` that is too large for an Int can be read as a Decimal.
+- In a `json`, the fields come back in another order, and `19.90` as `19.9`.
+- `insert ... on duplicate key update` counts a row twice if it was there and has changed. An `update` counts all rows that it has found,
+  also if they are the same as before.
+
+**Queries.**
+
+- The tables have to be `InnoDB`, which is usual. Others, such as `MyISAM`, cannot undo anything.
+- `call`, `load data`, variables such as `@name`, `row_count()` and comments such as `/*! ... */` cannot be used.
+- Whoever waits for something that is locked gets `Again` after 10 seconds. If a query needs both a table that somebody is changing and
+  a row in it, it can wait for each of them.
+- A query with its values has to fit into the `max_allowed_packet` of the server, usually 64 MB.
+
+**The password** has to be kept as `caching_sha2_password`, which is usual since MySQL 8, or as `sha256_password`. The older
+`mysql_native_password` is an error. Unlike PostgreSQL, MySQL does not show that it knows the password. On the same computer and
+without TLS, somebody who has taken the place of the server could get the password. If this matters, use `?ssl-mode=required`.
 
 ### Databases in simulated runs
 

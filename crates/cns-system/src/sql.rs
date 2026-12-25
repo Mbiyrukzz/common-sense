@@ -6,11 +6,20 @@ use std::fmt::Write;
 use cns_vm::{Refused, SqlError, Value};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(not(test), expect(dead_code, reason = "step 5 of docs/databases.md"))]
 pub enum Dialect {
     Sqlite,
     Postgres,
     Mysql,
+}
+
+impl Dialect {
+    pub fn name(self) -> &'static str {
+        match self {
+            Dialect::Sqlite => "SQLite",
+            Dialect::Postgres => "PostgreSQL",
+            Dialect::Mysql => "MySQL",
+        }
+    }
 }
 
 /// The values of a query in SQLite are called `:cns1`, `:cns2` and so on. That is how to notice
@@ -84,7 +93,7 @@ pub fn render<'v>(
             let _ = match dialect {
                 Dialect::Sqlite => write!(query, "{PREFIX}{}", sent.len()),
                 Dialect::Postgres => write!(query, "${}", sent.len()),
-                Dialect::Mysql => write!(query, "?"),
+                Dialect::Mysql => write!(query, "{}", place_in_mysql(value, &query, after)),
             };
         }
         query += end;
@@ -98,6 +107,68 @@ pub fn render<'v>(
         return Err(failed("there is a NUL character in the query"));
     }
     Ok((query, sent))
+}
+
+/// MySQL chooses the type of a placeholder itself, and `select ?` gives a text for every value. So
+/// the query says which type it has. This does not keep MySQL from using an index.
+fn place_in_mysql(value: &Value, before: &str, after: &str) -> Cow<'static, str> {
+    Cow::Borrowed(match value {
+        Value::Int(_) if needs_plain_place(before, after) => "?",
+        Value::Int(_) | Value::Bool(_) => "cast(? as signed)",
+        Value::Float(_) => "cast(? as double)",
+        Value::Date(_) => "cast(? as date)",
+        Value::Time(_) => "cast(? as datetime(6))",
+        Value::Json(_) => "cast(? as json)",
+        Value::Decimal(text) => {
+            let digits = text.split_once('.').map_or(0, |(_, after)| after.len());
+            return Cow::Owned(format!("cast(? as decimal(65, {digits}))"));
+        }
+        Value::Text(_) | Value::Null | Value::Empty(_) => "?",
+    })
+}
+
+/// In a few places, MySQL takes a number or a placeholder, but nothing that has to be calculated.
+fn needs_plain_place(before: &str, after: &str) -> bool {
+    let last_word = |text: &str| {
+        let text = text.trim_end();
+        let start = text.rfind(|c| !is_in_name(c)).map_or(0, |at| {
+            at + text[at..].chars().next().map_or(0, char::len_utf8)
+        });
+        text[start..].to_ascii_lowercase()
+    };
+    let after = after.trim_start();
+    let end = after.find(|c| !is_in_name(c)).unwrap_or(after.len());
+    if matches!(
+        &*after[..end].to_ascii_lowercase(),
+        "preceding" | "following"
+    ) {
+        return true;
+    }
+    // As in `limit 5, 10`.
+    let start = before.trim_end().strip_suffix(',');
+    let start = start.map(|start| start.trim_end().trim_end_matches(is_in_name));
+    let start = start.map(|start| start.strip_suffix('?').unwrap_or(start));
+    if matches!(&*last_word(before), "limit" | "offset")
+        || start.is_some_and(|start| last_word(start) == "limit")
+    {
+        return true;
+    }
+    // The function that it is for: `lag(price, 2)`.
+    let mut open = 0;
+    let bracket = before.char_indices().rev().find(|(_, c)| {
+        open += match c {
+            '(' => 1,
+            ')' => -1,
+            _ => 0,
+        };
+        open == 1
+    });
+    bracket.is_some_and(|(at, _)| {
+        matches!(
+            &*last_word(&before[..at]),
+            "lag" | "lead" | "ntile" | "nth_value"
+        )
+    })
 }
 
 /// `a is ${value}` is true if both are the same, also if both are `null`. Only SQLite says it like
@@ -168,6 +239,13 @@ fn in_dialect(dialect: Dialect, value: &Value) -> Result<Cow<'_, Value>, SqlErro
                 "MySQL cannot keep a Float that is not a normal number",
             ));
         }
+        (Dialect::Mysql, Value::Decimal(text))
+            if text
+                .split_once('.')
+                .is_some_and(|(_, after)| after.len() > 30) =>
+        {
+            return Err(failed("MySQL can only keep 30 digits after the point"));
+        }
         (Dialect::Postgres, Value::Text(text)) if text.contains('\0') => {
             return Err(failed("PostgreSQL cannot keep a text with a NUL character"));
         }
@@ -217,7 +295,7 @@ mod tests {
             [
                 "select * from t where a = :cns1 and b in (:cns2, :cns3) | Int(1), Text(\"x\"), Null",
                 "select * from t where a = $1 and b in ($2, null) | Int(1), Text(\"x\")",
-                "select * from t where a = ? and b in (?, null) | Int(1), Text(\"x\")",
+                "select * from t where a = cast(? as signed) and b in (?, null) | Int(1), Text(\"x\")",
             ]
         );
         // Next to a word, it would become a part of it.
@@ -243,15 +321,70 @@ mod tests {
                 "a is :cns1 and b IS\n NOT :cns2 or c is not :cns3 | Int(1), Int(2), Null",
                 "a is not distinct from $1 and b is distinct from $2 or c is not null \
                  | Int(1), Int(2)",
-                "a <=> ? and b <=> ? = 0 or c is not null | Int(1), Int(2)",
+                "a <=> cast(? as signed) and b <=> cast(? as signed) = 0 or c is not null \
+                 | Int(1), Int(2)",
             ]
         );
         // These only look like it.
-        for text in ["this ", "t.is ", "\"is\" ", "not ", "a and not ", "é is_not ", "is", ""] {
+        for text in [
+            "this ",
+            "t.is ",
+            "\"is\" ",
+            "not ",
+            "a and not ",
+            "é is_not ",
+            "is",
+            "",
+        ] {
             let query = format!("{text}{}", if text == "is" { " + " } else { "" });
             let [_, postgres, mysql] = sent(&[&query, ""], &values[..1]);
             assert_eq!(postgres, format!("{query}$1 | Int(1)"));
-            assert_eq!(mysql, format!("{query}? | Int(1)"));
+            assert_eq!(mysql, format!("{query}cast(? as signed) | Int(1)"));
+        }
+    }
+
+    #[test]
+    fn mysql_hears_which_type_a_value_has() {
+        let place = |before: &str, value: Value, after: &str| {
+            let (query, _) = render(Dialect::Mysql, &[before, after], &[value]).unwrap();
+            let place = query.strip_prefix(before).unwrap();
+            place.strip_suffix(after).unwrap().trim().to_string()
+        };
+        for (value, wanted) in [
+            (Value::Text(text("a")), "?"),
+            (Value::Bool(true), "cast(? as signed)"),
+            (Value::Float(0.5), "cast(? as double)"),
+            (Value::Decimal(text("-19.90")), "cast(? as decimal(65, 2))"),
+            (Value::Decimal(text("7")), "cast(? as decimal(65, 0))"),
+            (Value::Date(text("2026-12-24")), "cast(? as date)"),
+            (Value::Time(0), "cast(? as datetime(6))"),
+            (Value::Json(text("{}")), "cast(? as json)"),
+        ] {
+            assert_eq!(place("select ", value, ""), wanted);
+        }
+        for (before, after) in [
+            ("select a from t limit ", ""),
+            ("select a from t LIMIT\n", " offset 1"),
+            ("select a from t limit 1 offset ", ""),
+            ("select a from t limit 5, ", ""),
+            ("select a from t limit ?, ", ""),
+            ("select sum(a) over (order by a rows ", " preceding) from t"),
+            ("... rows between 1 preceding and ", " Following) from t"),
+            ("select lag(coalesce(a, 1), ", ") over w from t"),
+            ("select NTILE (", ") over w from t"),
+        ] {
+            assert_eq!(place(before, Value::Int(1), after), "?", "{before}");
+        }
+        for (before, after) in [
+            ("select ", ""),
+            ("select a_limit + ", ""),
+            ("select lag(a, 1) over w + ", " as preceding_a from t"),
+            ("select a, ", ""),
+            ("select (é), ", ""),
+            ("select limits, ", ""),
+        ] {
+            let wanted = "cast(? as signed)";
+            assert_eq!(place(before, Value::Int(1), after), wanted, "{before}");
         }
     }
 
@@ -311,6 +444,9 @@ mod tests {
         assert_eq!(works(Value::Float(f64::INFINITY)), [true, true, false]);
         assert_eq!(works(Value::Float(-0.0)), [true, true, true]);
         assert_eq!(works(Value::Text(text("a\0b"))), [true, false, true]);
+        let digits = |count: usize| Value::Decimal(format!("0.{:01$}", 1, count));
+        assert_eq!(works(digits(30)), [true, true, true]);
+        assert_eq!(works(digits(31)), [true, true, false]);
         for dialect in ALL {
             assert!(render(dialect, &["select '\0'"], &[]).is_err());
         }

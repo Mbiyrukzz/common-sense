@@ -1,11 +1,11 @@
-//! What a query for PostgreSQL must not do, going by its words.
+//! What a query for a server must not do, going by its words.
 //!
 //! SQLite says itself what a query is about to do. Here, only the text can tell. That finds
 //! mistakes, and does not have to keep anybody out: a query is always a part of the program.
 
 use cns_vm::SqlError;
 
-use crate::sql::failed;
+use crate::sql::{Dialect, failed};
 
 /// Where something ends that does not consist of words.
 enum Inside {
@@ -17,7 +17,7 @@ enum Inside {
     /// Between two times the same `$tag$`.
     Dollars(String),
     Line,
-    /// Comments can be in others.
+    /// In PostgreSQL, comments can be in others. This is how many, or 0 if they cannot.
     Comment(usize),
 }
 
@@ -28,8 +28,10 @@ enum Token {
     Word(String),
     Name(String),
     Sign(char),
-    /// Something such as `$1`.
+    /// Something such as `$1` or `?`.
     Place,
+    /// The start of `/*! ... */`. MySQL reads what is in there.
+    NoComment,
 }
 
 fn starts_word(c: char) -> bool {
@@ -46,7 +48,10 @@ fn split(text: &str, is_part: impl Fn(char) -> bool) -> (&str, &str) {
 }
 
 /// Reads one of the texts of a query, and gives what it ends in the middle of.
-fn read(text: &str, tokens: &mut Vec<Token>) -> Option<Inside> {
+fn read(dialect: Dialect, text: &str, tokens: &mut Vec<Token>) -> Option<Inside> {
+    let is_mysql = dialect == Dialect::Mysql;
+    // What is around a name that could be anything.
+    let for_names = if is_mysql { '`' } else { '"' };
     let mut rest = text;
     while let Some(c) = rest.chars().next() {
         let after = &rest[c.len_utf8()..];
@@ -59,22 +64,43 @@ fn read(text: &str, tokens: &mut Vec<Token>) -> Option<Inside> {
                 rest = after;
                 Inside::Quotes {
                     quote: c,
+                    has_escapes: is_mysql,
+                }
+            }
+            '`' if is_mysql => {
+                rest = after;
+                Inside::Quotes {
+                    quote: c,
                     has_escapes: false,
                 }
             }
-            'e' | 'E' if after.starts_with('\'') => {
+            'e' | 'E' if after.starts_with('\'') && !is_mysql => {
                 rest = &after[1..];
                 Inside::Quotes {
                     quote: '\'',
                     has_escapes: true,
                 }
             }
+            // For MySQL, `1--1` is 2.
+            '-' if is_mysql && !is_comment(after) => {
+                rest = after;
+                continue;
+            }
             '-' if after.starts_with('-') => Inside::Line,
+            '#' if is_mysql => Inside::Line,
             '/' if after.starts_with('*') => {
                 rest = &after[1..];
-                Inside::Comment(1)
+                if is_mysql && rest.starts_with('!') {
+                    tokens.push(Token::NoComment);
+                }
+                Inside::Comment(usize::from(!is_mysql))
             }
-            '$' => {
+            '?' if is_mysql => {
+                tokens.push(Token::Place);
+                rest = after;
+                continue;
+            }
+            '$' if !is_mysql => {
                 let (digits, end) = split(after, |c| c.is_ascii_digit());
                 if !digits.is_empty() {
                     tokens.push(Token::Place);
@@ -89,7 +115,7 @@ fn read(text: &str, tokens: &mut Vec<Token>) -> Option<Inside> {
                 rest = end;
                 Inside::Dollars(format!("${tag}$"))
             }
-            _ if starts_word(c) => {
+            _ if starts_word(c) || c == '$' => {
                 let (word, end) = split(rest, is_in_word);
                 tokens.push(Token::Word(word.to_ascii_lowercase()));
                 rest = end;
@@ -110,12 +136,20 @@ fn read(text: &str, tokens: &mut Vec<Token>) -> Option<Inside> {
             return Some(inside);
         };
         rest = end;
-        if let Inside::Quotes { quote: '"', .. } = inside {
+        if let Inside::Quotes { quote, .. } = inside
+            && quote == for_names
+        {
             let name = &start[..start.len() - end.len() - 1];
             tokens.push(Token::Name(name.to_string()));
         }
     }
     None
+}
+
+/// Whether a comment starts here, after the first `-`.
+fn is_comment(after: &str) -> bool {
+    let after = after.strip_prefix('-');
+    after.is_some_and(|after| after.starts_with(char::is_whitespace))
 }
 
 /// What comes after the end of something. Gives nothing if there is no end.
@@ -140,6 +174,7 @@ fn skip<'a>(text: &'a str, inside: &Inside) -> Option<&'a str> {
             }
             None
         }
+        Inside::Comment(0) => text.split_once("*/").map(|(_, rest)| rest),
         Inside::Comment(depth) => {
             let (mut depth, mut rest) = (*depth, text);
             while depth > 0 {
@@ -160,15 +195,16 @@ fn skip<'a>(text: &'a str, inside: &Inside) -> Option<&'a str> {
 
 const NOT_A_VALUE: &str = "a value in a query is written as `${...}`";
 
-/// Finds what a query must not do. `texts` are those between the values.
-pub fn check(texts: &[&str]) -> Result<(), SqlError> {
+/// Finds what a query must not do. `texts` are those between the values. Gives whether the query
+/// is about rows, and not about tables and the like.
+pub fn check(dialect: Dialect, texts: &[&str], in_transaction: bool) -> Result<bool, SqlError> {
     let mut tokens = Vec::new();
     for (i, text) in texts.iter().enumerate() {
-        let inside = read(text, &mut tokens);
+        let inside = read(dialect, text, &mut tokens);
         if i + 1 == texts.len() {
             break;
         }
-        // PostgreSQL would take the place of the value for a part of the text.
+        // The server would take the place of the value for a part of the text.
         match inside {
             None => tokens.push(Token::Sign('$')),
             Some(Inside::Line | Inside::Comment(_)) => {
@@ -181,32 +217,146 @@ pub fn check(texts: &[&str]) -> Result<(), SqlError> {
             }
         }
     }
-    match find(&tokens) {
-        Some(why) => Err(failed(why)),
-        None => Ok(()),
+    if tokens.is_empty() {
+        return Err(failed("there is no query in it"));
     }
-}
-
-fn find(tokens: &[Token]) -> Option<String> {
-    let word = |at: usize| match tokens.get(at) {
+    let first = tokens.iter().find(|token| **token != Token::Sign('('));
+    let first = match first {
         Some(Token::Word(word)) => word.as_str(),
         _ => "",
     };
-    let first = tokens.iter().position(|token| *token != Token::Sign('('));
-    let first = first.map_or("", word);
+    let wrong = match dialect {
+        Dialect::Mysql => find_in_mysql(first, &tokens, in_transaction),
+        _ => find(first, &tokens),
+    };
+    match wrong {
+        Some(why) => Err(failed(why)),
+        None => Ok(is_about_rows(first)),
+    }
+}
+
+const TRANSACTIONS: &str = "`begin`, `commit` and the like cannot be used in a query; for a \
+                            transaction, there is `db.begin()`";
+
+fn for_one_connection(what: &str) -> String {
+    format!("`{what}` is for one connection, but the next query can have another one")
+}
+
+fn word(tokens: &[Token], at: usize) -> &str {
+    match tokens.get(at) {
+        Some(Token::Word(word)) => word.as_str(),
+        _ => "",
+    }
+}
+
+/// Going by the first word of a query.
+fn is_about_rows(first: &str) -> bool {
+    matches!(
+        first,
+        "" | "select"
+            | "insert"
+            | "update"
+            | "delete"
+            | "replace"
+            | "with"
+            | "values"
+            | "table"
+            | "do"
+            | "show"
+            | "explain"
+            | "describe"
+            | "desc"
+    )
+}
+
+/// What is wrong with a query for MySQL. There, a query that is not about rows ends the
+/// transaction.
+fn find_in_mysql(first: &str, tokens: &[Token], in_transaction: bool) -> Option<String> {
+    match first {
+        "begin" | "start" | "commit" | "rollback" | "savepoint" | "release" | "xa" => {
+            return Some(TRANSACTIONS.to_string());
+        }
+        "set" | "use" | "lock" | "unlock" | "prepare" | "execute" | "deallocate" | "handler" => {
+            return Some(for_one_connection(first));
+        }
+        // A procedure can end the transaction, and give more than one answer.
+        "call" | "load" => return Some(format!("`{first}` cannot be used here")),
+        _ => {}
+    }
+    let is_about_rows = is_about_rows(first);
+    if in_transaction && !is_about_rows {
+        return Some(format!(
+            "MySQL cannot undo `{first}`, so it cannot be in a transaction"
+        ));
+    }
+    // There can be several queries in one of these, and names that are only for it.
+    let has_body = matches!(first, "create" | "alter")
+        && tokens.iter().any(|token| {
+            matches!(token, Token::Word(word)
+                if matches!(word.as_str(), "trigger" | "procedure" | "function" | "event"))
+        });
+    let sign = |at: usize| match tokens.get(at) {
+        Some(Token::Sign(sign)) => *sign,
+        _ => ' ',
+    };
+    for (at, token) in tokens.iter().enumerate() {
+        let before = at.checked_sub(1);
+        let name = match token {
+            Token::Place => return Some(NOT_A_VALUE.to_string()),
+            Token::NoComment => return Some("`/*! ... */` cannot be used here".to_string()),
+            Token::Sign(';') if at + 1 < tokens.len() && !has_body => {
+                return Some("this is more than one query".to_string());
+            }
+            // `@@name` is a setting. In others than these, it can be `user@host`.
+            Token::Sign('@') if is_about_rows => {
+                if sign(at + 1) == '@' || before.is_some_and(|before| sign(before) == '@') {
+                    continue;
+                }
+                return Some(for_one_connection(&format!("@{}", word(tokens, at + 1))));
+            }
+            Token::Sign(_) => continue,
+            Token::Word(name) | Token::Name(name) => name.as_str(),
+        };
+        if name == "temporary" && before.is_some_and(|before| word(tokens, before) == "create") {
+            return Some(NO_TEMPORARY.replace("temp", name));
+        }
+        if !is_about_rows || sign(at + 1) != '(' {
+            continue;
+        }
+        match name.to_ascii_lowercase().as_str() {
+            "last_insert_id" if sign(at + 2) == ')' && !in_transaction => {
+                return Some(
+                    "`last_insert_id()` could be about the row of another task; use it in a \
+                     transaction, after the `insert`"
+                        .to_string(),
+                );
+            }
+            "row_count" | "found_rows" => {
+                return Some(format!(
+                    "`{name}()` could be about another query; `run` gives how many rows have changed"
+                ));
+            }
+            "get_lock" | "release_lock" | "release_all_locks" => {
+                return Some(for_one_connection(&format!("{name}()")));
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+const NO_TEMPORARY: &str = "nothing can be `temp`, as the next query can have another connection";
+
+/// What is wrong with a query for PostgreSQL.
+fn find(first: &str, tokens: &[Token]) -> Option<String> {
+    let word = |at: usize| word(tokens, at);
     match first {
         "begin" | "start" | "commit" | "end" | "rollback" | "abort" | "savepoint" | "release" => {
-            return Some(
-                "`begin`, `commit` and the like cannot be used in a query; for a transaction, \
-                 there is `db.begin()`"
-                    .to_string(),
-            );
+            return Some(TRANSACTIONS.to_string());
         }
         "set" | "reset" | "discard" | "listen" | "unlisten" | "prepare" | "execute"
         | "deallocate" | "declare" | "fetch" | "move" | "close" | "load" => {
-            return Some(format!(
-                "`{first}` is for one connection, but the next query can have another one"
-            ));
+            return Some(for_one_connection(first));
         }
         "copy" => return Some("`copy` cannot be used here".to_string()),
         _ => {}
@@ -218,7 +368,7 @@ fn find(tokens: &[Token]) -> Option<String> {
             Token::Sign(';') if at + 1 < tokens.len() => {
                 return Some("this is more than one query".to_string());
             }
-            Token::Sign(_) => continue,
+            Token::Sign(_) | Token::NoComment => continue,
             Token::Word(name) | Token::Name(name) => name.as_str(),
         };
         let is_temporary = match name {
@@ -233,8 +383,7 @@ fn find(tokens: &[Token]) -> Option<String> {
             _ => false,
         };
         if is_temporary {
-            let why = "nothing can be `temp`, as the next query can have another connection";
-            return Some(why.to_string());
+            return Some(NO_TEMPORARY.to_string());
         }
         if tokens.get(at + 1) != Some(&Token::Sign('(')) {
             continue;
@@ -246,16 +395,12 @@ fn find(tokens: &[Token]) -> Option<String> {
                 ));
             }
             "set_config" => {
-                return Some(format!(
-                    "`{name}()` is for one connection, but the next query can have another one"
-                ));
+                return Some(for_one_connection(&format!("{name}()")));
             }
             // It would stay locked for as long as the connection is there.
             _ if name.contains("advisory") && !name.contains("_xact_") => {
-                return Some(format!(
-                    "`{name}()` is for one connection, but the next query can have another one; \
-                     use one with `xact` in a transaction"
-                ));
+                let why = for_one_connection(&format!("{name}()"));
+                return Some(format!("{why}; use one with `xact` in a transaction"));
             }
             _ => {}
         }
@@ -267,12 +412,20 @@ fn find(tokens: &[Token]) -> Option<String> {
 mod tests {
     use super::*;
 
-    fn why(texts: &[&str]) -> String {
-        match check(texts) {
-            Ok(()) => String::new(),
+    fn why_in(dialect: Dialect, texts: &[&str], in_transaction: bool) -> String {
+        match check(dialect, texts, in_transaction) {
+            Ok(_) => String::new(),
             Err(SqlError::Failed(why)) => why,
             Err(other) => panic!("{other:?}"),
         }
+    }
+
+    fn why(texts: &[&str]) -> String {
+        why_in(Dialect::Postgres, texts, false)
+    }
+
+    fn why_in_mysql(texts: &[&str]) -> String {
+        why_in(Dialect::Mysql, texts, false)
     }
 
     #[test]
@@ -302,7 +455,6 @@ mod tests {
             &["(select 1) union (select 2)"],
             &["do $$ begin perform set_config('a', 'b', true); end $$"],
             &["select '", "'"][..1],
-            &[""],
         ] {
             assert_eq!(why(texts), "", "{texts:?}");
         }
@@ -345,6 +497,8 @@ mod tests {
             ),
             ("select pg_try_advisory_lock(1)", "use one with `xact`"),
             ("select 1; select 2", "more than one query"),
+            ("", "there is no query"),
+            (" /* a */ -- b", "there is no query"),
             ("select $1", NOT_A_VALUE),
             ("select 1+$2::int", NOT_A_VALUE),
         ] {
@@ -365,6 +519,115 @@ mod tests {
         ] {
             let found = why(&texts);
             assert!(found.contains(part), "{texts:?}: {found}");
+        }
+    }
+
+    #[test]
+    fn most_queries_for_mysql_are_fine() {
+        for texts in [
+            &["select * from t where a = ", " and b = ", ""][..],
+            &[
+                "select 'it''s \\'; begin ?', \"a \\\" ? '\", `a ? \\` from t where a = ",
+                "",
+            ],
+            &[
+                "select 1 # it's ?\n + ",
+                " -- ? \n + ",
+                " /* /* ? ' */ + ",
+                "",
+            ],
+            &["select 5--", ""],
+            &["select 1;"],
+            &["select @@version, @@session.sql_mode"],
+            &["insert into t (temporary, begin) values (", ", 'a@b')"],
+            &["update t set id = last_insert_id(id + 1)"],
+            &["select a$b, $c, row_count from t"],
+            &["create user 'a'@'%' identified by 'b'"],
+            &[
+                "create definer = a@b trigger c before insert on t for each row begin \
+               set @x = 1; set new.a = last_insert_id(); end",
+            ],
+            &["drop temporary table t"],
+            &["(select 1) union (select 2)"],
+        ] {
+            assert_eq!(why_in_mysql(texts), "", "{texts:?}");
+        }
+        let id = ["select last_insert_id()"];
+        assert_eq!(why_in(Dialect::Mysql, &id, true), "");
+    }
+
+    #[test]
+    fn what_mysql_cannot_do_here_is_found() {
+        for (query, part) in [
+            ("begin", "db.begin()"),
+            ("# a\n-- b\n/* c */ COMMIT", "db.begin()"),
+            ("start transaction", "db.begin()"),
+            ("xa start 'a'", "db.begin()"),
+            ("set @a = 1", "`set` is for one connection"),
+            ("Use shop", "`use` is for one connection"),
+            ("lock tables t read", "`lock` is for one connection"),
+            ("call p()", "`call` cannot be used"),
+            ("load data infile 'a' into table t", "`load` cannot be used"),
+            (
+                "create temporary table t (a int)",
+                "nothing can be `temporary`",
+            ),
+            ("select @a := 1", "`@a` is for one connection"),
+            ("select 1 into @a", "`@a` is for one connection"),
+            ("select last_insert_id()", "use it in a transaction"),
+            ("select `last_insert_id` ( )", "use it in a transaction"),
+            ("select row_count()", "could be about another query"),
+            ("select Found_Rows()", "could be about another query"),
+            ("do get_lock('a', 1)", "`get_lock()` is for one connection"),
+            ("select 1; select 2", "more than one query"),
+            (
+                "create table t (a int); drop table t",
+                "more than one query",
+            ),
+            ("select /*!80000 1 */", "`/*! ... */` cannot be used"),
+            ("select ?", NOT_A_VALUE),
+            (" # nothing", "there is no query"),
+        ] {
+            let found = why_in_mysql(&[query]);
+            assert!(found.contains(part), "{query}: {found}");
+        }
+        for (texts, part) in [
+            (["select 'a\\'", " b'"], "between quotes"),
+            (["select \"a\\\"", " b\""], "between quotes"),
+            (["select `", "` from t"], "between quotes"),
+            (["select 1 -- ", ""], "in a comment"),
+            (["select 1 # ", ""], "in a comment"),
+            (["select 1 /* ", " */"], "in a comment"),
+        ] {
+            let found = why_in_mysql(&texts);
+            assert!(found.contains(part), "{texts:?}: {found}");
+        }
+    }
+
+    #[test]
+    fn mysql_can_only_undo_what_is_about_rows() {
+        let is_about_rows = |query| check(Dialect::Mysql, &[query], false).unwrap();
+        for query in [
+            "select 1",
+            "((select 1))",
+            "with a as (select 1) table a",
+            "Insert into t",
+        ] {
+            assert!(is_about_rows(query), "{query}");
+            assert_eq!(why_in(Dialect::Mysql, &[query], true), "", "{query}");
+        }
+        for query in [
+            "create table t (a int)",
+            "drop table t",
+            "analyze table t",
+            "grant a to b",
+        ] {
+            assert!(!is_about_rows(query), "{query}");
+            let found = why_in(Dialect::Mysql, &[query], true);
+            assert!(
+                found.contains("cannot be in a transaction"),
+                "{query}: {found}"
+            );
         }
     }
 }

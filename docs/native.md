@@ -83,7 +83,7 @@ the same because it is the same code. The library is inside of `cns`. A program 
 | with SQLite | 3.7 MB |
 | with HTTP and TLS | 5.0 MB |
 | with both, such as `examples/stock` | 7.5 MB |
-| with PostgreSQL | 7.5 MB |
+| with PostgreSQL or MySQL | 7.4 MB |
 
 This is with a processor by Intel or AMD. On ARM, the smallest take up 1.3 MB, and `examples/stock` 6.5 MB.
 

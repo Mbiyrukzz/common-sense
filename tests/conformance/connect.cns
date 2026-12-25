@@ -5,13 +5,14 @@ import std/sql
 fn tables() -> List<Sql> { return [sql"create table items (name text primary key)"] }
 
 fn main() {
-    for url in ["postgres://me:secret@localhost/shop", "nonsense", ""] {
+    for url in ["postgres://me:secret@localhost/shop", "mysql://me:secret@localhost/shop", "nonsense", ""] {
         match sql.connect(url, tables()) {
             Ok(db) => print("connected")
             Err(error) => print(error)
         }
     }
 }
+// expect: a simulated run cannot use a database on a server yet; use `sql.memory` instead
 // expect: a simulated run cannot use a database on a server yet; use `sql.memory` instead
 // expect: a simulated run cannot use a database on a server yet; use `sql.memory` instead
 // expect: a simulated run cannot use a database on a server yet; use `sql.memory` instead
