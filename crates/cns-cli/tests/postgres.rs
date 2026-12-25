@@ -386,9 +386,19 @@ impl Program {
         // As a text, a Decimal has another order.
         let ty = self.random.pick(&TYPES[..6]);
         match self.random.below(if depth == 0 { 6 } else { 9 }) {
-            0..=2 => {
+            0 | 1 => {
                 let form = self.random.pick(&["$ = $", "$ < $", "$ >= $", "$ <> $"]);
                 fill(form, [self.expr(ty, table, 1), self.expr(ty, table, 1)])
+            }
+            // Also finds `null`.
+            2 => {
+                let form = self.random.pick(&["($ is $)", "($ is not $)"]);
+                // If both sides are values and one is `null`, PostgreSQL does not know their type.
+                let form = match ty {
+                    Type::Text => form.replacen('$', "($ || '')", 1),
+                    _ => form.to_string(),
+                };
+                fill(&form, [self.expr(ty, table, 1), self.value(ty)])
             }
             3 => {
                 let ty = if ty == Type::Text { Type::Int } else { ty };
@@ -1684,10 +1694,12 @@ fn a_false_server_learns_nothing() {
         assert_eq!(all.last().unwrap().0, unknown, "{text}");
     }
     // Other ways to ask for it.
+    let plain = message(b'R', &[&3_u32.to_be_bytes()]);
     let old = message(b'R', &[&5_u32.to_be_bytes(), b"salt"]);
     let other = message(b'R', &[&10_u32.to_be_bytes(), b"SCRAM-SHA-512\0\0"]);
     let newer = message(b'R', &[&99_u32.to_be_bytes()]);
     for (bytes, why) in [
+        (plain, "Failed it wants the password itself"),
         (old, "Failed it wants the password in an old way (`md5`)"),
         (
             other,

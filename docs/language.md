@@ -1911,7 +1911,7 @@ that off. On the same computer, it goes without. At the end of the URL, there ca
 | `?sslrootcert=/path/to/file.pem` | trusts only those who are in this file, for a server with a certificate of your own |
 
 The password has to be kept as `scram-sha-256`, which is usual since PostgreSQL 14. Then the server also has to show that it knows
-the password. The older `md5` is an error.
+the password. The older `md5` is an error. If the server wants the password itself, it only gets it with TLS.
 
 **Values.** A String acts like a text in quotes. So it also fits for a `uuid`, `inet` or `interval` and is checked there. Where PostgreSQL cannot
 tell what it should be, write `${name}::text`. The other types are sent as those in the [table](#rows).

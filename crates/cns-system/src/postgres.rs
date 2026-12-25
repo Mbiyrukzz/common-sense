@@ -584,7 +584,14 @@ impl Postgres {
                 }
                 0 => continue,
                 3 => {
-                    // Nobody else can hear it: the connection is secure, or stays on this computer.
+                    // Without TLS, nobody knows who asks. Another program on this computer could.
+                    if !self.wire.is_secure() {
+                        return Err(wrong(
+                            "it wants the password itself, which only goes over a secure \
+                             connection; add `?sslmode=require` to the URL, or set \
+                             `scram-sha-256` in its `pg_hba.conf`",
+                        ));
+                    }
                     let password = password()?;
                     answer.add(b'p', |bytes| add_text(bytes, password));
                 }

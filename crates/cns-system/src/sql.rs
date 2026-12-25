@@ -70,12 +70,15 @@ pub fn render<'v>(
         if query.ends_with(is_in_name) {
             query.push(' ');
         }
+        let mut end = "";
         if let Value::Empty(kind) = value {
             query += &nothing(dialect, kind);
-        } else if (dialect, value) == (Dialect::Postgres, &Value::Null) {
-            // It would ask for the type of a placeholder, and there is none.
+        } else if *value == Value::Null && dialect != Dialect::Sqlite {
+            // PostgreSQL would ask for the type of a placeholder, and there is none. In MySQL, no
+            // placeholder can come after `is`.
             query += "null";
         } else {
+            end = compare_with(dialect, &mut query);
             sent.push(in_dialect(dialect, value)?);
             // Writing to a String cannot fail.
             let _ = match dialect {
@@ -84,6 +87,7 @@ pub fn render<'v>(
                 Dialect::Mysql => write!(query, "?"),
             };
         }
+        query += end;
         // In SQLite, `(` and `:` can also belong to the name of a placeholder.
         if after.starts_with(|c| is_in_name(c) || c == '(' || c == ':') {
             query.push(' ');
@@ -94,6 +98,34 @@ pub fn render<'v>(
         return Err(failed("there is a NUL character in the query"));
     }
     Ok((query, sent))
+}
+
+/// `a is ${value}` is true if both are the same, also if both are `null`. Only SQLite says it like
+/// this, so the end of the query changes for the others. Gives what has to come after the value.
+fn compare_with(dialect: Dialect, query: &mut String) -> &'static str {
+    /// What comes before this word, if it is the last one.
+    fn before<'q>(query: &'q str, word: &str) -> Option<&'q str> {
+        let query = query.trim_end();
+        let at = query.len().checked_sub(word.len())?;
+        let (before, last) = query.split_at_checked(at)?;
+        let is_word = !before.ends_with(|c| is_in_name(c) || c == '.');
+        (is_word && last.eq_ignore_ascii_case(word)).then_some(before)
+    }
+    let without_not = before(query, "not");
+    let Some(start) = before(without_not.unwrap_or(query), "is") else {
+        return "";
+    };
+    let (is, end) = match (dialect, without_not.is_some()) {
+        (Dialect::Sqlite, _) => return "",
+        (Dialect::Postgres, false) => ("is not distinct from ", ""),
+        (Dialect::Postgres, true) => ("is distinct from ", ""),
+        // This is the same as `(a <=> value) = 0`.
+        (Dialect::Mysql, not) => ("<=> ", if not { " = 0" } else { "" }),
+    };
+    let size = start.len();
+    query.truncate(size);
+    *query += is;
+    end
 }
 
 fn is_in_name(c: char) -> bool {
@@ -185,7 +217,7 @@ mod tests {
             [
                 "select * from t where a = :cns1 and b in (:cns2, :cns3) | Int(1), Text(\"x\"), Null",
                 "select * from t where a = $1 and b in ($2, null) | Int(1), Text(\"x\")",
-                "select * from t where a = ? and b in (?, ?) | Int(1), Text(\"x\"), Null",
+                "select * from t where a = ? and b in (?, null) | Int(1), Text(\"x\")",
             ]
         );
         // Next to a word, it would become a part of it.
@@ -199,6 +231,28 @@ mod tests {
             sent(&["(", ") + (", ")"], &values[..2])[0],
             "(:cns1) + (:cns2) | Int(1), Int(2)"
         );
+    }
+
+    #[test]
+    fn a_value_can_be_compared_with_nothing() {
+        let texts = ["a is ", " and b IS\n NOT ", " or c is not ", ""];
+        let values = [Value::Int(1), Value::Int(2), Value::Null];
+        assert_eq!(
+            sent(&texts, &values),
+            [
+                "a is :cns1 and b IS\n NOT :cns2 or c is not :cns3 | Int(1), Int(2), Null",
+                "a is not distinct from $1 and b is distinct from $2 or c is not null \
+                 | Int(1), Int(2)",
+                "a <=> ? and b <=> ? = 0 or c is not null | Int(1), Int(2)",
+            ]
+        );
+        // These only look like it.
+        for text in ["this ", "t.is ", "\"is\" ", "not ", "a and not ", "é is_not ", "is", ""] {
+            let query = format!("{text}{}", if text == "is" { " + " } else { "" });
+            let [_, postgres, mysql] = sent(&[&query, ""], &values[..1]);
+            assert_eq!(postgres, format!("{query}$1 | Int(1)"));
+            assert_eq!(mysql, format!("{query}? | Int(1)"));
+        }
     }
 
     #[test]
