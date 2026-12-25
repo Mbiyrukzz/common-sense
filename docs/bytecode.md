@@ -76,8 +76,12 @@ The instruction set is defined in one table in
 - A Link is an object that stands for an open database or a transaction. It has no parts, and copying it gives the same one. When the
   last reference is gone, `Host` is told to close it, which undoes a transaction without a `commit`. A `sql.Database` is a struct with
   a Link, and so is a `sql.Transaction`. That the second one cannot be copied is up to the compiler.
-- A call to a database waits for a millisecond, and runs the query at the end of it. The instructions of SQLite count for the
-  budget, in steps of 1,000.
+- In a simulated run, a call to a database waits for a millisecond, and runs the query at the end of it. In both kinds of runs, the
+  instructions of SQLite count for the budget, in steps of 1,000.
+- In a real run, a call only gets a number, `Refused::Later`, and its task waits. `real_databases.rs` has a few threads for each file that
+  is open. When one of them is done, the VM hears of it like of something from the network, and `Databases::poll` gives it the
+  answer. If the task was stopped in the meantime, the VM forgets the call, which stops the query and undoes its transaction. After 10
+  seconds, the VM can take a call back that has not started yet. Whoever is first, the thread or the VM, decides whether it happens.
 - When all tasks wait and one of them needs the network, the VM waits there. Otherwise it waits with the clock. After
   each turn it looks whether something has arrived.
 - Functions for strings, decimals, dates, times, JSON, files, HTTP and databases are part of the VM, and

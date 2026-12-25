@@ -13,6 +13,7 @@ use rusqlite::limits::Limit;
 use rusqlite::types::{Value as Stored, ValueRef};
 use rusqlite::{Connection, Error, ErrorCode, Statement, params_from_iter};
 
+use crate::real_databases::Call;
 use crate::sql::{Dialect, PREFIX, failed, render, time_text};
 
 /// How many instructions of SQLite there are between two looks at the budget.
@@ -32,12 +33,26 @@ pub enum Asked {
     NeedsTransaction,
 }
 
+/// What a connection is for.
+#[derive(Clone, Copy)]
+pub enum Kind<'a> {
+    /// A simulated run, where random numbers and times have to be the same each time.
+    Simulated(&'a Simulated),
+    /// A real run, with a file that nobody needs afterwards.
+    Memory,
+    /// A real run. What is on the disk after a sync of the log is safe. SQLite itself only does
+    /// this before it copies the log into the database, so whoever writes has to do it as well.
+    File,
+}
+
 /// A connection to a database.
 pub struct Sqlite {
     connection: Connection,
     state: Shared,
     /// Changes with each change of a table, index and so on.
     version: Cell<i64>,
+    /// Whether there was a query since `begin` that can change something.
+    has_written: Cell<bool>,
 }
 
 /// What the functions need that SQLite calls while a query runs. All of that happens in the
@@ -52,6 +67,8 @@ struct State {
     /// How many instructions there can be, and were.
     steps: u64,
     used: u64,
+    /// The call that it is for. If that is gone, it stops.
+    call: Option<Arc<Call>>,
     /// Why the query cannot be used.
     denied: Option<&'static str>,
     /// The tables that the query makes.
@@ -80,34 +97,46 @@ impl Simulated {
 }
 
 impl Sqlite {
-    /// Opens a database for a simulated run. It is slower to repeat such a run if everything
-    /// has to be on the disk, and nobody needs it afterwards.
-    pub fn open(path: &Path, simulated: &Simulated) -> Result<Self, SqlError> {
+    /// Opens a database, or makes a new one.
+    pub fn open(path: &Path, kind: Kind) -> Result<Self, SqlError> {
         let state = State {
             is_ours: true,
             now: 0,
             steps: u64::MAX,
             used: 0,
+            call: None,
             denied: None,
             new_tables: Vec::new(),
         };
         let state = Arc::new(Mutex::new(state));
         let open = || {
             let mut connection = Connection::open(path)?;
-            // All tasks are in one thread, so nobody else could go on in the meantime.
+            // In a simulated run, nobody else could go on in the meantime. In a real one, others
+            // have to be able to stop the waiting.
             connection.busy_timeout(Duration::ZERO)?;
             // Otherwise, a wrong name in quotes is a text.
             connection.set_db_config(DbConfig::SQLITE_DBCONFIG_DQS_DML, false)?;
             connection.set_db_config(DbConfig::SQLITE_DBCONFIG_DQS_DDL, false)?;
             connection.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?;
+            // It takes much longer to wait for the disk.
+            let sync = match kind {
+                Kind::File => "normal; pragma checkpoint_fullfsync = on",
+                Kind::Simulated(_) | Kind::Memory => "off",
+            };
             // This is the first that looks into the file.
-            connection.execute_batch(
-                "pragma synchronous = off; pragma journal_mode = wal; pragma foreign_keys = on",
-            )?;
+            connection.execute_batch(&format!(
+                "pragma synchronous = {sync}; pragma foreign_keys = on"
+            ))?;
+            let mode = "pragma journal_mode = wal";
+            let mode = connection.query_row(mode, (), |row| row.get::<_, String>(0))?;
             let number = |name| pragma(&connection, name);
-            let most = number("page_count")? + ROOM / number("page_size")?.max(1);
-            connection.execute_batch(&format!("pragma max_page_count = {most}"))?;
-            replace_functions(&connection, &state, simulated)?;
+            // Also opens the log.
+            let pages = number("page_count")?;
+            if let Kind::Simulated(simulated) = kind {
+                let most = pages + ROOM / number("page_size")?.max(1);
+                connection.execute_batch(&format!("pragma max_page_count = {most}"))?;
+                replace_functions(&connection, &state, simulated)?;
+            }
             let shared = Arc::clone(&state);
             connection.authorizer(Some(move |about: AuthContext| allowed(&about, &shared)))?;
             let shared = Arc::clone(&state);
@@ -117,18 +146,28 @@ impl Sqlite {
                     return false;
                 }
                 state.used += u64::from(LOOK_AFTER);
-                state.used > state.steps
+                state.used > state.steps || state.call.as_ref().is_some_and(|call| call.is_gone())
             };
             connection.progress_handler(LOOK_AFTER.into(), Some(look))?;
             let version = Cell::new(pragma(&connection, "schema_version")?);
-            Ok((connection, version))
+            Ok((connection, version, mode))
         };
-        let (connection, version) = open().map_err(|error| what_is_wrong(&error))?;
+        let (connection, version, mode) = open().map_err(|error| what_is_wrong(&error))?;
+        // The others would have to wait for each other all the time.
+        if mode != "wal" {
+            return Err(failed("SQLite cannot have a log for it where it is"));
+        }
         Ok(Sqlite {
             connection,
             state,
             version,
+            has_written: Cell::new(false),
         })
+    }
+
+    /// From now on, queries are for this call.
+    pub fn watch(&self, call: &Arc<Call>) {
+        lock(&self.state).call = Some(Arc::clone(call));
     }
 
     /// Carries out the steps that this database has not had yet, all or none. Tells if there
@@ -207,7 +246,7 @@ impl Sqlite {
         let query = Query {
             wants: Wants::Nothing,
             texts: vec![step],
-            values: Vec::new(),
+            values: &[],
             room: LONGEST,
             max_text: 0,
             steps: u64::MAX,
@@ -263,6 +302,7 @@ impl Sqlite {
 
     /// Starts a transaction, unless another connection has one that changes something.
     pub fn begin(&self) -> Result<(), Refused> {
+        self.has_written.set(false);
         let _ours = self.as_ours();
         let begun = self.connection.execute_batch("begin immediate");
         begun.map_err(|error| match error.sqlite_error_code() {
@@ -275,12 +315,28 @@ impl Sqlite {
         self.ours("commit")
     }
 
+    /// Whether anything can have changed since `begin`.
+    pub fn has_written(&self) -> bool {
+        self.has_written.get()
+    }
+
     /// Undoes everything since `begin`. Some errors have already done this.
     pub fn roll_back(&self) -> Result<(), SqlError> {
         match self.connection.is_autocommit() {
             true => Ok(()),
             false => self.ours("rollback"),
         }
+    }
+
+    /// Copies the log into the database and starts with an empty one. Gives false if others still
+    /// need the log after `patience`.
+    pub fn empty_log(&self, patience: Duration) -> bool {
+        let _ours = self.as_ours();
+        let _ = self.connection.busy_timeout(patience);
+        let empty = "pragma wal_checkpoint(truncate)";
+        let is_busy = self.connection.query_row(empty, (), |row| row.get(0));
+        let _ = self.connection.busy_timeout(Duration::ZERO);
+        is_busy == Ok(false)
     }
 
     /// Tells whether there are other tables than when this was called the last time.
@@ -297,15 +353,18 @@ impl Sqlite {
         now: i64,
         change: impl FnOnce(&mut dyn FnMut() -> Result<Answer, Refused>) -> Result<Answer, Refused>,
     ) -> Result<Answer, Refused> {
-        let (text, values) = render(Dialect::Sqlite, &query.texts, &query.values)?;
-        *lock(&self.state) = State {
+        let (text, values) = render(Dialect::Sqlite, &query.texts, query.values)?;
+        let mut state = lock(&self.state);
+        *state = State {
             is_ours: false,
             now,
             steps: query.steps,
             used: 0,
+            call: state.call.take(),
             denied: None,
             new_tables: Vec::new(),
         };
+        drop(state);
         // With less, not even a table could be made.
         let longest = query.room.clamp(1 << 20, LONGEST);
         let refused = |error| self.refused(&error);
@@ -344,6 +403,7 @@ impl Sqlite {
                 }
             }
             change(&mut || {
+                self.has_written.set(true);
                 let before = self.connection.total_changes();
                 let mut answer = self.run(&mut statement, query)?;
                 if self.connection.total_changes() != before {
@@ -524,7 +584,9 @@ fn in_step(position: usize, error: Refused) -> SqlError {
             | SqlError::Failed(why),
         ) => why,
         Refused::NoRoom | Refused::NoSteps => "this takes too much memory or time".to_string(),
-        Refused::Busy => unreachable!("the steps have the only transaction"),
+        Refused::Busy | Refused::Later(_) => {
+            unreachable!("the steps have the only transaction, and wait for nobody")
+        }
     };
     failed(format!("step {position}: {why}"))
 }
@@ -563,7 +625,10 @@ fn allowed(about: &AuthContext, state: &Shared) -> Authorization {
     }
     let why = match about.action {
         AuthAction::CreateTable { table_name } => {
-            state.new_tables.push(table_name.to_string());
+            // Nobody can use these names, except SQLite itself, such as for `autoincrement`.
+            if !table_name.starts_with("sqlite_") {
+                state.new_tables.push(table_name.to_string());
+            }
             return Authorization::Allow;
         }
         AuthAction::Attach { .. } | AuthAction::Detach { .. } => OTHER_FILES,
@@ -707,14 +772,16 @@ mod tests {
     #[test]
     fn answers_stay_within_their_room() {
         let simulated = Simulated::new(1).unwrap();
-        let database = Sqlite::open(Path::new(":memory:"), &simulated).unwrap();
+        let folder = crate::databases::TemporaryFolder::new(false);
+        let path = folder.new_path().unwrap();
+        let database = Sqlite::open(&path, Kind::Simulated(&simulated)).unwrap();
         let steps = ["create table t (n int not null) strict"];
         assert!(matches!(database.catch_up(&steps, 0), Ok(true)));
         let ask = |text, wants, room| {
             let query = Query {
                 wants,
                 texts: vec![text],
-                values: Vec::new(),
+                values: &[],
                 room,
                 max_text: 100,
                 steps: u64::MAX,

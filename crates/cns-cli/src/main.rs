@@ -8,6 +8,7 @@ mod http1;
 mod native;
 mod network;
 mod project;
+mod real_databases;
 mod server;
 mod signals;
 mod sql;
@@ -25,10 +26,11 @@ use cns_bytecode::{MAGIC, Module, VerifiedModule};
 use cns_syntax::{Diagnostic, Sources, Text};
 use cns_vm::{Clock, Host, Limits, SimulatedClock, SimulatedNetwork, Trap, TrapKind};
 
-use crate::databases::{RealDatabases, SimulatedDatabases, TemporaryFolder};
+use crate::databases::{SimulatedDatabases, TemporaryFolder};
 use crate::disk::{RealDisk, SimulatedDisk};
 use crate::network::RealNetwork;
 use crate::project::{Problem, Root, Target};
+use crate::real_databases::{OpenFiles, RealDatabases};
 
 const USAGE: &str = "\
 Common Sense
@@ -177,12 +179,14 @@ fn command(args: &[String]) -> Result<(), Failure> {
                 (None, None) => {
                     let clock = &RealClock(Instant::now());
                     let network = &RealNetwork::new();
+                    let files = Rc::<OpenFiles>::default();
+                    let databases = RealDatabases::new(Rc::clone(&files), network.events());
                     let host = Host {
                         out: &mut io::stdout().lock(),
                         clock,
-                        disk: &RealDisk,
+                        disk: &RealDisk { databases: files },
                         network,
-                        databases: Rc::new(RealDatabases),
+                        databases: Rc::new(databases),
                         // Whoever started the program is not there for each request.
                         failed: Some(&mut |trap| show_trap(trap, true)),
                         seed: None,

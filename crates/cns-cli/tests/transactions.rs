@@ -1,4 +1,4 @@
-//! Runs programs with transactions, all in simulated runs.
+//! Runs programs with transactions, nearly all in simulated runs.
 //!
 //! In random programs, many tasks change a few rows, and some of them fail or are stopped. The
 //! transactions note what they did, and doing the same one after the other has to give the same.
@@ -327,6 +327,17 @@ struct Seen {
     between: usize,
 }
 
+impl Seen {
+    fn add(&mut self, more: Seen) {
+        self.committed += more.committed;
+        self.failed += more.failed;
+        self.stopped += more.stopped;
+        self.stopped_late += more.stopped_late;
+        self.too_long += more.too_long;
+        self.between += more.between;
+    }
+}
+
 fn check(out: &str, tasks: usize, seen: &mut Seen) {
     assert!(out.ends_with("\ndone\n"));
     let lines: Vec<(&str, &str)> = out
@@ -382,7 +393,7 @@ fn check(out: &str, tasks: usize, seen: &mut Seen) {
             "expected a boolean, or 0 or 1, found a text",
             "expected a boolean, or 0 or 1, found another text",
             "no",
-            "others were in the way: the database was busy with other transactions for 10 seconds",
+            "others were in the way: the database was busy with something else for 10 seconds",
         ];
         assert!(reasons.contains(&why), "{why}");
         seen.failed += 1;
@@ -399,6 +410,15 @@ fn check(out: &str, tasks: usize, seen: &mut Seen) {
 
 /// Does something with each number, in as many threads as there are cores.
 fn at_once<T: Send>(numbers: std::ops::Range<u64>, run: impl Fn(u64) -> T + Sync) -> Vec<T> {
+    let workers = std::thread::available_parallelism().map_or(1, usize::from);
+    in_threads(workers, numbers, run)
+}
+
+fn in_threads<T: Send>(
+    workers: usize,
+    numbers: std::ops::Range<u64>,
+    run: impl Fn(u64) -> T + Sync,
+) -> Vec<T> {
     let next = std::sync::atomic::AtomicU64::new(numbers.start);
     let work = || {
         let mut all = Vec::new();
@@ -410,7 +430,6 @@ fn at_once<T: Send>(numbers: std::ops::Range<u64>, run: impl Fn(u64) -> T + Sync
             all.push(run(i));
         }
     };
-    let workers = std::thread::available_parallelism().map_or(1, usize::from);
     std::thread::scope(|scope| {
         let threads: Vec<_> = (0..workers).map(|_| scope.spawn(work)).collect();
         let all = threads.into_iter().map(|thread| thread.join().unwrap());
@@ -439,14 +458,7 @@ fn random_transactions_are_like_one_after_the_other() {
         seen
     });
     let mut sum = Seen::default();
-    for seen in all {
-        sum.committed += seen.committed;
-        sum.failed += seen.failed;
-        sum.stopped += seen.stopped;
-        sum.stopped_late += seen.stopped_late;
-        sum.too_long += seen.too_long;
-        sum.between += seen.between;
-    }
+    all.into_iter().for_each(|seen| sum.add(seen));
     let enough = sum.committed > 2_000
         && sum.failed > 500
         && sum.stopped > 300
@@ -454,6 +466,36 @@ fn random_transactions_are_like_one_after_the_other() {
         && sum.too_long > 5
         && sum.between > 1_000;
     assert!(enough, "{sum:?}");
+}
+
+/// The same in real runs, which take as long as the tasks sleep. So this is shorter.
+#[test]
+fn random_transactions_in_real_runs() {
+    let dir = folder("sql-real-transactions", &[]);
+    let all = in_threads(8, 1..160, |number| {
+        let (text, tasks) = program(number);
+        let text = text.replace("Duration.milliseconds(", "Duration.microseconds(50 * ");
+        let dir = dir.join(number.to_string());
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("main.cns"), text).unwrap();
+        let (code, out, err) = cns(&dir, &["run", "main.cns"]);
+        let shown = format!("{number}:\n{out}{err}");
+        assert_eq!((code, err.as_str()), (0, ""), "{shown}");
+        let mut seen = Seen::default();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            check(&out, tasks, &mut seen);
+        }));
+        assert!(result.is_ok(), "{shown}");
+        for left in ["a.db-wal", "a.db-shm"] {
+            assert!(!dir.join(left).exists(), "{shown}");
+        }
+        seen
+    });
+    let mut sum = Seen::default();
+    all.into_iter().for_each(|seen| sum.add(seen));
+    let enough = sum.committed > 300 && sum.failed > 80 && sum.stopped > 50 && sum.between > 200;
+    assert!(enough, "{sum:?}");
+    println!("{sum:?}");
 }
 
 /// Moves money between accounts. `MOVE` says how.

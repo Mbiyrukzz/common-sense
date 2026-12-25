@@ -8,7 +8,8 @@ use std::rc::Rc;
 
 use cns_bytecode::VerifiedModule;
 use cns_vm::{
-    Answer, Databases, Disk, FileError, Host, Limits, Query, Refused, SqlError, Trap, Value, Wants,
+    Answer, Databases, Disk, Done, FileError, Host, Limits, Query, Refused, SqlError, Trap, Value,
+    Wants,
 };
 
 /// A small deterministic random generator (xorshift), so failures reproduce.
@@ -101,12 +102,19 @@ impl Disk for Memory {
 
 /// Databases that have an answer for everything, whether it makes sense or not. Each word in a
 /// query is the name of a column. Now and then, somebody else is using them, also for longer than
-/// a program waits.
+/// a program waits. Some calls take a while.
 #[derive(Default)]
 struct Parrot {
     /// How many databases and transactions the program has.
     open: Cell<usize>,
     asked: Cell<usize>,
+    /// The calls that take a while.
+    later: RefCell<BTreeMap<u64, Later>>,
+}
+
+struct Later {
+    has_started: bool,
+    result: Result<Done, Refused>,
 }
 
 impl Parrot {
@@ -115,21 +123,34 @@ impl Parrot {
         self.asked.set(asked);
         asked
     }
-}
 
-impl Databases for Parrot {
-    fn open(&self, path: Option<&str>, steps: &[&str], _: i64) -> Result<u64, Refused> {
-        if path == Some("") {
-            return Err(SqlError::Again(steps.concat()).into());
-        }
-        if self.count().is_multiple_of(5) {
-            return Err(Refused::Busy);
-        }
+    fn has_opened(&self) {
         self.open.set(self.open.get() + 1);
-        Ok(steps.len() as u64)
     }
 
-    fn ask(&self, id: u64, query: &Query, now: i64) -> Result<Answer, Refused> {
+    /// Lets some calls take a while.
+    fn or_later<T>(
+        &self,
+        result: Result<T, Refused>,
+        done: impl Fn(T) -> Done,
+        opens: impl Fn(&T) -> bool,
+    ) -> Result<T, Refused> {
+        let asked = self.count();
+        if asked % 5 < 2 {
+            let later = Later {
+                has_started: !asked.is_multiple_of(4),
+                result: result.map(done),
+            };
+            self.later.borrow_mut().insert(asked as u64, later);
+            return Err(Refused::Later(asked as u64));
+        }
+        if result.as_ref().is_ok_and(opens) {
+            self.has_opened();
+        }
+        result
+    }
+
+    fn answer(&self, id: u64, query: &Query, now: i64) -> Result<Answer, Refused> {
         let asked = self.count();
         if asked.is_multiple_of(7) {
             return Err(SqlError::Exists(id.to_string()).into());
@@ -156,7 +177,7 @@ impl Databases for Parrot {
             Value::Time(now),
             Value::Text(text),
         ];
-        let values = own.iter().chain(&query.values).cycle().skip(asked);
+        let values = own.iter().chain(query.values).cycle().skip(asked);
         let mut answer = Answer {
             changed: asked as u64,
             columns,
@@ -169,26 +190,39 @@ impl Databases for Parrot {
             room = room.checked_sub(value.size()).ok_or(Refused::NoRoom)?;
             answer.values.push(value.clone());
         }
-        if asked.is_multiple_of(3) {
-            self.open.set(self.open.get() + 1);
-            answer.open = Some(asked as u64);
-        }
+        answer.open = asked.is_multiple_of(3).then_some(asked as u64);
         Ok(answer)
+    }
+}
+
+impl Databases for Parrot {
+    fn open(&self, path: Option<&str>, steps: &[&str], _: i64) -> Result<u64, Refused> {
+        if path == Some("") {
+            return Err(SqlError::Again(steps.concat()).into());
+        }
+        if self.count().is_multiple_of(5) {
+            return Err(Refused::Busy);
+        }
+        self.or_later(Ok(steps.len() as u64), Done::Opened, |_| true)
+    }
+
+    fn ask(&self, id: u64, query: &Query, now: i64) -> Result<Answer, Refused> {
+        let answer = self.answer(id, query, now);
+        self.or_later(answer, Done::Answered, |answer| answer.open.is_some())
     }
 
     fn begin(&self, id: u64) -> Result<u64, Refused> {
         if self.count().is_multiple_of(4) {
             return Err(Refused::Busy);
         }
-        self.open.set(self.open.get() + 1);
-        Ok(id + 1)
+        self.or_later(Ok(id + 1), Done::Opened, |_| true)
     }
 
     fn commit(&self, id: u64) -> Result<u64, Refused> {
         match self.count() % 5 {
             0 => Err(SqlError::NoAnswer(id.to_string()).into()),
             1 => Err(Refused::Busy),
-            _ => Ok(u64::MAX),
+            _ => self.or_later(Ok(u64::MAX), Done::Committed, |_| false),
         }
     }
 
@@ -202,13 +236,47 @@ impl Databases for Parrot {
     fn close(&self, _: u64) {
         self.open.set(self.open.get() - 1);
     }
+
+    fn poll(&self) -> Option<(u64, Result<Done, Refused>)> {
+        let mut later = self.later.borrow_mut();
+        let started = later.iter().rev().find(|(_, later)| later.has_started);
+        let id = *started?.0;
+        let Later { result, .. } = later.remove(&id)?;
+        if let Ok(Done::Opened(_) | Done::Answered(Answer { open: Some(_), .. })) = &result {
+            self.has_opened();
+        }
+        Some((id, result))
+    }
+
+    fn give_up(&self, id: u64) -> bool {
+        let mut later = self.later.borrow_mut();
+        // It can have started just now.
+        if id.is_multiple_of(8) {
+            later.get_mut(&id).unwrap().has_started = true;
+            return false;
+        }
+        assert!(later.remove(&id).is_some());
+        true
+    }
+
+    fn forget(&self, id: u64) {
+        assert!(self.later.borrow_mut().remove(&id).is_some());
+    }
 }
 
 /// Runs a program with a clock that is of no use, as nothing may depend on it.
 fn run(module: &VerifiedModule, limits: &Limits, out: &mut dyn Write) -> Result<(), Trap> {
-    let clock = &cns_vm::SimulatedClock::new(i64::MIN);
     // Finds more ways for tasks to get in each other's way than taking turns.
-    let seed = Some(1);
+    run_with(module, limits, out, 1)
+}
+
+fn run_with(
+    module: &VerifiedModule,
+    limits: &Limits,
+    out: &mut dyn Write,
+    seed: u64,
+) -> Result<(), Trap> {
+    let clock = &cns_vm::SimulatedClock::new(i64::MIN);
     let parrot = Rc::new(Parrot::default());
     let host = Host {
         out,
@@ -218,7 +286,7 @@ fn run(module: &VerifiedModule, limits: &Limits, out: &mut dyn Write) -> Result<
         network: &cns_vm::SimulatedNetwork::default(),
         // More can go wrong if the others go on.
         failed: Some(&mut |_| {}),
-        seed,
+        seed: Some(seed),
     };
     let result = cns_vm::run(module, limits, host);
     // However a program ends, it leaves none open.
@@ -279,6 +347,57 @@ fn for_each_program(
         let threads: Vec<_> = (0..workers).map(|_| scope.spawn(work)).collect();
         threads.into_iter().map(|t| t.join().unwrap()).sum()
     })
+}
+
+/// Stops tasks at the moment at which they get an answer from a database, or when there is no
+/// memory left for it. `run` checks that no transaction stays open.
+#[test]
+fn answers_that_nobody_gets_leave_nothing_open() {
+    const SOURCE: &str = r#"import std/sql
+
+fn ask(db: sql.Database) -> Result<Int, sql.Error> {
+    let change = db.begin()?
+    // The answer has the values in it as well.
+    let long = "xxxxxxxxxx".replace("x", "a text that takes some room, ")
+    let texts: List<String> = change.all(sql"${long}")?
+    let more: List<String> = db.all(sql"${long}")?
+    return change.commit()
+}
+
+fn asks(db: sql.Database) { for i in 0..5 { let _ = ask(db) } }
+
+// Both can get their answer at the same moment.
+fn stops(db: sql.Database, count: Int) {
+    scope {
+        let task = spawn asks(db)
+        for i in 0..count { let _ = db.run(sql"something") }
+        task.cancel()
+    }
+}
+
+fn main() {
+    for i in 0..10 {
+        match sql.memory([]) {
+            Ok(db) => { scope { for i in 0..6 { spawn stops(db, i) } } }
+            Err(_) => {}
+        }
+    }
+}
+"#;
+    let module = compile(SOURCE).expect("this is right");
+    let module = cns_bytecode::verify(module).unwrap();
+    let (mut ended, mut stopped) = (0, 0);
+    for seed in 1..=600 {
+        let limits = Limits {
+            max_memory: seed as usize * 50,
+            ..Limits::default()
+        };
+        match run_with(&module, &limits, &mut std::io::sink(), seed) {
+            Ok(()) => ended += 1,
+            Err(_) => stopped += 1,
+        }
+    }
+    assert!(ended > 100 && stopped > 100, "{ended} {stopped}");
 }
 
 /// Damaged bytecode either fails to decode, fails to verify, or runs safely.

@@ -1612,8 +1612,8 @@ These can happen, all equally often. What takes longer does so by a millisecond 
 
 ## Databases
 
-`import std/sql` is for databases. So far, this is only SQLite, and it only works in [simulated runs](#simulated-runs): with
-`--now`, `--seed` or `--seeds`. The [design](databases.md) says what comes next.
+`import std/sql` is for databases. So far, this is only SQLite, which keeps a whole database in one file and needs no server. The
+[design](databases.md) says what comes next.
 
 ```
 import std/sql
@@ -1655,6 +1655,8 @@ fn work() -> Result<List<Item>, sql.Error> {
   count in the same query that changes it. If one query is not enough, it takes a [transaction](#transactions).
 - A `sql.Database` can be copied and given to tasks, and is always the same database. It is closed when nobody has it any
   more.
+- While a task waits for an answer, the others go on. If a task is stopped, so is its query.
+- What got an `Ok` stays, see [Databases in real runs](#databases-in-real-runs).
 - Whoever opens a database has the [effect](#effects) `sql`, and with `sql.open` also `fs`. Queries only have `sql`.
 
 ### Queries
@@ -1756,6 +1758,8 @@ so the first one has not happened either. The same goes for an early `return`, a
   now. `--seeds` finds programs that do this, and those without a transaction.
 - Only one transaction at a time can change a database, and `begin` waits for its turn. So does everything else that changes
   something, but reading does not have to wait.
+- **What a transaction has read is only certain after its `commit`,** also if it has changed nothing. Before that, it can have seen
+  something that is not on the disk yet. So `commit` before telling others about it.
 - Whoever has waited for 10 seconds gets `Again`, and nothing has happened. This is also what comes of using `db` for a change while the
   same task has a transaction, as that would have to wait for itself.
 - So a transaction should be short. It is better to get a page from the network before `begin` than after it.
@@ -1787,8 +1791,8 @@ It is fine to commit only sometimes, for example after looking at what the queri
 | `NoAnswer(why)` | the connection broke, and nobody knows whether it has happened |
 | `Failed(why)` | anything else, such as a mistake in the query |
 
-Only with `NoAnswer`, something can have happened. `NotSent` and `NoAnswer` do not come from SQLite. The texts never contain a value,
-as that could be a password.
+Only with `NoAnswer`, something can have happened. With SQLite, it means that the disk had an error, and the database cannot be used any
+more until it is opened again. `NotSent` does not come from SQLite. The texts never contain a value, as that could be a password.
 
 A query cannot do what would get in the way of others: `begin` and `commit`, for which there are [transactions](#transactions),
 `attach`, `vacuum`, `temp` tables, and `pragma`s that change something. Instead of `last_insert_rowid()`, there is `returning`:
@@ -1798,6 +1802,27 @@ let id: Option<Int> = db.first(sql"insert into users (name) values (${name}) ret
 ```
 
 If the rows of such a query do not fit the type, there is an error, and the change is undone.
+
+### Databases in real runs
+
+**An `Ok` means that it is on the disk.** If the program is killed or the power fails right afterwards, it is still there. If a call has
+no answer yet at that moment, all of it has happened or nothing. The next `sql.open` puts everything in order, and `cns` needs no other
+command for that.
+
+- Waiting for the disk takes some milliseconds. All commits that wait at the same time share this. So on a laptop, a single task can
+  make 200 in a second, and 1,000 tasks together 2,600.
+- Reading waits for the disk only if it can have seen something that is not there yet. Up to four queries that read can run at the same
+  time, also while others change something.
+- Other programs can use the same file. If one of them changes something, `begin` and `run` wait until that is over, for at most 10
+  seconds.
+- While a database is open, there are two more files next to it, `shop.db-wal` and `shop.db-shm`. They belong to it: a copy of `shop.db`
+  alone can be without the last changes. The last program that closes the database removes them. If it was killed, they stay until the next
+  time.
+- A program cannot use the file of a database that it has open with [`File`](#files), nor one of those two. On many systems, that would
+  let other programs destroy the database.
+- The file has to be on this computer, and not in a folder of another one.
+- `sql.memory` uses a file as well, in the folder for temporary files. It is gone when nobody has the database any more, and nobody waits
+  for the disk.
 
 ### Databases in simulated runs
 

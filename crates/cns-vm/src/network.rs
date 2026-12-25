@@ -44,6 +44,8 @@ pub enum Event {
     },
     /// Somebody wants the program to stop. This server has got its last request.
     Stopped(u64),
+    /// Something else that the program waits for, such as the answer of a database.
+    Elsewhere,
 }
 
 /// The network that a program can use. Whoever runs it decides what that is.
@@ -73,7 +75,7 @@ pub trait Network {
 
     /// Returns once there may be another event, or once the time is `until`. Gives
     /// false if neither can happen. The VM calls this when all tasks are waiting, and
-    /// at least one of them for a request or an answer.
+    /// at least one of them for a request or an answer, also that of a database.
     fn wait(&self, until: Option<i64>, clock: &dyn Clock) -> bool;
 }
 

@@ -34,7 +34,12 @@ fn tables() -> List<Sql> {
 fn buy(db: sql.Database, order: Order) -> Result<Bool, sql.Error> {
     let change = db.begin()?
     let known: Option<Int> = change.first(sql"select 1 from orders where id = ${order.id}")?
-    match known { Some(_) => return Ok(true), None => {} }
+    let is_known = match known { Some(_) => true, None => false }
+    if is_known {
+        // The first one can still be on its way to the disk.
+        change.commit()?
+        return Ok(true)
+    }
 
     let sold = change.run(sql"
         update items set count = count - ${order.count}
@@ -218,11 +223,12 @@ enum Error {
 
 - Each of them calls for something else. `Exists` is often a 409, `NotAllowed` a 400, and `Failed` a mistake in the program.
 - The Strings say why, such as `users.email`. They contain no values.
-- `NoAnswer` is like that of [HTTP](http.md#sending-requests), and only happens with a server. As there, an id for each order
-  makes it safe to try again.
+- `NoAnswer` is like that of [HTTP](http.md#sending-requests), and happens with a server, or if the disk has an error. As there, an id
+  for each order makes it safe to try again.
 - A call waits at most 10 seconds for others, and then gives `Again`. After an error, a transaction only takes a new one:
   everything else gives the same error again.
-- `Ok` from `commit` or `run` means that it is on the disk, even if the power fails right afterwards.
+- `Ok` from `commit` or `run` means that it is on the disk, even if the power fails right afterwards. This also goes for what `all` and
+  `first` have read. In a transaction, they do not wait for the disk, so all of it is only certain after the `commit`.
 
 ## Simulated runs
 
@@ -354,8 +360,16 @@ confirmed, this is not right. It costs 9 to 20 ms for each commit on my laptop, 
 - In a real run, SQLite has a thread for changes and up to four for reading, so a long query does not hold up other tasks.
   Reading never waits for changes. A query by its key takes 10 µs, and 70 µs with the way to another thread and back.
 - If a task is stopped, so is its query. I tried this with one that never ends.
-- Each commit has to reach the disk. One after the other, that made 51 per second here. If those that wait share a commit, it
-  was 839 for 10 at a time, and 8,000 for 100. Each still succeeds or fails on its own.
+- Each commit has to reach the disk. SQLite writes it to its log, and a third thread waits until the log is on the disk. That counts
+  for all that were written before, so the changes themselves never wait for the disk. Each still succeeds or fails on its own.
+- One task alone gets 209 transactions in a second, 100 tasks together 1,778, and 1,000 tasks 2,626. Each of these has three queries. With
+  a single query that changes something, it is 6,936 for 100 tasks and 9,717 for 1,000. Reading a row by its key works 18,000 times in a
+  second for one task and 100,000 times for 100.
+- A service that reads a row for each request and gives it as JSON answers 10,500 of them in a second, measured with `ab` and 100
+  connections. Without a query, it is 13,000 with the same tool. If each request is a transaction with two changes, it is 3,500.
+- SQLite copies its log into the database now and then, and has everything on the disk by itself before it overwrites anything. I read
+  its source to be sure that this fits together with our thread. If somebody always reads, it cannot start again at the beginning of
+  the log. So from 64 MB on, changes wait for those that read, for 1 to 4 seconds.
 - A simulated run uses real files in a temporary folder, without waiting for the disk. A database in memory would be the
   obvious way, but there nobody can read while a transaction is open, so it would behave differently. With three
   tables and ten queries, a seed takes 1.7 ms.
@@ -378,11 +392,11 @@ Each is finished with its tests and a part in the language reference before the 
 JSON](json.md#steps) comes before them.
 
 1. *Done.* `sql"..."`, `sql.open` and `sql.memory` with their steps, `all`, `first`, `run`, `sql.Row`, and the effect `sql`,
-   in simulated runs. A real run says that it is not supported yet. *Test:* random queries give the same as the SQLite of
+   in simulated runs. *Test:* random queries give the same as the SQLite of
    Python. Every text arrives as it was, whatever is in it. The real file never changes, and each seed starts the same.
 2. *Done.* Transactions. *Test:* random transfers between accounts keep their sum with every seed. If a task is stopped at any
    point, nothing is left half done. A program that forgets the transaction is found.
-3. Real runs, with threads and shared commits. *Test:* the same results as in simulated runs. The program is killed at random
+3. *Done.* Real runs, with threads and shared commits. *Test:* the same results as in simulated runs. The program is killed at random
    moments under load: everything that got an `Ok` is there afterwards, and nothing is there by half.
 4. `Env.get` with its effect `env`, and `sql.connect` for PostgreSQL. *Test:* random programs give the same with SQLite and
    PostgreSQL. Connections break after every byte, and `NoAnswer` and `NotSent` are always right.

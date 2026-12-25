@@ -118,7 +118,7 @@ pub enum Waits {
     ForChannel,
     /// To start another task in its innermost scope, which has a limit.
     ForRoom,
-    /// For a request or an answer.
+    /// For a request or an answer, also from a database.
     ForNetwork,
     /// For others who change the same database.
     ForDatabase,
@@ -337,6 +337,11 @@ impl<'m> Tasks<'m> {
     pub fn stand_in_line(&mut self) {
         self.current().in_line = true;
         self.line.push(self.me());
+    }
+
+    /// The current task has asked a database, and will not have to try again.
+    pub fn has_asked(&mut self) {
+        self.current().in_line = true;
     }
 
     /// The current instruction has got its turn, or gives up.

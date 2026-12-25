@@ -1,5 +1,4 @@
-//! The databases that programs use. So far, there are only those of simulated runs: copies
-//! that are gone afterwards.
+//! The databases of simulated runs: copies that are gone afterwards.
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
@@ -13,39 +12,10 @@ use cns_vm::{Answer, Databases, FileError, Query, Refused, SqlError, Wants};
 
 use crate::disk::{Copied, Original, SimulatedDisk};
 use crate::sql::failed;
-use crate::sqlite::{Asked, Simulated, Sqlite};
+use crate::sqlite::{Asked, Kind, Simulated, Sqlite};
 
-/// The databases of a real run.
-pub struct RealDatabases;
-
-const NOT_YET: &str =
-    "databases only work in simulated runs so far; start the program with `--now` or `--seed`";
-
-impl Databases for RealDatabases {
-    fn open(&self, _: Option<&str>, _: &[&str], _: i64) -> Result<u64, Refused> {
-        Err(failed(NOT_YET).into())
-    }
-
-    fn ask(&self, _: u64, _: &Query, _: i64) -> Result<Answer, Refused> {
-        Err(failed(NOT_YET).into())
-    }
-
-    fn begin(&self, _: u64) -> Result<u64, Refused> {
-        Err(failed(NOT_YET).into())
-    }
-
-    fn commit(&self, _: u64) -> Result<u64, Refused> {
-        Err(failed(NOT_YET).into())
-    }
-
-    fn fail(&self, _: u64, _: SqlError) {}
-
-    fn close(&self, _: u64) {}
-
-    fn count_over(&self) -> u64 {
-        0
-    }
-}
+/// How long each call takes, in microseconds.
+const DELAY: i64 = 1_000;
 
 /// The databases of one simulated run. Those in files are copies.
 pub struct SimulatedDatabases {
@@ -90,7 +60,7 @@ struct Open {
 }
 
 /// The files of a database that nobody can open again.
-struct OwnFiles(PathBuf);
+pub struct OwnFiles(pub PathBuf);
 
 impl Drop for OwnFiles {
     fn drop(&mut self) {
@@ -183,11 +153,21 @@ impl SimulatedDatabases {
     }
 }
 
-fn cannot_open(path: &str, why: &str) -> SqlError {
+pub fn cannot_open(path: &str, why: &str) -> SqlError {
     failed(format!("cannot open `{path}`: {why}"))
 }
 
-fn no_folder(error: io::Error) -> SqlError {
+/// Why there can be no database at a path.
+pub fn why_not(error: FileError) -> String {
+    match error {
+        FileError::NotFound => "there is no such folder".to_string(),
+        FileError::NotAllowed => "the system does not allow it".to_string(),
+        FileError::NotText => "this is not text".to_string(),
+        FileError::Failed(why) => why,
+    }
+}
+
+pub fn no_folder(error: io::Error) -> SqlError {
     let folder = std::env::temp_dir();
     let folder = folder.display();
     failed(format!(
@@ -207,23 +187,19 @@ impl Databases for SimulatedDatabases {
                     self.folder.copy(original, &new)?;
                     Ok(new)
                 };
-                let copied = self.disk.database(path, copy).map_err(|error| {
-                    let why = match error {
-                        FileError::NotFound => "there is no such folder".to_string(),
-                        FileError::NotAllowed => "the system does not allow it".to_string(),
-                        FileError::NotText => "this is not text".to_string(),
-                        FileError::Failed(why) => why,
-                    };
-                    cannot_open(path, &why)
-                })?;
+                let copied = self.disk.database(path, copy);
+                let copied = copied.map_err(|error| cannot_open(path, &why_not(error)))?;
                 (copied.at.clone(), Some(copied))
             }
         };
         let files = copied.is_none().then(|| OwnFiles(at.clone()));
-        let database = Sqlite::open(&at, &own.simulated).map_err(|error| match (path, error) {
-            (Some(path), SqlError::Failed(why)) => cannot_open(path, &why),
-            (_, error) => error,
-        })?;
+        let database =
+            Sqlite::open(&at, Kind::Simulated(&own.simulated)).map_err(|error| {
+                match (path, error) {
+                    (Some(path), SqlError::Failed(why)) => cannot_open(path, &why),
+                    (_, error) => error,
+                }
+            })?;
         if database.catch_up(steps, now)?
             && let Some(copied) = &copied
         {
@@ -291,7 +267,7 @@ impl Databases for SimulatedDatabases {
         }
         let database = match open.spare.take() {
             Some(database) => database,
-            None => Sqlite::open(&open.path, &self.own()?.simulated)?,
+            None => Sqlite::open(&open.path, Kind::Simulated(&self.own()?.simulated))?,
         };
         if let Err(refused) = database.begin() {
             open.spare.replace(Some(database));
@@ -340,6 +316,10 @@ impl Databases for SimulatedDatabases {
     fn count_over(&self) -> u64 {
         self.over.get()
     }
+
+    fn delay(&self) -> i64 {
+        DELAY
+    }
 }
 
 impl Drop for SimulatedDatabases {
@@ -355,7 +335,7 @@ impl Drop for SimulatedDatabases {
 /// What a database consists of on the disk. The first one can be all there is.
 const ENDS: [&str; 3] = ["", "-wal", "-journal"];
 
-fn with_end(path: &Path, end: &str) -> PathBuf {
+pub fn with_end(path: &Path, end: &str) -> PathBuf {
     let mut path = path.as_os_str().to_owned();
     path.push(end);
     path.into()

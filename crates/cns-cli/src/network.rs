@@ -123,6 +123,11 @@ impl RealNetwork {
         }
     }
 
+    /// For others who have something for the program, such as databases.
+    pub fn events(&self) -> Sender<Event> {
+        self.to_program.clone()
+    }
+
     fn server(&self) -> io::Result<&Link<server::Order>> {
         get_or_make(&self.server, || {
             Link::new("server", |poll, orders, _, _| {
@@ -239,9 +244,6 @@ impl Network for RealNetwork {
     }
 
     fn wait(&self, until: Option<i64>, clock: &dyn Clock) -> bool {
-        if self.server.get().is_none() && self.client.get().is_none() {
-            return until.map(|time| clock.wait_until(time)).is_some();
-        }
         let next = match until {
             None => Some(self.events.recv().expect("there is a sender")),
             Some(time) => {

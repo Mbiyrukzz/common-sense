@@ -10,8 +10,31 @@ use std::rc::Rc;
 
 use cns_vm::{Disk, FileError};
 
+use crate::real_databases::{OpenFiles, belongs_to, is_database};
+
 /// The files of this computer.
-pub struct RealDisk;
+pub struct RealDisk {
+    pub databases: Rc<OpenFiles>,
+}
+
+impl RealDisk {
+    fn check(&self, path: &str) -> Result<(), FileError> {
+        match self.databases.has(path) {
+            true => Err(is_database()),
+            false => Ok(()),
+        }
+    }
+}
+
+/// Gives the full path for a database at `path`, with a file there, which can be empty. The
+/// program must not have it open yet.
+pub fn database_file(path: &str) -> Result<PathBuf, FileError> {
+    writable(look(path)?, path)?;
+    // Opening it like this changes nothing, but says if that is allowed.
+    let file = OpenOptions::new().append(true).create(true).open(path);
+    file.map_err(problem)?;
+    Path::new(path).canonicalize().map_err(problem)
+}
 
 /// What is at a path.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -23,17 +46,20 @@ enum Found {
 
 impl Disk for RealDisk {
     fn read(&self, path: &str, max: usize) -> Result<Vec<u8>, FileError> {
+        self.check(path)?;
         existing(look(path)?)?;
         read(Path::new(path), max)
     }
 
     fn write(&self, path: &str, text: &str) -> Result<u64, FileError> {
+        self.check(path)?;
         writable(look(path)?, path)?;
         fs::write(path, text).map_err(problem)?;
         Ok(text.len() as u64)
     }
 
     fn append(&self, path: &str, text: &str) -> Result<u64, FileError> {
+        self.check(path)?;
         writable(look(path)?, path)?;
         let file = OpenOptions::new().append(true).create(true).open(path);
         let mut file = file.map_err(problem)?;
@@ -47,6 +73,7 @@ impl Disk for RealDisk {
     }
 
     fn remove(&self, path: &str) -> Result<bool, FileError> {
+        self.check(path)?;
         match look(path)? {
             Found::File => fs::remove_file(path).map_err(problem).map(|()| true),
             Found::Folder => Err(failed("this is a folder")),
@@ -260,6 +287,28 @@ impl SimulatedDisk {
         Err(failed("too many links"))
     }
 
+    /// Fails if the program has this file open as a database, as in a real run.
+    fn check(&self, at: &Path) -> Result<(), FileError> {
+        let changes = self.changes.borrow();
+        let is_open = |change: &Change| match &change.now {
+            // Those who have it open have it too.
+            Now::Database(copied) => Rc::strong_count(copied) > 1,
+            _ => false,
+        };
+        let mut open = changes.iter().filter(|(_, change)| is_open(change));
+        match open.any(|(database, _)| belongs_to(at, database)) {
+            true => Err(is_database()),
+            false => Ok(()),
+        }
+    }
+
+    /// Finds a file that the program is about to change.
+    fn own_target(&self, path: &str) -> Result<PathBuf, FileError> {
+        let at = self.target(path)?;
+        self.check(&at)?;
+        Ok(at)
+    }
+
     /// Finds a file that is about to change.
     fn target(&self, path: &str) -> Result<PathBuf, FileError> {
         let Spot { found, at, .. } = self.find(path)?;
@@ -315,6 +364,8 @@ impl SimulatedDisk {
         let mut is_changed = true;
         let bytes = match self.changes.borrow().get(&at).map(|change| &change.now) {
             Some(Now::Database(copied)) => return Ok(Rc::clone(copied)),
+            // It would destroy what belongs to another one.
+            _ if self.check(&at).is_err() => return Err(is_database()),
             Some(Now::Gone) => None,
             Some(Now::Only(bytes)) => Some(bytes.clone()),
             Some(Now::With(more)) => {
@@ -344,6 +395,9 @@ impl SimulatedDisk {
 impl Disk for SimulatedDisk {
     fn read(&self, path: &str, max: usize) -> Result<Vec<u8>, FileError> {
         let Spot { found, at, .. } = self.find(path)?;
+        if let Some(at) = &at {
+            self.check(at)?;
+        }
         existing(found)?;
         let at = at.ok_or(FileError::NotFound)?;
         let changes = self.changes.borrow();
@@ -359,13 +413,13 @@ impl Disk for SimulatedDisk {
     }
 
     fn write(&self, path: &str, text: &str) -> Result<u64, FileError> {
-        let at = self.target(path)?;
+        let at = self.own_target(path)?;
         self.change(at, path, Now::Only(text.as_bytes().to_vec()))?;
         Ok(text.len() as u64)
     }
 
     fn append(&self, path: &str, text: &str) -> Result<u64, FileError> {
-        let at = self.target(path)?;
+        let at = self.own_target(path)?;
         let database = match self.changes.borrow().get(&at).map(|change| &change.now) {
             Some(Now::Database(copied)) => Some(Rc::clone(copied)),
             _ => None,
@@ -420,6 +474,9 @@ impl Disk for SimulatedDisk {
 
     fn remove(&self, path: &str) -> Result<bool, FileError> {
         let Spot { found, at, link } = self.find(path)?;
+        if let Some(at) = &at {
+            self.check(at)?;
+        }
         match (found, link.or(at)) {
             (Found::File, Some(at)) => self.change(at, path, Now::Gone).map(|()| true),
             (Found::Folder, _) => Err(failed("this is a folder")),
@@ -519,6 +576,8 @@ mod tests {
             let (real, simulated) = (folder("real"), folder("simulated"));
             let before = everything(&simulated);
             let disk = SimulatedDisk::default();
+            let databases = Rc::default();
+            let real_disk = RealDisk { databases };
             let mut done = Vec::new();
             for step in 0..30 {
                 let path = PATHS[next(PATHS.len())];
@@ -535,7 +594,7 @@ mod tests {
                         _ => disk.remove(&path).map(|there| there.to_string()),
                     }
                 };
-                let expected = act(&RealDisk, &real);
+                let expected = act(&real_disk, &real);
                 done.push(format!("{what} {path} {text}: {expected:?}"));
                 let found = act(&disk, &simulated);
                 assert_eq!(found, expected, "run {run}, step {step}: {done:#?}");

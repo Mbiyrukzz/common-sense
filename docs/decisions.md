@@ -362,7 +362,26 @@ a function changes its mind. A warning for each of those would mostly be wrong.
 **Waiting for a database ends after 10 seconds.** A task that waits for its own transaction would otherwise wait forever, and one that
 waits for another would hold up a request for longer than most clients do.
 
+**Commits share the way to the disk.** If each has its own, there are 213 in a second on my laptop. So SQLite only
+writes them to its log, and a thread of ours makes sure that the log is on the disk before the program hears of it. That
+counts for all that were written before, and a small test in Python got to 4,221 in a second. Collecting several transactions into one of
+SQLite would be about as fast, but then one that fails would undo the others.
+
+**Reading can wait for the disk as well.** Otherwise a program could tell somebody about an order that is gone after the power
+has failed. Inside of a transaction this only happens at the `commit`, so not every query in it has to wait.
+
+**After an error of the disk, a database is over.** Some systems forget what they could not write, and say the next time that all is well.
+Nobody knows then what is on the disk, and only opening it again can tell.
+
+**A program cannot read the file of its own database.** This is a strange rule. But on Linux and macOS, closing a file also ends the
+locks that SQLite has on it in the same program. Then another program could remove the log while it is still needed.
+
+**The log can hold up those who change something.** SQLite can only start again at the beginning of its log when nobody reads for a
+moment. With long queries that always overlap, it grew by 3 MB in a second, without an end. So from 64 MB on, changes wait for up to a
+second until those that read are done. If that is not enough, they try it again when the log is twice as long, and wait a little longer.
+
 ## Next, in order
 
 The [roadmap](roadmap.md) has the goals and the order. The first step for [native programs](native.md) is done, and they
-were fast enough. Transactions are done as well. Next are databases in real runs, as [databases](databases.md#steps) says.
+were fast enough. [Databases](databases.md#steps) with SQLite are done as well, also in real runs. What is left for version 0.2 is a
+database in `examples/stock`.

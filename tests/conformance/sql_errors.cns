@@ -99,6 +99,10 @@ fn main() {
     run(db, sql"create table loose as select 1 as a")
     // expect: failed: the table `loose` has to be strict, as in `create table loose (...) strict`
     first(db, sql"select count(*) from sqlite_schema where name = 'loose'") // expect: 0
+    // SQLite makes a table for this that is not strict.
+    run(db, sql"create table numbered (id integer primary key autoincrement, a int) strict") // expect: changed 0
+    first(db, sql"insert into numbered (a) values (5) returning id") // expect: 1
+    run(db, sql"analyze") // expect: changed 0
     first(db, sql"select load_extension('x')") // expect: failed: not authorized
     // After all of that, it still works.
     run(db, sql"update users set email = 'x' where id = 2") // expect: changed 1

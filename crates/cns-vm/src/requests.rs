@@ -1,5 +1,5 @@
 //! How tasks use the network: the servers of a program, the requests that they
-//! get, and those that the program sends.
+//! get, and those that the program sends. Calls to databases that take a while are here as well.
 //!
 //! A task waits for the network as for a channel: its instruction runs again once
 //! there is something for it. What arrives counts as memory of the program from then
@@ -10,6 +10,7 @@ use std::rc::Rc;
 
 use cns_bytecode::{ArgsIdx, Files, Native};
 
+use crate::databases::{Asked, Kept};
 use crate::heap::{Charge, List, Meter, OBJECT, Object, Slot, Text, object};
 use crate::http::{Headers, Request, Response, SendError, path};
 use crate::native::{Registers, Room};
@@ -28,6 +29,8 @@ pub struct Links {
     pub answers: Option<u64>,
     /// The request that it has sent, while it waits for the answer.
     pub sends: Option<u64>,
+    /// The same for a call to a database that takes a while.
+    pub asks: Option<u64>,
 }
 
 /// Everything that is going on.
@@ -39,6 +42,8 @@ pub struct Requests {
     /// When the time is up for each of these.
     deadlines: BTreeSet<(i64, u64)>,
     sent: BTreeMap<u64, Sent>,
+    /// The calls to databases that take a while.
+    pub asked: BTreeMap<u64, Asked>,
     /// How many servers and sent requests there have been.
     count: u64,
 }
@@ -81,7 +86,10 @@ struct Answer {
 
 impl Requests {
     pub fn is_idle(&self) -> bool {
-        self.servers.is_empty() && self.arrived.is_empty() && self.sent.is_empty()
+        self.servers.is_empty()
+            && self.arrived.is_empty()
+            && self.sent.is_empty()
+            && self.asked.is_empty()
     }
 
     /// Whether there is a server that could get some.
@@ -89,9 +97,16 @@ impl Requests {
         self.servers.values().any(|server| !server.has_stopped)
     }
 
-    /// Whether something could happen in the network that a task waits for.
+    /// Whether something could happen in the network or a database that a task waits for.
     pub fn need_network(&self) -> bool {
-        self.are_expected() || !self.sent.is_empty()
+        self.are_expected() || !self.sent.is_empty() || !self.asked.is_empty()
+    }
+
+    /// What came of a call to a database, if that is known.
+    pub fn take_answer(&mut self, id: u64) -> Option<Kept> {
+        let answer = self.asked.get_mut(&id)?.answer.take()?;
+        self.asked.remove(&id);
+        Some(answer)
     }
 
     /// When the time is up for the next request.
@@ -400,6 +415,15 @@ impl<'m> Vm<'m, '_> {
                         self.tasks.arrived(server.task);
                     }
                 }
+                Event::Elsewhere => {}
+            }
+        }
+        let databases = &self.host.databases;
+        while let Some((id, result)) = databases.poll() {
+            let kept = Kept::new(result, &self.meter, databases);
+            if let Some(asked) = self.requests.asked.get_mut(&id) {
+                asked.answer = Some(kept);
+                self.tasks.arrived(asked.task);
             }
         }
     }
@@ -450,6 +474,12 @@ impl<'m> Vm<'m, '_> {
         let (requests, network) = (&mut self.requests, self.host.network);
         if let Some(id) = links.sends {
             requests.hang_up(id, network);
+        }
+        if let Some(id) = links.asks {
+            let asked = requests.asked.remove(&id);
+            if asked.is_some_and(|asked| asked.answer.is_none()) {
+                self.host.databases.forget(id);
+            }
         }
         if let Some(server) = links.listens {
             requests.close(server, network);

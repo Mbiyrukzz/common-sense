@@ -1,4 +1,4 @@
-//! Runs programs that use databases, all in simulated runs.
+//! Runs programs that use databases, nearly all in simulated runs.
 //!
 //! Random queries have to give what Python gets from its own SQLite. Then there are databases
 //! in files: they stay as they are, whatever state they are in, and nothing is left behind.
@@ -754,6 +754,8 @@ fn random_queries_give_the_same_as_in_python() {
             std::fs::write(dir.join(&name), &source).unwrap();
             let (code, out, err) = cns(&dir, &["run", "--seed", "1", &name]);
             assert_eq!((code, err.as_str()), (0, ""), "{name}: {out}");
+            let real = cns(&dir, &["run", &name]);
+            assert_eq!(real, (0, out.clone(), String::new()), "{name}");
             assert!(expected.len() == program.count, "{name}: {expected:#?}");
             let mut rest = out.as_str();
             for (n, line) in expected.iter().enumerate() {
@@ -891,7 +893,7 @@ impl cns_vm::Databases for Recorder {
         _: i64,
     ) -> Result<cns_vm::Answer, cns_vm::Refused> {
         let texts = query.texts.iter().map(|text| text.to_string()).collect();
-        self.0.borrow_mut().push((texts, query.values.clone()));
+        self.0.borrow_mut().push((texts, query.values.to_vec()));
         Ok(cns_vm::Answer::default())
     }
 
@@ -1282,6 +1284,12 @@ fn open(path: String) -> Result<sql.Database, sql.Error> {
     return sql.open(path, [sql"create table t (n int, more text) strict"])
 }
 
+// It is closed at the end.
+fn use_once(path: String) -> Result<Int, sql.Error> {
+    let db = open(path)?
+    return Ok(0)
+}
+
 fn work() -> Result<Int, sql.Error> {
     // With the same steps, and nothing that changes a row.
     let same = open("same.db")?
@@ -1295,9 +1303,9 @@ fn work() -> Result<Int, sql.Error> {
     // This one has other tables, but not had the step.
     let _ = open("behind.db")?
     let _ = open("new.db")?
-    let _ = open("removed.db")?
+    use_once("removed.db")?
     let gone = File.remove("removed.db")
-    let _ = open("both.db")?
+    use_once("both.db")?
     let gone_too = File.remove("both.db")
     let _ = sql.memory([])?
     match sql.open("steps.db", []) { Ok(_) => print("?"), Err(error) => print(error) }
@@ -1442,14 +1450,4 @@ fn nothing_is_left_behind() {
     assert_eq!(left_over(&dir).len(), 2);
     assert_eq!(run(&["run", "--seed", "1", "works.cns"]), Some(0));
     assert_eq!(left_over(&dir), [dir.join("temporary/cns-databases-other")]);
-}
-
-/// Real runs come with a later step.
-#[test]
-fn a_real_run_says_that_it_cannot() {
-    let (dir, _) = numbers("sql-real");
-    let (code, out, _) = cns(&dir, &["run", "main.cns"]);
-    let expected = "databases only work in simulated runs so far; start the program with `--now` \
-                    or `--seed`\n";
-    assert_eq!((code, out.as_str()), (0, expected));
 }

@@ -172,16 +172,16 @@ fn work() -> Result<Int, sql.Error> {
     let clock = new_clock()
     clock.show("own", own(db, sql.memory(tables())?))
     // expect: 0.004s another database: 0
-    // expect: 10.005s run: others were in the way: the database was busy with other transactions for 10 seconds
-    // expect: 20.006s all: others were in the way: the database was busy with other transactions for 10 seconds
-    // expect: 30.007s begin: others were in the way: the database was busy with other transactions for 10 seconds
+    // expect: 10.005s run: others were in the way: the database was busy with something else for 10 seconds
+    // expect: 20.006s all: others were in the way: the database was busy with something else for 10 seconds
+    // expect: 30.007s begin: others were in the way: the database was busy with something else for 10 seconds
     // expect: 30.009s own: 1
     db.run(sql"delete from steps")?
     ten_seconds(db)
     // expect: 3.004s 0: 2
     // expect: 6.007s 1: 2
     // expect: 9.01s 2: 2
-    // expect: 10.001s 4: others were in the way: the database was busy with other transactions for 10 seconds
+    // expect: 10.001s 4: others were in the way: the database was busy with something else for 10 seconds
     // expect: 12.013s 3: 2
     // expect: 12.013s without 01: 1
     return Ok(0)
