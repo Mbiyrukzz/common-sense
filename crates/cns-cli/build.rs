@@ -10,7 +10,7 @@ use std::{env, fs};
 fn main() {
     let crates = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("..");
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
-    for name in ["cns-runtime", "cns-vm", "cns-bytecode"] {
+    for name in ["cns-runtime", "cns-system", "cns-vm", "cns-bytecode"] {
         let folder = crates.join(name);
         println!("cargo::rerun-if-changed={}", folder.join("src").display());
         let manifest = folder.join("Cargo.toml");

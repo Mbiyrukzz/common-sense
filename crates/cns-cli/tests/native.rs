@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use cns_bytecode::{Kind, Native};
 use programs::random_program;
@@ -209,7 +210,7 @@ fn every_program_does_the_same() {
     let (same, not_yet) = (same.into_inner(), not_yet.into_inner());
     println!("{same} programs do the same, {not_yet} need what is missing");
     // With more in native programs, this can only go up.
-    assert!(same >= 78, "only {same} programs");
+    assert!(same >= 95, "only {same} programs");
 }
 
 /// `CNS_PROGRAMS` says how many, and `CNS_FIRST` which is the first.
@@ -316,7 +317,7 @@ fn the_library_fits_the_table() {
         }
     }
     assert_eq!(found, functions.len(), "some are not in the table");
-    assert!(found >= 15);
+    assert!(found >= 59);
 }
 
 #[test]
@@ -439,6 +440,36 @@ fn what_can_go_wrong_when_building() {
     assert_eq!(build(&dir, &["hello.cns"], None).0, 0);
     let args = ["--native", "hello.csbc"];
     fails(&args, None, 2, "a native program is made from the source");
+}
+
+/// Every other test fixes the clock, which native programs cannot.
+#[test]
+fn the_clock_is_that_of_the_computer() {
+    let dir = scratch("clock");
+    let program = dir.join("clock.cns");
+    let source = "fn main() {\n    let now = Time.now()\n    print(now.to_unix())\n    \
+                  print(Time.from_unix(now.to_unix()).date() == now.date())\n}\n";
+    std::fs::write(&program, source).unwrap();
+    let native = dir.join("clock");
+    let args = [
+        "build",
+        "--native",
+        program.to_str().unwrap(),
+        "-o",
+        native.to_str().unwrap(),
+    ];
+    assert!(cns(&args).status.success());
+    let seconds = || {
+        let since = SystemTime::now().duration_since(UNIX_EPOCH);
+        since.unwrap().as_secs()
+    };
+    let before = seconds();
+    let output = Command::new(&native).output().unwrap();
+    let after = seconds();
+    let shown = text(&output.stdout);
+    let (now, same) = shown.trim().split_once('\n').unwrap();
+    assert!((before..=after).contains(&now.parse().unwrap()), "{now}");
+    assert_eq!(same, "true");
 }
 
 /// What is not used any more does not count, and what is used does, for all kinds of objects.

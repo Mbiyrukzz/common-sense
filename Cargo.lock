@@ -81,6 +81,7 @@ dependencies = [
  "cns-ir",
  "cns-sema",
  "cns-syntax",
+ "cns-system",
  "cns-vm",
  "httparse",
  "mio",
@@ -105,6 +106,8 @@ dependencies = [
 name = "cns-runtime"
 version = "0.1.0"
 dependencies = [
+ "cns-bytecode",
+ "cns-system",
  "cns-vm",
 ]
 
@@ -119,6 +122,13 @@ dependencies = [
 [[package]]
 name = "cns-syntax"
 version = "0.1.0"
+
+[[package]]
+name = "cns-system"
+version = "0.1.0"
+dependencies = [
+ "cns-vm",
+]
 
 [[package]]
 name = "cns-vm"

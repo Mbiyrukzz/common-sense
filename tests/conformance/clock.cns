@@ -1,0 +1,10 @@
+// options: --now 2026-12-24T09:30:15.250Z
+
+fn main() {
+    let now = Time.now()
+    print(now)                              // expect: 2026-12-24T09:30:15.250Z
+    print(now.date())                       // expect: 2026-12-24
+    print(Time.now() - now)                 // expect: 0s
+    sleep(Duration.minutes(2))
+    print(Time.now() - now)                 // expect: 2m
+}

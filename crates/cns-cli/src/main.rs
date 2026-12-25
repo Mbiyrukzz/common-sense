@@ -19,12 +19,12 @@ use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::rc::Rc;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ariadne::{Color, Config, IndexType, Label, Report, ReportKind};
 use cns_bytecode::{MAGIC, Module, VerifiedModule};
 use cns_syntax::{Diagnostic, Sources, Text};
-use cns_vm::{Clock, Host, Limits, SimulatedClock, SimulatedNetwork, Trap, TrapKind};
+use cns_system::RealClock;
+use cns_vm::{Host, Limits, SimulatedClock, SimulatedNetwork, Trap, TrapKind};
 
 use crate::databases::{SimulatedDatabases, TemporaryFolder};
 use crate::disk::{RealDisk, SimulatedDisk};
@@ -175,7 +175,7 @@ fn command(args: &[String]) -> Result<(), Failure> {
                 (Some(seeds), _) => simulation.try_seeds(seeds),
                 (None, Some(_)) => simulation.show(seed),
                 (None, None) => {
-                    let clock = &RealClock(Instant::now());
+                    let clock = &RealClock::start();
                     let network = &RealNetwork::new();
                     let files = Rc::<OpenFiles>::default();
                     let databases = RealDatabases::new(Rc::clone(&files), network.events());
@@ -531,36 +531,6 @@ fn show(diag: &Diagnostic, sources: &Sources) {
 /// What the clock first shows with `--seed`, if there is no `--now`: the start of
 /// 2000.
 const SEED_TIME: i64 = 946_684_800_000_000;
-
-/// The clock of this computer, and when the program started.
-struct RealClock(Instant);
-
-fn micros(time: Duration) -> i64 {
-    i64::try_from(time.as_micros()).unwrap_or(i64::MAX)
-}
-
-/// The time now, in microseconds since the start of 1970 in UTC.
-fn unix_time() -> i64 {
-    match SystemTime::now().duration_since(UNIX_EPOCH) {
-        Ok(since) => micros(since),
-        Err(before) => -micros(before.duration()),
-    }
-}
-
-impl Clock for RealClock {
-    fn now(&self) -> i64 {
-        unix_time()
-    }
-
-    fn elapsed(&self) -> i64 {
-        micros(self.0.elapsed())
-    }
-
-    fn wait_until(&self, elapsed: i64) {
-        let left = elapsed.saturating_sub(self.elapsed());
-        std::thread::sleep(Duration::from_micros(left.max(0) as u64));
-    }
-}
 
 /// Shows why a program was stopped, if it was.
 fn show_result(result: Result<(), Trap>) -> Result<(), Failure> {

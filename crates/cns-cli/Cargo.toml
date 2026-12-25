@@ -13,6 +13,7 @@ cns-sema.workspace = true
 cns-ir.workspace = true
 cns-bytecode.workspace = true
 cns-vm.workspace = true
+cns-system.workspace = true
 ariadne = "0.6.0"
 mio = { version = "1.2.6", features = ["net", "os-poll"] }
 rusqlite = { version = "0.43.0", default-features = false, features = ["bundled", "functions", "hooks", "limits"] }

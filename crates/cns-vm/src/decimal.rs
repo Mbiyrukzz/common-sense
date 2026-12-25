@@ -9,6 +9,8 @@ use std::cmp::Ordering;
 
 use cns_bytecode::Decimal;
 
+use crate::TrapKind;
+
 const DIGITS: u32 = Decimal::DIGITS;
 const LIMIT: u128 = Decimal::LIMIT;
 
@@ -291,8 +293,28 @@ pub fn compare(a: Decimal, b: Decimal) -> Ordering {
     })
 }
 
-/// Gives a number exactly `places` digits behind the point, `DIGITS` at most.
-pub fn round(a: Decimal, places: u32, how: Rounding) -> Option<Decimal> {
+/// The result of a calculation, or an error if it has too many digits.
+pub fn fitting(value: Option<Decimal>) -> Result<Decimal, TrapKind> {
+    value.ok_or(TrapKind::DecimalOverflow)
+}
+
+/// The same number, unless it is 0 and nothing can be divided by it.
+pub fn divisor(b: Decimal) -> Result<Decimal, TrapKind> {
+    match b.coefficient() {
+        0 => Err(TrapKind::DivideByZero),
+        _ => Ok(b),
+    }
+}
+
+/// Gives a number exactly `places` digits behind the point, if a Decimal can have that many.
+pub fn round_to(a: Decimal, places: i64, how: Rounding) -> Result<Decimal, TrapKind> {
+    let known = u32::try_from(places).ok().filter(|&n| n <= DIGITS);
+    let known = known.ok_or(TrapKind::NoSuchPlaces { places })?;
+    fitting(round(a, known, how))
+}
+
+/// The same for `DIGITS` places at most.
+fn round(a: Decimal, places: u32, how: Rounding) -> Option<Decimal> {
     let size = a.coefficient().unsigned_abs();
     let negative = a.coefficient() < 0;
     let Some(drop) = a.scale().checked_sub(places) else {
@@ -391,6 +413,11 @@ pub fn from_float(value: f64) -> Option<Decimal> {
     let (whole, fraction) = digits.split_once('.').unwrap_or((digits, ""));
     let exponent = exponent.parse().expect("Rust shows a whole number there");
     from_parts(value.is_sign_negative(), whole, fraction, exponent)
+}
+
+/// The same, or an error if there is none.
+pub fn digits(value: f64) -> Result<Decimal, TrapKind> {
+    from_float(value).ok_or(TrapKind::NotInJson { value })
 }
 
 /// The whole number that this is, if it is one and fits.

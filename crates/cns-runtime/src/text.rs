@@ -6,7 +6,7 @@ use crate::objects::{List, ListKind, New, NewList, Str, Strs, Text, for_c};
 use crate::or_stop;
 
 /// Writes an Option: 0 and the value, or 1 and what is there anyway.
-fn give_option<T>(found: Option<T>, is_none: &mut i64, value: &mut T) {
+pub fn give_option<T>(found: Option<T>, is_none: &mut i64, value: &mut T) {
     *is_none = found.is_none().into();
     if let Some(found) = found {
         *value = found;

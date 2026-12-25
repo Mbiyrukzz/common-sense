@@ -701,7 +701,12 @@ impl Connection {
     fn respond(&mut self, response: Response, all: &mut Shared) {
         let server = all.servers.get(&self.server);
         self.is_last |= !server.is_some_and(|server| matches!(server.state, Takes::All { .. }));
-        let bytes = http1::response(&response, self.is_last, self.only_head, crate::unix_time());
+        let bytes = http1::response(
+            &response,
+            self.is_last,
+            self.only_head,
+            cns_system::unix_time(),
+        );
         self.count(bytes.len(), all);
         match self.out.is_empty() {
             true => self.out = bytes,

@@ -4,11 +4,11 @@
 //! objects to be of the right kind, but verification guarantees that this never
 //! fails. What a word is does not even get checked, see [`Word`].
 
-mod calendar;
+pub mod calendar;
 mod channel;
 mod clock;
 mod databases;
-mod decimal;
+pub mod decimal;
 mod disk;
 mod faults;
 mod heap;

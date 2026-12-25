@@ -97,6 +97,7 @@ uint32_t cns_hash_text(const cns_text *text);
 
 void cns_sort_ints(int64_t *items, size_t count);
 void cns_sort_floats(double *items, size_t count);
+void cns_sort_decimals(int64_t (*items)[2], size_t count);
 void cns_sort_texts(cns_text **items, size_t count);
 
 /* Memory. The program says in CNS_MEMORY how much it may use. What counts is the size of all

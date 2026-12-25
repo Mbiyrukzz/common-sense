@@ -5,6 +5,8 @@
 //! `cns.h` says, as nothing can check that. The C comes from the compiler, and never from
 //! somebody else.
 
+mod calendar;
+mod decimals;
 mod objects;
 mod text;
 
@@ -16,6 +18,8 @@ use std::io::{self, ErrorKind, Write};
 use std::process::exit;
 use std::sync::LazyLock;
 
+use cns_bytecode::Decimal;
+use cns_vm::decimal::compare;
 use cns_vm::text::MakeText;
 use cns_vm::{Pos, TrapKind, append_float, call_lines, float_order, place};
 
@@ -297,4 +301,15 @@ pub unsafe extern "C" fn cns_sort_texts(list: *mut *const Text, count: usize) {
     unsafe {
         items(list, count).sort_unstable_by(|a, b| Str::new(*a).str().cmp(Str::new(*b).str()))
     };
+}
+
+/// Two Ints for each. Equal ones can be told apart, like 1.0 and 1.00, and keep their order.
+///
+/// # Safety
+/// As for `items`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cns_sort_decimals(list: *mut [i64; 2], count: usize) {
+    // SAFETY: the caller promises this.
+    let decimals = unsafe { items(list, count) };
+    decimals.sort_by(|a, b| compare(Decimal::from_words(*a), Decimal::from_words(*b)));
 }

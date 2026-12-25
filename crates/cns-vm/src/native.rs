@@ -187,7 +187,7 @@ impl<'a> Registers<'a> {
 
     /// `None` if there are too many digits.
     fn give_decimal(&mut self, value: Option<Decimal>) -> Result<()> {
-        let words = value.ok_or(TrapKind::DecimalOverflow)?.words();
+        let words = decimal::fitting(value)?.words();
         for (reg, word) in self.results.iter().zip(words) {
             self.words[reg.w()] = word.into();
         }
@@ -339,9 +339,7 @@ pub fn call(
         }
         Native::DecimalDiv | Native::DecimalRem => {
             let (a, b) = decimals(&regs);
-            if b.coefficient() == 0 {
-                return Err(TrapKind::DivideByZero);
-            }
+            let b = decimal::divisor(b)?;
             regs.give_decimal(match func {
                 Native::DecimalDiv => decimal::div(a, b),
                 _ => decimal::rem(a, b),
@@ -359,15 +357,13 @@ pub fn call(
         Native::DecimalToFloat => regs.give(decimal::to_float(regs.decimal(0))),
         Native::IntToDecimal => regs.give_decimal(Some(regs.int(0).into())),
         Native::DecimalRound | Native::DecimalRoundEven | Native::DecimalRoundDown => {
-            let places = regs.int(2);
-            let known = u32::try_from(places).ok().filter(|&n| n <= Decimal::DIGITS);
-            let known = known.ok_or(TrapKind::NoSuchPlaces { places })?;
             let how = match func {
                 Native::DecimalRound => Rounding::Nearest,
                 Native::DecimalRoundEven => Rounding::Even,
                 _ => Rounding::Down,
             };
-            regs.give_decimal(decimal::round(regs.decimal(0), known, how))
+            let rounded = decimal::round_to(regs.decimal(0), regs.int(2), how)?;
+            regs.give_decimal(Some(rounded))
         }
 
         Native::ParseDate => regs.give_option(calendar::parse_date(regs.str(0)).map(|n| [n]), 0),
@@ -438,8 +434,7 @@ pub fn call(
         Native::JsonObject => regs.give_part(json::OBJECT),
 
         Native::FloatDigits => {
-            let value = regs.float(0);
-            let digits = decimal::from_float(value).ok_or(TrapKind::NotInJson { value })?;
+            let digits = decimal::digits(regs.float(0))?;
             regs.give_decimal(Some(digits))
         }
 

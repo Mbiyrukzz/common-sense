@@ -154,13 +154,6 @@ fn not_yet(stmt: &Stmt, body: &Body, collections: &[Contents]) -> Option<&'stati
         StmtKind::Send { .. } | StmtKind::Receive { .. } | StmtKind::Close(_) => {
             return Some("channels");
         }
-        // Ints, Floats and Strings are one value, and Decimals are two.
-        StmtKind::Sort(list) => {
-            let Ty::Collection(idx) = body.locals[*list] else {
-                unreachable!("only collections are sorted");
-            };
-            return (collections[idx.idx()].parts.len() > 1).then_some("decimals");
-        }
         _ => return None,
     };
     match value {
@@ -205,12 +198,8 @@ fn library(func: Native) -> Option<&'static str> {
     // They are named after what they work with.
     let name = format!("{func:?}");
     let about = |words: &[&str]| words.iter().any(|word| name.contains(word));
-    if about(&["Json", "FloatDigits"]) {
+    if about(&["Json"]) {
         Some("JSON")
-    } else if about(&["Decimal"]) {
-        Some("decimals")
-    } else if about(&["Date", "Time", "Duration", "Days", "Now"]) {
-        Some("dates and times")
     } else if about(&["Url", "Request", "Response"]) {
         Some("HTTP")
     } else if about(&["File"]) {
@@ -748,16 +737,18 @@ impl Emitter<'_, '_> {
             }
             StmtKind::Sort(list) => {
                 let (_, parts) = self.parts(*list);
-                let form = match parts[..] {
-                    [Ty::Int] => "ints",
-                    [Ty::Float] => "floats",
-                    [Ty::Str] => "texts",
-                    _ => unreachable!("nothing else can be sorted yet"),
+                let (form, items) = match parts[..] {
+                    [Ty::Int] => ("ints", "&"),
+                    [Ty::Float] => ("floats", "&"),
+                    [Ty::Str] => ("texts", "&"),
+                    // An element is exactly these two.
+                    [Ty::Int, Ty::Int] => ("decimals", "(void *)&"),
+                    _ => unreachable!("nothing else can be sorted"),
                 };
                 self.own(*list, span);
                 line!(
                     self.out,
-                    "    cns_sort_{form}(&v{list}->items->p0, v{list}->head.size);"
+                    "    cns_sort_{form}({items}v{list}->items->p0, v{list}->head.size);"
                 );
             }
             StmtKind::Native {

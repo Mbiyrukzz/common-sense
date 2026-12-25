@@ -13,6 +13,7 @@ cns-sema = { path = "crates/cns-sema" }
 cns-ir = { path = "crates/cns-ir" }
 cns-bytecode = { path = "crates/cns-bytecode" }
 cns-vm = { path = "crates/cns-vm" }
+cns-system = { path = "crates/cns-system" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
