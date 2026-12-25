@@ -89,6 +89,7 @@ at the same time, or that was left by a crash, is copied for a simulated run as 
 - [Design for HTTP](docs/http.md)
 - [Design for JSON from structs](docs/json.md)
 - [Design for databases](docs/databases.md)
+- [Design for native programs](docs/native.md)
 # common-sense
 # common-sense
 # common-sense

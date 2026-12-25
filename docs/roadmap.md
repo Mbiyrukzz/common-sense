@@ -1,14 +1,17 @@
 # Goals and roadmap
 
-*Status: approved. The [open questions](#open-questions) are at the end.*
+*Status: approved on 2026-12-25. It replaces the roadmap from the day before, which was only about backends. The
+[open questions](#open-questions) are at the end.*
 
 ## What this is for
 
-Common Sense is a language for backends: services that answer requests, keep data, and talk to other services. Their worst
-mistakes rarely show while programming. Two requests come at the same moment, an answer gets lost, or a package does something
+Common Sense is a language for software that has to work: services, games, apps, and in the end operating systems. The worst mistakes
+in all of these rarely show while programming. Two things happen at the same moment, an answer gets lost, or a package does something
 that nobody expected. **Common Sense finds such mistakes before others do, and can repeat each of them.**
 
-It is for small teams who run a few services and have nobody who only looks after them.
+That is also the answer to why somebody should not simply use Rust, C++ or Zig. If we give it up to be a little faster, there is none.
+
+It is for small teams who have nobody that only looks after these things.
 
 ## Goals
 
@@ -16,13 +19,13 @@ Each has a way to tell whether it is reached.
 
 | Goal | Reached when | Today |
 |---|---|---|
-| **Mistakes show before they do harm** | For each kind in the [list](#mistakes-to-find), there is a program with it, and `cns run --seeds 1000 --faults` finds it in 10 seconds | 5 of 8 kinds |
-| **A package does only what it may** | No package can use files, the network, a database or the environment without `allow` | all but the environment |
-| **A service needs nothing else** | A shop with accounts, orders and payments is written without anything but `cns` and a database | databases only in simulated runs |
+| **Mistakes show before they do harm** | For each kind in the [list](#mistakes-to-find), there is a program with it, and `cns run --seeds 1000 --faults` finds it in 10 seconds | 5 of 9 kinds |
+| **A package does only what it may** | No package can use files, the network, a database, the environment or raw memory without `allow` | all but the last two, which do not exist yet |
+| **One language from server to kernel** | A service, a game on a phone, and a small kernel are written in it, with C and assembly only at the edges | only services |
+| **As fast as its uses need** | Programs that calculate take at most twice as long as the same in C, and a server answers 10,000 requests per second with a query each, on a laptop | the VM takes 13 to 55 times as long as [native code](native.md#what-i-measured). 38,000 requests without a query |
 | **It can be learned in an afternoon** | Four of five people who know another language build the service of the tutorial in 3 hours, without help | nobody has tried |
-| **The tools never make you wait** | `cns check` takes less than a second for 50,000 lines, and a program starts in less than 10 ms | 0.4 s, and 1.2 ms |
-| **It is fast enough to forget about** | 10,000 requests per second with a query each, on a laptop | 38,000 without one |
-| **It can be trusted** | A security review by others finds nothing that lets a request harm the service. No crash of the VM for 6 months of real use | not started |
+| **The tools never make you wait** | `cns check` takes less than a second for 50,000 lines, and a program starts in less than 10 ms with `cns run` | 0.4 s, and 1.2 ms |
+| **It can be trusted** | A security review by others finds nothing that lets a request harm the service. No crash of the VM or of native code for 6 months of real use | not started |
 
 ### Mistakes to find
 
@@ -35,50 +38,97 @@ Each has a way to tell whether it is reached.
 | Two tasks undo each other's changes to a file | yes |
 | Half of a change stays in the database | with [transactions](databases.md#transactions) |
 | Two transactions overwrite each other | with [transactions](databases.md#transactions) |
-| The program ends in the middle, and starts again with what is there | planned for [0.4](#04-a-real-service-relies-on-it) |
+| The program ends in the middle, and starts again with what is there | planned for [0.7](#07-real-programs-rely-on-it) |
+| An interrupt comes at the wrong moment | planned for [0.5](#05-the-low-level-part) |
 
 ### What it is not for
 
-- Programs for browsers, phones or desktops, and systems without an operating system.
+- **The engines themselves.** A game engine, a toolkit for apps and an operating system are projects of their own, each at least as large as
+  the language. This roadmap makes them possible, and tries that out with a small one of each kind.
 - Calculations with large tables of numbers. There are better languages for that.
-- Being the fastest. If a program has to be easier to understand or faster, the first counts.
 - Many ways to do the same thing. A feature needs a mistake that it prevents, or a program that is too hard without it.
+
+### Rules for the way there
+
+1. **Whoever does not need the low-level part never sees it.** No example, error or tutorial for a normal program mentions small numbers or raw
+   memory.
+2. **Raw memory is marked and has to be allowed.** It is written as `unsafe` and is an [effect](effects.md), so `common.toml` says which packages
+   use it.
+3. **The VM stays,** for trying things out and for simulated runs. Everything in the language works in both, as far as it can.
 
 ## Roadmap
 
 Each version is done when its last line is true, and not on a certain day. Everything larger gets a design first, as before.
 
+### The trial
+
+The first step of [native programs](native.md#steps): numbers, structs, functions and lists become native code.
+
+*Done when* its test programs do the same as in the VM and are at least 10 times as fast. Then we decide whether the rest of this
+roadmap holds. If not, the one from before still does.
+
 ### 0.2: a service that keeps its data
 
 1. [JSON from structs and back](json.md). *Done.*
-2. [Databases](databases.md): SQLite, PostgreSQL and MySQL, in real and simulated runs.
-3. `Env.get`, for settings and passwords, with the effect `env`. It is a part of the fourth step for databases.
+2. [Databases](databases.md#steps), steps 1 to 3: queries, transactions, and SQLite in real runs. The first is *done*.
 
-*Done when* `examples/stock` keeps its stock and orders in each of the three, and can be killed at any moment without losing an
-order.
+*Done when* `examples/stock` keeps its stock and orders in SQLite, and can be killed at any moment without losing an order.
 
-### 0.3: others can try it
+### 0.3: native programs
+
+[The other steps](native.md#steps): the whole language, on Linux and macOS, for processors by Intel, AMD and ARM.
+
+*Done when* every test program does the same in the VM and as a native program, and `examples/stock` runs as a single file.
+
+### 0.4: others can try it
 
 This is the first launch, as a preview that says so.
 
-1. Everything around the language: a licence, `cns` to download for Linux and macOS, and tests that run by themselves for each change.
-2. For each day: `cns new`, `cns test`, which finds the tests and runs them with many seeds, and `cns fmt`.
-3. An extension for VS Code, with colours and the errors of `cns check` while typing.
-4. Queries are checked against the tables when compiling.
-5. Two or three programs of several hundred lines, to find what is missing or annoying in the language. What they need most is
+1. The other steps for [databases](databases.md#steps): PostgreSQL and MySQL, `Env.get` with the effect `env`, and `--faults` for databases.
+2. Everything around the language: a licence, `cns` to download for Linux and macOS, and tests that run by themselves for each change.
+3. For each day: `cns new`, `cns test`, which finds the tests and runs them with many seeds, and `cns fmt`.
+4. An extension for VS Code, with colours and the errors of `cns check` while typing.
+5. Queries are checked against the tables when compiling.
+6. Two or three programs of several hundred lines, to find what is missing or annoying in the language. What they need most is
    built before the launch, and the rest is written down.
-6. A tutorial that builds one service from nothing, with a mistake that `--seeds` finds.
+7. A tutorial that builds one service from nothing, with a mistake that `--seeds` finds.
 
 *Done when* four of five people get through the tutorial in 3 hours without help.
 
-### 0.4: a real service relies on it
+### 0.5: the low-level part
 
-1. What running a service needs: logs with levels and times, numbers for monitoring, and a type for bytes.
+1. Small numbers with and without a sign, Floats with 32 bits, and operations on bits.
+2. Bytes, arrays with a fixed size, and structs whose layout in memory is fixed.
+3. Constants, and functions as values.
+4. Calls to C, and from C.
+5. Raw memory, marked and allowed as above.
+6. Programs without an operating system: no files, no memory that is there by itself, and interrupts. In simulated runs, these come at random
+   moments.
+
+1 to 3 are useful for services too, and also work in the VM.
+
+*Done when* there is a small 2D game for Linux, and a small kernel that starts in an emulator, answers the keyboard and switches between two programs.
+A change to the game shows in less than a second.
+
+### 0.6: more systems, and all cores
+
+1. Several cores. As tasks share nothing that changes, they can run at the same time without new rules for programs. What it
+   costs to count references then has to be measured again.
+2. Building for another system than one's own.
+3. Windows and Android. Android TV comes with that.
+4. TVs that only run web apps, by way of WebAssembly. Samsung supports it since 2020. For LG, it has to be tried out.
+
+*Done when* the game of 0.5 runs on Windows, a phone and a TV, from the same source.
+
+### 0.7: real programs rely on it
+
+1. What running a service needs: logs with levels and times, and numbers for monitoring.
 2. The program ends at random moments in simulated runs, and starts again.
 3. Packages that can be downloaded, with fixed versions and their effects visible before.
-4. Whatever the people who tried 0.3 needed most.
+4. Whatever the people who tried 0.4 needed most.
 
-*Done when* a service of our own has run for 3 months, and there is a simulated run for each mistake that it had.
+*Done when* a service of our own has run for 3 months, and there is a simulated run for each mistake that it had. The game can be
+downloaded, and people have played it for as long.
 
 ### 1.0: others can rely on it
 
@@ -86,27 +136,44 @@ This is the first launch, as a preview that says so.
 2. A security review by somebody from outside, and all that it finds is repaired.
 3. A way to report security problems, and to hear about them.
 
-*Done when* three services by other people have run for 6 months.
+*Done when* three programs by other people have been in use for 6 months.
 
 ### Later, if measurements or users ask for it
 
-A JIT with Cranelift, several VMs to use all cores, [actors](tasks.md#choices), streams and WebSockets, MariaDB,
-OpenAPI, Windows.
+iPhones, [actors](tasks.md#choices), streams and WebSockets, MariaDB, OpenAPI, compiling faster with Cranelift, and consoles, which need a contract
+with their makers.
 
 ## Why in this order
 
-**Data before tools.** Without a database, a tutorial could only build toys, and what people say about those does not help much.
+**The trial comes first.** It is the part that can fail, and all others depend on it. Everything that is added to the language before it may
+have to be built a second time.
 
-**PostgreSQL and MySQL before the launch.** Most people who try the language already have one of them. SQLite is there as well, so
-that nobody needs a server to begin.
+**Then the database.** It is half finished, and works only in simulated runs. A step that is almost there is worth more
+than one that has just begun.
 
-**A real service of our own before 1.0.** Tests only find what somebody thought of.
+**Native programs before the launch.** A single fast file is a reason to try a new language, and is easier to pass on than a file that needs `cns`.
 
-**No JIT for now.** Services mostly wait. For each request with JSON, the VM works for some microseconds, while a commit to the
-disk takes milliseconds.
+**PostgreSQL and MySQL still before the launch.** Most people who try the language already have one of them. But they are not needed to
+find out whether the rest works, so they come after native programs.
 
-**No dates.** How long 0.2 and 0.3 take depends on work. For 0.4 and 1.0, it depends on months of real use that nobody can
+**The launch before the low-level part.** Otherwise it would take very long until somebody else tries anything. For a service,
+nothing is missing by then.
+
+**A game first, with a very small kernel next to it.** A game needs the fewest new parts, and people can see it. It shows whether calls to C and speed are good enough. The kernel shows
+whether the language can do without all that a system offers. If that came later, the library beneath the language might have to be built again.
+
+**No dates.** How long the first versions take depends on work. For 0.7 and 1.0, it depends on months of real use that nobody can
 speed up.
+
+## What it costs
+
+- **The whole way is several times as long** as the one for backends alone. Languages of this kind took many years until others
+  relied on them.
+- **Everything new is built twice,** for the VM and as native code. The library that both share makes this less.
+- **A safety net gets a hole.** A mistake in `cns` can harm the memory of a native program. [How to trust it](native.md#how-to-trust-it)
+  says what we do about it.
+- **The language gets larger.** The first rule above is there so that beginners do not notice.
+- **Some of it cannot be done with code alone.** macOS and iPhones need a Mac to test on, and phones and TVs have to be there as well.
 
 ## Open questions
 
@@ -114,7 +181,8 @@ These need a decision by the owner of the project.
 
 | Question | By | Suggestion |
 |---|---|---|
-| Which licence? | 0.3 | Apache 2.0 or MIT. Both are common, and let companies use it |
-| Is the name free? "Common sense" is hard to find in a search, and may belong to somebody as a brand | 0.3 | look into it before anything is public |
-| Which service of our own runs on it first? | 0.4 | a small one that would not hurt if it stops |
+| Which licence? | 0.4 | Apache 2.0 or MIT. Both are common, and let companies use it |
+| Is the name free? "Common sense" is hard to find in a search, and may belong to somebody as a brand | 0.4 | look into it before anything is public |
+| Who has a Mac, and which phone and TV do we test on? | 0.3, 0.6 | computers that can be rented for the Mac, real devices for the others |
+| Which service of our own runs on it first? | 0.7 | a small one that would not hurt if it stops |
 | Who does the security review, and who pays for it? | 1.0 | |

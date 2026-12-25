@@ -1,0 +1,206 @@
+# Native programs
+
+*Status: approved. The first [step](#steps), the trial, is in progress.*
+
+So far, programs run in the VM. A native program runs directly on the processor, is a single file, and needs no `cns`. That makes
+it many times faster, and it is the first thing that games, apps and operating systems need. The [roadmap](roadmap.md) says what
+comes after it. This document says how native programs are made, what they have in common with the VM, and in which order to
+build it. [Choices](#choices) gives the reasons.
+
+## Example
+
+```
+$ cns build --native
+$ ./shop
+```
+
+| Command | Does |
+|---|---|
+| `cns run` | the same as today, in the VM. For writing and testing a program |
+| `cns build --native [file] [-o out]` | makes a program for this computer |
+| `cns build --c folder [file]` | writes the C, and stops there |
+
+`cns` turns the program into C, and the C compiler of the computer does the rest. That is `cc`, or what `CC` names. Only
+`cns build --native` needs one. If there is none, the error says how to install it.
+
+## What stays the same
+
+**A program does the same in the VM and as a native program.** Where that is not so, it is written here, or it is a bug.
+
+- It prints the same, down to the last digit of a Float.
+- It stops for the same reasons, with the same codes, and shows the active calls:
+
+```
+[R0008] Stopped: no element 3 in a List of 3 elements
+  in inner (deep.cns:2:12)
+  in outer (deep.cns:5:12)
+  in main (deep.cns:9:11)
+```
+
+- Int overflow and positions in a List are always checked. There is no build without checks.
+- All errors when compiling are the same, also those for `allow`.
+- Tasks take turns in the same order as without a seed.
+
+These are different:
+
+| | In the VM | Native |
+|---|---|---|
+| `--seed`, `--seeds`, `--faults`, `--now`, `--budget` | yes | no. Mistakes are looked for in the VM |
+| Nested calls | up to 200,000 | as many as fit in 256 MiB, and in 1 MiB for each other task. Then it is R0003 as well |
+| Memory | counted roughly | counted as allocated, so R0010 can come a little earlier or later. `--memory` is given when building |
+| A mistake in `cns` itself | cannot harm the memory | can. See [How to trust it](#how-to-trust-it) |
+
+## What the C looks like
+
+It is made from MIR, like bytecode. This is the step of the compiler in which every value has a place of its own, and every step
+and check is written out.
+
+- **Values.** An Int is an `int64_t`, a Float a `double`, a Bool a `bool`. As in the VM, each value in a struct is a variable of
+  its own, so the C compiler can keep it in a register.
+- **Functions.** Each version of a generic function is a C function. One that gives several values, such as a function with a `mut`
+  parameter, returns a C struct.
+- **Lists.** The elements are in one piece, as C structs with exactly the types they need. A Bool takes 1 byte there and not 8 as in the VM.
+- **Strings, lists and maps** count references, and are copied when they are changed while somebody else has them. Programs cannot
+  tell, as in the VM.
+- **Checks.** Each operation that can fail is followed by its check, with the place in the source.
+- **Places.** The C says for each line which line of the source it is from. So a debugger shows the `.cns` files.
+
+Some things that C leaves open are fixed. Overflow never happens unchecked, a Float is never calculated with more digits than it
+has, and nothing depends on how C orders two calls in one expression, because there is only one operation in each statement.
+
+## The library
+
+Some of what a program needs is not worth writing as C each time: printing numbers, reading text, decimals, dates, JSON, files,
+HTTP, TLS and SQL. All of it exists in Rust, for the VM. It becomes a library that is linked into native programs, so both do
+the same because it is the same code. A small test that prints two Floats this way takes up 330 KB.
+
+What has to be fast is in the C itself: elements of lists, counting references, and comparing Strings.
+
+## Tasks
+
+Any function may wait, and only its own task pauses. That stays so. In the VM this is simple, because calls are in its own memory.
+In a native program, **each task gets a stack of its own**, and to change tasks means to change the stack. This takes a few lines of
+assembly for each kind of processor.
+
+- A task has 1 MiB of addresses for its stack, but only takes the memory that it uses, at least 4 KB.
+- Each function checks at its start that there is enough room left.
+- The end of a turn is counted as in the VM: 1,000 calls, loop iterations and uses of channels and files.
+
+**Stopping a task has to free what it holds.** That goes for `cancel`, for leaving a `scope` early, and for an error in the
+answer to a request. In the VM, all of a task is in one place. In C, it is spread over the stack. So each function has a single way
+out that frees what it still holds, and after each call it looks whether its task is being stopped. If so, it takes this way.
+
+Only programs that start tasks have any of this, except for the check at the start of a function.
+
+## How to trust it
+
+Until now, no mistake in the compiler could harm the memory of a program, because the VM has no `unsafe` code. With native programs this is no
+longer true, so finding such mistakes is a part of each step:
+
+- **The VM checks the native programs.** Every program in `tests/conformance` has to do the same in both. So do random programs, as
+  many as time allows.
+- **The bytecode is still made and verified** for each native build. So whatever the verifier finds in the VM's version, it also
+  finds here.
+- **In tests, programs watch themselves.** The library counts all objects, which have to be gone at the end, and overwrites memory
+  that was freed. The C is also compiled with the checks that C compilers have for undefined behaviour and for wrong memory accesses.
+- **Planted mistakes.** As for the steps before, the tests have to notice them. In a first try, I left out counting a reference and
+  the check of a position. Both changed what the program printed.
+
+## What I measured
+
+I wrote a translator from bytecode to C to try this out. It knows only numbers, calls and lists, and is not part of the
+project. All five programs gave the same results as in the VM. With the check of the stack and the active calls, on a laptop:
+
+| Program | VM | Native | Times as fast |
+|---|---|---|---|
+| `fib`: calls that do almost nothing else | 1,077 ms | 81 ms | 13 |
+| `particles`: 100,000 of them, moved 60 times | 836 ms | 15 ms | 55 |
+| `matrix`: 200 × 200, multiplied | 347 ms | 17 ms | 21 |
+| `bodies`: 100 that attract each other, 100 steps | 170 ms | 5.5 ms | 31 |
+| `sieve`: primes up to 5 million | 677 ms | 35 ms | 19 |
+
+For `sieve`, a Bool takes 1 byte. With 8, it took 128 ms. It is also the only one without the two checks, but these made no visible
+difference to it. Such times vary by up to a third for no other reason than where the code ends up in memory.
+
+| What it costs | Result |
+|---|---|
+| Check of the stack | 60% for `fib`, nothing I could measure for programs that do more in each function |
+| Keeping the active calls | 51% for `fib`, and nothing for the others |
+| Counting turns | 40 to 90% in short loops. So only programs with tasks do it |
+| A way out of each function after each call | 6% for `fib`, 30% for `particles`. The same applies |
+| Changing tasks, there and back | 0.07 µs |
+| 100,000 tasks that wait | 392 MB. The VM needs 67 MB |
+
+**The C compiler is slow.** For a program of 10,600 lines, which `cns check` reads in 0.04 seconds, GCC takes 15 seconds with `-O2`. In
+eight parts, four at a time, it is 6 seconds, and 1.6 if only one of the parts has changed. That is why the C is divided by file,
+and why `cns run` stays the way to try something out.
+
+## Choices
+
+**C, and not machine code.** There is a C compiler for every system that the roadmap names, from phones to a kernel, and it is
+often the only one that the maker of the system supports. It has been improved for decades. And one can read what comes out. The price
+is the time it takes, and that it has to be installed. Cranelift would be faster at compiling and is written in Rust, but its code is
+slower, and it does not support every processor. LLVM would make code as fast as C does, but is a very large thing to
+depend on. As everything before the last step stays the same, one of them can be added later.
+
+**The VM stays.** It starts in a millisecond, needs nothing else, and can repeat a run exactly. Neither a C compiler nor a native
+program can do this. The price is that everything new in the language is built twice. What only calculates or talks to the
+outside is in the library, and so is built once.
+
+**From MIR, and not from bytecode.** My test used the bytecode, and that works. But its registers all have 64 bits, and small numbers and raw memory,
+which come with the low-level part, have no place there.
+
+**No build without checks.** Most languages offer one, and then programs are tested with checks and used without. The
+checks are part of the times above. Where they are too slow, the C compiler can often prove that one is not needed, and we can help it.
+
+**A stack for each task.** The other way is to turn each function that may wait into one that remembers where it was. That needs less memory,
+and no assembly. But a turn could then only end where a function waits, so a long calculation would hold up all others, and tasks would take
+turns in another order than in the VM. 100,000 tasks at once are rare, and 4 KB for each is still less than a thread takes.
+
+**The active calls are kept while running.** They could also be worked out from the stack when a program stops, which costs nothing before that.
+But this works differently on each system, needs extra information in the program, and would not give the column. If it
+turns out to be too slow in real programs, it can be changed without anybody noticing.
+
+**`unsafe` in one place.** The rule was to have none unless measurements speak for it. They do, and Rust and C cannot call each other
+without it. It is only allowed in a new crate for the library, where C hands over memory, and nowhere else.
+
+**One level of optimization.** `-O2`, always. `-O1` saved a third of the time to compile, but the programs took up to 2.3 times as long. Those who
+want to wait less can use `cns run`.
+
+## In the compiler
+
+- `cns-ir` gets a second way out of MIR, next to `codegen.rs`. Both use the same order of blocks, so that turns are counted alike.
+- `cns-runtime` is new: the library, and the C that goes into each program.
+- The code for decimals, dates and text moves to where the VM and the library can both use it. JSON has to be separated from the
+  objects of the VM first. Files, HTTP and SQL move out of `cns-cli`.
+- Text in the source becomes text in C, so each character that could mean something there has to be written as a number.
+
+## Steps
+
+Each is finished with its tests and a part in the language reference before the next one starts.
+
+1. **The trial.** Numbers, Bool, String constants and `"${...}"`, structs, enums, functions, generic code, lists, `print`, and stopping
+   with the active calls. If a program needs more, the error says what is missing. This covers at least 46 of the 149 test
+   programs and examples that compile. *Test:* these do the same in the VM and as native programs, and so do random ones. `particles`, `matrix`,
+   `bodies`, `sieve` and `fib` are at least 10 times as fast as in the VM.
+   **After this step, you decide whether it goes on.** If not, the roadmap from before still works.
+2. Maps, everything that Strings can do, decimals, dates, JSON and files, and the limit for memory. The C is divided by file, and parts that did
+   not change are used again. *Test:* all programs without tasks. Text with every character arrives as it was.
+3. Tasks and channels. *Test:* all programs that need no seed print the same in the same order. Tasks that are stopped at every
+   possible point leave nothing behind.
+4. HTTP and databases. *Test:* the tests of the real server, the client and SQLite, with native programs. An error in a
+   request ends only that one and frees everything.
+5. Processors of the ARM family with 64 bits, and macOS. *Test:* the same programs there.
+
+Steps 2 to 5 are version 0.3. Step 4 needs [SQLite in real runs](databases.md#steps), which comes before it.
+
+Left for later: Windows, phones and TVs, programs without an operating system, several cores, and the choice of another system than the
+one that `cns` runs on. WebAssembly, which some TVs need, cannot change stacks by itself, so tasks need another way there.
+
+## Not known yet
+
+- Whether Clang gives the same results. Only GCC is installed on the computer where I tried this.
+- Where the library is when `cns` can be downloaded. It has to be there for each system, and is 24 MB before linking even if it does almost
+  nothing. The first step puts it next to `cns`.
+- How fast programs are that mostly use Strings and maps. My test had neither. The VM already does that part in Rust, so the
+  difference will be smaller than above.
