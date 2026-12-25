@@ -1230,8 +1230,10 @@ fn files_can_be_free_again_at_any_time() {
     let service = service.unwrap().port();
     let count = Arc::new(AtomicUsize::new(0));
     let seen = count.clone();
+    let printed = start::place().join("others/printed");
+    let output = printed.clone();
     let port = listen(move |_, mut stream| {
-        seen.fetch_add(1, Ordering::Relaxed);
+        let before = seen.fetch_add(1, Ordering::Relaxed);
         if read_request(&mut stream, &mut Reader::new(1_000)).is_none() {
             return;
         }
@@ -1247,8 +1249,17 @@ fn files_can_be_free_again_at_any_time() {
         std::thread::sleep(Duration::from_millis(300));
         let head = "HTTP/1.1 200 OK\r\nconnection: close\r\ncontent-length: 0\r\n\r\n";
         stream.write_all(head.as_bytes()).unwrap();
-        // This is long, as the program needs a while on a busy computer.
-        std::thread::sleep(Duration::from_millis(2_500));
+        // The program first has to notice that there is nothing left for it. How long that takes
+        // depends on how busy the computer is.
+        let has_noticed = || {
+            let text = std::fs::read_to_string(&output).unwrap_or_default();
+            text.matches("NotSent").count() > before
+        };
+        let start = Instant::now();
+        while !has_noticed() && start.elapsed() < Duration::from_secs(12) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        std::thread::sleep(Duration::from_millis(400));
         drop(others);
     });
     let main = r#"
@@ -1280,7 +1291,9 @@ fn main() {
     let main = main.replace("SERVICE", &service.to_string());
     let dir = folder("others", &main.replace("PORT", &port.to_string()));
     // The service says where it listens.
-    let found = lines(&run_with(&dir, "ulimit -n 40\nexec 2> said", &[]));
+    let _ = std::fs::remove_file(&printed);
+    run_with(&dir, "ulimit -n 40\nexec 2> said > printed", &[]);
+    let found = lines(&std::fs::read_to_string(printed).unwrap());
     assert_eq!(found.len(), 6, "{found:?}");
     for lines in found.chunks(3) {
         assert_eq!(lines[0], ok(""));
