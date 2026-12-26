@@ -18,4 +18,4 @@ fn work(db: sql.Database, name: String) -> Result<Int, sql.Error> {
     return Ok(0)
 }
 
-fn main() { }
+fn main() {}

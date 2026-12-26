@@ -102,18 +102,18 @@ fn work() -> Result<Int, sql.Error> {
     let db = sql.memory(tables())?
     let change = db.begin()?
     show("add", add(change, "tea", 5)) // expect: add: 1
-    show("inside", count(change)) // expect: inside: 1
-    show("outside", outside(db)) // expect: outside: 0
+    show("inside", count(change))      // expect: inside: 1
+    show("outside", outside(db))       // expect: outside: 0
     let items: List<Item> = change.all(sql"select * from items")?
     print("${items[0].name} ${items[0].count}") // expect: tea 5
     change.run(sql"update items set count = count + 1")?
-    show("commit", end(change)) // expect: commit: 2
+    show("commit", end(change))  // expect: commit: 2
     show("outside", outside(db)) // expect: outside: 1
 
     show("early", leaves_early(db)) // expect: early: 2
-    show("outside", outside(db)) // expect: outside: 1
-    show("fails", fails(db)) // expect: fails: there is already one with the same items.name
-    show("outside", outside(db)) // expect: outside: 1
+    show("outside", outside(db))    // expect: outside: 1
+    show("fails", fails(db))        // expect: fails: there is already one with the same items.name
+    show("outside", outside(db))    // expect: outside: 1
     show("goes on", goes_on_after_an_error(db))
     // expect: below 0: this is not allowed: CHECK constraint failed: count >= 0
     // expect: after it: this is not allowed: CHECK constraint failed: count >= 0
@@ -130,15 +130,15 @@ fn work() -> Result<Int, sql.Error> {
     // expect: expected a boolean, or 0 or 1, found another whole number
     // expect: outside: 2
 
-    show("late", late(db, "water")) // expect: late: this is not allowed: FOREIGN KEY constraint failed
-    show("outside", outside(db)) // expect: outside: 2
+    show("late", late(db, "water"))   // expect: late: this is not allowed: FOREIGN KEY constraint failed
+    show("outside", outside(db))      // expect: outside: 2
     show("in time", late(db, "milk")) // expect: in time: 2
-    show("outside", outside(db)) // expect: outside: 3
+    show("outside", outside(db))      // expect: outside: 3
 
     show("undone", new_table(db, false)) // expect: undone: 0
-    show("new", is_there(db, "new")) // expect: new: 0
-    show("done", new_table(db, true)) // expect: done: 2
-    show("new", is_there(db, "new")) // expect: new: 1
+    show("new", is_there(db, "new"))     // expect: new: 0
+    show("done", new_table(db, true))    // expect: done: 2
+    show("new", is_there(db, "new"))     // expect: new: 1
 
     // A query cannot end it.
     let last = db.begin()?

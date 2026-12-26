@@ -2,8 +2,8 @@ pub struct Item {
     value: Int
 
     pub fn new() -> Item { return Item { value: 1 } }
-    fn secret(self) { }
-    fn hidden() { }
+    fn secret(self) {}
+    fn hidden() {}
 }
 
 struct Other {
@@ -13,6 +13,6 @@ struct Other {
 
 pub enum Kind {
     One
-    fn hidden() { }
+    fn hidden() {}
     fn to_string(self) -> String { return "one" }
 }

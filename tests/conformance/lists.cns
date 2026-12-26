@@ -101,7 +101,7 @@ fn main() {
     // expect: Bob 41 admin
     match oldest(users) {
         Some(age) => print(age)     // expect: 41
-        None => { }
+        None => {}
     }
     match oldest([]) {
         Some(age) => print(age)
@@ -141,7 +141,7 @@ fn main() {
         1,
         -2,
         3
-        + 4,
+            + 4,
     ]
     show(many)                      // expect: [1, -2, 7]
 }

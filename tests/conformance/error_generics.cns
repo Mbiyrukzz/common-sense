@@ -1,29 +1,29 @@
 // What is wrong with a generic definition is reported there, even if it is
 // never used.
-struct Bad<T, U, T> { value: T }                     // expect-error: E0335 E0317
-enum Maybe<Int> { No }                               // expect-error: E0301
+struct Bad<T, U, T> { value: T }                         // expect-error: E0335 E0317
+enum Maybe<Int> { No }                                   // expect-error: E0301
 struct Endless<T> { next: Option<Endless<T>>, value: T } // expect-error: E0318
-struct Lookup<K> { names: Map<K, String> }           // expect-error: E0333
-struct Odd<T: Printable> { value: T }                // expect-error: E0304
+struct Lookup<K> { names: Map<K, String> }               // expect-error: E0333
+struct Odd<T: Printable> { value: T }                    // expect-error: E0304
 struct Box<T> { value: T }
 struct Growing<T> { value: T, more: List<Growing<List<T>>> } // expect-error: E0318
 
-fn hidden<Box>(x: Box) { }                           // expect-error: E0301
-fn unused<T>(n: Int) { }                             // expect-error: E0335
-fn give<T>(value: T) -> T { return value }           // expect-error: E0320
-fn same<T>(a: T, b: T) -> Bool { return a == b }     // expect-error: E0313
-fn add<T: Equal>(a: T, b: T) -> T { return a + b }   // expect-error: E0313
-fn neg<T: Text>(a: T) -> T { return -a }             // expect-error: E0313
-fn show<T: Key>(a: T) { print(a) }                   // expect-error: E0322
-fn zero<T: Number>(a: T) -> T { return 0 }           // expect-error: E0310
-fn field<T>(a: T) -> Int { return a.x }              // expect-error: E0316
-fn element<T>(a: T) -> Int { return a[0] }           // expect-error: E0331
-fn method<T>(a: T) { a.push(1) }                     // expect-error: E0206
-fn compare<T>(a: Option<T>) -> Bool { return a == None } // expect-error: E0323
+fn hidden<Box>(x: Box) {}                                          // expect-error: E0301
+fn unused<T>(n: Int) {}                                            // expect-error: E0335
+fn give<T>(value: T) -> T { return value }                         // expect-error: E0320
+fn same<T>(a: T, b: T) -> Bool { return a == b }                   // expect-error: E0313
+fn add<T: Equal>(a: T, b: T) -> T { return a + b }                 // expect-error: E0313
+fn neg<T: Text>(a: T) -> T { return -a }                           // expect-error: E0313
+fn show<T: Key>(a: T) { print(a) }                                 // expect-error: E0322
+fn zero<T: Number>(a: T) -> T { return 0 }                         // expect-error: E0310
+fn field<T>(a: T) -> Int { return a.x }                            // expect-error: E0316
+fn element<T>(a: T) -> Int { return a[0] }                         // expect-error: E0331
+fn method<T>(a: T) { a.push(1) }                                   // expect-error: E0206
+fn compare<T>(a: Option<T>) -> Bool { return a == None }           // expect-error: E0323
 fn keys<T>(a: T) -> Bool { let m: Map<T, Int> = [:]; return true } // expect-error: E0333
-fn mix<A, B>(a: take A, b: B) -> B { return a }      // expect-error: E0310
+fn mix<A, B>(a: take A, b: B) -> B { return a }                    // expect-error: E0310
 
 fn largest<T: Number>(a: T, b: T) -> T { if a > b { return a } return b }
 fn calls<T>(a: T) { largest(a, a) }                  // expect-error: E0334
 
-fn main<T>(x: T) { }                                 // expect-error: E0302
+fn main<T>(x: T) {}                                  // expect-error: E0302

@@ -1,14 +1,14 @@
 struct User { name: String, tags: List<String> }
-struct Keyed { bad: Map<Float, Int> }      // expect-error: E0333
+struct Keyed { bad: Map<Float, Int> }                // expect-error: E0333
 struct Tree { kids: List<Tree>, best: Option<Tree> } // expect-error: E0318
 enum Shape { Circle(Float), Dot }
 struct Late { bad: List<Map<Shape, Int>> } // expect-error: E0333
 
-fn read(xs: List<Int>) { }
-fn change(xs: mut List<Int>) { }
-fn change_two(a: mut Int, b: mut Int) { }
-fn rename(user: mut User) { }
-fn mixed(xs: mut List<Int>, first: Int) { }
+fn read(xs: List<Int>) {}
+fn change(xs: mut List<Int>) {}
+fn change_two(a: mut Int, b: mut Int) {}
+fn rename(user: mut User) {}
+fn mixed(xs: mut List<Int>, first: Int) {}
 
 fn literals() {
     let a = []                       // expect-error: E0323
@@ -64,8 +64,8 @@ fn methods() {
 }
 
 fn loops(users: List<User>, ages: Map<String, Int>) {
-    for x in 5 { }                   // expect-error: E0332
-    for name in ages { }             // expect-error: E0332
+    for x in 5 {}                    // expect-error: E0332
+    for name in ages {}              // expect-error: E0332
     for user in users {
         user.name = "x"              // expect-error: E0306
         let mine = user              // expect-error: E0320
@@ -74,8 +74,8 @@ fn loops(users: List<User>, ages: Map<String, Int>) {
         Some(user) => {
             let mine = user          // expect-error: E0320
         }
-        None => { }
+        None => {}
     }
 }
 
-fn main() { }
+fn main() {}

@@ -8,14 +8,14 @@ fn sort_any<T>(items: mut List<T>) { items.sort() }          // expect-error: E0
 fn less<T: Key>(a: T, b: T) -> Bool { return a < b }         // expect-error: E0313
 fn add<T: Sortable>(a: T, b: T) -> T { return a + b }        // expect-error: E0313
 fn show<T: Sortable>(a: T) { print(a) }                      // expect-error: E0322
-fn sorted<T: Sortable>(items: List<T>) { }
+fn sorted<T: Sortable>(items: List<T>) {}
 
 fn main() {
     let text = "abc"
     print(text.length())              // expect-error: E0316
     print(text.len)                   // expect-error: E0316
     print(text[0])                    // expect-error: E0331
-    for c in text { }                 // expect-error: E0332
+    for c in text {}                  // expect-error: E0332
     text.trim()                       // expect-error: E0307
     print(text.contains())            // expect-error: E0315
     print(text.slice(1))              // expect-error: E0315

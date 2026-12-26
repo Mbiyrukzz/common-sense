@@ -74,15 +74,15 @@ fn main() {
         Err(error) => print(error)
     }
     // expect: 7 8 8
-    print(read("cns-test.txt"))                 // expect: <größe!>
-    print(read("./cns-test.txt"))               // expect: <größe!>
-    print(or(File.write("cns-test.txt", ""), 1))        // expect: 0
-    print(read("cns-test.txt"))                 // expect: <>
+    print(read("cns-test.txt"))                  // expect: <größe!>
+    print(read("./cns-test.txt"))                // expect: <größe!>
+    print(or(File.write("cns-test.txt", ""), 1)) // expect: 0
+    print(read("cns-test.txt"))                  // expect: <>
 
-    show(first_line("cns-test.txt"))            // expect: empty
-    print(or(File.write("cns-test.txt", "a\nb"), 0))    // expect: 3
-    show(first_line("cns-test.txt"))            // expect: a
-    show(first_line("cns-test-none"))           // expect: disk: there is no such file or folder
+    show(first_line("cns-test.txt"))                 // expect: empty
+    print(or(File.write("cns-test.txt", "a\nb"), 0)) // expect: 3
+    show(first_line("cns-test.txt"))                 // expect: a
+    show(first_line("cns-test-none"))                // expect: disk: there is no such file or folder
 
     print(or(copy_file("cns-test.txt", "cns-test-2"), -1))      // expect: 3
     print(or(copy_file("cns-test-none", "cns-test-3"), -1))     // expect: -1

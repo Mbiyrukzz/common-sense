@@ -20,12 +20,12 @@ struct Named { name: String, task: Task<Int> }
 fn what_can_be_a_task() {
     spawn one() // expect-error: E0346
     scope {
-        let a = spawn 5 // expect-error: E0347
-        spawn print("a") // expect-error: E0347
-        let b = spawn [1].len() // expect-error: E0347
+        let a = spawn 5            // expect-error: E0347
+        spawn print("a")           // expect-error: E0347
+        let b = spawn [1].len()    // expect-error: E0347
         let d = spawn one().wait() // expect-error: E0206
-        let e = spawn missing() // expect-error: E0311
-        let f = spawn one(1) // expect-error: E0315
+        let e = spawn missing()    // expect-error: E0311
+        let f = spawn one(1)       // expect-error: E0315
     }
 }
 
@@ -38,7 +38,7 @@ fn what_it_can_change() {
     var n = 1
     var counter = Counter { count: 0 }
     scope {
-        spawn add(mut n) // expect-error: E0348
+        spawn add(mut n)   // expect-error: E0348
         spawn counter.up() // expect-error: E0348
     }
 }
@@ -60,7 +60,7 @@ fn failed() -> Result<Int, Task<Int>> {
     scope {
         let result: Result<Int, Task<Int>> = Err(spawn one())
         let n = result? // expect-error: E0349
-        return Ok(n) // expect-error: E0349
+        return Ok(n)    // expect-error: E0349
     }
 }
 
@@ -76,7 +76,7 @@ fn stored_outside() {
         var task = spawn one()
         scope {
             named.task = spawn one() // expect-error: E0349
-            task = spawn one() // expect-error: E0349
+            task = spawn one()       // expect-error: E0349
             print("${task.wait()}")
         }
     }
@@ -100,7 +100,7 @@ fn copied() {
 
 fn ignored() {
     scope {
-        spawn half(1) // expect-error: E0326
+        spawn half(1)            // expect-error: E0326
         let task = spawn half(1) // expect-error: E0326
         let _ = spawn half(1)
         let used = spawn half(1)
@@ -119,7 +119,7 @@ fn taken_out(borrowed: Task<Int>) {
     scope {
         let tasks = [spawn one()]
         print("${tasks[0].wait()}") // expect-error: E0320
-        tasks[0].cancel() // expect-error: E0320
+        tasks[0].cancel()           // expect-error: E0320
         for task in tasks {
             print("${task.wait()}") // expect-error: E0320
         }
@@ -130,8 +130,8 @@ fn used_as_its_result() -> Result<Int, String> {
     scope {
         let task = spawn one()
         let n: Int = task // expect-error: E0310
-        print("${task}") // expect-error: E0322
-        print(task + 1) // expect-error: E0313
+        print("${task}")  // expect-error: E0322
+        print(task + 1)   // expect-error: E0313
         let other = spawn half(1)
         match other { // expect-error: E0327
             Ok(n) => print("${n}")
@@ -144,24 +144,24 @@ fn used_as_its_result() -> Result<Int, String> {
 fn wrong_methods() {
     scope {
         let task = spawn one()
-        task.stop() // expect-error: E0316
-        task.cancel(1) // expect-error: E0315
-        task.wait_at_most() // expect-error: E0315
-        task.wait_at_most(5) // expect-error: E0310
-        sleep(5) // expect-error: E0310
-        sleep() // expect-error: E0315
-        spawn sleep(Duration.seconds(1)) // expect-error: E0347
+        task.stop()                                              // expect-error: E0316
+        task.cancel(1)                                           // expect-error: E0315
+        task.wait_at_most()                                      // expect-error: E0315
+        task.wait_at_most(5)                                     // expect-error: E0310
+        sleep(5)                                                 // expect-error: E0310
+        sleep()                                                  // expect-error: E0315
+        spawn sleep(Duration.seconds(1))                         // expect-error: E0347
         let soon = spawn one().wait_at_most(Duration.seconds(1)) // expect-error: E0206
-        let nothing = task.cancel() // expect-error: E0312
-        task.wait(1) // expect-error: E0315
-        let map: Map<Task<Int>, Int> = [:] // expect-error: E0333
+        let nothing = task.cancel()                              // expect-error: E0312
+        task.wait(1)                                             // expect-error: E0315
+        let map: Map<Task<Int>, Int> = [:]                       // expect-error: E0333
     }
 }
 
 fn wrong_types(a: Task<Int, Int>) { // expect-error: E0304
     scope {
         let b: Task<Int> = spawn half(1) // expect-error: E0310
-        let c: Task = spawn one() // expect-error: E0310
+        let c: Task = spawn one()        // expect-error: E0310
     }
 }
 
@@ -169,4 +169,4 @@ fn no_end() -> Int {
     scope { let task = spawn one() }
 } // expect-error: E0303
 
-fn main() { }
+fn main() {}

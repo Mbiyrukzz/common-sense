@@ -1,7 +1,7 @@
 // What is sent belongs to whoever receives it.
 struct Order { id: Int, items: List<String> }
 
-fn work(orders: Channel<Order>) { }
+fn work(orders: Channel<Order>) {}
 
 fn forward(from: Channel<Order>, a: Channel<Order>, b: Channel<Order>) {
     for order in from {

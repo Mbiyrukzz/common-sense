@@ -1,6 +1,6 @@
 fn main() {
     var counts = ["a": 1]
     counts["a"] += 1
-    print(counts["a"])  // expect: 2
-    counts["b"] += 1  // expect-trap: R0009
+    print(counts["a"]) // expect: 2
+    counts["b"] += 1   // expect-trap: R0009
 }

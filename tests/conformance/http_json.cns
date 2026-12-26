@@ -39,13 +39,13 @@ fn post<T: ToJson>(value: T) {
 fn main() {
     let request = http.Request.new("POST", "/")
     let item = Item { name: "Earl Grey", kind: Kind.Tea }
-    print(request.with_json(item).body)         // expect: {"name":"Earl Grey","kind":"tea"}
-    print(item.name)                            // expect: Earl Grey
-    print(http.json(200, item).body)            // expect: {"name":"Earl Grey","kind":"tea"}
-    print(http.json(200, Secret { code: 5 }).body) // expect: "hidden"
-    print(http.json(200, "a \"b\"").body)       // expect: "a \"b\""
-    print(http.json(200, 1.50d).body)           // expect: 1.50
-    print(http.json(200, [Some(1), None]).body) // expect: [1,null]
+    print(request.with_json(item).body)                         // expect: {"name":"Earl Grey","kind":"tea"}
+    print(item.name)                                            // expect: Earl Grey
+    print(http.json(200, item).body)                            // expect: {"name":"Earl Grey","kind":"tea"}
+    print(http.json(200, Secret { code: 5 }).body)              // expect: "hidden"
+    print(http.json(200, "a \"b\"").body)                       // expect: "a \"b\""
+    print(http.json(200, 1.50d).body)                           // expect: 1.50
+    print(http.json(200, [Some(1), None]).body)                 // expect: [1,null]
     print(http.json(200, ["a": [Date.new(2026, 12, 24)]]).body) // expect: {"a":["2026-12-24"]}
     // A Json stays what it is.
     let json = Json.Array([Json.Null, Json.Number(1d)])

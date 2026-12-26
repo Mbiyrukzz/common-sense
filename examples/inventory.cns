@@ -26,7 +26,7 @@ fn value(items: List<Item>, stock: Map<String, Int>) -> Float {
     for item in items {
         match stock.get(item.name) {
             Some(amount) => total += item.price * to_float(amount)
-            None => { }
+            None => {}
         }
     }
     return total

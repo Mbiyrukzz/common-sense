@@ -28,4 +28,4 @@ fn unknown(db: other.Database) {
     let all = db.all(sql"select 1")                                     // expect-error: E0323
 }
 
-fn main() { }
+fn main() {}

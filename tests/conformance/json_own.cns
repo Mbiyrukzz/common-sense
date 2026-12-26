@@ -112,20 +112,20 @@ fn read<T: FromJson>(text: String) -> Result<T, String> {
 }
 
 fn main() {
-    show("{'status': 'open', 'by': [], 'counts': null}")    // expect: {"status":"open","by":[],"counts":null}
+    show("{'status': 'open', 'by': [], 'counts': null}")                                                   // expect: {"status":"open","by":[],"counts":null}
     show("{'status': {'paid': 9.50}, 'by': [{'x': {'name': 'a', 'password': 'long enough'}, 'y': null}]}") // expect: {"status":{"paid":9.50},"by":[{"x":{"name":"a"},"y":null}],"counts":null}
-    show("{'status': 'open', 'by': [], 'counts': {'1': 'open', '-2': {'paid': 1}}}") // expect: {"status":"open","by":[],"counts":{"1":"open","-2":{"paid":1}}}
+    show("{'status': 'open', 'by': [], 'counts': {'1': 'open', '-2': {'paid': 1}}}")                       // expect: {"status":"open","by":[],"counts":{"1":"open","-2":{"paid":1}}}
 
     // Where it is stands in front of what they say, which can have a place itself.
-    show("{'status': 'closed'}")                    // expect: status: expected a status: "open", or how much was paid
-    show("{'status': {'paid': 'x'}}")               // expect: status["paid"]: expected a number, found a text
+    show("{'status': 'closed'}")                                                        // expect: status: expected a status: "open", or how much was paid
+    show("{'status': {'paid': 'x'}}")                                                   // expect: status["paid"]: expected a number, found a text
     show("{'status': 'open', 'by': [{}, {'a b': {'name': 'a', 'password': 'short'}}]}") // expect: by[1]["a b"].password: too short
-    show("{'status': 'open', 'by': [{'a b': {'name': 'a'}}]}") // expect: by[0]["a b"].password: missing
-    show("{'status': 'open', 'by': [], 'counts': {'one': 'open'}}") // expect: counts["one"]: not a number
-    show("{'status': 'open', 'by': [], 'counts': {'1': 1}}") // expect: counts["1"]: expected a status: "open", or how much was paid
+    show("{'status': 'open', 'by': [{'a b': {'name': 'a'}}]}")                          // expect: by[0]["a b"].password: missing
+    show("{'status': 'open', 'by': [], 'counts': {'one': 'open'}}")                     // expect: counts["one"]: not a number
+    show("{'status': 'open', 'by': [], 'counts': {'1': 1}}")                            // expect: counts["1"]: expected a status: "open", or how much was paid
 
     print(to_json(Pair { a: Status.Open, b: Pair { a: 1, b: [Date.new(2026, 1, 2)] } })) // expect: ["open",[1,["2026-01-02"]]]
-    print(Pair { a: 1, b: 2 }.to_json())            // expect: [1,2]
+    print(Pair { a: 1, b: 2 }.to_json())                                                 // expect: [1,2]
 
     let note = Note { number: 7, text: "tea" }
     print(note.line())                              // expect: 7 {"number":7,"text":"tea"}

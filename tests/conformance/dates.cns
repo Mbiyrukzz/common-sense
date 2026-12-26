@@ -21,20 +21,20 @@ fn read(text: String) -> String {
 fn main() {
     // Dates.
     let date = Date.new(2026, 12, 24)
-    print(date)                                         // expect: 2026-12-24
+    print(date)                                           // expect: 2026-12-24
     print("${date.year()} ${date.month()} ${date.day()}") // expect: 2026 12 24
-    print(date.weekday())                               // expect: 4
-    print(date.add_days(8))                             // expect: 2027-01-01
-    print(date.add_days(-358))                          // expect: 2025-12-31
-    print(date.add_months(-22))                         // expect: 2025-02-24
-    print(Date.new(2024, 1, 31).add_months(1))          // expect: 2024-02-29
-    print(Date.new(2024, 2, 29).add_years(1))           // expect: 2025-02-28
-    print(Date.new(2024, 2, 29).add_years(-4))          // expect: 2020-02-29
-    print(date.days_until(Date.new(2027, 1, 1)))        // expect: 8
-    print(Date.new(2027, 1, 1).days_until(date))        // expect: -8
-    print(Date.new(1, 1, 1))                            // expect: 0001-01-01
-    print(Date.new(1, 1, 1).weekday())                  // expect: 1
-    print(Date.new(9999, 12, 31).weekday())             // expect: 5
+    print(date.weekday())                                 // expect: 4
+    print(date.add_days(8))                               // expect: 2027-01-01
+    print(date.add_days(-358))                            // expect: 2025-12-31
+    print(date.add_months(-22))                           // expect: 2025-02-24
+    print(Date.new(2024, 1, 31).add_months(1))            // expect: 2024-02-29
+    print(Date.new(2024, 2, 29).add_years(1))             // expect: 2025-02-28
+    print(Date.new(2024, 2, 29).add_years(-4))            // expect: 2020-02-29
+    print(date.days_until(Date.new(2027, 1, 1)))          // expect: 8
+    print(Date.new(2027, 1, 1).days_until(date))          // expect: -8
+    print(Date.new(1, 1, 1))                              // expect: 0001-01-01
+    print(Date.new(1, 1, 1).weekday())                    // expect: 1
+    print(Date.new(9999, 12, 31).weekday())               // expect: 5
 
     print(date == Date.new(2026, 12, 24))               // expect: true
     print(date != Date.new(2026, 12, 24))               // expect: false
@@ -55,18 +55,18 @@ fn main() {
         Some(time) => time
         None => return
     }
-    print(now)                                          // expect: 2026-12-24T09:30:15.250Z
-    print(now.date() == date)                           // expect: true
+    print(now)                                                                  // expect: 2026-12-24T09:30:15.250Z
+    print(now.date() == date)                                                   // expect: true
     print("${now.hour()}:${now.minute()}:${now.second()} ${now.microsecond()}") // expect: 9:30:15 250000
-    print(date.start())                                 // expect: 2026-12-24T00:00:00Z
-    print(now - date.start())                           // expect: 9h 30m 15.25s
-    print(date.start() - now)                           // expect: -9h 30m 15.25s
-    print(now + Duration.hours(15))                     // expect: 2026-12-25T00:30:15.250Z
-    print(now - Duration.microseconds(250_001))         // expect: 2026-12-24T09:30:14.999999Z
-    print(now.to_unix())                                // expect: 1798104615
-    print(Time.from_unix(-1))                           // expect: 1969-12-31T23:59:59Z
-    print(Time.from_unix(-1).hour())                    // expect: 23
-    print((Time.from_unix(0) - Duration.microseconds(1)).to_unix()) // expect: -1
+    print(date.start())                                                         // expect: 2026-12-24T00:00:00Z
+    print(now - date.start())                                                   // expect: 9h 30m 15.25s
+    print(date.start() - now)                                                   // expect: -9h 30m 15.25s
+    print(now + Duration.hours(15))                                             // expect: 2026-12-25T00:30:15.250Z
+    print(now - Duration.microseconds(250_001))                                 // expect: 2026-12-24T09:30:14.999999Z
+    print(now.to_unix())                                                        // expect: 1798104615
+    print(Time.from_unix(-1))                                                   // expect: 1969-12-31T23:59:59Z
+    print(Time.from_unix(-1).hour())                                            // expect: 23
+    print((Time.from_unix(0) - Duration.microseconds(1)).to_unix())             // expect: -1
 
     print(read("2026-12-24T09:30:00Z"))                 // expect: 2026-12-24T09:30:00Z
     print(read("2026-12-24T01:30:00.5+03:00"))          // expect: 2026-12-23T22:30:00.500Z
@@ -76,19 +76,19 @@ fn main() {
 
     // Durations.
     let shift = Duration.hours(7) + Duration.minutes(30)
-    print(shift)                                        // expect: 7h 30m
-    print(shift * 5)                                    // expect: 1d 13h 30m
-    print(2 * shift)                                    // expect: 15h
-    print(shift / 4)                                    // expect: 1h 52m 30s
-    print(-shift - Duration.seconds(1))                 // expect: -7h 30m 1s
-    print(Duration.days(2) - Duration.hours(48))        // expect: 0s
-    print(Duration.milliseconds(-1500))                 // expect: -1.5s
-    print(shift.in_minutes())                           // expect: 450
-    print(shift.in_hours())                             // expect: 7
-    print((-shift).in_hours())                          // expect: -7
-    print("${shift.in_days()} ${shift.in_seconds()}")   // expect: 0 27000
+    print(shift)                                                   // expect: 7h 30m
+    print(shift * 5)                                               // expect: 1d 13h 30m
+    print(2 * shift)                                               // expect: 15h
+    print(shift / 4)                                               // expect: 1h 52m 30s
+    print(-shift - Duration.seconds(1))                            // expect: -7h 30m 1s
+    print(Duration.days(2) - Duration.hours(48))                   // expect: 0s
+    print(Duration.milliseconds(-1500))                            // expect: -1.5s
+    print(shift.in_minutes())                                      // expect: 450
+    print(shift.in_hours())                                        // expect: 7
+    print((-shift).in_hours())                                     // expect: -7
+    print("${shift.in_days()} ${shift.in_seconds()}")              // expect: 0 27000
     print("${shift.in_milliseconds()} ${shift.in_microseconds()}") // expect: 27000000 27000000000
-    print(shift < Duration.hours(8))                    // expect: true
+    print(shift < Duration.hours(8))                               // expect: true
 
     var total = Duration.seconds(0)
     for hours in [1, 2, 3] { total += Duration.hours(hours) }

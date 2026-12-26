@@ -1,22 +1,22 @@
 struct File { n: Int }          // expect-error: E0301
 enum FileError { A }            // expect-error: E0301
 
-fn keep(file: File) { }         // expect-error: E0304
-fn all(files: List<File>) { }   // expect-error: E0304
+fn keep(file: File) {}          // expect-error: E0304
+fn all(files: List<File>) {}    // expect-error: E0304
 
 fn wrong() -> Result<String, String> {
     return Ok(File.read("a")?)  // expect-error: E0325
 }
 
 fn main() {
-    File.write("a", "b")        // expect-error: E0326
-    File.remove("a")            // expect-error: E0326
-    File.open("a")              // expect-error: E0316
-    let read = File.read        // expect-error: E0311
-    let one = File.read(1)      // expect-error: E0310
-    let two = File.write("a")   // expect-error: E0315
-    let size: Int = File.write("a", "b")    // expect-error: E0310
-    let file = File             // expect-error: E0311
+    File.write("a", "b")                 // expect-error: E0326
+    File.remove("a")                     // expect-error: E0326
+    File.open("a")                       // expect-error: E0316
+    let read = File.read                 // expect-error: E0311
+    let one = File.read(1)               // expect-error: E0310
+    let two = File.write("a")            // expect-error: E0315
+    let size: Int = File.write("a", "b") // expect-error: E0310
+    let file = File                      // expect-error: E0311
     match File.read("a") {
         Ok(text) => print(text)
         Err(error) => match error {         // expect-error: E0330
@@ -24,5 +24,5 @@ fn main() {
             Failed(why) => print(why)
         }
     }
-    if FileError.NotFound == FileError.NotText { }  // expect-error: E0313
+    if FileError.NotFound == FileError.NotText {}   // expect-error: E0313
 }

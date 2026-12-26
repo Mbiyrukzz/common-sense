@@ -1,9 +1,9 @@
 struct Order { id: Int, items: List<String> }
 
 // Nobody could tell when such a channel is no longer needed.
-struct Node { name: String, next: Channel<Node> } // expect-error: E0318
-struct Ping { answers: Channel<List<Pong>> } // expect-error: E0318
-enum Pong { Again(Channel<Ping>), Enough } // expect-error: E0318
+struct Node { name: String, next: Channel<Node> }     // expect-error: E0318
+struct Ping { answers: Channel<List<Pong>> }          // expect-error: E0318
+enum Pong { Again(Channel<Ping>), Enough }            // expect-error: E0318
 struct Tree<T> { value: T, others: Channel<Tree<T>> } // expect-error: E0318
 
 // These are fine: a List gets a copy when it is changed.
@@ -15,44 +15,44 @@ struct Channel { size: Int } // expect-error: E0301
 fn one() -> Int { return 1 }
 
 fn making() {
-    let a = Channel.new(5) // expect-error: E0323
-    let b: List<Int> = Channel.new(5) // expect-error: E0310
-    let c: Channel<Int> = Channel.new() // expect-error: E0315
-    let d: Channel<Int> = Channel.new("many") // expect-error: E0310
-    let e: Channel<Int> = Channel.make(5) // expect-error: E0316
-    let f: Channel<Int> = Channel.new // expect-error: E0316
-    Channel.send(5) // expect-error: E0316
-    let g: Channel = Channel.new(5) // expect-error: E0304
-    let h: Channel<Int, Int> = Channel.new(5) // expect-error: E0304
-    let i: Channel<Text> = Channel.new(5) // expect-error: E0304
-    let j: Channel<Int> = 5 // expect-error: E0310
-    let k: Map<Channel<Int>, Int> = [:] // expect-error: E0333
-    let l: Channel<Task<Int>> = Channel.new(5) // expect-error: E0349
+    let a = Channel.new(5)                              // expect-error: E0323
+    let b: List<Int> = Channel.new(5)                   // expect-error: E0310
+    let c: Channel<Int> = Channel.new()                 // expect-error: E0315
+    let d: Channel<Int> = Channel.new("many")           // expect-error: E0310
+    let e: Channel<Int> = Channel.make(5)               // expect-error: E0316
+    let f: Channel<Int> = Channel.new                   // expect-error: E0316
+    Channel.send(5)                                     // expect-error: E0316
+    let g: Channel = Channel.new(5)                     // expect-error: E0304
+    let h: Channel<Int, Int> = Channel.new(5)           // expect-error: E0304
+    let i: Channel<Text> = Channel.new(5)               // expect-error: E0304
+    let j: Channel<Int> = 5                             // expect-error: E0310
+    let k: Map<Channel<Int>, Int> = [:]                 // expect-error: E0333
+    let l: Channel<Task<Int>> = Channel.new(5)          // expect-error: E0349
     let m: Channel<List<Option<Task>>> = Channel.new(5) // expect-error: E0349
     let n: Channel<Question> = Channel.new(5)
 }
 
 fn using(numbers: Channel<Int>, texts: Channel<String>) {
-    numbers.send("a") // expect-error: E0310
-    numbers.send() // expect-error: E0315
-    numbers.send(1, 2) // expect-error: E0315
-    numbers.receive(1) // expect-error: E0315
-    numbers.push(1) // expect-error: E0316
-    numbers.size // expect-error: E0316
-    let nothing = numbers.close() // expect-error: E0312
-    let n: Int = numbers.receive() // expect-error: E0310
-    print(numbers) // expect-error: E0322
-    print("${numbers == numbers}") // expect-error: E0313
-    print(numbers[0]) // expect-error: E0331
-    texts.send(one()) // expect-error: E0310
+    numbers.send("a")                    // expect-error: E0310
+    numbers.send()                       // expect-error: E0315
+    numbers.send(1, 2)                   // expect-error: E0315
+    numbers.receive(1)                   // expect-error: E0315
+    numbers.push(1)                      // expect-error: E0316
+    numbers.size                         // expect-error: E0316
+    let nothing = numbers.close()        // expect-error: E0312
+    let n: Int = numbers.receive()       // expect-error: E0310
+    print(numbers)                       // expect-error: E0322
+    print("${numbers == numbers}")       // expect-error: E0313
+    print(numbers[0])                    // expect-error: E0331
+    texts.send(one())                    // expect-error: E0310
     let other: Channel<String> = numbers // expect-error: E0310
     let _ = numbers.receive()
     numbers.receive()
 }
 
 fn owning(orders: Channel<Order>, order: Order, list: List<Order>) {
-    orders.send(order) // expect-error: E0320
-    orders.send(list[0]) // expect-error: E0320
+    orders.send(order)                       // expect-error: E0320
+    orders.send(list[0])                     // expect-error: E0320
     for order in list { orders.send(order) } // expect-error: E0320
     for order in orders { orders.send(order) }
     orders.send(mut order) // expect-error: E0319 E0320
@@ -61,12 +61,12 @@ fn owning(orders: Channel<Order>, order: Order, list: List<Order>) {
 fn looping(orders: Channel<Order>) {
     for i, order in orders { print(i) } // expect-error: E0332
     for order in orders {
-        order.id = 5 // expect-error: E0306
+        order.id = 5          // expect-error: E0306
         order.items.push("a") // expect-error: E0306
         var order = order
         order.id = 6
     }
-    for n in 5 { } // expect-error: E0332
+    for n in 5 {}  // expect-error: E0332
 }
 
 fn ignoring(results: Channel<Result<Int, String>>) {
@@ -75,4 +75,4 @@ fn ignoring(results: Channel<Result<Int, String>>) {
     for result in results { result? } // expect-error: E0325
 }
 
-fn main() { }
+fn main() {}

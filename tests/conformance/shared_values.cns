@@ -39,13 +39,13 @@ fn main() {
     var sorted = copy(all)
     sorted.sort()
     let changed = with_all_changed(all)
-    print(row(all)) // expect: [book 3][book 1][book 2]
-    print(row(pushed)) // expect: [book 3][book 1][book 2][book 4]
+    print(row(all))      // expect: [book 3][book 1][book 2]
+    print(row(pushed))   // expect: [book 3][book 1][book 2][book 4]
     print(row(inserted)) // expect: [book 5][book 3][book 1][book 2]
-    print(row(removed)) // expect: [book 3][book 2]
-    print(row(popped)) // expect: [book 3][book 1]
-    print(row(sorted)) // expect: [book 1][book 2][book 3]
-    print(row(changed)) // expect: [book 9][book 1][book 2]
+    print(row(removed))  // expect: [book 3][book 2]
+    print(row(popped))   // expect: [book 3][book 1]
+    print(row(sorted))   // expect: [book 1][book 2][book 3]
+    print(row(changed))  // expect: [book 9][book 1][book 2]
 
     // The same for Lists that are inside of others.
     let shelves = [Shelf { name: made(0), books: copy(all) }]
@@ -55,7 +55,7 @@ fn main() {
     others[0].name = "other"
     others[0].books[0] = "first"
     print("${shelves[0].name}: ${row(shelves[0].books)}") // expect: book 0: [book 3][book 1][book 2]
-    print("${others[0].name}: ${row(others[0].books)}") // expect: other: [first][book 2][book 3][book 6]
+    print("${others[0].name}: ${row(others[0].books)}")   // expect: other: [first][book 2][book 3][book 6]
 
     // While going through a List, it can change.
     var growing = [made(1), made(2)]
@@ -70,7 +70,7 @@ fn main() {
 
     var name = made(7)
     let before = name
-    print(renamed(mut name)) // expect: book 7!
+    print(renamed(mut name))   // expect: book 7!
     print("${name} ${before}") // expect: book 7! book 7
 
     // Memory for more elements comes in steps. Each element is larger than what is
@@ -97,8 +97,8 @@ fn main() {
     let short = "ab${1}"
     let long = "ab${12}"
     print("${short == long} ${long == short} ${short == "ab${1}"}") // expect: false false true
-    print("${short < long} ${long < short} ${short <= "ab${1}"}") // expect: true false true
-    print("${"" < short} ${"" == "${""}"} ${"b" > long}") // expect: true true true
+    print("${short < long} ${long < short} ${short <= "ab${1}"}")   // expect: true false true
+    print("${"" < short} ${"" == "${""}"} ${"b" > long}")           // expect: true true true
 
     var numbers = [2.5, -1.0, 1.0e300, 0.0, -0.5, 0.25]
     numbers.sort()

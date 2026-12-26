@@ -1,6 +1,6 @@
 struct Date { day: Int }                       // expect-error: E0301
 
-fn wait(time: Duration) { }
+fn wait(time: Duration) {}
 
 fn total<T: Number>(a: T, b: T) -> T { return a + b }
 

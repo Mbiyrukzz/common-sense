@@ -30,8 +30,8 @@ fn main() {
     print("${"a" <= "a"} ${"b" > "a"} ${"a" >= "b"}")      // expect: true true false
     print("${"" < "a"} ${"ab" < "b"} ${"ab" > "a"}")       // expect: true true true
     // By the number of each character, so capitals come first.
-    print("${"Z" < "a"} ${"z" < "é"} ${"é" < "😀"} ${"10" < "9"}")  // expect: true true true true
-    if "b" >= "a" && !("b" < "a") { print("fine") }        // expect: fine
+    print("${"Z" < "a"} ${"z" < "é"} ${"é" < "😀"} ${"10" < "9"}") // expect: true true true true
+    if "b" >= "a" && !("b" < "a") { print("fine") }               // expect: fine
 
     var numbers = [3, -1, 2, 3, 0]
     numbers.sort()
@@ -63,6 +63,6 @@ fn main() {
     print(is_same("a", "a"))            // expect: true
     match largest(["pear", "plum", "fig"]) {
         Some(name) => print(name)       // expect: plum
-        None => { }
+        None => {}
     }
 }

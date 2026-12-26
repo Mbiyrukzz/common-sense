@@ -88,9 +88,9 @@ fn sum(map: Map<String, List<Int>>) -> Int {
 fn main() {
     var seed = 1
     numbers(mut seed, 20_000, 3_000) // expect: 967 658687
-    numbers(mut seed, 3_000, 10) // expect: 4 43260
-    numbers(mut seed, 3_000, 40) // expect: 20 912840
-    print(texts(mut seed, 10_000)) // expect: 195 276191 20 1486
+    numbers(mut seed, 3_000, 10)     // expect: 4 43260
+    numbers(mut seed, 3_000, 40)     // expect: 20 912840
+    print(texts(mut seed, 10_000))   // expect: 195 276191 20 1486
 
     // One that is only added to at the end and taken from at the start, and so has many gaps.
     var queue: Map<Int, Pair> = [:]
@@ -122,7 +122,7 @@ fn main() {
     nested["n3"][true] = [9: "nine"]
     var all = ""
     for name, by in nested { for is_even, last in by { for i, text in last { all += "${name}${is_even}${i}${text} " } } }
-    print(all.len()) // expect: 762
+    print(all.len())                                                 // expect: 762
     print("${before["n3"][true].len()} ${nested["n3"][true].len()}") // expect: 5 1
 
     // Changes of one part of a value do not show in a copy either.

@@ -72,10 +72,10 @@ fn work() -> Result<Int, sql.Error> {
 
     // How many rows are different now.
     print(db.run(sql"update items set count = count + ${10} where count < ${3}")?) // expect: 3
-    print(db.run(sql"update items set count = 0 where count > ${100}")?) // expect: 0
-    print(db.run(sql"create table others (id int) strict")?) // expect: 0
+    print(db.run(sql"update items set count = 0 where count > ${100}")?)           // expect: 0
+    print(db.run(sql"create table others (id int) strict")?)                       // expect: 0
     print(db.run(sql"insert into others values (1), (2) on conflict do nothing")?) // expect: 2
-    print(db.run(sql"delete from items")?) // expect: 7
+    print(db.run(sql"delete from items")?)                                         // expect: 7
     let new: List<Item> = db.all(sql"insert into items values ('a', 1), ('b', 2) returning *")?
     print(new.len()) // expect: 2
     let first: Option<Item> = db.first(sql"delete from items returning *")?

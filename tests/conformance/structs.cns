@@ -62,10 +62,10 @@ fn main() {
     show(swap) // expect: 2 1
 
     // Values that are never stored in a variable.
-    show(make(4))         // expect: 4 40
-    print(make(5).b)      // expect: 50
+    show(make(4))                            // expect: 4 40
+    print(make(5).b)                         // expect: 50
     print(make(1).a + make(2).b * make(3).a) // expect: 61
-    print(Pair { a: 7, b: 8 }.b) // expect: 8
+    print(Pair { a: 7, b: 8 }.b)             // expect: 8
 
     // In a condition, a struct value needs parentheses.
     if (Pair { a: 1, b: 2 }).a == 1 && pair.a == 1 {

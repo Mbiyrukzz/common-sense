@@ -1,56 +1,56 @@
 enum Option { A }                // expect-error: E0301
 enum Shape { Circle(Float), Square(Float), Dot }
-struct Shape { a: Int }          // expect-error: E0301
-enum Nothing { }                 // expect-error: E0318
-enum Twice { A, A }              // expect-error: E0317
+struct Shape { a: Int }              // expect-error: E0301
+enum Nothing {}                      // expect-error: E0318
+enum Twice { A, A }                  // expect-error: E0317
 enum Chain { End, More(Int, Chain) } // expect-error: E0318
-struct Node { next: Option<Node> } // expect-error: E0318
+struct Node { next: Option<Node> }   // expect-error: E0318
 enum Color { Red, Green }
 
 fn Some() {}                     // expect-error: E0301
 
 fn values(shape: Shape, color: Color, n: Int) {
-    let a = Shape.Triangle       // expect-error: E0316
-    let b = Shape.Circle         // expect-error: E0324
+    let a = Shape.Triangle         // expect-error: E0316
+    let b = Shape.Circle           // expect-error: E0324
     let c = Shape.Circle(1.0, 2.0) // expect-error: E0324
-    let d = Shape.Circle(1)      // expect-error: E0310
-    let e = Shape                // expect-error: E0311
-    let f = None                 // expect-error: E0323
-    let g = Ok(1)                // expect-error: E0323
-    let h: Int = None            // expect-error: E0310
-    let i: Option<Int> = 5       // expect-error: E0310
+    let d = Shape.Circle(1)        // expect-error: E0310
+    let e = Shape                  // expect-error: E0311
+    let f = None                   // expect-error: E0323
+    let g = Ok(1)                  // expect-error: E0323
+    let h: Int = None              // expect-error: E0310
+    let i: Option<Int> = 5         // expect-error: E0310
     let j: Option<Int> = Some("x") // expect-error: E0310
-    let k: Option = None         // expect-error: E0304
-    let l: Int<Int> = 1          // expect-error: E0304
-    let m = Some(1, 2)           // expect-error: E0324
-    print(shape)                 // expect-error: E0322
-    print(shape == shape)        // expect-error: E0313
+    let k: Option = None           // expect-error: E0304
+    let l: Int<Int> = 1            // expect-error: E0304
+    let m = Some(1, 2)             // expect-error: E0324
+    print(shape)                   // expect-error: E0322
+    print(shape == shape)          // expect-error: E0313
     print(color == Color.Red)
     Color.Red                    // expect-error: E0307
 }
 
 fn matches(shape: Shape, color: Color, n: Int) -> Int {
-    match shape { Circle(r) => { } } // expect-error: E0330
-    match n { _ => { } }         // expect-error: E0327
+    match shape { Circle(r) => {} } // expect-error: E0330
+    match n { _ => {} }             // expect-error: E0327
     match color {
-        Red => { }
-        Blue => { }              // expect-error: E0316
-        Green => { }
-        _ => { }                 // expect-error: E0328
+        Red => {}
+        Blue => {}               // expect-error: E0316
+        Green => {}
+        _ => {}                  // expect-error: E0328
     }
     match color {
-        _ => { }
-        Red => { }               // expect-error: E0328
+        _ => {}
+        Red => {}                // expect-error: E0328
     }
     match shape {
-        Circle => { }            // expect-error: E0324
-        Dot(a) => { }            // expect-error: E0324
+        Circle => {}             // expect-error: E0324
+        Dot(a) => {}             // expect-error: E0324
         _ => 5                   // expect-error: E0307
     }
     let a = match color { Red => 1, Green => "x" } // expect-error: E0310
-    let b = match color { Red => 1, Green => { } } // expect-error: E0329
+    let b = match color { Red => 1, Green => {} }  // expect-error: E0329
     let c = match color { Red => 1, Green => { return 2 } }
-    match color { Red => return 1, Green => { } }
+    match color { Red => return 1, Green => {} }
 }                                // expect-error: E0303
 
 fn fails() -> Result<Int, String> {

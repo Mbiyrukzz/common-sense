@@ -72,12 +72,12 @@ fn main() {
             keep(job) // expect: kept a
             state = State.Idle
         }
-        _ => { }
+        _ => {}
     }
     print(label(state)) // expect: idle
 
     print(unwrap(State.Running(job("b"))).name) // expect: b
-    print(unwrap(state).name) // expect: default
+    print(unwrap(state).name)                   // expect: default
 
     let maybe = Some(job("c"))
     match maybe {
@@ -87,7 +87,7 @@ fn main() {
             mine.name = "changed"
             keep(mine) // expect: kept changed
         }
-        None => { }
+        None => {}
     }
 
     // `?` and matches inside struct values, next to values still needed.

@@ -33,11 +33,11 @@ fn sum(text: String) -> Option<Int> {
 
 fn main() {
     let text = "Common Sense"
-    print(text.len())                          // expect: 12
-    print("".len())                            // expect: 0
-    print("${text.contains("on S")} ${text.contains("on s")}")            // expect: true false
-    print("${text.starts_with("Com")} ${text.starts_with("Sense")}")      // expect: true false
-    print("${text.ends_with("Sense")} ${text.ends_with("Com")}")          // expect: true false
+    print(text.len())                                                       // expect: 12
+    print("".len())                                                         // expect: 0
+    print("${text.contains("on S")} ${text.contains("on s")}")              // expect: true false
+    print("${text.starts_with("Com")} ${text.starts_with("Sense")}")        // expect: true false
+    print("${text.ends_with("Sense")} ${text.ends_with("Com")}")            // expect: true false
     print("${text.contains("")} ${"".starts_with("")} ${"".contains("a")}") // expect: true true false
 
     print(position(text, "n"))                 // expect: at 5
@@ -75,22 +75,22 @@ fn main() {
     print(["a", "b", "c"].join(""))            // expect: abc
     print(["only"].join(", "))                 // expect: only
 
-    print("[${"  a b \t\n".trim()}]")          // expect: [a b]
-    print("[${"   ".trim()}] [${"ab".trim()}]")  // expect: [] [ab]
-    print("${"Straße ñ".to_upper()} ${"ÀB C".to_lower()}")  // expect: STRASSE Ñ àb c
-    print("${"abc".to_upper()} ${"ABC1".to_lower()}")       // expect: ABC abc1
-    print("ΟΔΟΣ".to_lower())                   // expect: οδος
+    print("[${"  a b \t\n".trim()}]")                      // expect: [a b]
+    print("[${"   ".trim()}] [${"ab".trim()}]")            // expect: [] [ab]
+    print("${"Straße ñ".to_upper()} ${"ÀB C".to_lower()}") // expect: STRASSE Ñ àb c
+    print("${"abc".to_upper()} ${"ABC1".to_lower()}")      // expect: ABC abc1
+    print("ΟΔΟΣ".to_lower())                               // expect: οδος
 
     print("a-b-c".replace("-", ", "))          // expect: a, b, c
     print("a-b-c".replace("-", ""))            // expect: abc
     print("abc".replace("x", "y"))             // expect: abc
     print("aaa".replace("aa", "b"))            // expect: ba
 
-    print("${int("42")} ${int("-7")} ${int("007")}")                // expect: 42 -7 7
+    print("${int("42")} ${int("-7")} ${int("007")}")                     // expect: 42 -7 7
     print("${int("9223372036854775807")} ${int("9223372036854775808")}") // expect: 9223372036854775807 no Int
-    print("${int("")}, ${int(" 1")}, ${int("+1")}, ${int("1.0")}")  // expect: no Int, no Int, no Int, no Int
-    print("${float("2.5")} ${float("-3")} ${float("1e3")}")         // expect: 2.5 -3.0 1000.0
-    print("${float("inf")}, ${float(".5")}, ${float("1e999")}")     // expect: no Float, no Float, no Float
+    print("${int("")}, ${int(" 1")}, ${int("+1")}, ${int("1.0")}")       // expect: no Int, no Int, no Int, no Int
+    print("${float("2.5")} ${float("-3")} ${float("1e3")}")              // expect: 2.5 -3.0 1000.0
+    print("${float("inf")}, ${float(".5")}, ${float("1e999")}")          // expect: no Float, no Float, no Float
     for line in ["1, 2, 39", "1, two"] {
         match sum(line) {
             Some(total) => print(total)        // expect: 42

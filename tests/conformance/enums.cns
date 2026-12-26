@@ -42,15 +42,15 @@ fn number(n: Int) -> Int {
 }
 
 fn main() {
-    print(describe(Payment.Waiting))           // expect: waiting
-    print(describe(Payment.Paid(9.5)))         // expect: paid 9.5
-    print(describe(Payment.Failed("card", 7))) // expect: failed: card (7)
+    print(describe(Payment.Waiting))                              // expect: waiting
+    print(describe(Payment.Paid(9.5)))                            // expect: paid 9.5
+    print(describe(Payment.Failed("card", 7)))                    // expect: failed: card (7)
     print("${is_open(Status.Pending)} ${is_open(Status.Closed)}") // expect: true false
 
     // Variants without values can be compared.
     let status = Status.Active
-    print(status == Status.Active) // expect: true
-    print(status != Status.Active) // expect: false
+    print(status == Status.Active)  // expect: true
+    print(status != Status.Active)  // expect: false
     print(Status.Pending == status) // expect: false
 
     // Enums without structs inside are copied.
@@ -59,7 +59,7 @@ fn main() {
     order.payment = Payment.Paid(1.0)
     order.status = Status.Closed
     print("${describe(before)}, ${describe(order.payment)}") // expect: waiting, paid 1.0
-    print(status == Status.Active) // expect: true
+    print(status == Status.Active)                           // expect: true
 
     // Values are evaluated from left to right.
     let failed = Payment.Failed(loud("x"), number(3))
@@ -79,7 +79,7 @@ fn main() {
                 print(text) // expect: skipped 2
                 continue
             }
-            Waiting => { }
+            Waiting => {}
         }
     }
     print(total) // expect: 4.0
@@ -87,7 +87,7 @@ fn main() {
     // A match is a value anywhere, also around other values.
     let base = 100
     let sum = base + match status { Active => 1, _ => 2 } + base
-    print(sum) // expect: 201
+    print(sum)                                                                 // expect: 201
     print("${match status { Pending => "p", Active => "a", Closed => "c" }}!") // expect: a!
 
     // What a name stands for is a copy, so changing the original is fine.
@@ -97,7 +97,7 @@ fn main() {
             changing = Payment.Waiting
             print("${amount} ${describe(changing)}") // expect: 5.0 waiting
         }
-        _ => { }
+        _ => {}
     }
 
     // `break` in an arm belongs to the loop around the match.

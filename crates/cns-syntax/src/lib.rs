@@ -4,6 +4,7 @@
 pub mod ast;
 mod derive;
 pub mod diag;
+pub mod format;
 mod lexer;
 mod modules;
 mod parser;

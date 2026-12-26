@@ -34,7 +34,7 @@ fn change_other(b: mut Box) {
             b.other += item.id
             print("${item.id} ${b.other}")
         }
-        None => { }
+        None => {}
     }
 }
 
@@ -51,7 +51,7 @@ fn main() {
 
     var b = Box { item: Some(Item { id: 3, tag: Some("x") }), other: 1 }
     print(or(tag_of(b), "-")) // expect: 3:x
-    change_other(mut b) // expect: 3 4
+    change_other(mut b)       // expect: 3 4
     b.item = None
     print(or(tag_of(b), "-")) // expect: -
 
@@ -78,7 +78,7 @@ fn main() {
                 if mine.id == 1 { continue }
                 print(mine.id)
             }
-            None => { }
+            None => {}
         }
     }
     // expect: 0

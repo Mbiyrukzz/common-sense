@@ -2,4 +2,4 @@ import money
 import main                         // expect-error: E0209
 import bank                         // expect-error: E0209
 
-pub fn show(it: money.Money) { }
+pub fn show(it: money.Money) {}

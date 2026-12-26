@@ -6,7 +6,7 @@ fn same<T>(value: take T) -> T { return value }
 fn next_to<T>(value: take T) -> T {
     scope {
         let task = spawn same(value) // expect-error: E0349
-        return task.wait() // expect-error: E0349
+        return task.wait()           // expect-error: E0349
     }
 }
 

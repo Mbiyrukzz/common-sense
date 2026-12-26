@@ -32,8 +32,8 @@ fn main() {
     var steps = first_steps()
     steps.push(sql"alter table people add column age int")
     show(count(path, steps, sql"select count(age) + count(*) from people")) // expect: 2
-    attempt(path, steps) // expect: ok
-    attempt("./" + path, steps) // expect: ok
+    attempt(path, steps)                                                    // expect: ok
+    attempt("./" + path, steps)                                             // expect: ok
     attempt(path, first_steps())
     // expect: this database has had 3 steps, but the program only knows 2, so the program is too old for it
     // Only the words of a step matter.
@@ -51,8 +51,8 @@ fn main() {
     steps.push(sql"insert into new_people select * from people")
     steps.push(sql"drop table people")
     steps.push(sql"alter table new_people rename to people")
-    show(count(path, steps, sql"select count(*) from pets")) // expect: 1
-    show(count(path, steps, sql"delete from people where id = 1 returning id")) // expect: 1
+    show(count(path, steps, sql"select count(*) from pets"))                                               // expect: 1
+    show(count(path, steps, sql"delete from people where id = 1 returning id"))                            // expect: 1
     show(count(path, steps, sql"select (select count(*) from pets) + 10 * (select count(*) from people)")) // expect: 21
 
     // All new steps count, or none of them.
@@ -85,9 +85,9 @@ fn main() {
 
     // The program can also remove the file, or write something else into it.
     match File.remove(path) { Ok(there) => print(there), Err(error) => print(error) } // expect: true
-    attempt(path, first_steps()) // expect: ok
+    attempt(path, first_steps())                                                      // expect: ok
     let _ = File.write("other.db", "This is a text and not a database, whatever its name says, and it is long enough for one.")
-    attempt("other.db", []) // expect: cannot open `other.db`: file is not a database
+    attempt("other.db", [])          // expect: cannot open `other.db`: file is not a database
     attempt("no/such/folder.db", []) // expect: cannot open `no/such/folder.db`: there is no such folder
-    attempt(".", []) // expect: cannot open `.`: this is a folder
+    attempt(".", [])                 // expect: cannot open `.`: this is a folder
 }

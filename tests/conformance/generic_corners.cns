@@ -84,7 +84,7 @@ fn main() {
     print(unwrap(r, 0))                             // expect: 3
     let bad: Result<Int, String> = Err("bad")
     print(unwrap(bad, 1))                           // expect: error bad
-                                                    // expect: 1
+    // expect: 1
     let e: Either<Int, String> = Either.Left(1)
     print(side(e))                                  // expect: left
     print(side(flip(e)))                            // expect: right
@@ -123,9 +123,9 @@ fn main() {
     add(mut set, "a")
     print(set.entries.len())                        // expect: 1
     print(sum([1, 2], 0))                           // expect: sum 3
-                                                    // expect: 3
+    // expect: 3
     print(sum([0.5], 1.0))                          // expect: sum 1.5
-                                                    // expect: 1.5
+    // expect: 1.5
     print(label([1: "one"], 1))                     // expect: 1=one
     print(label([true: "yes"], false))              // expect: no false
     print(even("x", 10))                            // expect: true

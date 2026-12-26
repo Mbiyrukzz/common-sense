@@ -22,8 +22,8 @@ fn main() {
     var ages = ["Ann": 30, "Bo": 41]
     ages["Cy"] = 7
     ages["Ann"] = 31
-    print("${ages.len()} ${ages["Ann"]}")      // expect: 3 31
-    print("${ages.has("Bo")} ${ages.has("bo")}")  // expect: true false
+    print("${ages.len()} ${ages["Ann"]}")        // expect: 3 31
+    print("${ages.has("Bo")} ${ages.has("bo")}") // expect: true false
 
     // Entries keep the order in which they were added.
     for name, age in ages {
@@ -55,7 +55,7 @@ fn main() {
 
     match ages.get("Cy") {
         Some(age) => print(age)                // expect: 7
-        None => { }
+        None => {}
     }
 
     for word, times in count(["a", "b", "a", "c", "a"]) {
@@ -72,9 +72,9 @@ fn main() {
     print(answers[1 > 2])                      // expect: no
     var stock: Map<Color, Int> = [Color.Red: 5, Color.Blue: 0]
     stock[Color.Green] = 2
-    print("${stock[Color.Red]} ${stock[Color.Green]}")  // expect: 5 2
-    print(stock.keys()[1] == Color.Blue)       // expect: true
-    print("${stock.values().len()}")           // expect: 3
+    print("${stock[Color.Red]} ${stock[Color.Green]}") // expect: 5 2
+    print(stock.keys()[1] == Color.Blue)               // expect: true
+    print("${stock.values().len()}")                   // expect: 3
 
     // Structs and lists as values.
     var accounts: Map<Int, Account> = [:]

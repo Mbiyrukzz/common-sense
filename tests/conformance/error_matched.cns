@@ -10,9 +10,9 @@ fn main() {
     var state = State.Busy(job())
     match state {
         Busy(job) => keep(job)
-        Idle => { }
+        Idle => {}
     }
-    match state { _ => { } }        // expect-error: E0501
+    match state { _ => {} }         // expect-error: E0501
 
     state = State.Busy(job())
     match state {
@@ -20,7 +20,7 @@ fn main() {
             keep(job)
             print(job.name)         // expect-error: E0501
         }
-        Idle => { }
+        Idle => {}
     }
 
     state = State.Busy(job())
@@ -29,7 +29,7 @@ fn main() {
             state = State.Idle
             print(job.name)         // expect-error: E0502
         }
-        Idle => { }
+        Idle => {}
     }
 
     state = State.Busy(job())
@@ -40,7 +40,7 @@ fn main() {
                 reset(mut state)
             }
         }
-        Idle => { }
+        Idle => {}
     }
 
     let a = Some(job())

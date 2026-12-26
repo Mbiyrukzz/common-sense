@@ -7,22 +7,22 @@ struct User {
     fn new(name: String) -> User { return User { name: name, age: 0 } }
     fn older(mut self) { self.age += 1 }
     fn greet(self) -> String { return "hi" }
-    fn greet(self) { }                      // expect-error: E0317
-    fn age(self) -> Int { return 1 }        // expect-error: E0317
-    fn reads(self) { self.age = 2 }         // expect-error: E0306
-    fn calls(self) { self.older() }         // expect-error: E0306
-    fn taken(take self) { self.age = 2 }    // expect-error: E0306
-    fn give(self) -> User { return self }   // expect-error: E0320
-    fn lend(mut self) -> User { return self }   // expect-error: E0320
-    fn none() -> Int { return self.age }    // expect-error: E0311
-    fn ends(self) -> Int { }                // expect-error: E0303
+    fn greet(self) {}                         // expect-error: E0317
+    fn age(self) -> Int { return 1 }          // expect-error: E0317
+    fn reads(self) { self.age = 2 }           // expect-error: E0306
+    fn calls(self) { self.older() }           // expect-error: E0306
+    fn taken(take self) { self.age = 2 }      // expect-error: E0306
+    fn give(self) -> User { return self }     // expect-error: E0320
+    fn lend(mut self) -> User { return self } // expect-error: E0320
+    fn none() -> Int { return self.age }      // expect-error: E0311
+    fn ends(self) -> Int {}                   // expect-error: E0303
 }
 
 enum Color {
     Red
     Green
 
-    fn Red() { }                            // expect-error: E0317
+    fn Red() {}                             // expect-error: E0317
     fn best() -> Color { return Color.Green }
     fn dark(self) -> Bool { return false }
 }
@@ -31,8 +31,8 @@ struct Box<T> {
     value: T
 
     fn size() -> Int { return 1 }           // expect-error: E0335
-    fn with<U>(self) { }                    // expect-error: E0335
-    fn again<T>(self, item: T) { }          // expect-error: E0317
+    fn with<U>(self) {}                     // expect-error: E0335
+    fn again<T>(self, item: T) {}           // expect-error: E0317
     fn show(self) { print(self.value) }     // expect-error: E0322
     fn get(self) -> T { return copy(self.value) }
 }

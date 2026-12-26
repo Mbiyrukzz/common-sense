@@ -2221,6 +2221,44 @@ test "nobody pays twice" with faults {
 This is like `--faults`, and with 1,000 seeds, as mistakes of this kind are rarer. `examples/stock` has such a test. Most other tests expect that a request arrives, so there is no
 option for all of them.
 
+## Formatting
+
+`cns fmt` puts spaces and empty lines where they are in all files, so that nobody has to think about them:
+
+```
+fn sum( numbers:List<Int> )->Int{
+  var sum=0 // of all
+  for n in numbers{ sum+=n } // one by one
+
+
+  return sum
+}
+```
+
+```
+fn sum(numbers: List<Int>) -> Int {
+    var sum = 0                   // of all
+    for n in numbers { sum += n } // one by one
+
+    return sum
+}
+```
+
+- Line breaks stay where they are. It never joins two lines, and never breaks one.
+- Each level gets four spaces. Operators have a space on both sides, and a comma has one behind it.
+- Of several empty lines in a row, one is left.
+- What a comment, a String or `sql"..."` says never changes. If lines that follow each other have comments at their ends, these start in the same
+  column.
+- A file with a mistake in its grammar stays as it is, and the mistake is shown.
+
+| Command | Does |
+|---|---|
+| `cns fmt` | formats all files in `src` of the project in the current folder |
+| `cns fmt orders.cns` | formats only this one |
+| `cns fmt --check` | changes nothing, but names the files that are not formatted. The exit code is 1 if there are any |
+
+There are no options, so that all programs look the same.
+
 ## Native programs
 
 ```

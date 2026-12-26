@@ -154,7 +154,7 @@ fn handle<S: Service>(service: S, id: Int) {
             give_response(id, response.status, response.headers, response.body)
         }
         // It had to wait for too long, and was answered without the program.
-        None => { }
+        None => {}
     }
 }
 

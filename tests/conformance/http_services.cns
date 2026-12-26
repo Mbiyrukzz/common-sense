@@ -74,18 +74,18 @@ fn main() {
         let server = spawn http.serve(8080, shop)
         print(get("http://localhost:8080/stock/tea"))         // expect: 200 10
         // It took this long to arrive.
-        print(Time.now() - start)                        // expect: 0.001s
+        print(Time.now() - start)                                        // expect: 0.001s
         print(get("http://LOCALHOST:8080/stock/${http.encode("café")}")) // expect: 200 3
-        print(get("http://127.0.0.1:8080/stock/milk"))        // expect: 404 we do not sell milk
-        print(get("http://[::1]:8080"))                       // expect: 404 there is no GET /
-        print(get("http://localhost:8080?a=b"))               // expect: 404 there is no GET /?a=b
+        print(get("http://127.0.0.1:8080/stock/milk"))                   // expect: 404 we do not sell milk
+        print(get("http://[::1]:8080"))                                  // expect: 404 there is no GET /
+        print(get("http://localhost:8080?a=b"))                          // expect: 404 there is no GET /?a=b
 
         let order = http.Request.new("POST", "http://localhost:8080/echo?a#b").with_header("X-Kind", " big ")
         var with_body = copy(order)
         with_body.body = "hello"
         match http.send(with_body, Duration.seconds(1)) {
             Ok(response) => {
-                print("${response.status} ${response.body}")  // expect: 201 big: hello
+                print("${response.status} ${response.body}")                           // expect: 201 big: hello
                 match response.header("x-url") { Some(url) => print(url), None => {} } // expect: /echo?a
             }
             Err(error) => print(error)
@@ -107,9 +107,9 @@ fn main() {
         print(text(http.send(hurry, Duration.milliseconds(1_500)))) // expect: no answer: there was no answer within 1.5s
         // Without enough time to arrive, nobody has seen it.
         print(text(http.send(hurry, Duration.microseconds(500)))) // expect: not sent: it could not be sent within 0.0005s
-        print(text(slow.wait()))                              // expect: 200 at last
-        print(get("http://localhost:8080/wordy")) // expect: bad answer: the answer has more than 64 KiB before the body
-        print(stop_early())                                   // expect: gave up
+        print(text(slow.wait()))                                  // expect: 200 at last
+        print(get("http://localhost:8080/wordy"))                 // expect: bad answer: the answer has more than 64 KiB before the body
+        print(stop_early())                                       // expect: gave up
 
         // The service only sees what was not stopped on its way.
         for time in [500, 1_500] {

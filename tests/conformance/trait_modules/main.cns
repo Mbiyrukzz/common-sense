@@ -27,6 +27,6 @@ fn main() {
     print(use_hidden(Both { value: 4 }))         // expect: 4 saved both
 
     let box = store.Box { value: i.Item.new("cake") }
-    print(box.label())                           // expect: [item cake]
-    print(store.Box { value: i.Item.new("pie") }.label())    // expect: [item pie]
+    print(box.label())                                    // expect: [item cake]
+    print(store.Box { value: i.Item.new("pie") }.label()) // expect: [item pie]
 }

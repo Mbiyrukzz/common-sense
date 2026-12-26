@@ -13,7 +13,7 @@ trait Numbered: Keyed {
 }
 
 // Only names what belongs together.
-trait Entity: Saved + Numbered { }
+trait Entity: Saved + Numbered {}
 
 struct User: Entity {
     id: Int

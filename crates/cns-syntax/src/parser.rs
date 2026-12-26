@@ -4,6 +4,8 @@
 //! if that line starts with a binary operator other than `-`, or anywhere
 //! inside parentheses or square brackets.
 
+use std::collections::HashSet;
+
 use crate::ast::*;
 use crate::derive::{Code, NEW_SQL, TO_SQL};
 use crate::lexer::{StrTok, Tok, Token};
@@ -23,6 +25,23 @@ type Parse<T> = Result<T, Reported>;
 
 /// `in_std` allows functions without a body, which are part of the VM.
 pub fn parse(tokens: &[Token], in_std: bool, diags: &mut Vec<Diagnostic>) -> File {
+    parse_all(tokens, in_std, diags).0
+}
+
+/// Which of the tokens are the `<` and `>` of a type, and do not compare anything.
+pub fn type_brackets(
+    tokens: &[Token],
+    in_std: bool,
+    diags: &mut Vec<Diagnostic>,
+) -> HashSet<usize> {
+    parse_all(tokens, in_std, diags).1
+}
+
+fn parse_all(
+    tokens: &[Token],
+    in_std: bool,
+    diags: &mut Vec<Diagnostic>,
+) -> (File, HashSet<usize>) {
     let mut p = Parser {
         in_std,
         tokens,
@@ -31,6 +50,7 @@ pub fn parse(tokens: &[Token], in_std: bool, diags: &mut Vec<Diagnostic>) -> Fil
         parens: 0,
         header: false,
         tallest: 0,
+        type_brackets: HashSet::new(),
         diags,
     };
     let mut file = File::default();
@@ -66,7 +86,7 @@ pub fn parse(tokens: &[Token], in_std: bool, diags: &mut Vec<Diagnostic>) -> Fil
             }
         }
     }
-    file
+    (file, p.type_brackets)
 }
 
 struct Parser<'t, 'd> {
@@ -84,6 +104,8 @@ struct Parser<'t, 'd> {
     /// The height of the tallest expression so far. `match` needs this because
     /// its arms may hold whole blocks.
     tallest: u32,
+    /// Where there is a `<` or `>` of a type. Only right if there are no mistakes.
+    type_brackets: HashSet<usize>,
     diags: &'d mut Vec<Diagnostic>,
 }
 
@@ -528,6 +550,7 @@ impl<'t> Parser<'t, '_> {
     /// `<T, U: Key + Text>` after the name of what is being defined, if present.
     fn type_params(&mut self) -> Parse<Vec<TypeParam>> {
         let mut params = Vec::new();
+        let open = self.pos;
         if !self.eat(&Tok::Lt) {
             return Ok(params);
         }
@@ -539,6 +562,7 @@ impl<'t> Parser<'t, '_> {
                 break;
             }
         }
+        self.type_brackets.extend([open, self.pos]);
         self.expect(Tok::Gt)?;
         Ok(params)
     }
@@ -555,6 +579,7 @@ impl<'t> Parser<'t, '_> {
             }
             let mut span = name.span();
             let mut args = Vec::new();
+            let open = p.pos;
             if p.eat(&Tok::Lt) {
                 loop {
                     args.push(p.ty()?);
@@ -562,6 +587,7 @@ impl<'t> Parser<'t, '_> {
                         break;
                     }
                 }
+                p.type_brackets.extend([open, p.pos]);
                 span = span.to(p.expect(Tok::Gt)?);
             }
             Ok(TypeExpr { name, args, span })
@@ -1181,6 +1207,8 @@ impl<'t> Parser<'t, '_> {
             parens: 1,
             header: false,
             tallest: 0,
+            // No type can be written in here.
+            type_brackets: HashSet::new(),
             diags: self.diags,
         };
         let expr = hole.expr()?;

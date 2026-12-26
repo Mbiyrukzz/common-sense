@@ -65,14 +65,14 @@ fn work() -> Result<Int, sql.Error> {
 
     let pair: Option<Pair> = None
     // That a column is missing is wrong also if there are no rows.
-    failure(db, sql"select 1 as first where false", pair) // expect: there is no column `second`
+    failure(db, sql"select 1 as first where false", pair)                   // expect: there is no column `second`
     failure(db, sql"select 1 as first, 'a' as second, 'b' as second", pair) // expect: there are two columns called `second`
-    failure(db, sql"select null as first, 'a' as second", pair) // expect: first: expected a whole number, found null
+    failure(db, sql"select null as first, 'a' as second", pair)             // expect: first: expected a whole number, found null
     let int: Option<Int> = None
-    failure(db, sql"select 1, 2", int) // expect: this needs a struct with `sql.Row`, as there are 2 columns
-    failure(db, sql"select 1.5", int) // expect: expected a whole number, found a number with a point
+    failure(db, sql"select 1, 2", int)     // expect: this needs a struct with `sql.Row`, as there are 2 columns
+    failure(db, sql"select 1.5", int)      // expect: expected a whole number, found a number with a point
     failure(db, sql"select 'secret'", int) // expect: expected a whole number, found a text
-    failure(db, sql"select x'00'", int) // expect: x'00': bytes cannot be read yet
+    failure(db, sql"select x'00'", int)    // expect: x'00': bytes cannot be read yet
     let text: Option<String> = None
     failure(db, sql"select 1", text) // expect: expected a text, found a whole number
     let truth: Option<Bool> = None
@@ -89,7 +89,7 @@ fn work() -> Result<Int, sql.Error> {
     failure(db, sql"select '{'", value) // expect: expected JSON, found another text
     let color: Option<Color> = None
     failure(db, sql"select 'Green'", color) // expect: expected `Red` or `dark green`, found another text
-    failure(db, sql"select 1", color) // expect: expected a text, found a whole number
+    failure(db, sql"select 1", color)       // expect: expected a text, found a whole number
     return Ok(0)
 }
 

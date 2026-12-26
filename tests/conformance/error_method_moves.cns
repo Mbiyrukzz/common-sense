@@ -35,6 +35,6 @@ fn main() {
             maybe.clear()
             print(inside.size())                // expect-error: E0502
         }
-        No => { }
+        No => {}
     }
 }

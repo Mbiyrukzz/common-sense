@@ -19,9 +19,9 @@ fn first_multiple(of: Int, above: Int) -> Int {
 }
 
 fn main() {
-    print(classify(-5)) // expect: negative
-    print(classify(0))  // expect: zero
-    print(classify(5))  // expect: positive
+    print(classify(-5))          // expect: negative
+    print(classify(0))           // expect: zero
+    print(classify(5))           // expect: positive
     print(first_multiple(7, 50)) // expect: 56
 
     var sum = 0
@@ -74,10 +74,10 @@ fn main() {
 
 // Loops with nothing in them.
 fn empty_loops(n: Int) {
-    for i in 0..n { }
-    while n < 0 { }
+    for i in 0..n {}
+    while n < 0 {}
     while true {
-        if n > 0 { } else { }
+        if n > 0 {} else {}
         while true { break }
         if true { return }
     }

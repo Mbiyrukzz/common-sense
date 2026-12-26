@@ -1,6 +1,6 @@
 // `spin` never ends, so it is compiled and verified but not called.
 fn spin() {
-    while true { }
+    while true {}
 }
 
 fn main() {

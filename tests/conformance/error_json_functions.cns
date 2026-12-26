@@ -13,20 +13,20 @@ struct Same: FromJson { b: String }             // expect-error: E0301
 
 struct Returns: ToJson + FromJson {
     a: Int
-    fn to_json(self) -> String { return "" }    // expect-error: E0342
-    fn from_json(json: Json) -> Result<Returns, Int> { return Err(1) }  // expect-error: E0342
+    fn to_json(self) -> String { return "" }                           // expect-error: E0342
+    fn from_json(json: Json) -> Result<Returns, Int> { return Err(1) } // expect-error: E0342
 }
 
 struct Takes: ToJson + FromJson {
     a: Int
-    fn to_json(take self) -> Json { return Json.Null }  // expect-error: E0342
-    fn from_json(self, json: Json) -> Result<Takes, String> { return Err("") }  // expect-error: E0342
+    fn to_json(take self) -> Json { return Json.Null }                         // expect-error: E0342
+    fn from_json(self, json: Json) -> Result<Takes, String> { return Err("") } // expect-error: E0342
 }
 
 struct More<T: FromJson>: ToJson + FromJson {
     a: Option<T>
-    fn to_json(self, b: Int) -> Json { return Json.Null }   // expect-error: E0342
-    fn from_json(json: String) -> Result<More<T>, String> { return Err("") }    // expect-error: E0342
+    fn to_json(self, b: Int) -> Json { return Json.Null }                    // expect-error: E0342
+    fn from_json(json: String) -> Result<More<T>, String> { return Err("") } // expect-error: E0342
 }
 
 struct Other: FromJson {
@@ -54,7 +54,7 @@ trait Shown: ToJson { fn show(self) }
 
 struct No: Shown {                              // expect-error: E0342
     a: Int
-    fn show(self) { }
+    fn show(self) {}
 }
 
 trait Hidden { fn to_json(self) -> Json { return Json.Null } }

@@ -18,7 +18,6 @@ fn show(message: String) {
     match other { Ok(_) => print("?"), Err(why) => print(why) }
 }
 
-
 fn main() {
     show("too short")
     // expect: inner: too short

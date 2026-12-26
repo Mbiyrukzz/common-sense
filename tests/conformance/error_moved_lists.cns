@@ -1,6 +1,6 @@
 struct Bag { items: List<Int>, name: String }
 
-fn eat(xs: take List<Int>) { }
+fn eat(xs: take List<Int>) {}
 
 fn main() {
     let a = [1]
@@ -28,7 +28,7 @@ fn main() {
             maybe = None
             print(list.len()) // expect-error: E0502
         }
-        None => { }
+        None => {}
     }
 
     var e = [1]

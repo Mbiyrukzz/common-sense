@@ -1,6 +1,6 @@
 struct Decimal { x: Int }                      // expect-error: E0301
 
-fn pay(amount: Decimal) { }
+fn pay(amount: Decimal) {}
 fn add<T: Number>(a: T, b: T) -> T { return a + b }
 
 fn main() {

@@ -7,7 +7,7 @@ struct C: stroe.Storable { x: Int }                      // expect-error: E0337
 struct Hidden { x: Int }
 trait Inner { fn inner(self) }
 
-pub fn asks<T: Inner>(value: T) { }                      // expect-error: E0339
+pub fn asks<T: Inner>(value: T) {}                       // expect-error: E0339
 pub struct Wide<T: Inner> { value: T }                   // expect-error: E0339
 pub trait Shows { fn show(self) -> Hidden }              // expect-error: E0339
 pub struct D: store.Maker<Hidden> {                      // expect-error: E0339

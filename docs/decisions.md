@@ -511,13 +511,16 @@ build stops if `cns` needs more than that.
 **A release is a draft first.** A tag is made quickly, also by mistake, and what is public once has been seen. So the last step is by hand.
 
 **`test` is a word of the language, and tests stand next to the code.** A name for a test is a sentence, and it can use what is private in its file.
-[The design](tools.md#choices) says more about this and the other choices for `cns test`.
+[The design](tools.md#choices) says more about this and the other choices for `cns test` and `cns fmt`.
 
 **`cns test` tries 100 seeds without being asked, but only one if the seed decides nothing.** The VM knows: there was never more than one task
 that could go on, and nothing asked for a random number. So nobody has to mark the tests that need many runs.
 
 **An error without a text form still says something in a test.** `?` stops a test with any `Err`. If its type cannot be shown, the name of the variant is,
 or that of the type. Otherwise, people would have to write a text form only to use `?` in a test.
+
+**`cns fmt` works on tokens, not on the tree.** The tree has no comments and no line breaks, and both have to stay. Afterwards it reads its result again. If that
+is not the same program with the same comments, it writes nothing.
 
 ## Next, in order
 
@@ -526,4 +529,4 @@ are fast enough. [Databases](databases.md#steps) with SQLite are done as well, a
 0.2 is done. So is 0.3, the other steps for native programs, on Linux with processors by Intel, AMD and ARM. macOS is still to be tried. Next is
 0.4. Its first part is done: PostgreSQL and MySQL, simulated runs with both, and `--faults` for all databases. Next is everything around
 the language. The licence is there, and so are tests for each change and `cns` to download. Both still have to show on GitHub that they work, and macOS is to be tried
-there. Of the commands for each day, `cns test` is done.
+there. Of the commands for each day, `cns test` and `cns fmt` are done.

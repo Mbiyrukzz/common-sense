@@ -24,7 +24,7 @@ fn main() {
 
     // The whole URL and only the end of it have the same path.
     let far = http.Request.new("GET", "https://shop.example/stock/tea#top")
-    print(far.is("GET", "/stock/tea"))                       // expect: true
+    print(far.is("GET", "/stock/tea"))                                    // expect: true
     print(http.Request.new("GET", "https://shop.example").is("GET", "/")) // expect: true
 
     // A name appears once. To send several, there is the list.
@@ -45,8 +45,8 @@ fn main() {
     print("${json.status} ${json.body} ${json.is_ok()}")     // expect: 200 {"a":"b"} true
     let empty = http.Response.new(299).with_header("Location", "/a")
     print("${empty.body}${empty.headers.len()} ${empty.is_ok()}") // expect: 1 true
-    print(show(empty.header("location")))                    // expect: `/a`
-    print(http.Response.new(300).is_ok())                    // expect: false
+    print(show(empty.header("location")))                         // expect: `/a`
+    print(http.Response.new(300).is_ok())                         // expect: false
 
     print(http.encode("a b/c?d=é&_~"))                       // expect: a%20b%2Fc%3Fd%3D%C3%A9%26_~
     for text in ["", "a+b", "100%", "tea & \"milk\"\n"] {

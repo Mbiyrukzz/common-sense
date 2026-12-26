@@ -28,4 +28,4 @@ struct Fine: ToJson + FromJson {
     fn to_json(self) -> Json { return Json.Null }
 }
 
-fn main() { }
+fn main() {}

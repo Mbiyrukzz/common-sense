@@ -30,7 +30,7 @@ enum Round: Shape {
     fn scale(mut self, by: Float) {
         match self {
             Circle(r) => self = Round.Circle(r * by)
-            Dot => { }
+            Dot => {}
         }
     }
     fn name(self) -> String { return "round" }

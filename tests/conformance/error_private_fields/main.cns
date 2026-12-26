@@ -24,7 +24,7 @@ fn main() {
     let b = bank.Account { owner: "Bo" }                    // expect-error: E0338
     let c = bank.Account { owner: 1, balance: "x" }         // expect-error: E0338 E0310 E0310
     let d = bank.Box { value: None }                        // expect-error: E0338 E0323
-    let e = bank.Box { }                                    // expect-error: E0338
+    let e = bank.Box {}                                     // expect-error: E0338
     let f = bank.Bare { value: 1 }                          // expect-error: E0338
     print(bank.bare().value)                                // expect-error: E0338
     print(bank.bare().other)                                // expect-error: E0316

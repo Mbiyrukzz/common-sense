@@ -24,11 +24,11 @@ fn main() {
     let c = "n: " + 1       // expect-error: E0313
     wants("text")           // expect-error: E0310
     wants(1, 2)             // expect-error: E0315
-    if 1 { }                // expect-error: E0310
+    if 1 {}                 // expect-error: E0310
     let d = nothing()       // expect-error: E0312
     1 + 2                   // expect-error: E0307
     let e = !1              // expect-error: E0313
-    for i in 0..1.5 { }     // expect-error: E0310
+    for i in 0..1.5 {}      // expect-error: E0310
     // One mistake is reported once, not at every use.
     let f = unknown         // expect-error: E0311
     print(f + 1)

@@ -76,41 +76,41 @@ fn show(result: Result<String, String>) {
 
 fn main() {
     print(to_json([Status.Open, Status.Shipped, Status.Lost])) // expect: ["open","in-transit","Lost"]
-    print(to_json([Two.First, Two.Second]))     // expect: ["","\"\\\n$"]
-    print(to_json([Some(One.Only), None]))      // expect: ["Only",null]
+    print(to_json([Two.First, Two.Second]))                    // expect: ["","\"\\\n$"]
+    print(to_json([Some(One.Only), None]))                     // expect: ["Only",null]
 
-    status("'open'")                            // expect: 1
-    status("'in-transit'")                      // expect: 2
-    status("'Lost'")                            // expect: 3
-    status("'Shipped'")                         // expect: expected "open", "in-transit" or "Lost", found another text
-    status("'OPEN'")                            // expect: expected "open", "in-transit" or "Lost", found another text
-    status("''")                                // expect: expected "open", "in-transit" or "Lost", found another text
-    status("0")                                 // expect: expected "open", "in-transit" or "Lost", found a number
-    status("null")                              // expect: expected "open", "in-transit" or "Lost", found null
-    status("['open']")                          // expect: expected "open", "in-transit" or "Lost", found a list
-    status("{'open': 1}")                       // expect: expected "open", "in-transit" or "Lost", found an object
-    match One.from_json(Json.Bool(true)) { Ok(_) => print("?"), Err(why) => print(why) } // expect: expected "Only", found a boolean
+    status("'open'")                                                                      // expect: 1
+    status("'in-transit'")                                                                // expect: 2
+    status("'Lost'")                                                                      // expect: 3
+    status("'Shipped'")                                                                   // expect: expected "open", "in-transit" or "Lost", found another text
+    status("'OPEN'")                                                                      // expect: expected "open", "in-transit" or "Lost", found another text
+    status("''")                                                                          // expect: expected "open", "in-transit" or "Lost", found another text
+    status("0")                                                                           // expect: expected "open", "in-transit" or "Lost", found a number
+    status("null")                                                                        // expect: expected "open", "in-transit" or "Lost", found null
+    status("['open']")                                                                    // expect: expected "open", "in-transit" or "Lost", found a list
+    status("{'open': 1}")                                                                 // expect: expected "open", "in-transit" or "Lost", found an object
+    match One.from_json(Json.Bool(true)) { Ok(_) => print("?"), Err(why) => print(why) }  // expect: expected "Only", found a boolean
     match Two.from_json(Json.String("a")) { Ok(_) => print("?"), Err(why) => print(why) } // expect: expected "" or "\"\\\n$", found another text
 
     let time = "'createdAt': '2026-12-24T09:30:00Z'"
-    parcel("{'as': [], 'status': 'in-transit', 'size': 1, ${time}}") // expect: {"status":"in-transit","createdAt":"2026-12-24T09:30:00Z","weight-in-g":null,"as":[],"size":1}
+    parcel("{'as': [], 'status': 'in-transit', 'size': 1, ${time}}")                   // expect: {"status":"in-transit","createdAt":"2026-12-24T09:30:00Z","weight-in-g":null,"as":[],"size":1}
     parcel("{'as': ['Lost'], 'status': 'open', 'size': 2, ${time}, 'weight-in-g': 3}") // expect: {"status":"open","createdAt":"2026-12-24T09:30:00Z","weight-in-g":3,"as":["Lost"],"size":2}
     // The name in the program is one like any other here.
     parcel("{'as': [], 'status': 'open', 'size': 2, 'created_at': '2026-12-24T09:30:00Z'}") // expect: createdAt: missing
-    parcel("{'as': [], 'status': 'sent', 'size': 2, ${time}}") // expect: status: expected "open", "in-transit" or "Lost", found another text
-    parcel("{'as': ['Lost', 'lost'], 'status': 'open', ${time}}") // expect: as[1]: expected "open", "in-transit" or "Lost", found another text
-    parcel("{'as': [], 'status': 'open', ${time}, 'weight-in-g': 'a'}") // expect: ["weight-in-g"]: expected a whole number, found a text
-    parcel("{'as': [], 'status': 'open', ${time}}") // expect: size: missing
+    parcel("{'as': [], 'status': 'sent', 'size': 2, ${time}}")                              // expect: status: expected "open", "in-transit" or "Lost", found another text
+    parcel("{'as': ['Lost', 'lost'], 'status': 'open', ${time}}")                           // expect: as[1]: expected "open", "in-transit" or "Lost", found another text
+    parcel("{'as': [], 'status': 'open', ${time}, 'weight-in-g': 'a'}")                     // expect: ["weight-in-g"]: expected a whole number, found a text
+    parcel("{'as': [], 'status': 'open', ${time}}")                                         // expect: size: missing
 
-    show(Ok("${to_json(Swapped { first: 1, second: 2 })}")) // expect: {"second":1,"first":2}
+    show(Ok("${to_json(Swapped { first: 1, second: 2 })}"))                                          // expect: {"second":1,"first":2}
     match swapped("{'first': 1, 'second': 2}") { Ok(first) => print(first), Err(why) => print(why) } // expect: 2
-    match swapped("{'first': 1}") { Ok(first) => print(first), Err(why) => print(why) } // expect: second: missing
+    match swapped("{'first': 1}") { Ok(first) => print(first), Err(why) => print(why) }              // expect: second: missing
 
     show(names("'String'"))                     // expect: "String" "json" ["Ok"]
     show(names("'json'"))                       // expect: "json" "json" ["Ok"]
     show(names("'Object'"))                     // expect: expected "text", "String" or "json", found another text
 
-    print(to_json(Half { size: 1 }))            // expect: {"size":1}
+    print(to_json(Half { size: 1 }))                                                                // expect: {"size":1}
     match Half.from_json(to_json(Half { size: 1 })) { Ok(_) => print("?"), Err(why) => print(why) } // expect: Size: missing
 
     let found: Result<List<Box<Box<Status>>>, String> = read("[{'the value': {'others': {}}, 'others': {}}]")

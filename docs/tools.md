@@ -1,6 +1,6 @@
 # Tests and formatting
 
-*Status: approved. All about tests is implemented, see the [language reference](language.md#tests).*
+*Status: implemented. How to use it is in the language reference, under [Tests](language.md#tests) and [Formatting](language.md#formatting).*
 
 Without `cns test`, a test is a program with its own `main`. Somebody has to know which files are tests, start each of them with `--seeds`, and compare
 what comes out. This document says how `cns test` does that. It also says what `cns fmt` does to a file. [Choices](#choices) gives the reasons.
@@ -106,11 +106,11 @@ with tasks takes some milliseconds.
 **`?` stops a test.** Without it, half of a test is a `match` whose other half says `assert(false)`. The tests of `examples/stock` were like this.
 
 **Line breaks are the author's.** A formatter that decides about them has to break long lines well, and that is most of the work in others. Go does it like this, and people are happy
-with it. The programs in this project would hardly change.
+with it. The programs in this project hardly changed.
 
 ## Steps
 
-Each is finished with its tests and a part in the language reference before the next one starts. The first three are *done.*
+Each is finished with its tests and a part in the language reference before the next one starts. All are *done.*
 
 1. `test` in the language, and `cns test` with names and files. *Test:* each kind of mistake that `cns run --seeds` finds is found in a test, with the same seed.
    Programs with tests give the same bytecode as without them.

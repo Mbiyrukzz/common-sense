@@ -2,7 +2,7 @@
 
 struct Double: ToJson + FromJson { a: Int, a: Int }     // expect-error: E0317
 enum Doubles: ToJson + FromJson { A, A }                // expect-error: E0317
-enum Empty: ToJson + FromJson { }                       // expect-error: E0318
+enum Empty: ToJson + FromJson {}                        // expect-error: E0318
 enum Open<T>: ToJson + FromJson { A }                   // expect-error: E0335
 
-fn main() { }
+fn main() {}

@@ -28,4 +28,4 @@ enum Fine: ToJson + FromJson {
     fn from_json(json: Json) -> Result<Fine, String> { return Ok(Fine.One(1)) }
 }
 
-fn main() { }
+fn main() {}

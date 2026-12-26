@@ -86,8 +86,8 @@ fn main() {
     show("{'lines': [{'item': 'tea', 'count': 2, 'price': 19.90}], 'at': '2026-12-24'}") // expect: {"id":null,"lines":[{"item":"tea","count":2,"price":19.90}],"at":"2026-12-24"}
     // The order does not matter, and neither do other fields.
     show("{'at': '2026-12-24', 'more': [1], 'lines': [{'price': 5, 'item': 'tea', 'count': 2.0, 'price ': 1}], 'id': 'x'}") // expect: {"id":"x","lines":[{"item":"tea","count":2,"price":5}],"at":"2026-12-24"}
-    show("{'lines': [], 'at': '2026-12-24'}")       // expect: an order needs at least one line
-    show("[")                                       // expect: line 1, column 2: the text ends where a value should be
+    show("{'lines': [], 'at': '2026-12-24'}")                                                                               // expect: an order needs at least one line
+    show("[")                                                                                                               // expect: line 1, column 2: the text ends where a value should be
 
     match try_all() {
         Ok(text) => print(text)
@@ -116,22 +116,22 @@ fn try_all() -> Result<String, String> {
     print("${again.int} ${again.float} ${again.decimal} ${again.string.len()} ${again.date} ${again.time}") // expect: -9223372036854775807 0.1 19.90 6 2026-12-24 1970-01-01T00:00:01Z
 
     let tree = both(Tree { name: "a", below: [Tree { name: "b", below: [] }] })? // expect: {"name":"a","below":[{"name":"b","below":[]}]}
-    print(tree.below[0].name)                       // expect: b
+    print(tree.below[0].name)                                                    // expect: b
 
     // Also with the name of the type.
     let direct = Tree.from_json(tree.below[0].to_json())?
     print(direct.name)                              // expect: b
 
     let page = both(Page { items: [1, 2], next: None, named: ["x": 3] })? // expect: {"items":[1,2],"next":null,"named":{"x":3}}
-    print(page.items[1] + page.named["x"])          // expect: 5
+    print(page.items[1] + page.named["x"])                                // expect: 5
     let pages: Page<Page<Tree>> = from_json(json("{'items': [{'items': [], 'next': {'name': 'c', 'below': []}, 'named': {}}], 'named': {}}")?)?
     print(to_json(pages))                           // expect: {"items":[{"items":[],"next":{"name":"c","below":[]},"named":{}}],"next":null,"named":{}}
 
     print(to_json([Some(Point { x: 1, y: 2 }), None])) // expect: [{"x":1,"y":2},null]
-    print(Point { x: 1, y: 2 }.from_json())         // expect: 1
+    print(Point { x: 1, y: 2 }.from_json())            // expect: 1
 
     // The other argument says what to read.
-    print(larger(from_json(Json.Number(7.0d))?, 5)) // expect: 7
+    print(larger(from_json(Json.Number(7.0d))?, 5))    // expect: 7
     print(larger(5.5d, from_json(Json.Number(7.0d))?)) // expect: 7.0
 
     // What a function gives decides what is read.

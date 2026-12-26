@@ -138,9 +138,9 @@ fn main() {
     var bank = Bank { accounts: [ann], by_name: ["bo": bo], light: Light.first() }
     bank.accounts[0].deposit(7)
     bank.by_name["bo"].deposit(8)
-    print(bank.accounts[0].describe())               // expect: Ann has 7
-    print(bank.by_name["bo"].describe())             // expect: Bo has 58
-    for account in bank.accounts { print(account.describe()) }  // expect: Ann has 7
+    print(bank.accounts[0].describe())                         // expect: Ann has 7
+    print(bank.by_name["bo"].describe())                       // expect: Bo has 58
+    for account in bank.accounts { print(account.describe()) } // expect: Ann has 7
     match bank.accounts.get(0) {
         Some(account) => print(account.balance + 1)  // expect: 8
         None => print("?")

@@ -29,6 +29,7 @@ cargo build --release
 | `cns run [file]` | Runs a `.cns` source or `.csbc` bytecode file |
 | `cns test [file] [name]` | Runs the [tests](docs/language.md#tests), each one with many orders of its tasks |
 | `cns check [file]` | Reports errors without running |
+| `cns fmt [file]` | Writes the code in [the usual form](docs/language.md#formatting) |
 | `cns build [file] [-o out]` | Compiles to bytecode |
 | `cns build --native [file] [-o out]` | Makes a program that needs no `cns` and is [much faster](docs/language.md#native-programs) |
 | `cns disasm [file]` | Shows the bytecode |
@@ -124,7 +125,7 @@ before it counts. `release/README.md` is what others read there.
 - [Design for JSON from structs](docs/json.md)
 - [Design for databases](docs/databases.md)
 - [Design for native programs](docs/native.md)
-- [Design for tests](docs/tools.md)
+- [Design for tests and formatting](docs/tools.md)
 
 ## Licence
 

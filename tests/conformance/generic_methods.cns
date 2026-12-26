@@ -23,7 +23,7 @@ struct Stack<T> {
                 other.push(item)
                 self.move_to(mut other)
             }
-            None => { }
+            None => {}
         }
     }
 }

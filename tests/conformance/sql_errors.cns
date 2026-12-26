@@ -41,53 +41,53 @@ fn main() {
             return
         }
     }
-    run(db, sql"insert into users values (1, 'ada@example.com', 36)") // expect: changed 1
-    run(db, sql"insert into users values (1, 'bob@example.com', 20)") // expect: exists: users.id
+    run(db, sql"insert into users values (1, 'ada@example.com', 36)")    // expect: changed 1
+    run(db, sql"insert into users values (1, 'bob@example.com', 20)")    // expect: exists: users.id
     run(db, sql"insert into users values (2, ${"ada@example.com"}, 20)") // expect: exists: users.email
-    run(db, sql"insert into users values (2, null, 20)") // expect: not allowed: NOT NULL constraint failed: users.email
-    run(db, sql"insert into users values (2, 'b', -1)") // expect: not allowed: CHECK constraint failed: age >= 0
+    run(db, sql"insert into users values (2, null, 20)")                 // expect: not allowed: NOT NULL constraint failed: users.email
+    run(db, sql"insert into users values (2, 'b', -1)")                  // expect: not allowed: CHECK constraint failed: age >= 0
     run(db, sql"insert into users values (2, 'b', ${"secret"})")
     // expect: not allowed: cannot store TEXT value in INT column users.age
     run(db, sql"insert into orders values (7, 'tea')") // expect: not allowed: FOREIGN KEY constraint failed
-    run(db, sql"update users set age = 37") // expect: not allowed: nobody changes age
+    run(db, sql"update users set age = 37")            // expect: not allowed: nobody changes age
     // Nothing of a query happens if one row is wrong, also if SQLite would keep the others.
-    run(db, sql"insert into users values (3, 'c', 1), (4, 'ada@example.com', 1)") // expect: exists: users.email
+    run(db, sql"insert into users values (3, 'c', 1), (4, 'ada@example.com', 1)")         // expect: exists: users.email
     run(db, sql"insert or fail into users values (3, 'c', 1), (4, 'ada@example.com', 1)") // expect: exists: users.email
-    run(db, sql"insert or rollback into users values (3, 'c', 1), (1, 'd', 1)") // expect: exists: users.id
-    first(db, sql"select count(*) from users") // expect: 1
+    run(db, sql"insert or rollback into users values (3, 'c', 1), (1, 'd', 1)")           // expect: exists: users.id
+    first(db, sql"select count(*) from users")                                            // expect: 1
 
-    run(db, sql"delete from user") // expect: failed: no such table: user
-    first(db, sql"select ago from users") // expect: failed: no such column: ago
-    first(db, sql"selct 1") // expect: failed: near "selct": syntax error
-    first(db, sql"") // expect: failed: there is no query in it
-    first(db, sql"-- only a comment") // expect: failed: there is no query in it
-    first(db, sql"select 1; select 2") // expect: failed: this is more than one query
+    run(db, sql"delete from user")           // expect: failed: no such table: user
+    first(db, sql"select ago from users")    // expect: failed: no such column: ago
+    first(db, sql"selct 1")                  // expect: failed: near "selct": syntax error
+    first(db, sql"")                         // expect: failed: there is no query in it
+    first(db, sql"-- only a comment")        // expect: failed: there is no query in it
+    first(db, sql"select 1; select 2")       // expect: failed: this is more than one query
     first(db, sql"select 1; -- that is all") // expect: 1
-    first(db, sql"select ?") // expect: failed: a value in a query is written as `${...}`
-    first(db, sql"select ?1 + ${1}") // expect: failed: a value in a query is written as `${...}`
-    first(db, sql"select ${1} + :cns1") // expect: 2
-    first(db, sql"select ${0.0 / 0.0}") // expect: failed: SQLite cannot keep a Float that is not a number
-    first(db, sql"select '\0'") // expect: failed: there is a NUL character in the query
+    first(db, sql"select ?")                 // expect: failed: a value in a query is written as `${...}`
+    first(db, sql"select ?1 + ${1}")         // expect: failed: a value in a query is written as `${...}`
+    first(db, sql"select ${1} + :cns1")      // expect: 2
+    first(db, sql"select ${0.0 / 0.0}")      // expect: failed: SQLite cannot keep a Float that is not a number
+    first(db, sql"select '\0'")              // expect: failed: there is a NUL character in the query
     // With these quotes, it is always a name.
     first(db, sql"select id from users where email = \"ada@example.com\"")
     // expect: failed: no such column: "ada@example.com" - should this be a string literal in single-quotes?
     // Which function it is has to fit.
-    run(db, sql"select 1") // expect: failed: this query gives rows, so it needs `all` or `first`
+    run(db, sql"select 1")                       // expect: failed: this query gives rows, so it needs `all` or `first`
     run(db, sql"delete from users returning id") // expect: failed: this query gives rows, so it needs `all` or `first`
-    first(db, sql"delete from users") // expect: failed: this query gives no rows, so it needs `run`
-    first(db, sql"select count(*) from users") // expect: 1
+    first(db, sql"delete from users")            // expect: failed: this query gives no rows, so it needs `run`
+    first(db, sql"select count(*) from users")   // expect: 1
 
     run(db, sql"attach 'other.db' as other") // expect: failed: `attach`, `detach` and `vacuum` cannot be used here
-    run(db, sql"vacuum into 'other.db'") // expect: failed: `attach`, `detach` and `vacuum` cannot be used here
+    run(db, sql"vacuum into 'other.db'")     // expect: failed: `attach`, `detach` and `vacuum` cannot be used here
     run(db, sql"begin")
     // expect: failed: `begin`, `commit` and the like cannot be used in a query; for a transaction, there is `db.begin()`
     run(db, sql"savepoint a")
     // expect: failed: `begin`, `commit` and the like cannot be used in a query; for a transaction, there is `db.begin()`
     run(db, sql"create temp table x (a int) strict")
     // expect: failed: nothing can be `temp`, as the next query can have another connection
-    run(db, sql"pragma foreign_keys = off") // expect: failed: a `pragma` can only be used to look at something
-    run(db, sql"pragma writable_schema(1)") // expect: failed: a `pragma` can only be used to look at something
-    first(db, sql"pragma foreign_keys") // expect: 1
+    run(db, sql"pragma foreign_keys = off")                         // expect: failed: a `pragma` can only be used to look at something
+    run(db, sql"pragma writable_schema(1)")                         // expect: failed: a `pragma` can only be used to look at something
+    first(db, sql"pragma foreign_keys")                             // expect: 1
     first(db, sql"select count(*) from pragma_table_info('users')") // expect: 3
     first(db, sql"select last_insert_rowid()")
     // expect: failed: `last_insert_rowid()` could be about the row of another task; use `returning`
@@ -101,9 +101,9 @@ fn main() {
     first(db, sql"select count(*) from sqlite_schema where name = 'loose'") // expect: 0
     // SQLite makes a table for this that is not strict.
     run(db, sql"create table numbered (id integer primary key autoincrement, a int) strict") // expect: changed 0
-    first(db, sql"insert into numbered (a) values (5) returning id") // expect: 1
-    run(db, sql"analyze") // expect: changed 0
-    first(db, sql"select load_extension('x')") // expect: failed: not authorized
+    first(db, sql"insert into numbered (a) values (5) returning id")                         // expect: 1
+    run(db, sql"analyze")                                                                    // expect: changed 0
+    first(db, sql"select load_extension('x')")                                               // expect: failed: not authorized
     // After all of that, it still works.
     run(db, sql"update users set email = 'x' where id = 2") // expect: changed 1
 }

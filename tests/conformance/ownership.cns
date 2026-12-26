@@ -28,8 +28,8 @@ fn choose(first: Bool) -> User {
 
 fn main() {
     let one = user("one")
-    read(one) // expect: read one
-    read(one) // expect: read one
+    read(one)       // expect: read one
+    read(one)       // expect: read one
     keep(copy(one)) // expect: kept one
     let two = one
     print(two.name) // expect: one

@@ -42,29 +42,29 @@ fn read<T: FromJson>(json: Json) -> Result<T, String> { return from_json(json) }
 fn open<T: Text>(value: T) -> Json { return to_json(value) }    // expect-error: E0352
 
 fn values() {
-    let _ = to_json(Plain { a: 1 })                         // expect-error: E0352
-    let _ = to_json([Duration.seconds(1)])                  // expect-error: E0352
-    let _ = write(Plain { a: 1 })                           // expect-error: E0334
-    let _ = write(["a": Duration.seconds(1)])               // expect-error: E0334
-    let a: Result<Plain, String> = from_json(Json.Null)     // expect-error: E0352
-    let b: Result<OnlyWrites, String> = read(Json.Null)     // expect-error: E0334
+    let _ = to_json(Plain { a: 1 })                              // expect-error: E0352
+    let _ = to_json([Duration.seconds(1)])                       // expect-error: E0352
+    let _ = write(Plain { a: 1 })                                // expect-error: E0334
+    let _ = write(["a": Duration.seconds(1)])                    // expect-error: E0334
+    let a: Result<Plain, String> = from_json(Json.Null)          // expect-error: E0352
+    let b: Result<OnlyWrites, String> = read(Json.Null)          // expect-error: E0334
     let c: Result<Int, String> = OnlyWrites.from_json(Json.Null) // expect-error: E0316
-    let _ = Plain { a: 1 }.to_json()                        // expect-error: E0316
-    let _ = 5.to_json()                                     // expect-error: E0206
+    let _ = Plain { a: 1 }.to_json()                             // expect-error: E0316
+    let _ = 5.to_json()                                          // expect-error: E0206
 }
 
 fn types() -> Result<Int, String> {
-    let a = from_json(Json.Null)                            // expect-error: E0323
-    let b = from_json(Json.Null)?                           // expect-error: E0323
-    from_json(Json.Null)                                    // expect-error: E0323
+    let a = from_json(Json.Null)                             // expect-error: E0323
+    let b = from_json(Json.Null)?                            // expect-error: E0323
+    from_json(Json.Null)                                     // expect-error: E0323
     match from_json(Json.Null) { Ok(_) => {}, Err(_) => {} } // expect-error: E0323
-    let c: Int = from_json(Json.Null)                       // expect-error: E0323
-    let d: Result<Int, Int> = from_json(Json.Null)          // expect-error: E0310
-    let e: Result<Int, String> = from_json("5")             // expect-error: E0310
+    let c: Int = from_json(Json.Null)                        // expect-error: E0323
+    let d: Result<Int, Int> = from_json(Json.Null)           // expect-error: E0310
+    let e: Result<Int, String> = from_json("5")              // expect-error: E0310
     let f: Result<Int, String> = from_json("5".parse_json()) // expect-error: E0310
-    let g: Result<Int, String> = from_json()                // expect-error: E0315
-    let h = to_json(1, 2)                                   // expect-error: E0315
-    let i = to_json(None)                                   // expect-error: E0323
+    let g: Result<Int, String> = from_json()                 // expect-error: E0315
+    let h = to_json(1, 2)                                    // expect-error: E0315
+    let i = to_json(None)                                    // expect-error: E0323
     var j = 1
     let k = to_json(mut j)                                  // expect-error: E0319
     let l = to_json(unknown)                                // expect-error: E0311

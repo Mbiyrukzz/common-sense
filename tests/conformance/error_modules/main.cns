@@ -8,14 +8,14 @@ import users as twice        // expect-error: E0301
 pub enum Status { A }
 struct Hidden { x: Int }
 
-fn twice() { }
+fn twice() {}
 
 fn f(s: Status, u: user.User) -> orders.Status { // expect-error: E0337
     return s                             // expect-error: E0310
 }
-fn g(o: orders.Ordr) { }                 // expect-error: E0304
-fn h(o: orders.Secret) { }               // expect-error: E0338
-fn i(o: orders.Int) { }                  // expect-error: E0304
+fn g(o: orders.Ordr) {}                  // expect-error: E0304
+fn h(o: orders.Secret) {}                // expect-error: E0338
+fn i(o: orders.Int) {}                   // expect-error: E0304
 
 fn main() {
     orders.secret()                      // expect-error: E0338

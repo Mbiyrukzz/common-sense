@@ -44,7 +44,7 @@ fn count<T, R: Repository<List<T>>>(repo: R, extra: List<T>) -> Int {
     var sum = extra.len()
     match repo.find(0) {
         Some(list) => sum += list.len()
-        None => { }
+        None => {}
     }
     return sum
 }

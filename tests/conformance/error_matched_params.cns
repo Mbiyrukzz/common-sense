@@ -9,7 +9,7 @@ fn job() -> Job { return Job { name: "j" } }
 fn borrowed(state: State) {
     match state {
         Busy(job) => keep(job)      // expect-error: E0320
-        Idle => { }
+        Idle => {}
     }
 }
 
@@ -19,7 +19,7 @@ fn fixed(state: mut State) {
             job.name = "x"          // expect-error: E0306
             both(mut state, job)    // expect-error: E0321
         }
-        Idle => { }
+        Idle => {}
     }
 }
 

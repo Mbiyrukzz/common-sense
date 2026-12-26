@@ -28,7 +28,7 @@ struct Running {
 
 fn say(text: String) { print(text) }
 
-fn forever() { while true { } }
+fn forever() { while true {} }
 
 fn count_to(n: Int) -> Int {
     var i = 0
@@ -236,7 +236,7 @@ fn collections() {
         while many.len() > 0 {
             match many.pop() {
                 Some(task) => { total += task.wait() }
-                None => { }
+                None => {}
             }
         }
         print("${total}")
@@ -258,7 +258,7 @@ fn last() {
     // expect: 144
     // Says that nobody has to look at the Result.
     scope { let _ = spawn half(3) }
-    scope { }
+    scope {}
     print("done")
     // expect: done
 }

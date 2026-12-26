@@ -24,7 +24,7 @@ fn sum(json: Json) -> Decimal {
         Number(n) => { total += n }
         Array(items) => { for item in items { total += sum(item) } }
         Object(fields) => { for _, value in fields { total += sum(value) } }
-        _ => { }
+        _ => {}
     }
     return total
 }
@@ -49,30 +49,30 @@ struct Event {
 
 fn main() {
     // Reading.
-    print(kind(read(" null ")))                  // expect: null
-    print(kind(read("true")))                    // expect: Bool true
-    print(kind(read("-12.50")))                  // expect: Number -12.50
-    print(kind(read("1.5e3")))                   // expect: Number 1500
-    print(kind(read("25E-3")))                   // expect: Number 0.025
-    print(kind(read("'a b'")))                   // expect: String a b
-    print(kind(read("[1, [2, 3], {}]")))         // expect: Array of 3
-    print(kind(read("{'b': 1, 'a': null}")))     // expect: Object with b a
-    print(kind(read("[]")))                      // expect: Array of 0
-    print(kind(read("'\\u00e9 \\ud83d\\ude00 \\/ \\\\'"))) // expect: String é 😀 / \
+    print(kind(read(" null ")))                              // expect: null
+    print(kind(read("true")))                                // expect: Bool true
+    print(kind(read("-12.50")))                              // expect: Number -12.50
+    print(kind(read("1.5e3")))                               // expect: Number 1500
+    print(kind(read("25E-3")))                               // expect: Number 0.025
+    print(kind(read("'a b'")))                               // expect: String a b
+    print(kind(read("[1, [2, 3], {}]")))                     // expect: Array of 3
+    print(kind(read("{'b': 1, 'a': null}")))                 // expect: Object with b a
+    print(kind(read("[]")))                                  // expect: Array of 0
+    print(kind(read("'\\u00e9 \\ud83d\\ude00 \\/ \\\\'")))   // expect: String é 😀 / \
     print(sum(read("{'a': [1, 2.5, {'b': 3}], 'c': true}"))) // expect: 6.5
 
     // Mistakes in the text.
-    print(kind(read("")))                 // expect: String error: line 1, column 1: the text ends where a value should be
-    print(kind(read("[1, 2")))            // expect: String error: line 1, column 6: expected `,` or `]`
+    print(kind(read("")))                   // expect: String error: line 1, column 1: the text ends where a value should be
+    print(kind(read("[1, 2")))              // expect: String error: line 1, column 6: expected `,` or `]`
     print(kind(read("{'a': 1,\n 'é': x}"))) // expect: String error: line 2, column 7: expected a value
-    print(kind(read("[1] 2")))            // expect: String error: line 1, column 5: nothing can follow the value
-    print(kind(read("{'a': 1, 'a': 2}"))) // expect: String error: line 1, column 10: this name appears twice
-    print(kind(read("{a: 1}")))           // expect: String error: line 1, column 2: expected a name in quotes
-    print(kind(read("[1,]")))             // expect: String error: line 1, column 4: expected a value
-    print(kind(read("007")))              // expect: String error: line 1, column 1: a number cannot start with 0
-    print(kind(read("1e40")))             // expect: String error: line 1, column 1: this number has too many digits
-    print(kind(read("'\\ud800'")))        // expect: String error: line 1, column 2: only half of a character
-    print(kind(read("'a")))               // expect: String error: line 1, column 3: the text ends within quotes
+    print(kind(read("[1] 2")))              // expect: String error: line 1, column 5: nothing can follow the value
+    print(kind(read("{'a': 1, 'a': 2}")))   // expect: String error: line 1, column 10: this name appears twice
+    print(kind(read("{a: 1}")))             // expect: String error: line 1, column 2: expected a name in quotes
+    print(kind(read("[1,]")))               // expect: String error: line 1, column 4: expected a value
+    print(kind(read("007")))                // expect: String error: line 1, column 1: a number cannot start with 0
+    print(kind(read("1e40")))               // expect: String error: line 1, column 1: this number has too many digits
+    print(kind(read("'\\ud800'")))          // expect: String error: line 1, column 2: only half of a character
+    print(kind(read("'a")))                 // expect: String error: line 1, column 3: the text ends within quotes
 
     // Looking inside. What is not there gives None.
     print(shown(count(read("{'page': {'count': 3}}"))))    // expect: 3
@@ -109,11 +109,11 @@ fn main() {
     match json.get("none") { Some(value) => print(value), None => print("nothing") } // expect: null
 
     // Writing.
-    print(json)  // expect: {"on":true,"x":1.25,"name":"Ann","tags":["a","b"],"none":null}
-    print(Json.String("\"\\ \n\t é😀/"))         // expect: "\"\\ \n\t é😀/"
+    print(json)                                                                          // expect: {"on":true,"x":1.25,"name":"Ann","tags":["a","b"],"none":null}
+    print(Json.String("\"\\ \n\t é😀/"))                                                  // expect: "\"\\ \n\t é😀/"
     print(Json.Array([Json.Null, Json.Array([]), Json.Object([:]), Json.Number(1.50d)])) // expect: [null,[],{},1.50]
-    print(text(Json.Bool(false)) + "!")          // expect: <false>!
-    print("${read("'\\u0001\\u001f\\b'")}")      // expect: "\u0001\u001f\u0008"
+    print(text(Json.Bool(false)) + "!")                                                  // expect: <false>!
+    print("${read("'\\u0001\\u001f\\b'")}")                                              // expect: "\u0001\u001f\u0008"
 
     // Changing a part of it leaves copies alone.
     match json.object() {

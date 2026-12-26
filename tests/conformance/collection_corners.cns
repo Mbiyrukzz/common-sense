@@ -33,7 +33,7 @@ fn depth(t: Tree) -> Int {
         Branch(kids) => {
             var best = 0
             for k in kids { let d = depth(k)
-              if d > best { best = d } }
+                if d > best { best = d } }
             return best + 1
         }
     }
@@ -68,16 +68,16 @@ fn main() {
         if x == 4 { break } }
     print("j ${xs.len()}")  // expect: j 5
     match try_it(true) { Some(n) => print("k ${n}")
-       None => print("k none") }
+        None => print("k none") }
     // expect: k 4
     match try_it(false) { Some(n) => print("k ${n}")
-       None => print("k none") }
+        None => print("k none") }
     // expect: k none
     match pass([1, 2]) { Ok(n) => print("ok ${n}")
-       Err(l) => print("err ${l.len()}") }
+        Err(l) => print("err ${l.len()}") }
     // expect: err 2
     match pass([1]) { Ok(n) => print("ok ${n}")
-       Err(l) => print("err ${l.len()}") }
+        Err(l) => print("err ${l.len()}") }
     // expect: ok 1
     var node = Node { value: 1, kids: [Node { value: 2, kids: [Node { value: 3, kids: [] }] }] }
     node = node.kids.remove(0)
@@ -86,35 +86,35 @@ fn main() {
     node.kids[0].kids[0].value *= 3
     print("m ${node.kids[0].kids[0].value}")  // expect: m 12
     node = copy(node.kids[0])
-    print("n ${node.value}")  // expect: n 3
-    print("o ${depth(Tree.Branch([Tree.Leaf, Tree.Branch([Tree.Leaf])]))}")  // expect: o 3
+    print("n ${node.value}")                                                // expect: n 3
+    print("o ${depth(Tree.Branch([Tree.Leaf, Tree.Branch([Tree.Leaf])]))}") // expect: o 3
     var o = Opt { list: Some([1]), n: 1 }
     o = Opt { list: match o.list { Some(l) => Some(l)
-       None => None }, n: 2 }
+        None => None }, n: 2 }
     match o.list { Some(l) => print("p ${l.len()} ${o.n}")  // expect: p 1 2
-        None => { } }
+        None => {} }
     var m: Map<String, Box> = [:]
     m["a"] = Box { items: [1, 2], label: "A" }
     m["a"].items[1] = 20
     m["a"].label += "B"
     m["b"] = copy(m["a"])
     m["a"].items.push(3)
-    print("q ${m["a"].items.len()} ${m["b"].items.len()} ${m["b"].items[1]} ${m["b"].label}")  // expect: q 3 2 20 AB
-    match m.get("a") { Some(x) => print("r ${x.label}")  // expect: r AB
-        None => { } }
+    print("q ${m["a"].items.len()} ${m["b"].items.len()} ${m["b"].items[1]} ${m["b"].label}") // expect: q 3 2 20 AB
+    match m.get("a") { Some(x) => print("r ${x.label}")                                       // expect: r AB
+        None => {} }
     for k, v in m { m.remove(k)
         print("s ${k} ${v.items.len()} ${m.len()}") }
     // expect: s a 3 1
     // expect: s b 2 0
     let e = copy(m.get("zz"))
-    match e { Some(_) => { }
-      None => print("t none") }  // expect: t none
+    match e { Some(_) => {}
+        None => print("t none") }  // expect: t none
     var rows: List<List<Int>> = []
     for n in 0..3 { rows.push([]); for q in 0..n { rows[n].push(q) } }
     print("u ${rows[2].len()} ${rows[0].len()}")  // expect: u 2 0
     let last = rows.pop()
     match last { Some(l) => print("v ${l.len()} ${rows.len()}")  // expect: v 2 2
-      None => {} }
+        None => {} }
     print(rows[2].len())  // expect-trap: R0008
 }
 fn xsn() -> Int { return 7 }

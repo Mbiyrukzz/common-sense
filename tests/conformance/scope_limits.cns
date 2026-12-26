@@ -110,7 +110,7 @@ fn main() {
     // Larger than any number of tasks.
     scope limit 9223372036854775807 { spawn note("huge") }
     // expect: huge
-    scope limit 1 { }
+    scope limit 1 {}
     print("end")
     // expect: end
 }

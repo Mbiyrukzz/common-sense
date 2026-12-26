@@ -80,8 +80,8 @@ fn main() {
     print(n)           // expect: 2
 
     // Left to right: earlier operands keep the value from before the call.
-    print(n + next(mut n)) // expect: 32
-    print(next(mut n) + n) // expect: 44
+    print(n + next(mut n))            // expect: 32
+    print(next(mut n) + n)            // expect: 44
     print("${n} ${next(mut n)} ${n}") // expect: 4 50 5
     n = 1
     print(sum(n, next(mut n), n)) // expect: 12002

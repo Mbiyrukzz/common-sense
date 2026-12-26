@@ -39,31 +39,31 @@ fn number(text: String) {
 }
 
 fn main() {
-    show("{}")                                  // expect: fine
+    show("{}")                                     // expect: fine
     show("{'inner': {'name': 'a', 'json': null}}") // expect: fine
-    show("{'int': '5'}")                        // expect: int: expected a whole number, found a text
-    show("{'int': 5.5}")                        // expect: int: expected a whole number, found a fraction
-    show("{'int': 9223372036854775808}")        // expect: int: expected a whole number, found one that is too large
-    show("{'int': -9223372036854775809.0}")     // expect: int: expected a whole number, found one that is too large
-    show("{'int': 9223372036854775808.5}")      // expect: int: expected a whole number, found a fraction
-    show("{'float': true}")                     // expect: float: expected a number, found a boolean
-    show("{'decimal': []}")                     // expect: decimal: expected a number, found a list
-    show("{'bool': 1}")                         // expect: bool: expected a boolean, found a number
-    show("{'string': {}}")                      // expect: string: expected a text, found an object
-    show("{'date': 20261224}")                  // expect: date: expected a date such as 2026-12-24, found a number
-    show("{'date': '2026-02-29'}")              // expect: date: expected a date such as 2026-12-24, found another text
-    show("{'time': '2026-12-24'}")              // expect: time: expected a time such as 2026-12-24T09:30:00Z, found another text
-    show("{'time': false}")                     // expect: time: expected a time such as 2026-12-24T09:30:00Z, found a boolean
-    show("{'list': 'a'}")                       // expect: list: expected a list, found a text
-    show("{'list': [[], null]}")                // expect: list[1]: expected a list, found null
-    show("{'list': [[], [1, 2, '3']]}")         // expect: list[1][2]: expected a whole number, found a text
-    show("{'map': []}")                         // expect: map: expected an object, found a list
-    show("{'map': {'a b': [true]}}")            // expect: map["a b"][0]: expected a whole number, found a boolean
-    show("{'map': {'a: [\\\"': 1}}")            // expect: map["a: [\""]: expected a list, found a number
-    show("{'inner': 5}")                        // expect: inner: expected an object, found a number
-    show("{'inner': {}}")                       // expect: inner.name: missing
-    show("{'inner': {'name': null, 'json': 1}}") // expect: inner.name: expected a text, found null
-    show("{'inner': {'name': 'a'}}")            // expect: inner.json: missing
+    show("{'int': '5'}")                           // expect: int: expected a whole number, found a text
+    show("{'int': 5.5}")                           // expect: int: expected a whole number, found a fraction
+    show("{'int': 9223372036854775808}")           // expect: int: expected a whole number, found one that is too large
+    show("{'int': -9223372036854775809.0}")        // expect: int: expected a whole number, found one that is too large
+    show("{'int': 9223372036854775808.5}")         // expect: int: expected a whole number, found a fraction
+    show("{'float': true}")                        // expect: float: expected a number, found a boolean
+    show("{'decimal': []}")                        // expect: decimal: expected a number, found a list
+    show("{'bool': 1}")                            // expect: bool: expected a boolean, found a number
+    show("{'string': {}}")                         // expect: string: expected a text, found an object
+    show("{'date': 20261224}")                     // expect: date: expected a date such as 2026-12-24, found a number
+    show("{'date': '2026-02-29'}")                 // expect: date: expected a date such as 2026-12-24, found another text
+    show("{'time': '2026-12-24'}")                 // expect: time: expected a time such as 2026-12-24T09:30:00Z, found another text
+    show("{'time': false}")                        // expect: time: expected a time such as 2026-12-24T09:30:00Z, found a boolean
+    show("{'list': 'a'}")                          // expect: list: expected a list, found a text
+    show("{'list': [[], null]}")                   // expect: list[1]: expected a list, found null
+    show("{'list': [[], [1, 2, '3']]}")            // expect: list[1][2]: expected a whole number, found a text
+    show("{'map': []}")                            // expect: map: expected an object, found a list
+    show("{'map': {'a b': [true]}}")               // expect: map["a b"][0]: expected a whole number, found a boolean
+    show("{'map': {'a: [\\\"': 1}}")               // expect: map["a: [\""]: expected a list, found a number
+    show("{'inner': 5}")                           // expect: inner: expected an object, found a number
+    show("{'inner': {}}")                          // expect: inner.name: missing
+    show("{'inner': {'name': null, 'json': 1}}")   // expect: inner.name: expected a text, found null
+    show("{'inner': {'name': 'a'}}")               // expect: inner.json: missing
     // Only the first one, in the order of the fields.
     show("{'float': 'a', 'int': 'b'}")          // expect: int: expected a whole number, found a text
     show("[1]")                                 // expect: expected an object, found a list

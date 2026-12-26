@@ -6,4 +6,4 @@ import money                        // expect-error: E0209
 import bank/money                   // expect-error: E0209
 import bank/money/lib               // expect-error: E0209
 
-fn main() { }
+fn main() {}

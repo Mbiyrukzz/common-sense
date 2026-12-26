@@ -1,6 +1,7 @@
 //! The `cns` command.
 
 mod effects;
+mod formatting;
 mod native;
 mod project;
 mod simulation;
@@ -37,6 +38,9 @@ Commands:
   test [file] [name]      Run the tests of a project or file. With a name, only
                           those that have it in theirs
   check [file]            Look for errors without running
+  fmt [file] [--check]    Put spaces and empty lines where they are in all files.
+                          Line breaks stay. With --check, only say which files
+                          would change
   build [file] [-o out]   Compile to bytecode, or to a program of its own
   disasm [file]           Show the bytecode
   effects [file]          Show which packages use files, the network, databases or
@@ -208,6 +212,27 @@ fn command(args: &[String]) -> Result<(), Failure> {
             let flags = ["--budget", "--database", "--memory", "--seed", "--seeds"];
             let (options, names) = Options::parse_all(rest, &flags, &[])?;
             test(options, names)
+        }
+        "fmt" => {
+            let options = Options::parse(rest, &[], &["--check"])?;
+            let target = options.target()?;
+            let files = if target.project.is_some() {
+                let (root, _) = Root::of(&target.file)?;
+                let (files, problems) = root.all();
+                if let Some(problem) = problems.into_iter().next() {
+                    return Err(Failure::Other(problem));
+                }
+                files.into_iter().map(|(_, text)| text).collect()
+            } else {
+                match read(&target)? {
+                    Input::Source(text) => vec![text],
+                    Input::Bytecode(_) => {
+                        let file = target.file.display();
+                        return Err(Failure::Other(format!("{file} is bytecode, and no text")));
+                    }
+                }
+            };
+            formatting::run(files, options.has("--check"))
         }
         "check" => {
             let options = Options::parse(rest, &[], &[])?;

@@ -5,24 +5,24 @@ fn check(id: Int) -> Result<Int, String> { return Ok(id) }
 fn quiet(id: Int) { print(id) }
 
 // Nothing is known about T.
-fn any<T>(items: take List<T>) { items.wait_all() } // expect-error: E0345
+fn any<T>(items: take List<T>) { items.wait_all() }                      // expect-error: E0345
 fn results<T>(tasks: take List<Task<T>>) { let _ = tasks.wait_all_ok() } // expect-error: E0345
-fn read(tasks: List<Task<Int>>) { print(tasks.wait_all().len()) } // expect-error: E0320
+fn read(tasks: List<Task<Int>>) { print(tasks.wait_all().len()) }        // expect-error: E0320
 
 fn main() {
     scope {
         let tasks = [spawn load(1)]
-        for task in tasks { print(task.wait()) } // expect-error: E0320
-        let failed = tasks.wait_all_ok() // expect-error: E0345
-        let numbers = [1, 2].wait_all() // expect-error: E0345
-        let more = [spawn load(1)].wait_all(3) // expect-error: E0315
-        let one = [spawn load(1)].wait() // expect-error: E0316
-        let nothing = [spawn quiet(1)].wait_all() // expect-error: E0312
-        let wrong: List<Int> = tasks // expect-error: E0310
+        for task in tasks { print(task.wait()) }             // expect-error: E0320
+        let failed = tasks.wait_all_ok()                     // expect-error: E0345
+        let numbers = [1, 2].wait_all()                      // expect-error: E0345
+        let more = [spawn load(1)].wait_all(3)               // expect-error: E0315
+        let one = [spawn load(1)].wait()                     // expect-error: E0316
+        let nothing = [spawn quiet(1)].wait_all()            // expect-error: E0312
+        let wrong: List<Int> = tasks                         // expect-error: E0310
         let texts: List<String> = [spawn load(1)].wait_all() // expect-error: E0310
 
         // Ignored, although some may be errors.
-        [spawn check(1)].wait_all() // expect-error: E0326
+        [spawn check(1)].wait_all()    // expect-error: E0326
         [spawn check(1)].wait_all_ok() // expect-error: E0326
         let _ = [spawn check(1)].wait_all()
         [spawn load(1)].wait_all()

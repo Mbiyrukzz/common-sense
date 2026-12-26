@@ -58,8 +58,8 @@ fn main() {
     // expect: closed: late
     print(states[1])                                     // expect: closed: late
 
-    print(Named { name: "p", value: copy(point) })       // expect: p=(1, 2)
-    print(label(label(Status.Open)))                     // expect: it=it=open
-    print(Line { points: [copy(point), Point { x: 3, y: 4 }] })  // expect: (1, 2) -> (3, 4)
-    print(point)                                         // expect: (1, 2)
+    print(Named { name: "p", value: copy(point) })              // expect: p=(1, 2)
+    print(label(label(Status.Open)))                            // expect: it=it=open
+    print(Line { points: [copy(point), Point { x: 3, y: 4 }] }) // expect: (1, 2) -> (3, 4)
+    print(point)                                                // expect: (1, 2)
 }
