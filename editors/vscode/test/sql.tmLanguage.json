@@ -1,0 +1,12 @@
+{
+  "scopeName": "source.sql",
+  "patterns": [
+    { "name": "comment.line.double-dash.sql", "begin": "--", "end": "\\n" },
+    { "name": "comment.block.c", "begin": "/\\*", "end": "\\*/" },
+    { "name": "string.quoted.single.sql", "begin": "'", "end": "'" },
+    { "name": "string.quoted.double.sql", "begin": "\"", "end": "\"" },
+    { "name": "string.quoted.other.backtick.sql", "begin": "`", "end": "`" },
+    { "name": "keyword.other.DML.sql", "match": "(?i:\\b(select|insert|update|delete|from|where|into|values)\\b)" },
+    { "name": "constant.numeric.sql", "match": "\\b\\d+\\b" }
+  ]
+}

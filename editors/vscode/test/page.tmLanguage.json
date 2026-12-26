@@ -1,0 +1,4 @@
+{
+  "scopeName": "text.html.markdown",
+  "patterns": [{ "name": "comment.block.html", "begin": "<!--", "end": "-->" }]
+}

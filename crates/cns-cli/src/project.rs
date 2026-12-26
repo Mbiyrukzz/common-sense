@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::ops::Range;
 use std::path::{Component, Path, PathBuf};
+use std::rc::Rc;
 
 use cns_bytecode::Effect;
 use cns_sema::allow::Line;
@@ -12,6 +13,9 @@ use toml::Spanned;
 use toml::de::{DeString, DeTable, DeValue};
 
 pub const MANIFEST: &str = "common.toml";
+
+/// What an editor has instead of some files, because they are not saved yet.
+pub type Open = HashMap<PathBuf, String>;
 
 /// Where the modules of a program are, and those of the packages it uses.
 pub struct Root {
@@ -23,6 +27,7 @@ pub struct Root {
     pub lines: Vec<Vec<Line>>,
     /// Where they are, as written there.
     paths: Vec<Vec<String>>,
+    open: Rc<Open>,
 }
 
 struct Folder {
@@ -49,8 +54,8 @@ impl Target {
 
 /// Why something could not be read.
 pub enum Problem {
-    /// Mistakes in `common.toml`.
-    Manifest(Sources, Vec<Diagnostic>),
+    /// Mistakes in the code, or in `common.toml`.
+    Mistakes(Sources, Vec<Diagnostic>),
     Other(String),
 }
 
@@ -80,6 +85,11 @@ impl Root {
     /// one `file` is itself. That is the `src` folder of its project, or else
     /// the folder that the file is in.
     pub fn of(file: &Path) -> Result<(Root, String), Problem> {
+        Root::with(file, &Rc::default())
+    }
+
+    /// The same, with what is open in an editor. Those are the paths without links.
+    pub fn with(file: &Path, open: &Rc<Open>) -> Result<(Root, String), Problem> {
         let shown = file.parent().unwrap_or(Path::new(""));
         let folder = match shown.as_os_str().is_empty() {
             true => Path::new("."),
@@ -98,6 +108,7 @@ impl Root {
             if let Some(project) = project.filter(|project| project.join(MANIFEST).is_file()) {
                 let mut root = packages(project, &above(&shown_above))?;
                 root.folders[0].shown = shown_above;
+                root.open = Rc::clone(open);
                 let parts = below.iter().rev().map(String::as_str);
                 let parts: Vec<&str> = parts.chain([name.as_ref()]).collect();
                 return Ok((root, parts.join("/")));
@@ -116,6 +127,7 @@ impl Root {
             packages: vec![package],
             lines: vec![Vec::new()],
             paths: vec![Vec::new()],
+            open: Rc::clone(open),
         };
         Ok((root, name.into_owned()))
     }
@@ -187,7 +199,8 @@ impl Root {
         let file = format!("{}.cns", wanted.path);
         let shown = folder.shown.join(&file);
         if folder.dir.join(&file).is_file() {
-            return read_text(&folder.dir.join(&file), &shown)
+            return self
+                .read(&folder.dir.join(&file), &shown)
                 .map_err(|label| Missing { label, help: None });
         }
         Err(Missing {
@@ -216,12 +229,23 @@ impl Root {
         let (mut modules, mut problems) = (Vec::new(), Vec::new());
         for path in paths {
             let file = format!("{path}.cns");
-            match read_text(&root.dir.join(&file), &root.shown.join(&file)) {
+            match self.read(&root.dir.join(&file), &root.shown.join(&file)) {
                 Ok(text) => modules.push((path, text)),
                 Err(problem) => problems.push(problem),
             }
         }
         (modules, problems)
+    }
+
+    /// Reads a file, or takes what an editor has instead.
+    fn read(&self, file: &Path, shown: &Path) -> Result<Text, String> {
+        if !self.open.is_empty()
+            && let Ok(real) = file.canonicalize()
+            && let Some(text) = self.open.get(&real)
+        {
+            return Ok((shown.display().to_string(), text.clone()));
+        }
+        read_text(file, shown)
     }
 
     /// Suggests what may have been meant by a path that leads nowhere.
@@ -358,7 +382,7 @@ fn manifest(file: &Path) -> Result<String, Problem> {
     checked.map_err(|diags| {
         let mut sources = Sources::default();
         sources.add(name, text);
-        Problem::Manifest(sources, diags)
+        Problem::Mistakes(sources, diags)
     })
 }
 
@@ -443,7 +467,7 @@ fn packages(dir: &Path, shown: &Path) -> Result<Root, Problem> {
     }
     find_circles(&packages, &spans, &mut diags);
     if !diags.is_empty() {
-        return Err(Problem::Manifest(sources, diags));
+        return Err(Problem::Mistakes(sources, diags));
     }
     let src = |(dir, shown): (PathBuf, PathBuf)| Folder {
         dir: dir.join("src"),
@@ -454,6 +478,7 @@ fn packages(dir: &Path, shown: &Path) -> Result<Root, Problem> {
         packages,
         lines,
         paths,
+        open: Rc::default(),
     })
 }
 

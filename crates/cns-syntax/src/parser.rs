@@ -8,7 +8,7 @@ use std::collections::HashSet;
 
 use crate::ast::*;
 use crate::derive::{Code, NEW_SQL, TO_SQL};
-use crate::lexer::{StrTok, Tok, Token};
+use crate::lexer::{self, StrTok, Tok, Token};
 use crate::{Diagnostic, Span};
 
 /// Nesting limit for blocks and expressions.
@@ -35,6 +35,24 @@ pub fn type_brackets(
     diags: &mut Vec<Diagnostic>,
 ) -> HashSet<usize> {
     parse_all(tokens, in_std, diags).1
+}
+
+/// The names of the tests in a file and where they are, also if there are mistakes in it.
+pub fn tests_in(text: &str) -> Vec<(String, Span)> {
+    let tokens = lexer::lex(text, 0, &mut Vec::new());
+    let tests = tokens.windows(2).filter_map(|pair| {
+        // Nowhere else can a String come after a name.
+        let (Tok::Ident(word), Tok::Str(name)) = (&pair[0].tok, &pair[1].tok) else {
+            return None;
+        };
+        match &name[..] {
+            [StrTok::Text(name)] if word == "test" && !name.trim().is_empty() => {
+                Some((name.clone(), pair[0].span.to(pair[1].span)))
+            }
+            _ => None,
+        }
+    });
+    tests.collect()
 }
 
 fn parse_all(

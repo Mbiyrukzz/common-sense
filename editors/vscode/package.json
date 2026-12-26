@@ -1,0 +1,87 @@
+{
+  "name": "common-sense",
+  "displayName": "Common Sense",
+  "description": "Colours, mistakes while typing, formatting and tests for the Common Sense language",
+  "version": "0.1.0",
+  "publisher": "tylix",
+  "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Mbiyrukzz/common-sense.git",
+    "directory": "editors/vscode"
+  },
+  "icon": "icons/cns.png",
+  "categories": ["Programming Languages", "Formatters", "Linters"],
+  "engines": { "vscode": "^1.91.0" },
+  "main": "./extension.js",
+  "activationEvents": [],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": true
+    },
+    "virtualWorkspaces": {
+      "supported": "limited",
+      "description": "Mistakes and tests need files on the disk."
+    }
+  },
+  "contributes": {
+    "languages": [
+      {
+        "id": "cns",
+        "aliases": ["Common Sense", "cns"],
+        "extensions": [".cns"],
+        "configuration": "./language-configuration.json",
+        "icon": { "light": "./icons/cns-light.svg", "dark": "./icons/cns.svg" }
+      }
+    ],
+    "grammars": [
+      {
+        "language": "cns",
+        "scopeName": "source.cns",
+        "path": "./syntaxes/cns.tmLanguage.json",
+        "embeddedLanguages": { "meta.embedded.block.sql.cns": "sql", "meta.embedded.expression.cns": "cns" }
+      },
+      {
+        "scopeName": "markdown.cns.codeblock",
+        "path": "./syntaxes/markdown.tmLanguage.json",
+        "injectTo": ["text.html.markdown"],
+        "embeddedLanguages": { "meta.embedded.block.cns": "cns" }
+      }
+    ],
+    "configuration": {
+      "title": "Common Sense",
+      "properties": {
+        "commonSense.path": {
+          "type": "string",
+          "default": "cns",
+          "scope": "machine",
+          "markdownDescription": "Where `cns` is. Without a folder, it is looked for where a terminal does. A project cannot change this."
+        }
+      }
+    },
+    "configurationDefaults": {
+      "[cns]": {
+        "editor.formatOnSave": true,
+        "editor.insertSpaces": true,
+        "editor.tabSize": 4
+      }
+    },
+    "commands": [
+      {
+        "command": "commonSense.restart",
+        "category": "Common Sense",
+        "title": "Start cns again"
+      }
+    ]
+  },
+  "scripts": {
+    "test": "node --test test/colours.test.js"
+  },
+  "dependencies": {
+    "vscode-languageclient": "12.0.0"
+  },
+  "devDependencies": {
+    "vscode-oniguruma": "2.0.1",
+    "vscode-textmate": "9.4.1"
+  }
+}

@@ -34,6 +34,7 @@ cargo build --release
 | `cns build [file] [-o out]` | Compiles to bytecode |
 | `cns build --native [file] [-o out]` | Makes a program that needs no `cns` and is [much faster](docs/language.md#native-programs) |
 | `cns disasm [file]` | Shows the bytecode |
+| `cns lsp` | Tells an editor about mistakes while typing; the editor starts it |
 | `cns effects [file]` | Shows which packages use files, the network, databases or environment variables, how, and whether they may |
 
 `cns help` lists the options of `run`, such as limits. `--seeds 1000` runs a program with tasks in many
@@ -49,6 +50,8 @@ requests and keeps its data in a database. `examples/shop` uses the packages in 
 
 Exit codes: 0 success, 1 the code has errors, 2 `cns` was misused or could not
 read a file, 3 the program was stopped while running.
+
+For VS Code, there is an [extension](editors/vscode/README.md) with colours, mistakes while typing, formatting and a click to run a test.
 
 ## Layout
 
@@ -101,6 +104,9 @@ has happened. False servers on another computer learn nothing, as the connection
 PostgreSQL does not get the password either. With MySQL it could, see the [language reference](docs/language.md#mysql). If a program
 ends in the middle of changing the tables in MySQL, the next one notices.
 
+The extension for VS Code has two tests in `editors/vscode`, after `npm ci`: `npm test` compares its colours with what the compiler takes each word for,
+and `node test/vscode/run.js ../../target/debug/cns` lets a real VS Code find and lose mistakes, format and run a test.
+
 GitHub runs all of this for each push, as `.github/workflows/tests.yml` says: on Linux with processors by Intel or AMD and by ARM, and with
 both servers. Whoever starts it by hand, under "Actions", also gets a try on macOS.
 
@@ -111,8 +117,10 @@ both servers. Whoever starts it by hand, under "Actions", also gets a try on mac
    processors, and makes a draft, as `.github/workflows/release.yml` says.
 3. Look at the draft under "Releases", and publish it. Nobody else sees it before.
 
-`release/build.sh` makes the same archive for your own computer, in `target/download`. It has the licences of all libraries in it, and is tried
-before it counts. `release/README.md` is what others read there.
+`release/build.sh` makes the same archive for your own computer, in `target/download`. The archive has the licences of all libraries in it, and is tried before it counts. `release/README.md` is what others read there.
+
+`release/extension.sh` makes the extension for VS Code, as a file in `editors`. For the Marketplace, this file is uploaded by hand, under the publisher `tylix`. Each upload
+needs a higher version in `Cargo.toml`.
 
 ## Documents
 
@@ -127,6 +135,7 @@ before it counts. `release/README.md` is what others read there.
 - [Design for databases](docs/databases.md)
 - [Design for native programs](docs/native.md)
 - [Design for tests and formatting](docs/tools.md)
+- [Design for editors](docs/editor.md)
 
 ## Licence
 

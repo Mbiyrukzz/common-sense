@@ -142,6 +142,16 @@ To repeat it, use: cns test \"the first one is there\"
         code == 3 && out.ends_with("1 of 3 tests was stopped\n"),
         "{out}"
     );
+    // A name can look like a file.
+    let named = folder(
+        "named",
+        &[("a.cns", "test \"it reads b.cns\" { }\ntest \"no\" { }")],
+    );
+    let (code, out, _) = cns(&named, &["test", "a.cns", "it reads b.cns"]);
+    assert_eq!(
+        (code, out.as_str()),
+        (0, "a: it reads b.cns ... ok\n1 test passed\n")
+    );
     // The command that it shows, as a shell would take it.
     let seed = seed.to_string();
     let (code, out, _) = cns(&dir, &["test", "--seed", &seed, "the order's the same"]);

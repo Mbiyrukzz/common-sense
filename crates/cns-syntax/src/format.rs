@@ -449,6 +449,7 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use super::*;
+    use crate::lexer::StrTok;
 
     #[track_caller]
     fn formatted(text: &str) -> String {
@@ -666,6 +667,59 @@ struct A<
             }
         }
         assert!(writes || others.is_empty(), "not formatted: {others:?}");
+    }
+
+    /// Prints what each word of all programs is. `editors/vscode/test` compares the colours with that.
+    #[test]
+    #[ignore = "it is for another test, and checks nothing itself"]
+    fn words() {
+        fn show(tokens: &[Token], text: &str, in_hole: bool, out: &mut String) {
+            let mut last = 0;
+            for token in tokens {
+                let (start, end) = (token.span.start as usize, token.span.end as usize);
+                let mut line = |kind: &str, start: usize, end: usize| {
+                    out.push_str(&format!("{kind} {start} {end}\n"));
+                };
+                // What is between two words are spaces and comments.
+                while let Some(at) = text[last..start].find("//").filter(|_| !in_hole) {
+                    let length = text[last + at..].find('\n');
+                    let after = length.map_or(text.len(), |length| last + at + length);
+                    line("comment", last + at, after);
+                    last = after;
+                }
+                last = end;
+                let (kind, parts) = match &token.tok {
+                    Tok::Eof => continue,
+                    Tok::Str(parts) => ("string", &parts[..]),
+                    Tok::Sql(parts) => ("query", &parts[..]),
+                    Tok::Ident(_) => ("name", &[][..]),
+                    Tok::Int(_) | Tok::Float(_) | Tok::Decimal(_) => ("number", &[][..]),
+                    _ if text[start..end].starts_with(char::is_alphabetic) => ("keyword", &[][..]),
+                    _ => ("sign", &[][..]),
+                };
+                line(kind, start, end);
+                for part in parts {
+                    if let StrTok::Hole(tokens) = part {
+                        let first = tokens[0].span.start as usize;
+                        let open = text[..first].rfind("${").unwrap();
+                        let close = tokens.last().unwrap().span.end as usize + 1;
+                        out.push_str(&format!("hole {open} {close}\n"));
+                        show(tokens, text, true, out);
+                    }
+                }
+            }
+        }
+        let mut out = String::new();
+        for (path, text, _) in programs() {
+            let mut diags = Vec::new();
+            let tokens = lexer::lex(&text, 0, &mut diags);
+            // Colours for what is no program at all are a matter of taste.
+            if diags.is_empty() {
+                out.push_str(&format!("file {}\n", path.display()));
+                show(&tokens, &text, false, &mut out);
+            }
+        }
+        println!("{out}");
     }
 
     /// A small random generator (xorshift).

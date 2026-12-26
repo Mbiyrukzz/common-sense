@@ -1,0 +1,390 @@
+{
+  "name": "Common Sense",
+  "scopeName": "source.cns",
+  "patterns": [
+    {
+      "include": "#code"
+    }
+  ],
+  "repository": {
+    "code": {
+      "patterns": [
+        {
+          "include": "#comment"
+        },
+        {
+          "include": "#query"
+        },
+        {
+          "include": "#string"
+        },
+        {
+          "include": "#import"
+        },
+        {
+          "include": "#test"
+        },
+        {
+          "include": "#declaration"
+        },
+        {
+          "include": "#keyword"
+        },
+        {
+          "include": "#number"
+        },
+        {
+          "include": "#name"
+        },
+        {
+          "include": "#operator"
+        },
+        {
+          "include": "#punctuation"
+        }
+      ]
+    },
+    "comment": {
+      "name": "comment.line.double-slash.cns",
+      "begin": "//",
+      "beginCaptures": {
+        "0": {
+          "name": "punctuation.definition.comment.cns"
+        }
+      },
+      "end": "$"
+    },
+    "query": {
+      "$comment": "It can have several lines. Whatever begins in it also ends with it.",
+      "name": "meta.query.cns",
+      "contentName": "meta.embedded.block.sql.cns",
+      "begin": "(?<![\\p{L}\\p{N}_])(sql)(\")",
+      "beginCaptures": {
+        "1": {
+          "name": "storage.type.query.cns"
+        },
+        "2": {
+          "name": "punctuation.definition.string.begin.cns"
+        }
+      },
+      "end": "\"",
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.definition.string.end.cns"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#escape"
+        },
+        {
+          "include": "#hole"
+        },
+        {
+          "name": "comment.line.double-dash.sql",
+          "begin": "--",
+          "end": "$|(?=\")",
+          "patterns": [
+            {
+              "include": "#escape"
+            },
+            {
+              "include": "#hole"
+            }
+          ]
+        },
+        {
+          "name": "comment.block.sql",
+          "begin": "/\\*",
+          "end": "\\*/|(?=\")",
+          "patterns": [
+            {
+              "include": "#escape"
+            },
+            {
+              "include": "#hole"
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.single.sql",
+          "begin": "'",
+          "end": "'|(?=\")",
+          "patterns": [
+            {
+              "include": "#escape"
+            },
+            {
+              "include": "#hole"
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.other.backtick.sql",
+          "begin": "`",
+          "end": "`|(?=\")",
+          "patterns": [
+            {
+              "include": "#escape"
+            },
+            {
+              "include": "#hole"
+            }
+          ]
+        },
+        {
+          "include": "source.sql"
+        }
+      ]
+    },
+    "string": {
+      "$comment": "On one line: an unclosed string or ${ ends with it.",
+      "name": "string.quoted.double.cns",
+      "begin": "\"",
+      "beginCaptures": {
+        "0": {
+          "name": "punctuation.definition.string.begin.cns"
+        }
+      },
+      "end": "\"|$",
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.definition.string.end.cns"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#escape"
+        },
+        {
+          "include": "#hole"
+        }
+      ]
+    },
+    "escape": {
+      "patterns": [
+        {
+          "name": "constant.character.escape.cns",
+          "match": "\\\\[ntr0\"\\\\$]"
+        },
+        {
+          "name": "invalid.illegal.escape.cns",
+          "match": "\\\\."
+        }
+      ]
+    },
+    "hole": {
+      "name": "meta.interpolation.cns",
+      "contentName": "meta.embedded.expression.cns",
+      "begin": "\\$\\{",
+      "beginCaptures": {
+        "0": {
+          "name": "punctuation.definition.template-expression.begin.cns"
+        }
+      },
+      "end": "\\}|$",
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.definition.template-expression.end.cns"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#braces"
+        },
+        {
+          "include": "#code"
+        }
+      ]
+    },
+    "braces": {
+      "begin": "\\{",
+      "beginCaptures": {
+        "0": {
+          "name": "punctuation.section.braces.begin.cns"
+        }
+      },
+      "end": "\\}|$",
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.section.braces.end.cns"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#braces"
+        },
+        {
+          "include": "#code"
+        }
+      ]
+    },
+    "import": {
+      "match": "^\\s*(import)\\s+([a-z0-9_/]+)(?:\\s+(as)\\s+([a-z0-9_]+))?",
+      "captures": {
+        "1": {
+          "name": "keyword.control.import.cns"
+        },
+        "2": {
+          "name": "entity.name.namespace.cns"
+        },
+        "3": {
+          "name": "keyword.control.as.cns"
+        },
+        "4": {
+          "name": "entity.name.namespace.cns"
+        }
+      }
+    },
+    "test": {
+      "$comment": "`test` is a name like any other, except in front of the name of a test.",
+      "begin": "^\\s*(test)\\s*(?=\")",
+      "beginCaptures": {
+        "1": {
+          "name": "storage.type.test.cns"
+        }
+      },
+      "end": "(?=\\{)|$",
+      "patterns": [
+        {
+          "include": "#comment"
+        },
+        {
+          "include": "#string"
+        },
+        {
+          "match": "\\b(with)\\s+(faults)\\b",
+          "captures": {
+            "1": {
+              "name": "keyword.control.with.cns"
+            },
+            "2": {
+              "name": "storage.modifier.faults.cns"
+            }
+          }
+        }
+      ]
+    },
+    "declaration": {
+      "patterns": [
+        {
+          "match": "\\b(fn)\\s+([\\p{L}_][\\p{L}\\p{N}_]*)",
+          "captures": {
+            "1": {
+              "name": "storage.type.function.cns"
+            },
+            "2": {
+              "name": "entity.name.function.cns"
+            }
+          }
+        },
+        {
+          "match": "\\b(struct|enum|trait)\\s+([\\p{L}_][\\p{L}\\p{N}_]*)",
+          "captures": {
+            "1": {
+              "name": "storage.type.$1.cns"
+            },
+            "2": {
+              "name": "entity.name.type.$1.cns"
+            }
+          }
+        }
+      ]
+    },
+    "keyword": {
+      "patterns": [
+        {
+          "name": "keyword.control.cns",
+          "match": "\\b(?:if|else|match|while|for|in|break|continue|return|scope|spawn|import)\\b"
+        },
+        {
+          "name": "keyword.control.limit.cns",
+          "match": "(?<=\\bscope\\s)\\s*limit\\b"
+        },
+        {
+          "name": "storage.type.cns",
+          "match": "\\b(?:fn|struct|enum|trait|let|var)\\b"
+        },
+        {
+          "name": "storage.modifier.cns",
+          "match": "\\b(?:pub|private|mut|take)\\b"
+        },
+        {
+          "name": "constant.language.boolean.cns",
+          "match": "\\b(?:true|false)\\b"
+        },
+        {
+          "name": "variable.language.self.cns",
+          "match": "\\bself\\b"
+        }
+      ]
+    },
+    "number": {
+      "patterns": [
+        {
+          "name": "constant.numeric.hex.cns",
+          "match": "\\b0x[0-9A-Fa-f_]+\\b"
+        },
+        {
+          "name": "constant.numeric.decimal.cns",
+          "match": "\\b[0-9][0-9_]*(?:\\.[0-9][0-9_]*)?d\\b"
+        },
+        {
+          "name": "constant.numeric.cns",
+          "match": "\\b[0-9][0-9_]*(?:\\.[0-9][0-9_]*)?(?:[eE][+-]?[0-9][0-9_]*)?\\b"
+        }
+      ]
+    },
+    "name": {
+      "patterns": [
+        {
+          "name": "entity.name.type.cns",
+          "match": "\\b\\p{Lu}[\\p{L}\\p{N}_]*"
+        },
+        {
+          "name": "entity.name.function.call.cns",
+          "match": "\\b[\\p{L}_][\\p{L}\\p{N}_]*(?=\\()"
+        },
+        {
+          "match": "(?<!\\.)(\\.)((?!\\p{Lu})[\\p{L}_][\\p{L}\\p{N}_]*)\\b(?!\\()",
+          "captures": {
+            "1": {
+              "name": "punctuation.accessor.cns"
+            },
+            "2": {
+              "name": "variable.other.property.cns"
+            }
+          }
+        },
+        {
+          "name": "variable.other.property.cns",
+          "match": "\\b[\\p{L}_][\\p{L}\\p{N}_]*(?=\\s*:)"
+        },
+        {
+          "name": "variable.other.readwrite.cns",
+          "match": "\\b[\\p{L}_][\\p{L}\\p{N}_]*"
+        }
+      ]
+    },
+    "operator": {
+      "name": "keyword.operator.cns",
+      "match": "->|=>|\\.\\.|[-+*/%=!<>]=|&&|\\|\\||[-+*/%=<>!?]"
+    },
+    "punctuation": {
+      "patterns": [
+        {
+          "name": "punctuation.separator.cns",
+          "match": "[,:;]"
+        },
+        {
+          "name": "punctuation.accessor.cns",
+          "match": "\\."
+        },
+        {
+          "name": "punctuation.section.brackets.cns",
+          "match": "[\\[\\](){}]"
+        }
+      ]
+    }
+  }
+}

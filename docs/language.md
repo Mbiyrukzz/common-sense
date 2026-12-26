@@ -2260,6 +2260,13 @@ fn sum(numbers: List<Int>) -> Int {
 
 There are no options, so that all programs look the same.
 
+## In an editor
+
+The [extension for VS Code](../editors/vscode/README.md) has colours, shows mistakes while you type, formats when you save, and runs a test with a click.
+
+Other editors can do most of this too, if they know the Language Server Protocol. They have to start `cns lsp` for `.cns` files, and talk to it
+over its input and output. It shows the mistakes of `cns check` for the whole project, with what is not saved yet, and formats. Nobody has to start it by hand.
+
 ## Native programs
 
 ```

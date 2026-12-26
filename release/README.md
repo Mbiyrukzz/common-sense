@@ -7,6 +7,7 @@ not for what others rely on.
 |---|---|
 | `cns-...-linux-x86_64.tar.gz` | Linux with a processor by Intel or AMD |
 | `cns-...-linux-arm64.tar.gz` | Linux with an ARM processor with 64 bits |
+| `common-sense-....vsix` | VS Code: colours, mistakes while typing, formatting and tests |
 
 Linux has to be from 2022 or newer, such as Ubuntu 22.04, Debian 12 or Fedora 36. `ldd --version` should say 2.35 or more.
 
@@ -25,11 +26,15 @@ If there is no `cns` after that, `~/.local/bin` has to be added to the variable 
 
 `SHA256SUMS` shows whether a download is complete, with `sha256sum --check --ignore-missing SHA256SUMS`.
 
+In VS Code, the extension needs this `cns` for all but the colours. To install it: `code --install-extension common-sense-*.vsix`.
+
 ## First program
 
 ```
-echo 'fn main() { print("Hello!") }' > hello.cns
-cns run hello.cns
+cns new hello
+cd hello
+cns run
+cns test
 ```
 
 `cns help` lists all commands. Only `cns build --native` needs something else, a C compiler: `sudo apt install gcc` or

@@ -13,8 +13,8 @@ from collections import defaultdict
 from pathlib import Path
 
 # All of these allow any use, as long as their text goes along.
-FINE = {"MIT", "MIT-0", "Apache-2.0", "ISC", "BSD-2-Clause", "BSD-3-Clause", "Zlib", "Unicode-3.0"}
-NAMES = ("LICENSE", "LICENCE", "COPYING", "COPYRIGHT", "NOTICE")
+FINE = {"MIT", "MIT-0", "Apache-2.0", "ISC", "BSD-2-Clause", "BSD-3-Clause", "Zlib", "Unicode-3.0", "Unlicense"}
+NAMES = ("LICENSE", "LICENCE", "UNLICENSE", "COPYING", "COPYRIGHT", "NOTICE")
 LINE = "=" * 80
 
 

@@ -28,6 +28,7 @@ defaults:
 env:
   # Always the same, so that only a change to the project can break the tests, and no new version of Rust.
   RUST: 1.100.1
+  VSCODE: 1.149.0
   CARGO_INCREMENTAL: 0
   # The disks are small, and this is enough to see where something went wrong.
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
@@ -49,6 +50,11 @@ jobs:
         run: cargo fmt --check
       - name: Lints
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Colours in VS Code
+        run: |
+          cd editors/vscode
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm test
 
   # All that needs no server, in two parts. A new file with tests is in one of them by itself.
   tests:
@@ -82,6 +88,15 @@ jobs:
         run: |
           set -f
           cargo test --locked --workspace --no-fail-fast $TESTS
+      # What it needs is there now. The file is tried as others get it.
+      - name: Extension for VS Code
+        if: matrix.part.name == 'VM and tools' && matrix.system == 'ubuntu-24.04'
+        run: |
+          sh release/extension.sh
+          unzip -q editors/*.vsix -d "$RUNNER_TEMP/extension"
+          curl -fsSL "https://update.code.visualstudio.com/$VSCODE/linux-x64/stable" | tar -xz -C "$RUNNER_TEMP"
+          CNS_CODE_ARGS=--ozone-platform=headless node editors/vscode/test/vscode/run.js target/debug/cns \
+            "$RUNNER_TEMP/VSCode-linux-x64/code" "$RUNNER_TEMP/extension/extension"
 
   servers:
     name: ${{ matrix.server }}

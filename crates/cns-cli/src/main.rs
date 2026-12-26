@@ -2,6 +2,7 @@
 
 mod effects;
 mod formatting;
+mod lsp;
 mod native;
 mod new;
 mod project;
@@ -25,7 +26,7 @@ use cns_system::test_servers::TestServer;
 use cns_system::{RealClock, say};
 use cns_vm::{Host, Limits, Trap, TrapKind};
 
-use crate::project::{Problem, Root, Target};
+use crate::project::{Open, Problem, Root, Target};
 use crate::simulation::{SEED_TIME, Simulation};
 use crate::testing::{How, Seeds, Test};
 
@@ -45,6 +46,8 @@ Commands:
                           would change
   build [file] [-o out]   Compile to bytecode, or to a program of its own
   disasm [file]           Show the bytecode
+  lsp                     Tell an editor about mistakes while typing. The editor
+                          starts this
   effects [file]          Show which packages use files, the network, databases or
                           environment variables, and how
 
@@ -107,9 +110,15 @@ enum Failure {
 impl From<Problem> for Failure {
     fn from(problem: Problem) -> Self {
         match problem {
-            Problem::Manifest(sources, diags) => reject(&diags, &sources),
+            Problem::Mistakes(sources, diags) => reject(&diags, &sources),
             Problem::Other(message) => Failure::Other(message),
         }
+    }
+}
+
+impl From<String> for Problem {
+    fn from(message: String) -> Self {
+        Problem::Other(message)
     }
 }
 
@@ -250,6 +259,16 @@ fn command(args: &[String]) -> Result<(), Failure> {
             };
             formatting::run(files, options.has("--check"))
         }
+        "lsp" => {
+            // Some editors always add this.
+            Options::parse(rest, &[], &["--stdio"])?;
+            if io::stdin().is_terminal() {
+                let message = "`cns lsp` is for editors, which start it themselves; to look for \
+                               mistakes, use `cns check`";
+                return Err(Failure::Other(message.to_string()));
+            }
+            lsp::run(io::BufReader::new(io::stdin()), io::stdout().lock())
+        }
         "check" => {
             let options = Options::parse(rest, &[], &[])?;
             let target = options.target()?;
@@ -339,7 +358,8 @@ fn command(args: &[String]) -> Result<(), Failure> {
                 shown += &effects::unused(&compiled);
             }
             print_all(&shown)?;
-            only_allowed(compiled).map(|_| ())
+            only_allowed(compiled)?;
+            Ok(())
         }
         "help" | "--help" | "-h" => {
             println!("{USAGE}");
@@ -488,14 +508,16 @@ impl Options {
 }
 
 /// Runs tests. `names` can have a file, and a part of the names of the tests that are wanted.
-fn test(mut options: Options, names: Vec<String>) -> Result<(), Failure> {
-    let (files, names): (Vec<_>, Vec<_>) = names.iter().partition(|name| name.ends_with(".cns"));
-    let (&[] | &[_], &[] | &[_]) = (&files[..], &names[..]) else {
+fn test(mut options: Options, mut names: Vec<String>) -> Result<(), Failure> {
+    let file = names.iter().position(|name| name.ends_with(".cns"));
+    options.file = file.map(|at| names.remove(at).into());
+    // A name can end like a file, as in "it reads a.cns".
+    let is_file = |name: &String| name.ends_with(".cns") && !name.contains(' ');
+    if names.len() > 1 || names.iter().any(is_file) {
         let message = "only one file and one name can be given; if the name has spaces, put it in \
                        quotes, as in `cns test \"nobody pays twice\"`";
         return Err(Failure::Other(message.to_string()));
-    };
-    options.file = files.first().map(PathBuf::from);
+    }
     let wanted = names.first();
     let limits = options.limits()?;
     let seeds = match options.seeds()? {
@@ -597,7 +619,7 @@ enum Input {
 
 /// Reads and decodes a file, judging by its content. For a library, which has no
 /// such file, this gives a program that does nothing.
-fn read(target: &Target) -> Result<Input, Failure> {
+fn read(target: &Target) -> Result<Input, Problem> {
     if target.is_library() {
         let nothing = ("(start)".to_string(), "fn main() { }".to_string());
         return Ok(Input::Source(nothing));
@@ -607,7 +629,7 @@ fn read(target: &Target) -> Result<Input, Failure> {
     if bytes.starts_with(&MAGIC) {
         return cns_bytecode::decode(&bytes)
             .map(Input::Bytecode)
-            .map_err(|e| Failure::Other(format!("{}: {e}", path.display())));
+            .map_err(|e| Problem::Other(format!("{}: {e}", path.display())));
     }
     Ok(Input::Source(project::to_text(bytes, path)?))
 }
@@ -622,15 +644,34 @@ struct Compiled {
 
 /// Compiles the program that starts with this text, to run it.
 fn compile(target: &Target, text: Text) -> Result<Compiled, Failure> {
-    only_allowed(compile_anyway(target, text, false, Tests::LeftOut)?)
+    let compiled = compile_anyway(target, text, false, Tests::LeftOut)?;
+    Ok(only_allowed(compiled)?)
+}
+
+/// Looks for mistakes like `cns check`, with what is open in an editor. Gives all files of the program.
+fn check(target: &Target, open: &Rc<Open>) -> Result<Sources, Problem> {
+    let file = target.file.canonicalize().ok();
+    let text = match file.and_then(|file| open.get(&file)) {
+        Some(text) => (target.file.display().to_string(), text.clone()),
+        None => match read(target)? {
+            Input::Source(text) => text,
+            Input::Bytecode(_) => {
+                let file = target.file.display();
+                return Err(Problem::Other(format!("{file} is bytecode, and no text")));
+            }
+        },
+    };
+    let whole = target.project.is_some();
+    let compiled = compile_with(target, text, whole, Tests::Included, open)?;
+    Ok(only_allowed(compiled)?.source.sources)
 }
 
 /// Rejects a program if one of its packages does what it may not.
-fn only_allowed(compiled: Compiled) -> Result<Compiled, Failure> {
+fn only_allowed(compiled: Compiled) -> Result<Compiled, Problem> {
     let diags = effects::not_allowed(&compiled);
     match diags.is_empty() {
         true => Ok(compiled),
-        false => Err(reject(&diags, &compiled.source.sources)),
+        false => Err(Problem::Mistakes(compiled.source.sources, diags)),
     }
 }
 
@@ -641,8 +682,18 @@ fn compile_anyway(
     text: Text,
     whole: bool,
     tests: Tests,
-) -> Result<Compiled, Failure> {
-    let (root, name) = Root::of(&target.file)?;
+) -> Result<Compiled, Problem> {
+    compile_with(target, text, whole, tests, &Rc::default())
+}
+
+fn compile_with(
+    target: &Target,
+    text: Text,
+    whole: bool,
+    tests: Tests,
+    open: &Rc<Open>,
+) -> Result<Compiled, Problem> {
+    let (root, name) = Root::with(&target.file, open)?;
     // No import can lead to a module without a name.
     let name = if target.is_library() { "" } else { &name };
     let (others, problems) = match whole {
@@ -661,10 +712,13 @@ fn compile_anyway(
         }),
         false => Err(diags),
     };
-    let (checked, module) = compiled.map_err(|diags| reject(&diags, &source.sources))?;
+    let (checked, module) = match compiled {
+        Ok(compiled) => compiled,
+        Err(diags) => return Err(Problem::Mistakes(source.sources, diags)),
+    };
     // Had it been imported, the error would be there.
     match problems.into_iter().next() {
-        Some(problem) => Err(Failure::Other(problem)),
+        Some(problem) => Err(Problem::Other(problem)),
         None => Ok(Compiled {
             root,
             source,
