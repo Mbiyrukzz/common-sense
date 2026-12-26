@@ -85,10 +85,13 @@ fn late(db: sql.Database, item: String) -> Result<Int, sql.Error> {
     return change.commit()
 }
 
+// The compiler checks queries against the tables of the steps. What is asked here does not fit to them.
+fn ask(change: sql.Transaction, query: Sql) -> Result<Int, sql.Error> { return change.run(query) }
+
 fn new_table(db: sql.Database, stays: Bool) -> Result<Int, sql.Error> {
     let change = db.begin()?
-    change.run(sql"create table new (id int primary key) strict")?
-    change.run(sql"insert into new values (1), (2)")?
+    ask(change, sql"create table new (id int primary key) strict")?
+    ask(change, sql"insert into new values (1), (2)")?
     if !stays { return Ok(0) }
     return change.commit()
 }
@@ -142,7 +145,7 @@ fn work() -> Result<Int, sql.Error> {
 
     // A query cannot end it.
     let last = db.begin()?
-    show("query", last.run(sql"commit"))
+    show("query", ask(last, sql"commit"))
     // expect: query: `begin`, `commit` and the like cannot be used in a query; for a transaction, there is `db.begin()`
     show("commit", last.commit())
     // expect: commit: `begin`, `commit` and the like cannot be used in a query; for a transaction, there is `db.begin()`

@@ -84,7 +84,8 @@ survives broken ones. When a connection breaks, after any byte, a program that h
 knows whether the other side can have seen it. This is also tested with TLS, false certificates, and the
 server of Python, if there is one. With `--faults`, programs that pay twice are found, and those that do it right pass, with
 requests as well as with databases. Values of random types go into JSON and back, and if one place in the JSON is broken, the
-message names exactly this place. Random queries give what the SQLite of Python gives for them, if there is one. A database that
+message names exactly this place. Random queries give what the SQLite of Python gives for them, if there is one. Of random queries with mistakes, the
+compiler rejects those that fail when they run, and marks the word that is wrong. A database that
 others change at the same time, or that was left by a crash, is copied for a simulated run as it was at one moment, and stays as
 it is.
 What random transactions in many tasks see and do is the same as if one ran after the other, even if some fail or are stopped anywhere.

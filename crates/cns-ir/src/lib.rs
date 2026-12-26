@@ -49,6 +49,40 @@ pub fn compile(program: &hir::Program, sources: &Sources) -> Result<Module, Vec<
     codegen::generate(&bodies, collections, program.main, sources).map_err(|diag| vec![diag])
 }
 
+/// Compiles more functions for a program that `compile` accepts. They come after its own, of which only
+/// those that they need do something.
+pub fn compile_more(
+    program: &hir::Program,
+    more: &[&hir::Func],
+    sources: &Sources,
+) -> Result<Module, Diagnostic> {
+    let layouts = layout::Layouts::new(program);
+    let needed = program.needed(more.iter().flat_map(|func| func.calls()));
+    let own = program.funcs.iter().zip(needed).map(|(func, is_needed)| {
+        if is_needed {
+            return lower::lower(program, &layouts, func);
+        }
+        mir::Body {
+            name: func.name.clone(),
+            name_span: func.name_span,
+            params: 0,
+            results: Vec::new(),
+            locals: Vec::new(),
+            blocks: vec![mir::Block {
+                stmts: Vec::new(),
+                events: Vec::new(),
+                end: mir::Terminator::Return(Vec::new()),
+                end_span: func.name_span,
+            }],
+        }
+    });
+    let more = more
+        .iter()
+        .map(|func| lower::lower(program, &layouts, func));
+    let bodies: Vec<mir::Body> = own.chain(more).collect();
+    codegen::generate(&bodies, layouts.collections(), program.main, sources)
+}
+
 /// Turns a program into C, for a native one. It has to be one that `compile` accepts. This
 /// fails if the program uses something that native programs do not have yet.
 pub fn to_c(

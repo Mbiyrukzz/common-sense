@@ -355,7 +355,7 @@ fn dice(db: sql.Database) -> Result<Int, sql.Error> {
         ),
         // No tasks, but the numbers of the database.
         same(
-            r#"match sql.memory([]) {
+            r#"match sql.memory([sql"create table items (count int not null) strict"]) {
                  Ok(db) => match dice(db) {
                      Ok(n) => { assert(n != 6) }
                      Err(error) => print(error)
@@ -511,6 +511,8 @@ fn repair() -> Result<Int, Broken> { return Err(Broken { part: "door", why: Why.
 fn nobody() -> Result<Int, List<String>> { return Err([]) }
 fn wait() -> Result<Int, Decimal> { return Err(1.50d) }
 fn ask() -> Result<Int, Sql> { return Err(sql"select 1") }
+// The compiler would find it if this were wrong, but it does not know what somebody gives it.
+fn open(steps: List<Sql>) -> Result<sql.Database, sql.Error> { return sql.memory(steps) }
 fn later(n: Int) -> Result<Int, String> { return number(n) }
 
 test "values come out" {
@@ -553,7 +555,7 @@ test "values come out" {
             "\"[\".parse_json()?",
             "`\"[\".parse_json()` gives an error: ",
         ),
-        ("sql.memory([sql\"nonsense\"])?", " gives an error: "),
+        ("open([sql\"nonsense\"])?", " gives an error: "),
         ("[1, 2].get(5)?", "`[1, 2].get(5)` gives None"),
         ("let n: Option<Int> = None\n    print(n?)", "`n` gives None"),
         (

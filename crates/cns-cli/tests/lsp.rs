@@ -276,6 +276,51 @@ fn mistakes_come_and_go() {
     assert_eq!(editor.end(), Some(0));
 }
 
+/// Queries are checked against the tables that are in the editor, in whatever file they are.
+#[test]
+fn queries_are_checked() {
+    let tables = "import std/sql\n\npub fn all() -> List<Sql> {\n    return [sql\"create table items (name text) strict\"]\n}\n";
+    let main = "import std/sql\nimport tables\n
+fn count(db: sql.Database) -> Result<Option<Int>, sql.Error> {
+    return db.first(sql\"select count from items\")
+}
+
+fn main() {
+    match sql.open(\"shop.db\", tables.all()) { Ok(db) => { let _ = count(db) }, Err(error) => print(error) }
+}
+";
+    let files = [MANIFEST, ("src/main.cns", main), ("src/tables.cns", tables)];
+    let dir = folder("queries", &files);
+    let mut editor = Editor::start(&dir);
+    editor.open("src/main.cns", main);
+    let wrong = "src/main.cns:5:32 [E0801] this query does not work: there is no column `count`";
+    editor.shows_all(&[wrong]);
+    let range = &editor.shown[&editor.uri("src/main.cns")][0]["range"];
+    assert_eq!(range["end"], json!({ "line": 4, "character": 36 }));
+    editor.open("src/tables.cns", tables);
+    editor.change(
+        "src/tables.cns",
+        &tables.replace("text)", "text, count int)"),
+    );
+    editor.shows_all(&[]);
+    // While typing, a step is often wrong or without an end.
+    editor.change("src/tables.cns", &tables.replace("text)", "text, count"));
+    editor.shows_all(&["src/tables.cns:4:13 [E0804] step 1 does not work: it is not complete"]);
+    let endless = tables.replace("    return", "    while true { }\n    return");
+    editor.change("src/tables.cns", &endless);
+    editor.shows_all(&[]);
+    editor.change("src/tables.cns", tables);
+    editor.shows_all(&[wrong]);
+    let endless = "\", sql\"insert into items with recursive c(n) as \
+        (select 1 union all select n + 1 from c) select hex(zeroblob(500000)) from c order by 1\"]";
+    editor.change("src/tables.cns", &tables.replace("\"]", endless));
+    editor.shows_all(&[]);
+    editor.change("src/tables.cns", tables);
+    editor.shows_all(&[wrong]);
+    assert_eq!(editor.end(), Some(0));
+    assert!(!dir.join("shop.db").exists());
+}
+
 /// What `cns check` says when this file is saved. The project stays as it is.
 fn editor_wants(dir: &Path, file: &str, text: &str) -> BTreeSet<String> {
     let before = std::fs::read_to_string(dir.join(file)).unwrap();

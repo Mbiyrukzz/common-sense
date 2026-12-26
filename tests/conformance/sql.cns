@@ -16,7 +16,10 @@ fn show(db: sql.Database, query: Sql) -> Result<Int, sql.Error> {
 fn at_least(count: Int) -> Sql { return sql"count >= ${count}" }
 
 fn work() -> Result<Int, sql.Error> {
-    let db = sql.memory([sql"create table items (name text primary key, count int not null) strict"])?
+    let db = sql.memory([
+        sql"create table items (name text primary key, count int not null) strict",
+        sql"create table others (id int) strict",
+    ])?
     let names = ["tea", "'; drop table items; --", "\${name}", "50%", "", "é\n\"x\"\\", "a\0b"]
     for i, name in names {
         let _ = db.run(sql"insert into items values (${name}, ${i})")?
@@ -73,6 +76,7 @@ fn work() -> Result<Int, sql.Error> {
     // How many rows are different now.
     print(db.run(sql"update items set count = count + ${10} where count < ${3}")?) // expect: 3
     print(db.run(sql"update items set count = 0 where count > ${100}")?)           // expect: 0
+    print(db.run(sql"drop table others")?)                                         // expect: 0
     print(db.run(sql"create table others (id int) strict")?)                       // expect: 0
     print(db.run(sql"insert into others values (1), (2) on conflict do nothing")?) // expect: 2
     print(db.run(sql"delete from items")?)                                         // expect: 7

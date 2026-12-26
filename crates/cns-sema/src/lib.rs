@@ -12,6 +12,7 @@ pub mod hir;
 mod methods;
 pub mod names;
 mod natives;
+pub mod queries;
 mod tasks;
 mod types;
 

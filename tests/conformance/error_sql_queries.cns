@@ -1,0 +1,53 @@
+// Queries that do not fit to the tables, to the call, or to what a row becomes.
+import std/sql
+
+struct Item: sql.Row { name: String, count: Int }
+
+fn tables() -> List<Sql> {
+    return [
+        sql"create table items (name text primary key, count int not null) strict",
+        sql"create view many as select name from items where count > 10",
+    ]
+}
+
+fn names(db: sql.Database, name: String) -> Result<List<String>, sql.Error> {
+    let a: List<String> = db.all(sql"select nmae from items")?                 // expect-error: E0801
+    let b: List<String> = db.all(sql"select name from itmes")?                 // expect-error: E0801
+    let c: List<String> = db.all(sql"select name from many where count > 1")?  // expect-error: E0801
+    let d: List<String> = db.all(sql"select upper_case(name) from items")?     // expect-error: E0801
+    let e: List<String> = db.all(sql"select name form items")?                 // expect-error: E0801
+    let f: List<String> = db.all(sql"select name from items where name = ")?   // expect-error: E0801
+    let g: List<String> = db.all(sql"
+        select name -- count, name and price
+        from items
+        where price > ${1} or name = ${name}                                     -- // expect-error: E0801
+    ")?
+    return db.all(sql"select name, count from items")                            // expect-error: E0802
+}
+
+fn items(db: sql.Database) -> Result<Option<Item>, sql.Error> {
+    let a: Option<Item> = db.first(sql"select name from items")?             // expect-error: E0802
+    let b: Option<Item> = db.first(sql"select *, 'a' as name from items")?   // expect-error: E0802
+    let c: Option<Item> = db.first(sql"select name, 1 as count from many")?
+    return db.first(sql"delete from items")                                      // expect-error: E0803
+}
+
+fn change(change: take sql.Transaction, name: String) -> Result<Int, sql.Error> {
+    change.run(sql"insert into items values (${name})")?                         // expect-error: E0801
+    change.run(sql"insert into items (name, cuont) values (${name}, 1)")?        // expect-error: E0801
+    change.run(sql"update items set cuont = 1")?                                 // expect-error: E0801
+    change.run(sql"delete from items returning name")?                           // expect-error: E0803
+    change.run(sql"commit")?                                                     // expect-error: E0801
+    change.run(sql"delete from items where name in ${["a", name]}")?
+    return change.commit()
+}
+
+fn main() {
+    match sql.open("shop.db", tables()) {
+        Ok(db) => {
+            let _ = names(db, "tea")
+            let _ = items(db)
+        }
+        Err(error) => print(error)
+    }
+}

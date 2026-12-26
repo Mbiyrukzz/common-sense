@@ -1,0 +1,23 @@
+// Steps that would not work in any run.
+import std/sql
+
+fn tables() -> List<Sql> {
+    return [
+        sql"create table items (name text primary key) strict",
+        sql"create table orders (item text not null references items) strcit",      // expect-error: E0804
+    ]
+}
+
+fn open(db: Result<sql.Database, sql.Error>) { match db { Ok(_) => print("ok"), Err(error) => print(error) } }
+
+fn main() {
+    open(sql.open("shop.db", tables()))
+    open(sql.memory([sql"create table items (name text)"]))                                  // expect-error: E0804
+    open(sql.memory([sql"select 1"]))                                                        // expect-error: E0804
+    open(sql.memory([sql"create table a (n int) strict", sql"insert into a values (${1})"])) // expect-error: E0804
+    let more = sql"insert into items values ('tea')"                                         // expect-error: E0804
+    open(sql.memory([more]))
+    // Nobody can say what a server takes, and this one is right.
+    open(sql.connect("postgres://me@localhost/shop", [sql"create table items (id serial primary key)"]))
+    open(sql.memory([sql"create table a (n int) strict", sql"insert into a values (1)"]))
+}

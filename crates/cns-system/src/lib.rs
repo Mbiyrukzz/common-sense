@@ -2,6 +2,7 @@
 //! the network and databases. For simulated runs, there are others that change nothing.
 
 mod calls;
+pub mod checking;
 mod client;
 mod clock;
 pub mod databases;

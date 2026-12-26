@@ -1765,6 +1765,55 @@ fn tables() -> List<Sql> {
 - Foreign keys are checked. During the steps for SQLite, this happens at the end. So a step can remove a table to which others refer, if
   there is a new one with this name afterwards.
 
+### Checked queries
+
+The compiler carries out the steps in a database in memory, and asks SQLite about each query that is written directly in a call. So a wrong name is found
+before the program runs:
+
+```
+$ cns check shop.cns
+[E0801] Error: this query does not work: there is no column `cuont`
+    ╭─[ shop.cns:13:52 ]
+    │
+ 13 │     let sold = db.run(sql"update items set cuont = cuont - 1 where name = ${name} and count > 0")?
+    │                                                    ──┬──
+    │                                                      ╰──── did you mean `count`?
+────╯
+1 error
+```
+
+| Code | Mistake |
+|---|---|
+| `E0801` | the query does not work, for example because of a wrong table, column or function, its grammar, or two values for three columns |
+| `E0802` | the rows do not fit: there is no column for a field, or two of them, or a row with several columns should be a value |
+| `E0803` | `run` for a query that gives rows, or `all` or `first` for one that gives none |
+| `E0804` | a step does not work |
+
+All commands that use a program do this, and an editor while typing. The database in memory is gone afterwards, and the one of the program is never opened.
+
+- **Tables come from the steps.** If a query made a table, the compiler does not know it, and it is an error to use it. If other programs make some of the
+  tables, a step can say what they look like: `create table if not exists users (...) strict` does nothing if they are there.
+- The steps have to be the same in every run: a List, or what a function gives that has no [effects](#effects), such as `tables()`. They can also be in a `let`.
+- If the program opens several databases, a query has to work with one of them. The compiler does not follow which one a function gets.
+- In a project, `cns check` looks at the queries in all its files. Otherwise, those in the file of the program count, and in other files and packages the functions that it uses.
+
+Some queries cannot be checked. This is no error, but `cns check` says so:
+
+```
+$ cns check shop.cns
+no errors
+not checked: 1 of 2 queries
+    they depend on the run: shop.cns:18
+```
+
+- A query depends on the run if it comes from a variable or parameter, or if another `Sql` is a part of it, as in `order by ${order}`.
+- For a database on a [server](#databases-on-a-server), only that server can say what is right.
+- `sql.open(path, [])` does not say which tables there are. A new database of `sql.memory([])` has none.
+- It is the same if the steps depend on the run, or need too much time or memory. For real tables and a few thousand rows, there is enough.
+
+Other mistakes are still only found when the query runs: a column with another type than the field, `null` without an Option, and a value that does not fit into its
+column. The [design](queries.md) says what comes next. If there is a List in a query, a wrong number of values is not found either, as the List can have any.
+
 ### Transactions
 
 Several queries can count as one. What a transaction does is only there for others after `commit`, and then all of it at once:

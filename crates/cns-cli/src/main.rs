@@ -6,6 +6,7 @@ mod lsp;
 mod native;
 mod new;
 mod project;
+mod queries;
 mod simulation;
 mod testing;
 
@@ -267,20 +268,27 @@ fn command(args: &[String]) -> Result<(), Failure> {
                                mistakes, use `cns check`";
                 return Err(Failure::Other(message.to_string()));
             }
+            cns_system::checking::only_check().map_err(Failure::Other)?;
             lsp::run(io::BufReader::new(io::stdin()), io::stdout().lock())
         }
         "check" => {
             let options = Options::parse(rest, &[], &[])?;
+            cns_system::checking::only_check().map_err(Failure::Other)?;
             let target = options.target()?;
             let whole = target.project.is_some();
-            let module = match read(&target)? {
-                Input::Bytecode(module) => module,
+            let (module, unchecked) = match read(&target)? {
+                Input::Bytecode(module) => (module, None),
                 Input::Source(text) => {
-                    only_allowed(compile_anyway(&target, text, whole, Tests::Included)?)?.module
+                    let compiled = compile_anyway(&target, text, whole, Tests::Included)?;
+                    let compiled = accepted(compiled, whole)?;
+                    (compiled.module, compiled.unchecked)
                 }
             };
             verify(module, &target.file)?;
             println!("no errors");
+            if let Some(unchecked) = unchecked {
+                println!("{unchecked}");
+            }
             Ok(())
         }
         "build" => {
@@ -536,7 +544,7 @@ fn test(mut options: Options, mut names: Vec<String>) -> Result<(), Failure> {
         return Err(Failure::Other(message));
     };
     let compiled = compile_anyway(&target, text, whole, Tests::Wanted)?;
-    let compiled = only_allowed(compiled)?;
+    let compiled = accepted(compiled, whole)?;
     let all = compiled.checked.tests.iter();
     let all = all.filter(|test| whole || test.module == 0);
     let mut tests: Vec<Test> = all
@@ -640,12 +648,14 @@ struct Compiled {
     source: cns_syntax::Program,
     checked: cns_sema::hir::Program,
     module: Module,
+    /// Which queries could not be checked, if anybody has tried.
+    unchecked: Option<String>,
 }
 
 /// Compiles the program that starts with this text, to run it.
 fn compile(target: &Target, text: Text) -> Result<Compiled, Failure> {
     let compiled = compile_anyway(target, text, false, Tests::LeftOut)?;
-    Ok(only_allowed(compiled)?)
+    Ok(accepted(compiled, false)?)
 }
 
 /// Looks for mistakes like `cns check`, with what is open in an editor. Gives all files of the program.
@@ -663,7 +673,7 @@ fn check(target: &Target, open: &Rc<Open>) -> Result<Sources, Problem> {
     };
     let whole = target.project.is_some();
     let compiled = compile_with(target, text, whole, Tests::Included, open)?;
-    Ok(only_allowed(compiled)?.source.sources)
+    Ok(accepted(compiled, whole)?.source.sources)
 }
 
 /// Rejects a program if one of its packages does what it may not.
@@ -671,6 +681,21 @@ fn only_allowed(compiled: Compiled) -> Result<Compiled, Problem> {
     let diags = effects::not_allowed(&compiled);
     match diags.is_empty() {
         true => Ok(compiled),
+        false => Err(Problem::Mistakes(compiled.source.sources, diags)),
+    }
+}
+
+/// Rejects a program that cannot be used: one of its packages does what it may not, or a query is wrong.
+/// `whole` is true if this is about all files of a project.
+fn accepted(compiled: Compiled, whole: bool) -> Result<Compiled, Problem> {
+    let mut diags = effects::not_allowed(&compiled);
+    let queries = queries::check(&compiled, whole)?;
+    diags.extend(queries.mistakes);
+    match diags.is_empty() {
+        true => Ok(Compiled {
+            unchecked: queries.unchecked,
+            ..compiled
+        }),
         false => Err(Problem::Mistakes(compiled.source.sources, diags)),
     }
 }
@@ -724,6 +749,7 @@ fn compile_with(
             source,
             checked,
             module,
+            unchecked: None,
         }),
     }
 }

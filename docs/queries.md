@@ -74,7 +74,7 @@ finding none, is for tests.
 ## Which tables
 
 The compiler looks for each `sql.open`, `sql.memory` and `sql.connect` in the program and its tests, and carries out their steps in a new database in memory. This only works if the
-steps are the same in every run: a List, or a function without parameters and [effects](effects.md) such as `tables()`, also by way of a `let`.
+steps are the same in every run: a List, or what a function without [effects](effects.md) gives, such as `tables()`, also by way of a `let`.
 
 - If there are several databases, a query has to work with one of them. The compiler does not follow which one a function gets.
 - **Tables come from the steps.** If a program makes one with `db.run`, a query that uses it is an error. It belongs in a step.
@@ -100,8 +100,12 @@ checked. In this project, about 9 of 10 queries are written directly in the call
 ```
 $ cns check
 no errors
-2 of 31 queries were not checked, as they depend on the run: src/report.cns:12, src/report.cns:40
+not checked: 2 of 31 queries
+    they depend on the run: src/report.cns:12, src/report.cns:40
 ```
+
+In a project, `cns check` and `cns test` look at all its files. For `cns run` and `cns build`, the functions in the first file count, and all that they use. In a package, this is always so.
+Nobody knows for which database the others are.
 
 ## PostgreSQL and MySQL
 
@@ -134,6 +138,7 @@ compiler says nothing about `null` in a query with a condition. PostgreSQL also 
 - It does not say whether a text in a column is a date, JSON, or a name of an enum. It only knows that it is a text.
 - It does not know the tables of a database that is already there, only those of the steps.
 - In an editor, queries for a server are not checked. That would need a server all the time.
+- A List in a query can have any number of values. So `insert into items values ${row}` can be right, and a wrong number of values is not found if there is a List.
 - A `.csbc` file is not checked again, as the source is not there any more.
 
 ## Choices
@@ -181,14 +186,18 @@ programs have one database.
 - Of 16 queries that I wrote to try out `null`, 14 were judged right. Two were missed: in one, the made-up row broke a `check`, and in the other, a new row had the same key as the made-up one.
   None was wrongly an error.
 - **It is fast.** Making four tables with a row in each takes 0.3 ms. Preparing a join takes 7 µs, and preparing and running one 10 µs. So 50 queries should take about 2 ms in all.
+  Measured with step 1: `cns check` takes 7 ms instead of 5 for a program with 50 joins, and 26 instead of 21 for 500.
   With a server, the new database takes [9 to 42 ms](databases.md#in-the-compiler-and-the-vm).
-- [`cns lsp`](editor.md) then runs a part of the program, which it never did before. Its document has to say what that part can do.
+- [`cns lsp`](editor.md) then runs a part of the program, which it never did before. Its document says what that part can do. The steps are the larger risk: a sort in SQLite
+  can write gigabytes into a file, although the database is only in memory. So `cns lsp` and `cns check`, which never open a real database, give SQLite a limit for all of its memory, and
+  no files. In the VM, the budget counts instructions and not how long each one takes, so there is little memory for them to go through.
+- What a query does when it runs is not seen in step 1. So `create table` without `strict` is only noticed in the run, if it is a query and not a step.
 
 ## Steps
 
 Each is finished with its tests and a part in the language reference before the next one starts.
 
-1. SQLite, for queries written directly in the call: the steps, wrong queries, the wrong call, and fields without a column. In all commands and in editors. *Test:* random queries,
+1. *Done.* SQLite, for queries written directly in the call: the steps, wrong queries, the wrong call, and fields without a column. In all commands and in editors. *Test:* random queries,
    right and wrong ones. What is rejected is a `Failed` when it runs, and what is a `Failed` because of a name is rejected. All programs in this project still compile.
 2. Types, `null`, and values that do not fit. *Test:* random tables and structs, filled with random rows. What is rejected goes wrong with some of these rows. The test also counts what
    goes wrong and was not rejected, which has to be rare.

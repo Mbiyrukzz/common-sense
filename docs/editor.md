@@ -30,7 +30,10 @@ Nobody has to start it by hand.
 
 - After a pause of 0.2 seconds in typing, it checks the project again from the start. This takes about 0.1 seconds for 3,000 lines.
 - If there is something newer by then, the result is thrown away.
-- It never runs a program, never writes a file, and opens no connection. A test runs in the terminal, with `cns test`.
+- It never writes a file, and opens no connection. A test runs in the terminal, with `cns test`.
+- To [check queries](queries.md), it runs the functions that make the steps for a database, and carries out these steps in memory. Such a function can only calculate: if it or
+  anything that it calls has an effect, it does not run. SQLite cannot open or write any file, and can use at most 128 MB. Both have a limit for how much they can do. So a project from
+  somebody else can keep the computer busy for a while, but cannot do anything else before you run it.
 - If the parser finds a mistake in one file, those in the types of others are hidden until it is gone, as in `cns check`.
 - It ends with the editor.
 

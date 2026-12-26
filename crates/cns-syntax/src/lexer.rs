@@ -1,6 +1,6 @@
 use crate::ast::Decimal;
 use crate::sql::{self, Piece};
-use crate::{Diagnostic, Span};
+use crate::{Diagnostic, Source, Span};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Tok {
@@ -114,6 +114,24 @@ pub fn lex(src: &str, base: u32, diags: &mut Vec<Diagnostic>) -> Vec<Token> {
         diags,
     };
     lexer.tokens(None).0
+}
+
+/// Each character of the `sql"..."` at this place, and each `${...}` in it. The file has to be one without
+/// mistakes.
+pub fn query_at(source: &Source, span: Span) -> Vec<Piece> {
+    let mut diags = Vec::new();
+    let mut lexer = Lexer {
+        src: &source.text,
+        base: source.start as usize,
+        pos: (span.start - source.start) as usize + "sql".len(),
+        nesting: 0,
+        diags: &mut diags,
+    };
+    let mut pieces = Vec::new();
+    if lexer.byte(0) == b'"' {
+        lexer.string(Some(&mut pieces));
+    }
+    pieces
 }
 
 struct Lexer<'s, 'd> {

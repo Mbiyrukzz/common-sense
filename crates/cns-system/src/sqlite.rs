@@ -22,6 +22,9 @@ const LOOK_AFTER: u16 = 1_000;
 /// How many bytes a database can grow in a simulated run.
 const ROOM: i64 = 1 << 30;
 
+/// The same while compiling.
+const LITTLE_ROOM: i64 = 64 << 20;
+
 /// The longest text that SQLite can have, unless it is built differently.
 const LONGEST: usize = 1_000_000_000;
 
@@ -38,6 +41,8 @@ pub enum Asked {
 pub enum Kind<'a> {
     /// A simulated run, where random numbers and times have to be the same each time.
     Simulated(&'a Simulated),
+    /// To find mistakes while compiling, without a file. Otherwise the same as in a simulated run.
+    Check(&'a Simulated),
     /// A real run, with a file that nobody needs afterwards.
     Memory,
     /// A real run. What is on the disk after a sync of the log is safe. SQLite itself only does
@@ -71,6 +76,8 @@ struct State {
     call: Option<Arc<Call>>,
     /// Why the query cannot be used.
     denied: Option<&'static str>,
+    /// Where in its text the mistake is, if SQLite says so.
+    wrong_at: Option<usize>,
     /// The tables that the query makes.
     new_tables: Vec<String>,
 }
@@ -127,6 +134,7 @@ impl Sqlite {
             used: 0,
             call: None,
             denied: None,
+            wrong_at: None,
             new_tables: Vec::new(),
         };
         let state = Arc::new(Mutex::new(state));
@@ -142,7 +150,7 @@ impl Sqlite {
             // It takes much longer to wait for the disk.
             let sync = match kind {
                 Kind::File => "normal; pragma checkpoint_fullfsync = on",
-                Kind::Simulated(_) | Kind::Memory => "off",
+                Kind::Simulated(_) | Kind::Check(_) | Kind::Memory => "off",
             };
             // This is the first that looks into the file.
             connection.execute_batch(&format!(
@@ -153,9 +161,19 @@ impl Sqlite {
             let number = |name| pragma(&connection, name);
             // Also opens the log.
             let pages = number("page_count")?;
-            if let Kind::Simulated(simulated) = kind {
-                let most = pages + ROOM / number("page_size")?.max(1);
+            let simulated = match kind {
+                Kind::Simulated(simulated) => Some((simulated, ROOM)),
+                Kind::Check(simulated) => Some((simulated, LITTLE_ROOM)),
+                Kind::Memory | Kind::File => None,
+            };
+            if let Some((simulated, room)) = simulated {
+                let most = pages + room / number("page_size")?.max(1);
                 connection.execute_batch(&format!("pragma max_page_count = {most}"))?;
+                // Sorting can need a file, however small the database is. With a limit for all memory, it
+                // does not need one.
+                if number("hard_heap_limit")? > 0 {
+                    connection.execute_batch("pragma temp_store = memory")?;
+                }
                 replace_functions(&connection, &state, simulated)?;
             }
             let shared = Arc::clone(&state);
@@ -175,7 +193,7 @@ impl Sqlite {
         };
         let (connection, version, mode) = open().map_err(|error| what_is_wrong(&error))?;
         // The others would have to wait for each other all the time.
-        if mode != "wal" {
+        if mode != "wal" && !matches!(kind, Kind::Check(_)) {
             return Err(failed("SQLite cannot have a log for it where it is"));
         }
         Ok(Sqlite {
@@ -194,6 +212,34 @@ impl Sqlite {
     /// Carries out the steps that this database has not had yet, all or none. Tells if there
     /// were any.
     pub fn catch_up(&self, steps: &[&str], now: i64) -> Result<bool, Refused> {
+        self.carry_out_steps(steps, now, u64::MAX)
+            .map_err(|(position, error)| match position {
+                Some(position) => in_step(position, error),
+                None => error,
+            })
+    }
+
+    /// The same, where each step can take only so much work. An error comes with the number of the
+    /// step, counted from 1, if it is about one.
+    pub fn carry_out_steps(
+        &self,
+        steps: &[&str],
+        now: i64,
+        work: u64,
+    ) -> Result<bool, (Option<usize>, Refused)> {
+        let at = Cell::new(None);
+        let result = self.do_steps(steps, now, work, &at);
+        result.map_err(|error| (at.get(), error))
+    }
+
+    /// `at` is the number of the step that it is at.
+    fn do_steps(
+        &self,
+        steps: &[&str],
+        now: i64,
+        work: u64,
+        at: &Cell<Option<usize>>,
+    ) -> Result<bool, Refused> {
         let had = self.steps_had().map_err(|error| what_is_wrong(&error))?;
         let new = new_steps(&had, steps)?;
         if new.is_empty() {
@@ -209,8 +255,9 @@ impl Sqlite {
                  (position integer primary key, step text not null) strict",
             )?;
             for (step, position) in new.iter().zip(had.len() + 1..) {
-                self.step(step, now)
-                    .map_err(|error| in_step(position, error))?;
+                at.set(Some(position));
+                self.step(step, now, work)?;
+                at.set(None);
                 let _ours = self.as_ours();
                 let values = (position as i64, step);
                 self.connection
@@ -222,7 +269,7 @@ impl Sqlite {
         self.ours("pragma foreign_keys = on")?;
         match result {
             Ok(()) => Ok(true),
-            Err(Refused::NoRoom | Refused::NoSteps) => {
+            Err(Refused::NoRoom | Refused::NoSteps) if at.get().is_none() => {
                 Err(failed("the steps take too much memory or time").into())
             }
             Err(other) => Err(other),
@@ -241,14 +288,14 @@ impl Sqlite {
         steps.collect()
     }
 
-    fn step(&self, step: &str, now: i64) -> Result<(), Refused> {
+    fn step(&self, step: &str, now: i64, work: u64) -> Result<(), Refused> {
         let query = Query {
             wants: Wants::Nothing,
             texts: vec![step],
             values: &[],
             room: LONGEST,
             max_text: 0,
-            steps: u64::MAX,
+            steps: work,
         };
         self.carry_out(&query, now, |run| run()).map(|_| ())
     }
@@ -353,30 +400,8 @@ impl Sqlite {
         change: impl FnOnce(&mut dyn FnMut() -> Result<Answer, Refused>) -> Result<Answer, Refused>,
     ) -> Result<Answer, Refused> {
         let (text, values) = render(Dialect::Sqlite, &query.texts, query.values)?;
-        let mut state = lock(&self.state);
-        *state = State {
-            is_ours: false,
-            now,
-            steps: query.steps,
-            used: 0,
-            call: state.call.take(),
-            denied: None,
-            new_tables: Vec::new(),
-        };
-        drop(state);
-        // With less, not even a table could be made.
-        let longest = query.room.clamp(1 << 20, LONGEST);
+        let mut statement = self.prepare(query, &text, values.len(), now)?;
         let refused = |error| self.refused(&error);
-        self.connection
-            .set_limit(Limit::SQLITE_LIMIT_LENGTH, longest as i32)
-            .map_err(refused)?;
-        let mut statement = self.connection.prepare(&text).map_err(refused)?;
-        let names = (1..=statement.parameter_count()).map(|i| statement.parameter_name(i));
-        let ours = (1..=values.len()).map(|i| format!("{PREFIX}{i}"));
-        let ours: Vec<String> = ours.collect();
-        if !names.eq(ours.iter().map(|name| Some(name.as_str()))) {
-            return Err(failed("a value in a query is written as `${...}`").into());
-        }
         match (query.wants, statement.column_count()) {
             (Wants::Nothing, 1..) => {
                 let why = "this query gives rows, so it needs `all` or `first`";
@@ -414,6 +439,42 @@ impl Sqlite {
         };
         answer.steps = lock(&self.state).used;
         Ok(answer)
+    }
+
+    /// Reads a query without doing anything. This finds most of what can be wrong with it.
+    fn prepare(
+        &self,
+        query: &Query,
+        text: &str,
+        values: usize,
+        now: i64,
+    ) -> Result<Statement<'_>, Refused> {
+        let mut state = lock(&self.state);
+        *state = State {
+            is_ours: false,
+            now,
+            steps: query.steps,
+            used: 0,
+            call: state.call.take(),
+            denied: None,
+            wrong_at: None,
+            new_tables: Vec::new(),
+        };
+        drop(state);
+        // With less, not even a table could be made.
+        let longest = query.room.clamp(1 << 20, LONGEST);
+        let refused = |error| self.refused(&error);
+        self.connection
+            .set_limit(Limit::SQLITE_LIMIT_LENGTH, longest as i32)
+            .map_err(refused)?;
+        let statement = self.connection.prepare(text).map_err(refused)?;
+        let names = (1..=statement.parameter_count()).map(|i| statement.parameter_name(i));
+        let ours = (1..=values).map(|i| format!("{PREFIX}{i}"));
+        let ours: Vec<String> = ours.collect();
+        if !names.eq(ours.iter().map(|name| Some(name.as_str()))) {
+            return Err(failed("a value in a query is written as `${...}`").into());
+        }
+        Ok(statement)
     }
 
     /// Gives what a statement gives. If it changes something, all of that happens.
@@ -507,8 +568,44 @@ impl Sqlite {
         Ours(&self.state, before)
     }
 
+    /// Tells what the columns of a query are called, without doing what it says. It does not matter
+    /// what the query `wants`.
+    pub fn columns(&self, query: &Query, now: i64) -> Result<Vec<String>, Refused> {
+        let (text, values) = render(Dialect::Sqlite, &query.texts, query.values)?;
+        let statement = self.prepare(query, &text, values.len(), now)?;
+        let names = statement.column_names();
+        Ok(names.map(str::to_string).collect())
+    }
+
+    /// Where the last mistake was in the text of its query, if SQLite has said so.
+    pub fn wrong_at(&self) -> Option<usize> {
+        lock(&self.state).wrong_at
+    }
+
+    /// All tables and views that a program has, each with its columns.
+    pub fn tables(&self) -> rusqlite::Result<Vec<(String, Vec<String>)>> {
+        let _ours = self.as_ours();
+        let all = "select name from pragma_table_list where schema = 'main' and type <> 'shadow' \
+                   and name not like 'sqlite\\_%' escape '\\' and name <> 'cns_steps' order by name";
+        let mut statement = self.connection.prepare(all)?;
+        let names = statement.query_map((), |row| row.get::<_, String>(0))?;
+        let names: Vec<String> = names.collect::<Result<_, _>>()?;
+        let of = "select name from pragma_table_xinfo(?1) where hidden <> 1 order by cid";
+        let mut statement = self.connection.prepare(of)?;
+        let mut tables = Vec::new();
+        for name in names {
+            let columns = statement.query_map([&name], |row| row.get(0))?;
+            let columns = columns.collect::<Result<_, _>>()?;
+            tables.push((name, columns));
+        }
+        Ok(tables)
+    }
+
     fn refused(&self, error: &Error) -> Refused {
-        let state = lock(&self.state);
+        let mut state = lock(&self.state);
+        if let Error::SqlInputError { offset, .. } = error {
+            state.wrong_at = usize::try_from(*offset).ok();
+        }
         if state.used > state.steps {
             return Refused::NoSteps;
         }

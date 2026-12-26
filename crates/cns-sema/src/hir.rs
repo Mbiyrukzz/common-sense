@@ -358,7 +358,7 @@ pub struct Func {
     pub body: Vec<Stmt>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Local {
     pub name: String,
     pub ty: Type,
@@ -386,7 +386,7 @@ pub type AliasId = usize;
 
 /// A name that `match` gives to a value that moves inside the matched value. It is not a
 /// variable of its own: using it uses that part of the value.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Alias {
     pub name: String,
     pub ty: Type,
@@ -446,13 +446,13 @@ pub fn with_path(mut name: String, mut ty: Type, path: &[Step], structs: &[Struc
     name
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Stmt {
     pub kind: StmtKind,
     pub span: Span,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum StmtKind {
     /// Both `let` and assignment: by now they mean the same thing.
     Set(Place, Expr),
@@ -500,14 +500,14 @@ pub enum StmtKind {
     Continue,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Expr {
     pub kind: ExprKind,
     pub ty: Type,
     pub span: Span,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum ExprKind {
     Int(i64),
     Float(f64),
@@ -585,7 +585,7 @@ pub enum ExprKind {
     Format(Vec<Expr>),
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Element {
     /// The List or Map.
     pub of: Expr,
@@ -644,7 +644,7 @@ impl Method {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Match {
     /// Where the matched value is.
     pub place: Place,
@@ -654,7 +654,7 @@ pub struct Match {
     pub arms: Vec<Arm>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Arm {
     /// `None` fits every variant.
     pub variant: Option<usize>,
@@ -665,7 +665,7 @@ pub struct Arm {
     pub body: ArmBody,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum ArmBody {
     Value(Expr),
     /// If the `match` produces a value, a block never runs to its end.
@@ -692,7 +692,7 @@ impl Action<'_> {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum Arg {
     /// For a parameter that is read or taken.
     Value(Expr),
@@ -700,7 +700,163 @@ pub enum Arg {
     Mut(Expr),
 }
 
+/// A piece of a function.
+#[derive(Clone, Copy)]
+pub enum Piece<'e> {
+    Stmt(&'e Stmt),
+    Expr(&'e Expr),
+}
+
+/// Calls `visit` for each statement and expression in here, in the order in which they are written, and
+/// for those around others first.
+pub fn walk<'e>(stmts: &'e [Stmt], visit: &mut dyn FnMut(Piece<'e>)) {
+    for stmt in stmts {
+        visit(Piece::Stmt(stmt));
+        match &stmt.kind {
+            StmtKind::Set(_, value) | StmtKind::Expr(value) => value.walk(visit),
+            StmtKind::SetElement { target, value } => {
+                target.walk(visit);
+                value.walk(visit);
+            }
+            StmtKind::Return(value) => value.iter().for_each(|value| value.walk(visit)),
+            StmtKind::If { arms, otherwise } => {
+                for (cond, body) in arms {
+                    cond.walk(visit);
+                    walk(body, visit);
+                }
+                walk(otherwise, visit);
+            }
+            StmtKind::While { cond, body, .. } => {
+                cond.walk(visit);
+                walk(body, visit);
+            }
+            StmtKind::For {
+                start, end, body, ..
+            } => {
+                start.walk(visit);
+                end.walk(visit);
+                walk(body, visit);
+            }
+            StmtKind::ForEach { items, body, .. } => {
+                items.walk(visit);
+                walk(body, visit);
+            }
+            StmtKind::Scope { limit, body } => {
+                limit.iter().for_each(|limit| limit.walk(visit));
+                walk(body, visit);
+            }
+            StmtKind::Break | StmtKind::Continue => {}
+        }
+    }
+}
+
+/// The function that is called here, if this is a call.
+pub fn called(piece: Piece) -> Option<FuncId> {
+    match piece {
+        Piece::Expr(Expr {
+            kind: ExprKind::Call(func, _) | ExprKind::Spawn(func, _),
+            ..
+        }) => Some(*func),
+        _ => None,
+    }
+}
+
+impl Func {
+    /// The functions that this one calls itself, also in new tasks.
+    pub fn calls(&self) -> Vec<FuncId> {
+        let mut calls = Vec::new();
+        walk(&self.body, &mut |piece| calls.extend(called(piece)));
+        calls
+    }
+}
+
+impl Program {
+    /// For each function, whether it is one of these, or is called by one, however long the way is.
+    pub fn needed(&self, first: impl IntoIterator<Item = FuncId>) -> Vec<bool> {
+        let mut needed = vec![false; self.funcs.len()];
+        let mut left: Vec<FuncId> = first.into_iter().collect();
+        while let Some(id) = left.pop() {
+            if !std::mem::replace(&mut needed[id], true) {
+                left.extend(self.funcs[id].calls());
+            }
+        }
+        needed
+    }
+}
+
 impl Expr {
+    /// The same as `walk`, for this expression and all that is in it.
+    pub fn walk<'e>(&'e self, visit: &mut dyn FnMut(Piece<'e>)) {
+        visit(Piece::Expr(self));
+        match &self.kind {
+            ExprKind::Int(_)
+            | ExprKind::Float(_)
+            | ExprKind::Decimal(_)
+            | ExprKind::Bool(_)
+            | ExprKind::Str(_)
+            | ExprKind::Place(_)
+            | ExprKind::Move(_)
+            | ExprKind::Old
+            | ExprKind::Failure => {}
+            ExprKind::Element(element) => {
+                element.of.walk(visit);
+                element.key.walk(visit);
+            }
+            ExprKind::Copy(inner)
+            | ExprKind::Field(inner, _)
+            | ExprKind::Try(inner)
+            | ExprKind::Unary(_, inner)
+            | ExprKind::Wait(inner)
+            | ExprKind::Cancel(inner)
+            | ExprKind::Sleep(inner)
+            | ExprKind::Channel(inner)
+            | ExprKind::Assert(inner)
+            | ExprKind::Print(inner)
+            | ExprKind::ToInt(inner)
+            | ExprKind::ToFloat(inner) => inner.walk(visit),
+            ExprKind::Struct(fields) => fields.iter().for_each(|(_, value)| value.walk(visit)),
+            ExprKind::Variant(_, values)
+            | ExprKind::List(values)
+            | ExprKind::Spawn(_, values)
+            | ExprKind::Native(_, values)
+            | ExprKind::Format(values) => values.iter().for_each(|value| value.walk(visit)),
+            ExprKind::Map(entries) => {
+                for (key, value) in entries {
+                    key.walk(visit);
+                    value.walk(visit);
+                }
+            }
+            ExprKind::Method { base, args, .. } => {
+                base.walk(visit);
+                args.iter().for_each(|arg| arg.walk(visit));
+            }
+            ExprKind::TryInTest {
+                value: first,
+                why: second,
+            }
+            | ExprKind::Binary(_, first, second)
+            | ExprKind::WaitAtMost(first, second) => {
+                first.walk(visit);
+                second.walk(visit);
+            }
+            ExprKind::Match(found) => {
+                found.init.iter().for_each(|init| init.walk(visit));
+                for arm in &found.arms {
+                    match &arm.body {
+                        ArmBody::Value(value) => value.walk(visit),
+                        ArmBody::Block(body) => walk(body, visit),
+                    }
+                }
+            }
+            ExprKind::Call(_, args) => {
+                for arg in args {
+                    let (Arg::Value(value) | Arg::Mut(value)) = arg;
+                    value.walk(visit);
+                }
+            }
+        }
+    }
+
     /// The variable, or part of one, that this is or is an element of.
     pub fn root(&self) -> Option<&Place> {
         match &self.kind {

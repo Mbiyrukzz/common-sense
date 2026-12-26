@@ -315,9 +315,7 @@ for effects](effects.md) says, where databases are a part of `net`.
 ## What this does not do
 
 - It does not make objects out of tables, and writes no queries. SQL is a good language for that already.
-- It does not check queries when compiling. A wrong name in one is a `Failed` when it runs. This is the next thing to build after
-  these steps: `tables()` has no effects and no parameters, so `cns check` can run it, and ask SQLite about each query.
-  Preparing a query with a join takes 67 µs.
+- Queries for a server are not checked when compiling, only those for [SQLite](queries.md). A wrong name in one is a `Failed` when it runs.
 - Images and other bytes need a type that does not exist yet.
 - Rows arrive all at once, not as a stream.
 - `current_timestamp` in SQLite is a text that a Time does not read, `2026-12-24 09:30:00`. The program can give the Time.
@@ -451,5 +449,5 @@ JSON](json.md#steps) comes before them.
 From the first step on, the types, errors and `Sql` are made for all three, and the tests of step 1 already compare what each of
 them would be sent.
 
-Left for later: checking queries when compiling, bytes, streams of rows, transactions that only read, MariaDB, and a program
+Checking queries when compiling has [its own design](queries.md). Left for later: bytes, streams of rows, transactions that only read, MariaDB, and a program
 that ends at a random moment in a simulated run and starts again.
