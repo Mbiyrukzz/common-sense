@@ -116,6 +116,7 @@ fn simulate() {
         seed().unwrap_or(0),
         &disk,
         &folder,
+        None,
     )));
 }
 

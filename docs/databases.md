@@ -294,14 +294,16 @@ differences are easy to miss:
 | `create table` in a transaction | can be undone | can be undone | ends the transaction, so this is an error |
 
 **In simulated runs**, there is no copy of these servers to put into `cns`. So the tests use a real one, which
-`cns run --seeds 1000 --database mysql://localhost` names. For each seed, `cns` makes a new database there, and removes it
-afterwards. It does not touch any other. As only one task uses the server at a time, the seed still decides about everything:
+`cns run --seeds 1000 --database mysql://root:secret@localhost` names. For each seed, `cns` makes new databases there, and removes them
+afterwards. It does not touch any other. As only one query runs at a time, the seed still decides about everything:
 
-- If a query waits for another transaction, `cns` asks the server for whom, and lets the others go on.
-- If transactions wait for each other in a circle, one has to end. MySQL chooses it at once, always in the same way. For
-  PostgreSQL, `cns` ends the last one.
+- If a query waits for another transaction, `cns` asks the server for whom, and takes the query back. Its task gets in line, as with
+  SQLite. When a transaction is over, the seed decides who tries again.
+- If transactions wait for each other in a circle, the last one has to end. `cns` finds that itself, for both servers.
 - MySQL removes deleted rows for good at some later time, and until then they can hold up others. So `cns` keeps a
   second connection open that still needs them, until the run is over.
+- The servers look after their tables at times of their own, and then find other ways to carry out a query. `cns` turns this off for the
+  tables of a run.
 
 ## Effects
 
@@ -393,6 +395,11 @@ confirmed, this is not right. It costs 9 to 20 ms for each commit on my laptop, 
   with PostgreSQL, each came out exactly the same a second time, although a transaction had to wait in 128 cases. With
   MySQL, 5% did not, because of the deleted rows. With new tables and the second connection, all 500 were the same, 200 of
   them on a computer that was busy. A run took 60 to 70 ms with either.
+- Now `cns` does this itself. If a program only connects, a seed takes 42 ms with PostgreSQL and 9 ms with MySQL, mostly for the new
+  database. With 15 transfers in five tasks, and a sixth task that checks the sums, it is 230 and 170 ms. The servers were in containers and had
+  their data in memory.
+- PostgreSQL can be looking after the tables of a run when it is over. A user who may only make databases cannot end that, so now and
+  then, a database could not be removed. This only came up when the tests ran at full speed. Now a test waits for exactly that moment.
 - The protocols of both servers are simple enough for code of our own. The usual crates bring a runtime of their own, with dozens of
   others. For passwords and TLS, `aws-lc-rs` and `rustls` are there already.
 - For a server, there is a thread for each connection, up to ten. At first, the plan was to use the event loop that HTTP has. But that is for
@@ -434,7 +441,7 @@ JSON](json.md#steps) comes before them.
 4. *Done.* `Env.get` with its effect `env`, and `sql.connect` for PostgreSQL. *Test:* random programs give the same with SQLite and
    PostgreSQL. Connections break after every byte, and `NoAnswer` and `NotSent` are always right.
 5. *Done.* `sql.connect` for MySQL. *Test:* the same as for PostgreSQL, and a program that ends in the middle of any step is noticed.
-6. Simulated runs with both servers. *Test:* as in 2, and random programs give the same twice for each seed, also on
+6. *Done.* Simulated runs with both servers. *Test:* as in 2, and random programs give the same twice for each seed, also on
    a computer that is busy. Nothing is left behind on the server, and its other databases stay as they were.
 7. `--faults` for all three. *Test:* a program that gives up after `Again`, or repeats a payment after `NoAnswer`, is found.
 

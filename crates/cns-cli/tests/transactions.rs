@@ -11,7 +11,7 @@ mod programs;
 use std::collections::BTreeSet;
 
 use common::{cns, folder};
-use programs::{Seen, check, program};
+use programs::{For, Seen, check, program};
 
 /// Does something with each number, in as many threads as there are cores.
 fn at_once<T: Send>(numbers: std::ops::Range<u64>, run: impl Fn(u64) -> T + Sync) -> Vec<T> {
@@ -47,7 +47,7 @@ fn random_transactions_are_like_one_after_the_other() {
     let dir = folder("sql-random-transactions", &[]);
     std::fs::create_dir_all(&dir).unwrap();
     let all = at_once(1..400, |number| {
-        let (text, tasks) = program(number);
+        let (text, tasks) = program(number, For::Sqlite);
         let name = format!("{number}.cns");
         std::fs::write(dir.join(&name), text).unwrap();
         let mut seen = Seen::default();
@@ -78,7 +78,7 @@ fn random_transactions_are_like_one_after_the_other() {
 fn random_transactions_in_real_runs() {
     let dir = folder("sql-real-transactions", &[]);
     let all = in_threads(8, 1..160, |number| {
-        let (text, tasks) = program(number);
+        let (text, tasks) = program(number, For::Sqlite);
         let text = text.replace("Duration.milliseconds(", "Duration.microseconds(50 * ");
         let dir = dir.join(number.to_string());
         std::fs::create_dir_all(&dir).unwrap();

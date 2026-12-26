@@ -130,6 +130,12 @@ impl Wire {
         })
     }
 
+    /// From now on, waits for this long in the system before it looks around.
+    pub fn set_look(&mut self, look: Duration) {
+        // If this fails, it looks less often.
+        let _ = self.stream.set_read_timeout(Some(look));
+    }
+
     /// Where it leads.
     pub fn to(&self) -> io::Result<SocketAddr> {
         self.stream.peer_addr()

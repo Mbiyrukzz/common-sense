@@ -892,6 +892,9 @@ impl Mysql {
         self.id = hello.id;
         let target = Arc::clone(&self.target);
         let mut can = can::ALL;
+        if target.database.is_empty() {
+            can &= !can::START_WITH_DATABASE;
+        }
         // This is the start of every answer.
         let start = |can: u32| {
             let mut answer = can.to_le_bytes().to_vec();
@@ -914,7 +917,9 @@ impl Mysql {
         let mut answer = start(can);
         answer.extend(target.user.bytes().chain([0]));
         add_sized(&mut answer, &prove(password, &nonce));
-        answer.extend(target.database.bytes().chain([0]));
+        if can & can::START_WITH_DATABASE != 0 {
+            answer.extend(target.database.bytes().chain([0]));
+        }
         answer.extend(SHA2.bytes().chain([0]));
         self.say(&answer, watch).map_err(broken)?;
 
@@ -1708,6 +1713,36 @@ impl Connection for Mysql {
             self.is_broken = true;
         }
         result
+    }
+
+    fn id(&self) -> u32 {
+        self.id
+    }
+
+    fn set_look(&mut self, look: Duration) {
+        self.wire.set_look(look);
+    }
+
+    fn order(&mut self, texts: &[&str], watch: Watch) -> Result<(), Refused> {
+        let mut batch = self.batch(None);
+        if std::mem::take(&mut self.will_begin) {
+            batch.text(Purpose::Ours, BEGIN);
+        }
+        for text in texts {
+            batch.text(Purpose::Ours, text);
+        }
+        let result = self.run_batch(batch, None, watch);
+        result.map_err(|trouble| self.explain(trouble, watch))?;
+        Ok(())
+    }
+
+    fn look_up(
+        &mut self,
+        texts: &[&str],
+        values: &[Value],
+        watch: Watch,
+    ) -> Result<Vec<Value>, Refused> {
+        self.ours(texts, values, watch)
     }
 
     fn close(self: Box<Self>) {

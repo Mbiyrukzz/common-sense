@@ -457,9 +457,20 @@ those who ask for it with `ssl-mode`.
 **Whatever a server says can be wrong.** It can be a false one, or something in between can change it. So a length only counts when so
 much has come. A test that changed single bytes found that a program stopped because of a row of 4 GB that did not exist.
 
+**In a simulated run, only one query at a time.** The first idea was to let a query wait on the server while the others go on. But then it goes on
+at the same moment as others, and the server decides who is first. Now it is taken back and repeated later. In PostgreSQL, a transaction can go
+back to the point before the query and still sees what it saw at the start, so the result is the same as if it had waited.
+
+**A database for each run, and not for each program.** To make one takes most of the time of a run. A program could use the same one for all seeds, with
+all tables emptied in between. But then a run could depend on what the ones before it have left behind, and `--seed 7` alone would not
+be what `--seeds 7` has found.
+
+**The server for tests is an option, and not in `common.toml`.** Its URL has a password in it, and is different for each computer.
+Whoever has a program that connects to a real database can try it without changing anything, also if the URL comes from `Env.get`.
+
 ## Next, in order
 
 The [roadmap](roadmap.md) has the goals and the order. The first step for [native programs](native.md) showed that they
 are fast enough. [Databases](databases.md#steps) with SQLite are done as well, and `examples/stock` keeps its data in one. So version
 0.2 is done. So is 0.3, the other steps for native programs, on Linux with processors by Intel, AMD and ARM. macOS is still to be tried. Next is
-0.4. Its first parts are done, PostgreSQL and MySQL. Simulated runs with both come next.
+0.4. Its first parts are done: PostgreSQL, MySQL, and simulated runs with both. `--faults` for databases comes next.

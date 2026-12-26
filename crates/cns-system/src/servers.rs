@@ -26,7 +26,7 @@ use crate::wire::{Broken, Watch, Wire};
 use crate::{tls, words};
 
 /// How many connections there can be to the same database.
-const CONNECTIONS: usize = 10;
+pub const CONNECTIONS: usize = 10;
 
 /// How long it can take until there is one.
 const TO_CONNECT: Duration = Duration::from_secs(10);
@@ -65,8 +65,38 @@ pub trait Connection {
     /// Carries out the steps that this database has not had yet.
     fn catch_up(&mut self, steps: &[&str], watch: Watch) -> Result<(), Refused>;
 
+    /// What the server calls this connection.
+    fn id(&self) -> u32;
+
+    /// How long to wait for the server before looking at the `Watch` again.
+    fn set_look(&mut self, look: Duration);
+
+    /// Carries out some queries of our own, of which nobody needs the rows.
+    fn order(&mut self, texts: &[&str], watch: Watch) -> Result<(), Refused>;
+
+    /// Asks for something of our own that changes nothing. Gives the values of all rows.
+    fn look_up(
+        &mut self,
+        texts: &[&str],
+        values: &[Value],
+        watch: Watch,
+    ) -> Result<Vec<Value>, Refused>;
+
     /// Ends the connection. What was not committed is undone.
     fn close(self: Box<Self>);
+}
+
+/// Connects to a server, and signs in. The connections to the same database share what is known
+/// about its queries.
+pub fn connect_to(
+    target: &Arc<Target>,
+    known: &Arc<Known>,
+    watch: Watch,
+) -> Result<Box<dyn Connection>, SqlError> {
+    Ok(match target.dialect {
+        Dialect::Mysql => Box::new(Mysql::connect(target, watch)?),
+        _ => Box::new(Postgres::connect(target, known, watch)?),
+    })
 }
 
 /// A query in the words of the server.
@@ -147,7 +177,7 @@ pub fn not_sent(broken: Broken) -> SqlError {
 }
 
 /// Which database it is, and how to get there.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Target {
     pub dialect: Dialect,
     /// An IPv6 address has its brackets.
@@ -155,6 +185,7 @@ pub struct Target {
     port: u16,
     pub user: String,
     pub password: Option<String>,
+    /// Only empty for a server with MySQL that is there for tests.
     pub database: String,
     /// A file with those who can sign the certificate of the server.
     trusted: Option<PathBuf>,
@@ -189,6 +220,32 @@ fn decode(text: &str) -> Option<String> {
 impl Target {
     /// What is wrong never has a part of the URL in it, as that could be the password.
     pub fn new(url: &str) -> Result<Self, SqlError> {
+        let mut target = Self::read(url)?;
+        if target.database.is_empty() {
+            match target.dialect {
+                Dialect::Postgres => target.database.clone_from(&target.user),
+                _ => {
+                    return Err(failed(format!(
+                        "{LOOKS_LIKE}: the name of the database is missing"
+                    )));
+                }
+            }
+        }
+        Ok(target)
+    }
+
+    /// A server on which this can make databases. The URL does not have to name one.
+    pub fn for_tests(url: &str) -> Result<Self, SqlError> {
+        let mut target = Self::read(url)?;
+        // Each connection needs one, and this is always there.
+        if target.dialect == Dialect::Postgres && target.database.is_empty() {
+            target.database = "postgres".to_string();
+        }
+        Ok(target)
+    }
+
+    /// The same as `new`, but the name of the database can be empty.
+    fn read(url: &str) -> Result<Self, SqlError> {
         let wrong = |why: &str| failed(format!("{LOOKS_LIKE}: {why}"));
         let Some((scheme, rest)) = url.split_once("://") else {
             return Err(wrong("there is no `://` in this one"));
@@ -222,13 +279,7 @@ impl Target {
             host: decode(host)?,
             port,
             password: password.map(decode).transpose()?,
-            database: match database {
-                "" if dialect == Dialect::Mysql => {
-                    return Err(wrong("the name of the database is missing"));
-                }
-                "" => user.clone(),
-                name => decode(name)?,
-            },
+            database: decode(database)?,
             user,
             trusted: None,
             always_tls: false,
@@ -272,6 +323,26 @@ impl Target {
     pub fn cannot_connect(&self, why: &str) -> String {
         let Target { host, port, .. } = self;
         format!("cannot connect to the database at {host}, port {port}: {why}")
+    }
+
+    /// Why the server is not one for simulated runs.
+    pub fn cannot_use(&self, why: &str) -> String {
+        let Target { host, port, .. } = self;
+        format!("cannot use the server at {host}, port {port}, for simulated runs: {why}")
+    }
+
+    /// Another database on the same server.
+    pub fn with_database(&self, name: &str) -> Self {
+        Target {
+            database: name.to_string(),
+            ..self.clone()
+        }
+    }
+
+    /// Two that are the same here are about the same database, whoever uses it.
+    pub fn place(&self) -> (String, u16, String) {
+        let host = self.host.to_ascii_lowercase();
+        (host, self.port, self.database.clone())
     }
 
     /// Nobody else can listen to what stays on this computer.
@@ -481,10 +552,7 @@ impl<'a> Worker<'a> {
             until: Some(Instant::now() + TO_CONNECT),
         };
         let Shared { target, known, .. } = self.shared;
-        self.connection = Some(match target.dialect {
-            Dialect::Mysql => Box::new(Mysql::connect(target, watch)?),
-            _ => Box::new(Postgres::connect(target, known, watch)?),
-        });
+        self.connection = Some(connect_to(target, known, watch)?);
         Ok(true)
     }
 
@@ -654,6 +722,25 @@ mod tests {
                 .unwrap()
                 .always_tls
         );
+    }
+
+    #[test]
+    fn a_server_for_tests_needs_no_database() {
+        for (url, database) in [
+            ("postgres://me:secret@h", "postgres"),
+            ("postgres://me:secret@h/d", "d"),
+            ("mysql://me:secret@h/", ""),
+        ] {
+            let target = Target::for_tests(url).unwrap();
+            assert_eq!(target.database, database, "{url}");
+            let other = target.with_database("other");
+            assert_eq!((&*other.database, &*other.host), ("other", "h"), "{url}");
+        }
+        let place = |url| target(url).unwrap().place();
+        let shop = place("mysql://me:secret@DB.example.com/shop");
+        assert_eq!(shop, place("mysql://you@db.example.com:3306/shop"));
+        assert_ne!(shop, place("mysql://me:secret@db.example.com/Shop"));
+        assert_ne!(shop, place("mysql://me:secret@db.example.com:3307/shop"));
     }
 
     #[test]

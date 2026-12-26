@@ -335,7 +335,8 @@ fn random_queries_do_the_same() {
 
 #[test]
 fn random_transactions_do_the_same() {
-    let source = |random: &mut Random| transactions::program(random.next()).0;
+    let source =
+        |random: &mut Random| transactions::program(random.next(), transactions::For::Sqlite).0;
     let simulated = |random: &mut Random| orders(random, 12);
     let count = programs(16);
     let failed = same("transactions", count, source, simulated, "failed ");
@@ -349,7 +350,8 @@ fn random_transactions_in_real_runs() {
     let (count, first) = programs(16);
     let all = Mutex::new(transactions::Seen::default());
     in_parallel(count, |i| {
-        let (source, tasks) = transactions::program(random(first + i).next());
+        let (source, tasks) =
+            transactions::program(random(first + i).next(), transactions::For::Sqlite);
         let source = source.replace("Duration.milliseconds(", "Duration.microseconds(50 * ");
         let folder = dir.join((first + i).to_string());
         std::fs::create_dir(&folder).unwrap();

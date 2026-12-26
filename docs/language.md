@@ -1916,8 +1916,7 @@ If there are both, `&` is between them. If a server wants the password itself, i
 **Steps.** If several programs start at once, one of them does the steps, and the others wait for that. If it takes longer than 10 seconds,
 they get `Again`.
 
-`cns run` with `--seed`, `--seeds` or `--now` cannot use a server yet: `sql.connect` gives `Failed` there. For tests, there is `sql.memory`, as
-long as the queries are those of SQLite.
+**Simulated runs** need a server for tests, see [below](#with-a-server). With queries that SQLite knows as well, `sql.memory` does without one.
 
 #### PostgreSQL
 
@@ -1992,6 +1991,51 @@ it at the same time, and `cns` says at the end that it would have changed. With 
 - Each call takes a millisecond. Meanwhile, others can go on. If several wait for a transaction to end, the seed decides who is next.
 - `random()`, `randomblob()`, `current_timestamp` and `'now'` in a query follow the seed and the clock of the run.
 - What a query does counts for `--budget` too.
+
+#### With a server
+
+`cns` has no copy of PostgreSQL or MySQL in it. So for `sql.connect`, a simulated run needs a real server that is there for tests:
+
+```
+$ cns run --seeds 200 --database postgres://postgres:secret@localhost:5432 shop.cns
+no seed from 1 to 200 stops the program
+```
+
+It never uses the server that the program names. For each URL in the program, a run makes a new database on the server for tests, and all of
+them are gone afterwards. The other databases there stay as they are. Without `--database`, `sql.connect` gives `Failed`.
+
+- Each call takes a millisecond, however long the server really needs. If a query has to wait for another transaction, `cns` notices
+  that, and lets the others go on. When a transaction is over, the seed decides who is next.
+- If transactions wait for each other in a circle, the last one of them gets an `Again` at once. After 10 seconds, whoever still waits gets one
+  too. These are seconds of the simulated clock.
+- `now()`, `current_timestamp` and the like follow the clock of the run, and `random()`, `rand()`, `gen_random_uuid()` and `uuid()` follow
+  the seed, also as the default of a column. If `pgcrypto` or `uuid-ossp` make the ids, this only works for a superuser.
+- What a server knows about itself is still different each time, such as the numbers of its transactions and connections.
+- If something is wrong with the server, or a query takes longer than a minute, `cns` ends with an error of its own. This says nothing
+  about the program.
+- A run uses up to 10 connections for each database, and a few more. There is one server for all, so a program that needs both
+  PostgreSQL and MySQL cannot run like this.
+- What a query does does not count for `--budget`.
+
+The user in the URL has to be able to make databases. For PostgreSQL, that is any superuser, or one with `createdb`. With MySQL, `root` can do it,
+or somebody with these rights. Its `performance_schema` has to be on, as it usually is.
+
+```
+grant all on `cns\_run\_%`.* to tests;
+grant select on performance_schema.* to tests;
+```
+
+All databases of `cns` have names that start with `cns_run_`. If it was killed, the next one with the same server removes what is left. Others on the
+same computer can see the URL while it runs, so the password should not be one that matters.
+
+A server for tests does not need to keep anything. In a container, this is one that has its data in memory:
+
+```
+podman run -d -p 127.0.0.1:5432:5432 -e POSTGRES_PASSWORD=secret --tmpfs /var/lib/postgresql/data \
+    docker.io/library/postgres:16 -c fsync=off
+podman run -d -p 127.0.0.1:3306:3306 -e MYSQL_ROOT_PASSWORD=secret --tmpfs /var/lib/mysql \
+    docker.io/library/mysql:8.4 --skip-log-bin
+```
 
 ## Stopping
 

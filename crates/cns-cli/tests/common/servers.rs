@@ -157,8 +157,8 @@ impl Server {
 
 /// The server that the variables say, if there is one.
 pub fn server(kind: Kind) -> Option<&'static Server> {
-    static SERVER: OnceLock<Option<Server>> = OnceLock::new();
-    let server = SERVER.get_or_init(|| Server::find(kind));
+    static SERVERS: [OnceLock<Option<Server>>; 2] = [const { OnceLock::new() }; 2];
+    let server = SERVERS[kind as usize].get_or_init(|| Server::find(kind));
     if server.is_none() {
         let name = kind.scheme();
         println!("there is no server for these tests; see tests/{name}/run.sh");

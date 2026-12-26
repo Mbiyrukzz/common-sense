@@ -207,7 +207,7 @@ impl Both {
             disk: &*disk,
             env: &cns_system::variable,
             network: &network,
-            databases: Rc::new(SimulatedDatabases::new(number, &disk, &folder)),
+            databases: Rc::new(SimulatedDatabases::new(number, &disk, &folder, None)),
             failed: simulated.goes_on.then_some(&mut failed),
             seed,
         };

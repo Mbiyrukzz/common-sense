@@ -90,7 +90,8 @@ request frees all that the request had, also if memory runs out anywhere in it. 
 run a second time with native programs. `tests/arm/run.sh` does all of this for ARM, in an emulator. The programs in `tests/speed` are for measuring.
 
 `tests/postgres/run.sh` starts a server with PostgreSQL and runs the tests that need one, and `tests/mysql/run.sh` does this with MySQL.
-Without them, `cargo test` leaves these tests out.
+Without them, `cargo test` leaves these tests out. Both also run the tests of simulated runs with a server: random programs give
+the same twice for each seed, also on a busy computer, and nothing is left behind there.
 Random programs do the same there as with SQLite. When a connection breaks, after any byte in either direction, the program knows what
 has happened. False servers on another computer learn nothing, as the connection has to be secure. On this computer, one with
 PostgreSQL does not get the password either. With MySQL it could, see the [language reference](docs/language.md#mysql). If a program

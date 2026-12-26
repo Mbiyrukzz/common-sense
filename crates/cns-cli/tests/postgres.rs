@@ -432,11 +432,13 @@ fn watcher(db: sql.Database) {
 }
 
 fn main() {
+    // Once PostgreSQL has looked at such small tables, it reads all of one to find a row. Then everybody is in the
+    // way of everybody, and on a busy computer, a query can wait for too long.
     let steps = [
-        sql"create table accounts (id bigint primary key, amount bigint not null)",
-        sql"create table moves (source bigint, target bigint, amount bigint)",
+        sql"create table accounts (id bigint primary key, amount bigint not null) with (autovacuum_enabled = false)",
+        sql"create table moves (source bigint, target bigint, amount bigint) with (autovacuum_enabled = false)",
         sql"insert into accounts select n, 1000 from generate_series(0, 19) n",
-        sql"create table counts (id bigint primary key, n bigint not null)",
+        sql"create table counts (id bigint primary key, n bigint not null) with (autovacuum_enabled = false)",
         sql"insert into counts select n, 0 from generate_series(0, 99) n",
     ]
     match sql.connect(url("DATABASE_URL"), steps) {

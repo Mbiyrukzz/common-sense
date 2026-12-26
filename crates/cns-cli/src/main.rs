@@ -18,6 +18,7 @@ use cns_system::disk::SimulatedDisk;
 use cns_system::files::RealDisk;
 use cns_system::network::RealNetwork;
 use cns_system::real_databases::{OpenFiles, RealDatabases, is_database};
+use cns_system::test_servers::TestServer;
 use cns_system::{RealClock, say};
 use cns_vm::{Host, Limits, SimulatedClock, SimulatedNetwork, Trap, TrapKind};
 
@@ -45,6 +46,11 @@ Options for build:
 
 Options for run:
   --budget <n>            Stop after n calls and loop iterations
+  --database <url>        In a run with --now, --seed or --seeds, use this server
+                          with PostgreSQL or MySQL for all databases that the
+                          program connects to. Each run gets new ones there, and
+                          they are gone afterwards. The others on it stay as
+                          they are
   --faults                Let some requests go wrong in the simulated network: one
                           in ten is not sent, gets lost, has no answer or takes
                           long. This needs --seed or --seeds, which decide
@@ -115,7 +121,13 @@ fn command(args: &[String]) -> Result<(), Failure> {
     match name.as_str() {
         "run" => {
             let flags = [
-                "--budget", "--memory", "--now", "--seed", "--seeds", "--tasks",
+                "--budget",
+                "--database",
+                "--memory",
+                "--now",
+                "--seed",
+                "--seeds",
+                "--tasks",
             ];
             let options = Options::parse(rest, &flags, &["--faults"])?;
             let mut limits = Limits::default();
@@ -151,6 +163,12 @@ fn command(args: &[String]) -> Result<(), Failure> {
                 ))
             });
             let now = now.transpose()?.or(seed.and(Some(SEED_TIME)));
+            let server = options.value("--database");
+            if server.is_some() && seeds.is_none() && now.is_none() {
+                let message = "--database is for tests, and needs --seed, --seeds or --now; a real run \
+                               connects to the server that the program names";
+                return Err(Failure::Other(message.to_string()));
+            }
             let module = load(&options.program()?)?;
             let simulation = Simulation {
                 module: &module,
@@ -158,6 +176,7 @@ fn command(args: &[String]) -> Result<(), Failure> {
                 now: now.unwrap_or(SEED_TIME),
                 faults,
                 folder: Rc::new(TemporaryFolder::new(seeds.is_some())),
+                server: server.map(TestServer::connect).transpose()?,
             };
             match (seeds, now) {
                 (Some(seeds), _) => simulation.try_seeds(seeds),
@@ -569,6 +588,8 @@ struct Simulation<'a> {
     faults: bool,
     /// For copies of databases.
     folder: Rc<TemporaryFolder>,
+    /// For databases on a server.
+    server: Option<Rc<TestServer>>,
 }
 
 impl Simulation<'_> {
@@ -579,7 +600,8 @@ impl Simulation<'_> {
         disk: &Rc<SimulatedDisk>,
         network: &SimulatedNetwork,
     ) -> Result<(), Trap> {
-        let databases = SimulatedDatabases::new(seed.unwrap_or(0), disk, &self.folder);
+        let server = self.server.as_ref();
+        let databases = SimulatedDatabases::new(seed.unwrap_or(0), disk, &self.folder, server);
         let host = Host {
             out,
             clock: &SimulatedClock::new(self.now),
@@ -591,6 +613,12 @@ impl Simulation<'_> {
             seed,
         };
         cns_vm::run(self.module, self.limits, host)
+    }
+
+    /// If something is wrong with the server, a run says nothing about the program.
+    fn check_server(&self) -> Result<(), Failure> {
+        let problem = self.server.as_ref().and_then(|server| server.problem());
+        problem.map_or(Ok(()), |why| Err(Failure::Other(why)))
     }
 
     fn network(&self, seed: Option<u64>) -> SimulatedNetwork {
@@ -628,27 +656,33 @@ impl Simulation<'_> {
             lines.extend(faults[hidden..].iter().map(|fault| format!("  {fault}")));
             say(&lines.join("\n"));
         }
+        self.check_server()?;
         result
     }
 
     /// Looks for a seed that stops the program, starting at 1.
     fn try_seeds(&self, seeds: u64) -> Result<(), Failure> {
-        let stops = |&seed: &u64| {
+        for seed in 1..=seeds {
             let (disk, network) = (Rc::<SimulatedDisk>::default(), self.network(Some(seed)));
             let result = self.run(Some(seed), &mut io::sink(), &disk, &network);
-            result.is_err()
-        };
-        let Some(seed) = (1..=seeds).find(stops) else {
-            println!("no seed from 1 to {seeds} stops the program");
-            return Ok(());
-        };
-        // A seed always gives the same run, so there was no need to keep the output.
-        let result = self.show(Some(seed));
-        let more = if self.faults { " --faults" } else { "" };
-        say(&format!(
-            "This was seed {seed}. To repeat it, use --seed {seed}{more}"
-        ));
-        result
+            self.check_server()?;
+            if result.is_ok() {
+                continue;
+            }
+            // A seed always gives the same run, so there was no need to keep the output.
+            let result = self.show(Some(seed));
+            let faults = if self.faults { " --faults" } else { "" };
+            let server = match self.server {
+                Some(_) => " and the same --database",
+                None => "",
+            };
+            say(&format!(
+                "This was seed {seed}. To repeat it, use --seed {seed}{faults}{server}"
+            ));
+            return result;
+        }
+        println!("no seed from 1 to {seeds} stops the program");
+        Ok(())
     }
 }
 

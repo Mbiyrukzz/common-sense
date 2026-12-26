@@ -12,13 +12,16 @@ use std::time::Duration;
 use cns_vm::{Answer, Databases, FileError, Query, Refused, SqlError, Wants};
 
 use crate::disk::{Copied, Original, SimulatedDisk};
+use crate::simulated_servers::SimulatedServers;
 use crate::sql::failed;
 use crate::sqlite::{Asked, Kind, Simulated, Sqlite};
+use crate::test_servers::TestServer;
 
 /// How long each call takes, in microseconds.
 const DELAY: i64 = 1_000;
 
-/// The databases of one simulated run. Those in files are copies.
+/// The databases of one simulated run. Those in files are copies, and those on a server are new ones
+/// on a server for tests.
 pub struct SimulatedDatabases {
     folder: Rc<TemporaryFolder>,
     disk: Rc<SimulatedDisk>,
@@ -26,6 +29,8 @@ pub struct SimulatedDatabases {
     /// Only there once the program needs them.
     own: OnceCell<Own>,
     open: RefCell<HashMap<u64, Known>>,
+    /// Those that are not in a file. The numbers are for all of them.
+    servers: SimulatedServers,
     /// How many numbers there were so far.
     count: Cell<u64>,
     /// How many transactions are over.
@@ -95,13 +100,19 @@ impl Open {
 }
 
 impl SimulatedDatabases {
-    pub fn new(seed: u64, disk: &Rc<SimulatedDisk>, folder: &Rc<TemporaryFolder>) -> Self {
+    pub fn new(
+        seed: u64,
+        disk: &Rc<SimulatedDisk>,
+        folder: &Rc<TemporaryFolder>,
+        server: Option<&Rc<TestServer>>,
+    ) -> Self {
         SimulatedDatabases {
             folder: Rc::clone(folder),
             disk: Rc::clone(disk),
             seed,
             own: OnceCell::new(),
             open: RefCell::default(),
+            servers: SimulatedServers::new(seed, server.cloned()),
             count: Cell::new(0),
             over: Cell::new(0),
         }
@@ -218,12 +229,16 @@ impl Databases for SimulatedDatabases {
         Ok(id)
     }
 
-    fn connect(&self, _: &str, _: &[&str], _: i64) -> Result<u64, Refused> {
-        let why = "a simulated run cannot use a database on a server yet; use `sql.memory` instead";
-        Err(failed(why).into())
+    fn connect(&self, url: &str, steps: &[&str], now: i64) -> Result<u64, Refused> {
+        let id = self.new_number();
+        self.servers.connect(id, url, steps, now)?;
+        Ok(id)
     }
 
     fn ask(&self, id: u64, query: &Query, now: i64) -> Result<Answer, Refused> {
+        if self.servers.has(id) {
+            return self.servers.ask(id, query, now, || self.new_number());
+        }
         let transaction = match self.find(id)? {
             Known::Transaction(transaction) => transaction,
             Known::Database(open) => {
@@ -264,6 +279,9 @@ impl Databases for SimulatedDatabases {
     }
 
     fn begin(&self, id: u64) -> Result<u64, Refused> {
+        if self.servers.has(id) {
+            return self.servers.begin(id, || self.new_number());
+        }
         let Known::Database(open) = self.find(id)? else {
             return Err(failed("a transaction cannot start another one").into());
         };
@@ -291,6 +309,9 @@ impl Databases for SimulatedDatabases {
     }
 
     fn commit(&self, id: u64) -> Result<u64, Refused> {
+        if self.servers.has(id) {
+            return self.servers.commit(id);
+        }
         let transaction = self.find_transaction(id)?;
         let result = match &*transaction.state.borrow() {
             State::Open(database, changed) => database.commit().map(|()| {
@@ -305,6 +326,9 @@ impl Databases for SimulatedDatabases {
     }
 
     fn fail(&self, id: u64, why: SqlError) {
+        if self.servers.has(id) {
+            return self.servers.fail(id, why);
+        }
         if let Ok(transaction) = self.find_transaction(id)
             && matches!(*transaction.state.borrow(), State::Open(..))
         {
@@ -313,6 +337,7 @@ impl Databases for SimulatedDatabases {
     }
 
     fn close(&self, id: u64) {
+        self.servers.close(id);
         let closed = self.open.borrow_mut().remove(&id);
         if let Some(Known::Transaction(transaction)) = closed {
             self.end(&transaction, State::Over);
@@ -320,7 +345,7 @@ impl Databases for SimulatedDatabases {
     }
 
     fn count_over(&self) -> u64 {
-        self.over.get()
+        self.over.get() + self.servers.count_over()
     }
 
     fn delay(&self) -> i64 {

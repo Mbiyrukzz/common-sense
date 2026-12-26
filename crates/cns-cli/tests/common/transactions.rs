@@ -6,38 +6,115 @@ use std::fmt::Write;
 
 use crate::common::Random;
 
+/// Which database a program is for.
+// SQLite and the servers have tests of their own.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum For {
+    Sqlite,
+    Postgres,
+    Mysql,
+}
+
+/// What is not the same for all databases.
+struct Words {
+    /// What comes after the columns of a table.
+    strict: &'static str,
+    /// The last steps. The trigger makes one query do as much as a transaction.
+    steps: &'static str,
+    /// All rows in one text.
+    items: &'static str,
+    /// Gives how many rows it changed.
+    set: &'static str,
+    add: &'static str,
+    /// Something that the program cannot read.
+    no_number: &'static str,
+    look: &'static str,
+}
+
+const SQLITE: Words = Words {
+    strict: " strict",
+    steps: r#"
+        sql"create trigger one after insert on single for each row begin
+                update state set n = n + 1;
+                insert into items values (new.id, new.value)
+                    on conflict do update set value = excluded.value;
+                insert into log select n, new.who, ' w' || new.id || '=' || new.value from state;
+            end","#,
+    items: "(select coalesce(group_concat(id || '=' || value, ','), '') from (select * from items order by id))",
+    set: SET,
+    add: ADD,
+    no_number: "insert into items values (99, 1) returning 'text'",
+    look: "select (select n from state) || ' ' || ${items()}",
+};
+
+const POSTGRES: Words = Words {
+    strict: "",
+    steps: r#"
+        sql"create function one() returns trigger language plpgsql as $$ begin
+                update state set n = n + 1;
+                insert into items values (new.id, new.value)
+                    on conflict (id) do update set value = excluded.value;
+                insert into log select n, new.who, ' w' || new.id || '=' || new.value from state;
+                return null;
+            end $$",
+        sql"create trigger one after insert on single for each row execute function one()","#,
+    items: "(select coalesce(string_agg(id || '=' || value, ',' order by id), '') from items)",
+    ..SQLITE
+};
+
+const MYSQL: Words = Words {
+    strict: "",
+    steps: r#"
+        sql"create trigger one after insert on single for each row begin
+                update state set n = n + 1;
+                insert into items values (new.id, new.value)
+                    on duplicate key update value = new.value;
+                insert into log select n, new.who, concat(' w', new.id, '=', new.value) from state;
+            end","#,
+    items: "(select coalesce(group_concat(concat(id, '=', value) order by id), '') from items)",
+    set: r#"
+    let count = change.run(sql"update items set value = ${value} where id = ${id}")?
+    if count == 0 { change.run(sql"insert into items values (${id}, ${value})")? }"#,
+    add: r#"
+    change.run(sql"update items set value = value + ${more} where id = ${id}")?
+    let new: List<Int> = change.all(sql"select value from items where id = ${id}")?"#,
+    no_number: "select 'text'",
+    look: "select concat((select n from state), ' ', ${items()})",
+};
+
+const SET: &str = r#"
+    change.run(sql"insert into items values (${id}, ${value}) on conflict (id) do update set value = excluded.value")?"#;
+const ADD: &str = r#"
+    let new: List<Int> = change.all(sql"update items set value = value + ${more} where id = ${id} returning value")?"#;
+
 /// What all random programs start with. `state` counts the transactions, so each one has a
-/// number, and `log` has what they saw and did.
+/// number, and `log` has what they saw and did. Mostly, a transaction gets its number first, and all
+/// others have to wait. If it only does so at the end, they all go on at once.
 const START: &str = r#"import std/sql
 
 fn tables() -> List<Sql> {
     return [
-        sql"create table state (n int not null) strict",
+        sql"create table state (n int not null){strict}",
         sql"insert into state values (0)",
-        sql"create table items (key int primary key, value int not null check (value >= 0)) strict",
-        sql"create table log (n int primary key, who int not null, text text not null) strict",
-        sql"create table single (who int, key int, value int) strict",
-        // One query that does as much as a transaction.
-        sql"create trigger one after insert on single begin
-                update state set n = n + 1;
-                insert into items values (new.key, new.value)
-                    on conflict do update set value = excluded.value;
-                insert into log select n, new.who, ' w' || new.key || '=' || new.value from state;
-            end",
+        sql"create table items (id int primary key, value int not null check (value >= 0)){strict}",
+        sql"create table log (n int primary key, who int not null, text text not null){strict}",
+        sql"create table single (who int, id int, value int){strict}",{steps}
     ]
 }
 
 fn items() -> Sql {
-    return sql"(select coalesce(group_concat(key || '=' || value, ','), '') from (select * from items order by key))"
+    return sql"{all items}"
 }
 
 fn begin(db: sql.Database) -> Result<sql.Transaction, sql.Error> {
     let change = db.begin()?
-    change.run(sql"update state set n = n + 1")?
+    if !{late} { change.run(sql"update state set n = n + 1")? }
     return Ok(change)
 }
 
 fn end(change: take sql.Transaction, who: Int, text: String) -> Result<Int, sql.Error> {
+    if {late} { change.run(sql"update state set n = n + 1")? }
     note(change, who, text)?
     return change.commit()
 }
@@ -46,9 +123,14 @@ fn note(change: sql.Transaction, who: Int, text: String) -> Result<Int, sql.Erro
     return change.run(sql"insert into log select n, ${who}, ${text} from state")
 }
 
-fn get(change: sql.Transaction, key: Int) -> Result<String, sql.Error> {
-    let found: Option<Int> = change.first(sql"select value from items where key = ${key}")?
-    return Ok(match found { Some(value) => " r${key}=${value}", None => " r${key}=-" })
+// This is undone soon, and never seen.
+fn note_for_nothing(change: sql.Transaction, who: Int, text: String) -> Result<Int, sql.Error> {
+    return change.run(sql"insert into log select n + 1000, ${who}, ${text} from state")
+}
+
+fn get(change: sql.Transaction, id: Int) -> Result<String, sql.Error> {
+    let found: Option<Int> = change.first(sql"select value from items where id = ${id}")?
+    return Ok(match found { Some(value) => " r${id}=${value}", None => " r${id}=-" })
 }
 
 fn see(change: sql.Transaction) -> Result<String, sql.Error> {
@@ -56,20 +138,18 @@ fn see(change: sql.Transaction) -> Result<String, sql.Error> {
     return Ok(match found { Some(items) => " s${items}", None => "?" })
 }
 
-fn set(change: sql.Transaction, key: Int, value: Int) -> Result<String, sql.Error> {
-    change.run(sql"insert into items values (${key}, ${value}) on conflict do update set value = excluded.value")?
-    return Ok(" w${key}=${value}")
+fn set(change: sql.Transaction, id: Int, value: Int) -> Result<String, sql.Error> {{set}
+    return Ok(" w${id}=${value}")
 }
 
-fn add(change: sql.Transaction, key: Int, more: Int) -> Result<String, sql.Error> {
-    let new: List<Int> = change.all(sql"update items set value = value + ${more} where key = ${key} returning value")?
-    if new.len() == 0 { return Ok(" a${key}=${more}:-") }
-    return Ok(" a${key}=${more}:${new[0]}")
+fn add(change: sql.Transaction, id: Int, more: Int) -> Result<String, sql.Error> {{add}
+    if new.len() == 0 { return Ok(" a${id}=${more}:-") }
+    return Ok(" a${id}=${more}:${new[0]}")
 }
 
-fn remove(change: sql.Transaction, key: Int) -> Result<String, sql.Error> {
-    let count = change.run(sql"delete from items where key = ${key}")?
-    return Ok(" d${key}=${count}")
+fn remove(change: sql.Transaction, id: Int) -> Result<String, sql.Error> {
+    let count = change.run(sql"delete from items where id = ${id}")?
+    return Ok(" d${id}=${count}")
 }
 
 fn wait(milliseconds: Int) -> Result<String, sql.Error> {
@@ -84,7 +164,7 @@ fn below_zero(change: sql.Transaction) -> Result<String, sql.Error> {
 }
 
 fn no_number(change: sql.Transaction) -> Result<String, sql.Error> {
-    let wrong: Result<Option<Int>, sql.Error> = change.first(sql"insert into items values (99, 1) returning 'text'")
+    let wrong: Result<Option<Int>, sql.Error> = change.first(sql"{no_number}")
     return same(change, match wrong { Ok(_) => Ok(""), Err(error) => Err(error) })
 }
 
@@ -109,7 +189,7 @@ fn watch(db: sql.Database, pause: Int) {
 }
 
 fn look(db: sql.Database, what: String) {
-    let all: Result<Option<String>, sql.Error> = db.first(sql"select (select n from state) || ' ' || ${items()}")
+    let all: Result<Option<String>, sql.Error> = db.first(sql"{look}")
     match all {
         Ok(all) => match all { Some(all) => print("${what} ${all}"), None => assert(false) }
         Err(error) => print("cannot look: ${error}")
@@ -127,6 +207,20 @@ fn finish(db: sql.Database) {
     look(db, "end")
 }
 "#;
+
+impl Words {
+    fn start(&self, is_late: bool) -> String {
+        START
+            .replace("{strict}", self.strict)
+            .replace("{steps}", self.steps)
+            .replace("{all items}", self.items)
+            .replace("{set}", self.set)
+            .replace("{add}", self.add)
+            .replace("{no_number}", self.no_number)
+            .replace("{look}", self.look)
+            .replace("{late}", &is_late.to_string())
+    }
+}
 
 const KEYS: usize = 4;
 
@@ -155,7 +249,7 @@ fn transaction(random: &mut Random, who: usize) -> String {
     let end = match random.below(10) {
         // It changes its mind, and all of it is undone.
         0 => format!(
-            "    note(change, {who}, text)?\n    if text != \"\" || who() == 1 {{ return Err(sql.Error.Failed(\"no\")) }}\n"
+            "    note_for_nothing(change, {who}, text)?\n    if text != \"\" || who() == 1 {{ return Err(sql.Error.Failed(\"no\")) }}\n"
         ),
         _ => String::new(),
     } + &format!("    return end(change, {who}, text)\n");
@@ -181,11 +275,13 @@ fn transaction(random: &mut Random, who: usize) -> String {
 }
 
 /// The same with a single query.
-fn single(random: &mut Random, who: usize) -> String {
+fn single(random: &mut Random, who: usize, is_for: For) -> String {
     let (key, value) = (random.below(KEYS), random.below(110) as i64 - 10);
     let query = format!("insert into single values ({who}, {key}, {value})");
     let body = match random.below(3) {
-        0 => format!("    return db.run(sql\"{query}\")\n"),
+        kind if kind == 0 || is_for == For::Mysql => {
+            format!("    return db.run(sql\"{query}\")\n")
+        }
         1 => format!(
             "    let all: List<Int> = db.all(sql\"{query} returning who\")?\n    return Ok(all.len())\n"
         ),
@@ -197,14 +293,21 @@ fn single(random: &mut Random, who: usize) -> String {
     format!("fn work{who}(db: sql.Database) -> Result<Int, sql.Error> {{\n{body}}}\n")
 }
 
-pub fn program(seed: u64) -> (String, usize) {
+pub fn program(seed: u64, is_for: For) -> (String, usize) {
     let random = &mut Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15));
     let tasks = 2 + random.below(10);
-    let mut text = START.to_string() + "\nfn who() -> Int { return 1 }\n\n";
+    let words = match is_for {
+        For::Sqlite => SQLITE,
+        For::Postgres => POSTGRES,
+        For::Mysql => MYSQL,
+    };
+    // SQLite never lets two change something at the same time.
+    let is_late = is_for != For::Sqlite && random.below(2) == 0;
+    let mut text = words.start(is_late) + "\nfn who() -> Int { return 1 }\n\n";
     let mut calls = String::new();
     for who in 0..tasks {
         text += &match random.below(4) {
-            0 => single(random, who),
+            0 => single(random, who, is_for),
             _ => transaction(random, who),
         };
         let start = match random.below(3) {
@@ -240,7 +343,18 @@ pub fn program(seed: u64) -> (String, usize) {
             _ => writeln!(calls, "        spawn task{who}({db})"),
         };
     }
+    // For these, it does not matter what the URL is.
+    let url = match is_for {
+        For::Sqlite => "",
+        For::Postgres => "postgres://shop:secret@db.example.com/shop",
+        For::Mysql => "mysql://shop:secret@db.example.com/shop",
+    };
+    let on_server = format!(
+        "let first = sql.connect(\"{url}\", tables())?\n    \
+         let second = sql.connect(\"{url}\", tables())?"
+    );
     let open = match random.below(3) {
+        _ if is_for != For::Sqlite => &*on_server,
         0 => "let first = sql.memory(tables())?\n    let second = first",
         // Two connections, which know nothing about each other.
         _ => {
@@ -318,6 +432,9 @@ pub struct Seen {
     /// Stopped, but only after the commit.
     pub stopped_late: usize,
     pub too_long: usize,
+    pub in_a_circle: usize,
+    /// PostgreSQL says that they are not like one after the other.
+    pub not_serial: usize,
     /// How often others saw a number that is neither the first nor the last one.
     pub between: usize,
 }
@@ -329,9 +446,14 @@ impl Seen {
         self.stopped += more.stopped;
         self.stopped_late += more.stopped_late;
         self.too_long += more.too_long;
+        self.in_a_circle += more.in_a_circle;
+        self.not_serial += more.not_serial;
         self.between += more.between;
     }
 }
+
+const IN_A_CIRCLE: &str =
+    "others were in the way: transactions have waited for each other, so one of them had to end";
 
 pub fn check(out: &str, tasks: usize, seen: &mut Seen) {
     assert!(out.ends_with("\ndone\n"));
@@ -384,15 +506,23 @@ pub fn check(out: &str, tasks: usize, seen: &mut Seen) {
         known.insert(who);
         let reasons = [
             "this is not allowed: CHECK constraint failed: value >= 0",
+            "this is not allowed: new row for relation \"items\" violates check constraint \"items_value_check\"",
+            "this is not allowed: Check constraint 'items_chk_1' is violated.",
             "expected a whole number, found a text",
             "expected a boolean, or 0 or 1, found a text",
             "expected a boolean, or 0 or 1, found another text",
+            "expected a boolean, found a text",
             "no",
             "others were in the way: the database was busy with something else for 10 seconds",
+            "others were in the way: something was locked for 10 seconds",
+            IN_A_CIRCLE,
         ];
-        assert!(reasons.contains(&why), "{why}");
+        let is_serial = why.starts_with("others were in the way: could not serialize access");
+        assert!(reasons.contains(&why) || is_serial, "{why}");
         seen.failed += 1;
         seen.too_long += usize::from(why.ends_with("seconds"));
+        seen.in_a_circle += usize::from(why == IN_A_CIRCLE);
+        seen.not_serial += usize::from(is_serial);
     }
     for who in 0..tasks {
         let who = who.to_string();

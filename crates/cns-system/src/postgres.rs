@@ -886,11 +886,12 @@ impl Postgres {
 
     fn steps_had(&mut self, watch: Watch) -> Result<Vec<String>, Refused> {
         let is_there = "select to_regclass('cns_steps') is not null";
-        let is_there = self.ours(is_there, watch)?;
+        let is_there = self.ours(&[is_there], &[], watch)?;
         if is_there != [Value::Bool(true)] {
             return Ok(Vec::new());
         }
-        let steps = self.ours("select step from cns_steps order by position", watch)?;
+        let steps = "select step from cns_steps order by position";
+        let steps = self.ours(&[steps], &[], watch)?;
         let steps = steps.into_iter().map(|step| match step {
             Value::Text(step) => step,
             _ => String::new(),
@@ -899,8 +900,13 @@ impl Postgres {
     }
 
     /// Asks for something that changes nothing.
-    fn ours(&mut self, text: &str, watch: Watch) -> Result<Vec<Value>, Refused> {
-        let query = our_query(Wants::AllRows, &[text], &[]);
+    fn ours(
+        &mut self,
+        texts: &[&str],
+        values: &[Value],
+        watch: Watch,
+    ) -> Result<Vec<Value>, Refused> {
+        let query = our_query(Wants::AllRows, texts, values);
         match self.only_read(&Prepared::unchecked(Dialect::Postgres, &query)?, watch)? {
             Asked::Answer(answer) => Ok(answer.values),
             Asked::NeedsTransaction => unreachable!("none of our queries changes anything"),
@@ -999,16 +1005,43 @@ impl Connection for Postgres {
             return Ok(());
         }
         // Other programs can start at the same time, and only one of them can do it.
-        self.ours(LOCK, watch)?;
+        self.ours(&[LOCK], &[], watch)?;
         let result = self.carry_out(steps, watch);
         if result.is_err() {
             self.roll_back();
         }
         // If it stays locked, this ends with the connection.
-        if !self.is_broken && self.ours(UNLOCK, watch).is_err() {
+        if !self.is_broken && self.ours(&[UNLOCK], &[], watch).is_err() {
             self.is_broken = true;
         }
         result
+    }
+
+    fn id(&self) -> u32 {
+        // What comes after it is a secret.
+        Parts(&self.key).long().unwrap_or(0)
+    }
+
+    fn set_look(&mut self, look: Duration) {
+        self.wire.set_look(look);
+    }
+
+    fn order(&mut self, texts: &[&str], watch: Watch) -> Result<(), Refused> {
+        let mut batch = self.start_batch();
+        for text in texts {
+            batch.ours(text);
+        }
+        self.run(batch.sync(), None, watch)?;
+        Ok(())
+    }
+
+    fn look_up(
+        &mut self,
+        texts: &[&str],
+        values: &[Value],
+        watch: Watch,
+    ) -> Result<Vec<Value>, Refused> {
+        self.ours(texts, values, watch)
     }
 
     fn close(self: Box<Self>) {

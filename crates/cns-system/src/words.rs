@@ -3,6 +3,8 @@
 //! SQLite says itself what a query is about to do. Here, only the text can tell. That finds
 //! mistakes, and does not have to keep anybody out: a query is always a part of the program.
 
+use std::borrow::Cow;
+
 use cns_vm::SqlError;
 
 use crate::sql::{Dialect, failed};
@@ -47,8 +49,14 @@ fn split(text: &str, is_part: impl Fn(char) -> bool) -> (&str, &str) {
     text.split_at(text.find(|c| !is_part(c)).unwrap_or(text.len()))
 }
 
-/// Reads one of the texts of a query, and gives what it ends in the middle of.
-fn read(dialect: Dialect, text: &str, tokens: &mut Vec<Token>) -> Option<Inside> {
+/// Reads one of the texts of a query, and gives what it ends in the middle of. `add` gets each token,
+/// and the text from there on. If there is code between two times the same `$tag$`, this reads it too.
+fn read(
+    dialect: Dialect,
+    text: &str,
+    has_code: bool,
+    add: &mut dyn FnMut(Token, &str),
+) -> Option<Inside> {
     let is_mysql = dialect == Dialect::Mysql;
     // What is around a name that could be anything.
     let for_names = if is_mysql { '`' } else { '"' };
@@ -91,19 +99,19 @@ fn read(dialect: Dialect, text: &str, tokens: &mut Vec<Token>) -> Option<Inside>
             '/' if after.starts_with('*') => {
                 rest = &after[1..];
                 if is_mysql && rest.starts_with('!') {
-                    tokens.push(Token::NoComment);
+                    add(Token::NoComment, rest);
                 }
                 Inside::Comment(usize::from(!is_mysql))
             }
             '?' if is_mysql => {
-                tokens.push(Token::Place);
+                add(Token::Place, rest);
                 rest = after;
                 continue;
             }
             '$' if !is_mysql => {
                 let (digits, end) = split(after, |c| c.is_ascii_digit());
                 if !digits.is_empty() {
-                    tokens.push(Token::Place);
+                    add(Token::Place, rest);
                     rest = end;
                     continue;
                 }
@@ -113,11 +121,14 @@ fn read(dialect: Dialect, text: &str, tokens: &mut Vec<Token>) -> Option<Inside>
                     continue;
                 };
                 rest = end;
+                if has_code {
+                    continue;
+                }
                 Inside::Dollars(format!("${tag}$"))
             }
             _ if starts_word(c) || c == '$' => {
                 let (word, end) = split(rest, is_in_word);
-                tokens.push(Token::Word(word.to_ascii_lowercase()));
+                add(Token::Word(word.to_ascii_lowercase()), rest);
                 rest = end;
                 continue;
             }
@@ -126,7 +137,7 @@ fn read(dialect: Dialect, text: &str, tokens: &mut Vec<Token>) -> Option<Inside>
                 continue;
             }
             _ => {
-                tokens.push(Token::Sign(c));
+                add(Token::Sign(c), rest);
                 rest = after;
                 continue;
             }
@@ -140,7 +151,7 @@ fn read(dialect: Dialect, text: &str, tokens: &mut Vec<Token>) -> Option<Inside>
             && quote == for_names
         {
             let name = &start[..start.len() - end.len() - 1];
-            tokens.push(Token::Name(name.to_string()));
+            add(Token::Name(name.to_string()), start);
         }
     }
     None
@@ -193,6 +204,84 @@ fn skip<'a>(text: &'a str, inside: &Inside) -> Option<&'a str> {
     }
 }
 
+/// Words of PostgreSQL that give the time of its own clock.
+const TIMES: [&str; 5] = [
+    "current_timestamp",
+    "current_date",
+    "current_time",
+    "localtimestamp",
+    "localtime",
+];
+
+/// A `uuid()` of MySQL that `set rand_seed1` can choose.
+const UUID: &str = "\
+    insert(insert(insert(insert(insert(insert(md5(concat(rand(), rand())), \
+    13, 1, '4'), 17, 1, '8'), 9, 0, '-'), 14, 0, '-'), 19, 0, '-'), 24, 0, '-')";
+
+/// Lets a query ask for the time of a simulated run, and for what it has instead of chance. Most functions
+/// can be replaced on the server. This changes the others: words that mean the clock of the server in
+/// PostgreSQL call a function with this name, and MySQL gets functions that listen to its settings.
+pub fn with_our_time(dialect: Dialect, text: &str) -> Cow<'_, str> {
+    let mut tokens = Vec::new();
+    // What is between dollars is mostly a text. But here, it is a function.
+    let (first, _) = split(text.trim_start(), is_in_word);
+    let has_code = first.eq_ignore_ascii_case("create") || first.eq_ignore_ascii_case("do");
+    let _ = read(dialect, text, has_code, &mut |token, rest: &str| {
+        tokens.push((token, text.len() - rest.len()))
+    });
+    let is_sign = |at: usize, wanted: char| {
+        let token = tokens.get(at).map(|(token, _)| token);
+        matches!(token, Some(Token::Sign(sign)) if *sign == wanted)
+    };
+    // Numbers and texts are no tokens, so only the text itself can tell.
+    let has_no_values = |at: usize| {
+        let inside = text[tokens[at].1 + 1..].trim_start();
+        is_sign(at, '(') && inside.starts_with(')')
+    };
+    let mut new = String::new();
+    let mut done = 0;
+    for (at, (token, start)) in tokens.iter().enumerate() {
+        let Token::Word(word) = token else { continue };
+        let before = at.checked_sub(1);
+        // This is only a name.
+        if before.is_some_and(|before| {
+            is_sign(before, '.') || tokens[before].0 == Token::Word("as".to_string())
+        }) {
+            continue;
+        }
+        let is_called = is_sign(at + 1, '(');
+        // With how many tokens after the word belong to it.
+        let (instead, more) = match (dialect, word.as_str()) {
+            (Dialect::Postgres, name) if TIMES.contains(&name) => match is_called {
+                false => (format!("\"{name}\"()"), 0),
+                // How many digits there are after the seconds.
+                true => {
+                    let kind = match name {
+                        "localtimestamp" => "timestamp",
+                        "current_time" => "timetz",
+                        "localtime" => "time",
+                        _ => "timestamptz",
+                    };
+                    (format!("now()::{kind}"), 0)
+                }
+            },
+            (Dialect::Mysql, "sysdate") if is_called => ("now".to_string(), 0),
+            (Dialect::Mysql, "uuid") if is_called && has_no_values(at + 1) => (UUID.to_string(), 2),
+            _ => continue,
+        };
+        new += &text[done..*start];
+        new += &instead;
+        done = match more {
+            0 => start + word.len(),
+            more => tokens[at + more].1 + 1,
+        };
+    }
+    match done {
+        0 => Cow::Borrowed(text),
+        _ => Cow::Owned(new + &text[done..]),
+    }
+}
+
 const NOT_A_VALUE: &str = "a value in a query is written as `${...}`";
 
 /// Finds what a query must not do. `texts` are those between the values. Gives whether the query
@@ -200,7 +289,7 @@ const NOT_A_VALUE: &str = "a value in a query is written as `${...}`";
 pub fn check(dialect: Dialect, texts: &[&str], in_transaction: bool) -> Result<bool, SqlError> {
     let mut tokens = Vec::new();
     for (i, text) in texts.iter().enumerate() {
-        let inside = read(dialect, text, &mut tokens);
+        let inside = read(dialect, text, false, &mut |token, _| tokens.push(token));
         if i + 1 == texts.len() {
             break;
         }
@@ -601,6 +690,48 @@ mod tests {
         ] {
             let found = why_in_mysql(&texts);
             assert!(found.contains(part), "{texts:?}: {found}");
+        }
+    }
+
+    #[test]
+    fn a_simulated_run_has_its_own_time() {
+        for (query, wanted) in [
+            (
+                "select now(), current_date - 1",
+                "select now(), \"current_date\"() - 1",
+            ),
+            (
+                "insert into t values (Current_Timestamp, current_timestamp(3), localtime (0))",
+                "insert into t values (\"current_timestamp\"(), now()::timestamptz(3), \
+                 now()::time (0))",
+            ),
+            (
+                "create function f() returns trigger as $a$ begin new.at = current_timestamp; -- it's\n\
+                 return new; end $a$ language plpgsql",
+                "create function f() returns trigger as $a$ begin new.at = \"current_timestamp\"(); \
+                 -- it's\nreturn new; end $a$ language plpgsql",
+            ),
+        ] {
+            assert_eq!(with_our_time(Dialect::Postgres, query), wanted);
+        }
+        for query in [
+            "select t.current_date, a as current_date, 'current_date', \"current_date\" from t",
+            "select $$ current_date $$ -- current_date",
+            "select uuid(), sysdate()",
+        ] {
+            assert_eq!(with_our_time(Dialect::Postgres, query), query);
+        }
+
+        let mysql = |query| with_our_time(Dialect::Mysql, query).into_owned();
+        assert_eq!(
+            mysql("select SysDate(3), uuid ( ) as uuid, 1"),
+            format!("select now(3), {UUID} as uuid, 1")
+        );
+        for query in [
+            "select uuid, sysdate, `uuid`(), 'uuid()', uuid_short(), current_timestamp",
+            "select uuid(1), uuid('a'), uuid(b)",
+        ] {
+            assert_eq!(mysql(query), query);
         }
     }
 
