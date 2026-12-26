@@ -486,10 +486,14 @@ without its database is easy to try, with a wrong URL.
 **The seed decides about databases apart from all else,** also from requests. So the same requests go wrong as before
 when a program gets a database.
 
+**MIT or Apache 2.0, and everybody can choose.** Both let anybody use the language, also in companies and for programs that are not
+open. Apache 2.0 also gives the right to use patents of those who contribute, but does not go together with version 2 of the GPL.
+MIT does. Rust and most of its libraries do the same.
+
 ## Next, in order
 
 The [roadmap](roadmap.md) has the goals and the order. The first step for [native programs](native.md) showed that they
 are fast enough. [Databases](databases.md#steps) with SQLite are done as well, and `examples/stock` keeps its data in one. So version
 0.2 is done. So is 0.3, the other steps for native programs, on Linux with processors by Intel, AMD and ARM. macOS is still to be tried. Next is
 0.4. Its first part is done: PostgreSQL and MySQL, simulated runs with both, and `--faults` for all databases. Next is everything around
-the language: a licence, `cns` to download, and tests that run by themselves for each change.
+the language. The licence is there. What remains is `cns` to download, and tests that run by themselves for each change.

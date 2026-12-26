@@ -97,7 +97,8 @@ This is the first launch, as a preview that says so.
 
 1. The other steps for [databases](databases.md#steps): `Env.get` with the effect `env`, PostgreSQL, MySQL,
    simulated runs with both servers, and `--faults` for databases. *Done.*
-2. Everything around the language: a licence, `cns` to download for Linux and macOS, and tests that run by themselves for each change.
+2. Everything around the language: a licence, which is *done* (MIT or Apache 2.0), then `cns` to download for Linux and macOS, with the
+   licences of the libraries that are in it, and tests that run by themselves for each change.
 3. For each day: `cns new`, `cns test`, which finds the tests and runs them with many seeds, and `cns fmt`.
 4. An extension for VS Code, with colours and the errors of `cns check` while typing.
 5. Queries are checked against the tables when compiling.
@@ -193,7 +194,6 @@ These need a decision by the owner of the project.
 
 | Question | By | Suggestion |
 |---|---|---|
-| Which licence? | 0.4 | Apache 2.0 or MIT. Both are common, and let companies use it |
 | Is the name free? "Common sense" is hard to find in a search, and may belong to somebody as a brand | 0.4 | look into it before anything is public |
 | Who has a Mac, and which phone and TV do we test on? | 0.4, 0.6 | computers that can be rented for the Mac, real devices for the others |
 | Which service of our own runs on it first? | 0.7 | a small one that would not hurt if it stops |

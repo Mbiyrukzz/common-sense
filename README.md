@@ -110,6 +110,17 @@ ends in the middle of changing the tables in MySQL, the next one notices.
 - [Design for JSON from structs](docs/json.md)
 - [Design for databases](docs/databases.md)
 - [Design for native programs](docs/native.md)
+
+## Licence
+
+Common Sense is under the [MIT licence](LICENSE-MIT) or the [Apache License 2.0](LICENSE-APACHE), whichever you prefer.
+
+What you write in it is yours. A native program also contains `cns-runtime` and the libraries that this uses, and for these parts,
+their licences apply.
+
+Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in the work by you, as defined in
+the Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions.
+
 # common-sense
 # common-sense
 # common-sense

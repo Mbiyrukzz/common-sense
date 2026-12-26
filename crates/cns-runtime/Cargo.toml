@@ -2,6 +2,7 @@
 name = "cns-runtime"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 publish.workspace = true
 
 # The only place with `unsafe`, as C and Rust cannot call each other without it. All of it
