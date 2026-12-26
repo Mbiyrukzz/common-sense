@@ -879,7 +879,8 @@ name = "my-api"
 version = "0.1.0"
 ```
 
-The name consists of `a` to `z`, digits and `-`. The version may be left out.
+The name consists of `a` to `z`, digits and `-`. The version may be left out. `cns new my-api` makes this file, a
+first program with a test in `src/main.cns`, and a `.gitignore`.
 
 In a project, `cns run`, `cns test`, `cns check`, `cns build` and `cns effects` need no file name. `cns test`, `cns check`
 and `cns effects` then cover every file in `src`, including those that nothing imports yet.

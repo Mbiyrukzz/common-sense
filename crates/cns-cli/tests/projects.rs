@@ -30,6 +30,63 @@ fn cns(dir: &Path, args: &[&str]) -> (i32, String) {
 const MANIFEST: (&str, &str) = ("common.toml", "[package]\nname = \"my-api\"\n");
 
 #[test]
+fn a_new_project_works_at_once() {
+    let dir = project("new", &[("full/notes.txt", "mine"), ("file", "mine")]);
+    let (code, text) = cns(&dir, &["new", "my-api"]);
+    let made = "wrote my-api/common.toml\nwrote my-api/src/main.cns\nwrote my-api/.gitignore\n\
+                To start it: cd my-api && cns run\n";
+    assert_eq!((code, text.as_str()), (0, made));
+    let api = dir.join("my-api");
+    assert_eq!(cns(&api, &["run"]), (0, "Hello, world!\n".to_string()));
+    assert_eq!(cns(&api, &["check"]), (0, "no errors\n".to_string()));
+    let passed = "main: it greets by name ... ok\n1 test passed\n";
+    assert_eq!(cns(&api, &["test"]), (0, passed.to_string()));
+    assert_eq!(cns(&api, &["fmt", "--check"]).0, 0);
+    // What is built there is not for Git.
+    assert_eq!(
+        cns(&api, &["build"]),
+        (0, "wrote my-api.csbc\n".to_string())
+    );
+    let ignored = std::fs::read_to_string(api.join(".gitignore")).unwrap();
+    assert_eq!(ignored, "/my-api\n/my-api.csbc\n");
+
+    // The folder can be there, also with an empty repository, and it can be this one.
+    std::fs::create_dir_all(dir.join("deep/api2/.git")).unwrap();
+    let (code, text) = cns(&dir.join("deep/api2"), &["new", "."]);
+    assert!(
+        code == 0 && text.ends_with("To start it: cns run\n"),
+        "{text}"
+    );
+    let manifest = std::fs::read_to_string(dir.join("deep/api2/common.toml")).unwrap();
+    assert!(manifest.contains("name = \"api2\""), "{manifest}");
+    assert_eq!(cns(&dir, &["new", "far/away/api3"]).0, 0);
+    assert_eq!(cns(&dir.join("far/away/api3"), &["run"]).0, 0);
+
+    // What is there stays as it is.
+    for (folder, why) in [
+        ("my-api", "my-api is there already, and is not empty"),
+        ("full", "full is there already, and is not empty"),
+        ("file", "file is there already, and is no folder"),
+        ("My_Api", "such as `my-api`"),
+        (
+            "2fast",
+            "cannot be called `2fast`; its name consists of a to z, digits and `-`\n",
+        ),
+    ] {
+        let (code, text) = cns(&dir, &["new", folder]);
+        assert!(code == 2 && text.contains(why), "{folder}: {text}");
+    }
+    assert_eq!(
+        std::fs::read_to_string(dir.join("full/notes.txt")).unwrap(),
+        "mine"
+    );
+    assert_eq!(std::fs::read_to_string(dir.join("file")).unwrap(), "mine");
+    assert!(!dir.join("My_Api").exists() && !dir.join("2fast").exists());
+    let (code, text) = cns(&dir, &["new"]);
+    assert!(code == 2 && text.contains("name a folder"), "{text}");
+}
+
+#[test]
 fn a_project_is_found_from_inside_it() {
     let main = "import a/b\nfn main() { print(b.divide(6, 3))\nprint(b.divide(1, 0)) }";
     let b = "import c\npub fn divide(x: Int, y: Int) -> Int { return c.id(x) / y }";

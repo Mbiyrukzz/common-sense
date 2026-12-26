@@ -11,7 +11,7 @@ use cns_syntax::{Diagnostic, ENTRY, MAX_SOURCE, Missing, Package, Sources, Span,
 use toml::Spanned;
 use toml::de::{DeString, DeTable, DeValue};
 
-const MANIFEST: &str = "common.toml";
+pub const MANIFEST: &str = "common.toml";
 
 /// Where the modules of a program are, and those of the packages it uses.
 pub struct Root {
@@ -669,7 +669,7 @@ fn allowed(name: &str, value: &Spanned<DeValue>) -> Result<Vec<Effect>, Mistake>
 }
 
 /// `mark` is allowed in it as well.
-fn is_name(name: &str, mark: char) -> bool {
+pub fn is_name(name: &str, mark: char) -> bool {
     name.starts_with(|c: char| c.is_ascii_lowercase())
         && name
             .chars()

@@ -3,6 +3,7 @@
 mod effects;
 mod formatting;
 mod native;
+mod new;
 mod project;
 mod simulation;
 mod testing;
@@ -34,6 +35,7 @@ Common Sense
 Usage: cns <command> [file]
 
 Commands:
+  new <folder>            Make a new project, with a program that says hello
   run [file]              Run a program (.cns source or .csbc bytecode)
   test [file] [name]      Run the tests of a project or file. With a name, only
                           those that have it in theirs
@@ -136,6 +138,20 @@ fn command(args: &[String]) -> Result<(), Failure> {
         return Ok(());
     };
     match name.as_str() {
+        "new" => {
+            let options = Options::parse(rest, &[], &[])?;
+            let folder = options
+                .file
+                .ok_or("name a folder, as in `cns new my-api`".to_string())?;
+            for path in new::make(&folder)? {
+                println!("wrote {}", path.display());
+            }
+            match folder.file_name() {
+                Some(_) => println!("To start it: cd {} && cns run", folder.display()),
+                None => println!("To start it: cns run"),
+            }
+            Ok(())
+        }
         "run" => {
             let flags = [
                 "--budget",

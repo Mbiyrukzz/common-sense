@@ -26,6 +26,7 @@ cargo build --release
 
 | Command | Does |
 |---|---|
+| `cns new <folder>` | Makes a project |
 | `cns run [file]` | Runs a `.cns` source or `.csbc` bytecode file |
 | `cns test [file] [name]` | Runs the [tests](docs/language.md#tests), each one with many orders of its tasks |
 | `cns check [file]` | Reports errors without running |
