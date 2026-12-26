@@ -97,8 +97,9 @@ This is the first launch, as a preview that says so.
 
 1. The other steps for [databases](databases.md#steps): `Env.get` with the effect `env`, PostgreSQL, MySQL,
    simulated runs with both servers, and `--faults` for databases. *Done.*
-2. Everything around the language: a licence, which is *done* (MIT or Apache 2.0), then `cns` to download for Linux and macOS, with the
-   licences of the libraries that are in it, and tests that run by themselves for each change.
+2. Everything around the language: a licence, which is *done* (MIT or Apache 2.0), tests that run by themselves for each change, and `cns` to
+   download for Linux and macOS, with the licences of the libraries that are in it. Tests and downloads are there, but have not run on GitHub yet. For
+   macOS, both only start by hand until somebody has seen them work.
 3. For each day: `cns new`, `cns test`, which finds the tests and runs them with many seeds, and `cns fmt`.
 4. An extension for VS Code, with colours and the errors of `cns check` while typing.
 5. Queries are checked against the tables when compiling.

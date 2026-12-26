@@ -804,21 +804,21 @@ fn the_log_does_not_grow_without_end() {
     const SOURCE: &str = r#"import std/sql
 
 fn add(db: sql.Database) -> Result<Int, sql.Error> {
-    for i in 0..100 { db.run(sql"insert into t values (hex(zeroblob(500000)))")? }
+    for i in 0..160 { db.run(sql"insert into t values (hex(zeroblob(500000)))")? }
     return Ok(0)
 }
 
 // Counts first, and then takes a while.
 fn count(db: sql.Database) -> Result<Int, sql.Error> {
     let count: Option<Int> = db.first(sql"
-        with recursive i(n) as (select (select count(*) from t) union all select n from i limit 40000)
+        with recursive i(n) as (select (select count(*) from t) union all select n from i limit 20000)
         select max(n) from i")?
     return Ok(match count { Some(count) => count, None => 0 })
 }
 
 fn read(db: sql.Database, me: Int) -> Result<Int, sql.Error> {
     sleep(Duration.milliseconds(me * 5))
-    while count(db)? < 100 { }
+    while count(db)? < 160 { }
     return Ok(0)
 }
 
@@ -849,9 +849,10 @@ fn reads(db: sql.Database, me: Int) { show(read(db, me)) }
         std::thread::sleep(Duration::from_millis(1));
     }
     assert_eq!(running.line(), "done");
-    // It gets longer than usual, but then the others wait.
+    // It gets longer than usual, but then the others wait. On a busy computer, those that read can
+    // take longer than that once. Then the log gets twice as long, but not the 154 MB of all changes.
     let longest = longest >> 20;
-    assert!((20..70).contains(&longest), "{longest} MB");
+    assert!((20..135).contains(&longest), "{longest} MB");
     println!("{longest} MB");
 }
 

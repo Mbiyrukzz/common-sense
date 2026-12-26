@@ -98,6 +98,19 @@ has happened. False servers on another computer learn nothing, as the connection
 PostgreSQL does not get the password either. With MySQL it could, see the [language reference](docs/language.md#mysql). If a program
 ends in the middle of changing the tables in MySQL, the next one notices.
 
+GitHub runs all of this for each push, as `.github/workflows/tests.yml` says: on Linux with processors by Intel or AMD and by ARM, and with
+both servers. Whoever starts it by hand, under "Actions", also gets a try on macOS.
+
+## Release
+
+1. Write the new version into `Cargo.toml`, run `cargo check` so that `Cargo.lock` has it too, and commit both.
+2. `git tag v0.1.0 && git push origin v0.1.0`, with that version. GitHub then runs all tests, builds `cns` for Linux with both kinds of
+   processors, and makes a draft, as `.github/workflows/release.yml` says.
+3. Look at the draft under "Releases", and publish it. Nobody else sees it before.
+
+`release/build.sh` makes the same archive for your own computer, in `target/download`. It has the licences of all libraries in it, and is tried
+before it counts. `release/README.md` is what others read there.
+
 ## Documents
 
 - [Language reference](docs/language.md)
@@ -120,7 +133,3 @@ their licences apply.
 
 Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in the work by you, as defined in
 the Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions.
-
-# common-sense
-# common-sense
-# common-sense

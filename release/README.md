@@ -1,0 +1,41 @@
+# Common Sense
+
+This is a preview of `cns`, the command for the language Common Sense. Anything can still change, so it is for trying things out, and
+not for what others rely on.
+
+| File | For |
+|---|---|
+| `cns-...-linux-x86_64.tar.gz` | Linux with a processor by Intel or AMD |
+| `cns-...-linux-arm64.tar.gz` | Linux with an ARM processor with 64 bits |
+
+Linux has to be from 2022 or newer, such as Ubuntu 22.04, Debian 12 or Fedora 36. `ldd --version` should say 2.35 or more.
+
+## Install
+
+`cns` is a single file. Unpack the archive, and put it where your system looks for programs:
+
+```
+tar -xzf cns-*.tar.gz
+mkdir -p ~/.local/bin
+cp cns-*/cns ~/.local/bin/
+cns --version
+```
+
+If there is no `cns` after that, `~/.local/bin` has to be added to the variable `PATH`. To remove it, delete the file.
+
+`SHA256SUMS` shows whether a download is complete, with `sha256sum --check --ignore-missing SHA256SUMS`.
+
+## First program
+
+```
+echo 'fn main() { print("Hello!") }' > hello.cns
+cns run hello.cns
+```
+
+`cns help` lists all commands. Only `cns build --native` needs something else, a C compiler: `sudo apt install gcc` or
+`sudo dnf install gcc`.
+
+## Licences
+
+Common Sense is under the MIT licence or the Apache License 2.0, whichever you prefer. The folder `licences` has those of the
+libraries in it. A native program contains `cns-runtime` and some of these libraries. If you give one to others, `LICENSE-MIT` and that folder have to go along.

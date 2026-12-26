@@ -1,0 +1,124 @@
+# Runs all tests for each change, on computers by GitHub. Nothing here is only for them: every step is
+# a command that does the same on your own computer.
+name: Tests
+
+on:
+  push:
+    branches: ["**"]
+    paths-ignore: ["**.md", "LICENSE-*"]
+  pull_request:
+    paths-ignore: ["**.md", "LICENSE-*"]
+  # By hand, this also tries macOS. A Mac costs ten times as much as Linux if the repository is private.
+  workflow_dispatch:
+  # Before a release, see `release.yml`.
+  workflow_call:
+
+permissions:
+  contents: read
+
+# Whoever pushes again does not need the tests of what was there before.
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  # Always the same, so that only a change to the project can break the tests, and no new version of Rust.
+  RUST: 1.100.1
+  CARGO_INCREMENTAL: 0
+  # The disks are small, and this is enough to see where something went wrong.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  style:
+    name: Style
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: |
+          rustup toolchain install "$RUST" --profile minimal --component clippy --component rustfmt
+          rustup default "$RUST"
+      - name: Format
+        run: cargo fmt --check
+      - name: Lints
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+
+  # All that needs no server, in two parts. A new file with tests is in one of them by itself.
+  tests:
+    name: ${{ matrix.part.name }}, ${{ matrix.system }}
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        system: [ubuntu-24.04, ubuntu-24.04-arm]
+        part:
+          - name: VM and tools
+            tests: --lib --bins --test [!n]*
+          - name: Native programs
+            tests: --test n*
+    env:
+      TESTS: ${{ matrix.part.tests }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: |
+          rustup toolchain install "$RUST" --profile minimal
+          rustup default "$RUST"
+      - name: Build
+        run: |
+          set -f # The patterns are for Cargo.
+          cargo test --locked --workspace --no-run $TESTS
+      - name: Test
+        run: |
+          set -f
+          cargo test --locked --workspace --no-fail-fast $TESTS
+
+  servers:
+    name: ${{ matrix.server }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        server: [postgres, mysql]
+    env:
+      SERVER: ${{ matrix.server }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: |
+          rustup toolchain install "$RUST" --profile minimal
+          rustup default "$RUST"
+      - name: Build
+        run: cargo test --locked -p cns-cli --no-run --test "$SERVER" --test "native_$SERVER" --test simulated_servers
+      - name: Test
+        run: sh "tests/$SERVER/run.sh"
+
+  # Nobody has tried this yet, so it says what is still missing there.
+  macos:
+    name: macOS
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: |
+          rustup toolchain install "$RUST" --profile minimal
+          rustup default "$RUST"
+      - name: Test
+        run: cargo test --locked --workspace --no-fail-fast

@@ -490,10 +490,31 @@ when a program gets a database.
 open. Apache 2.0 also gives the right to use patents of those who contribute, but does not go together with version 2 of the GPL.
 MIT does. Rust and most of its libraries do the same.
 
+**The tests for each change run on computers by GitHub.** The project is there already, so nobody needs a server or an account for this. Each step is a
+command that does the same at home. So another service could take over with little work.
+
+**The tests for each change have a fixed version of Rust.** A new one often has new lints. With the newest version, they would fail on a day on which nobody has
+changed anything. The price is that somebody has to change a number now and then.
+
+**A pattern says which tests run where.** Native programs take as long as all the rest, so they are on another computer. With a list of names, a new file with
+tests would be missing until somebody notices.
+
+**macOS only when asked.** As long as the repository is private, a minute on a Mac costs ten times as much as one on Linux. And nobody knows yet what works there.
+
+**A download is one file with `cns`, and the licences.** `cns` needs nothing that has to be installed next to it, so there is no installer, and nothing that
+runs as an administrator. The licences of all libraries have to go along, also with native programs that somebody gives to others. A
+script collects them. It stops at a library whose licence nobody has looked at, so none gets in unnoticed.
+
+**Built on an old system.** A program for Linux starts only where the C library is as new as where it was made. Ubuntu 22.04 is the oldest one that GitHub has. The
+build stops if `cns` needs more than that.
+
+**A release is a draft first.** A tag is made quickly, also by mistake, and what is public once has been seen. So the last step is by hand.
+
 ## Next, in order
 
 The [roadmap](roadmap.md) has the goals and the order. The first step for [native programs](native.md) showed that they
 are fast enough. [Databases](databases.md#steps) with SQLite are done as well, and `examples/stock` keeps its data in one. So version
 0.2 is done. So is 0.3, the other steps for native programs, on Linux with processors by Intel, AMD and ARM. macOS is still to be tried. Next is
 0.4. Its first part is done: PostgreSQL and MySQL, simulated runs with both, and `--faults` for all databases. Next is everything around
-the language. The licence is there. What remains is `cns` to download, and tests that run by themselves for each change.
+the language. The licence is there, and so are tests for each change and `cns` to download. Both still have to show on GitHub that they work, and macOS is to be tried
+there. After that come the commands for each day.
