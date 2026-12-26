@@ -1,8 +1,19 @@
-//! Runs programs with `--faults`, where some requests go wrong.
+//! Runs programs with `--faults`, where some requests and some calls to databases go wrong.
+//! `simulated_servers.rs` does the same for databases on a server.
+
+#[allow(dead_code)]
+mod common;
+#[allow(dead_code)]
+#[path = "common/payments.rs"]
+mod payments;
+#[allow(dead_code)]
+#[path = "common/transactions.rs"]
+mod programs;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Mutex;
 
 /// A folder with these files in it.
 fn folder(name: &str, files: &[(&str, &str)]) -> PathBuf {
@@ -161,7 +172,7 @@ fn payments_that_are_made_twice_or_never_are_found() {
         assert!(wrong.contains(&out.as_str()), "{name}: {out}");
         let lines: Vec<&str> = err.lines().collect();
         assert!(lines[0].starts_with("[R0021] Stopped: "), "{name}: {err}");
-        let title = "These requests went wrong because of --faults:";
+        let title = "This went wrong because of --faults:";
         assert_eq!(lines[2], title, "{name}: {err}");
         assert!(lines.len() > 4, "{name}: {err}");
         for line in &lines[3..lines.len() - 1] {
@@ -183,6 +194,20 @@ fn payments_that_are_made_twice_or_never_are_found() {
         // The faults were the reason, and nothing else.
         assert_eq!(cns(&dir, &["--seed", seed, "main.cns"]).0, 0, "{name}");
     }
+}
+
+/// The same with a database. A change can happen although there was an error, and also come later.
+#[test]
+fn mistakes_with_a_database_are_found() {
+    let dir = &folder("databases", &[]);
+    std::thread::scope(|scope| {
+        for (number, (way, source)) in payments::all(programs::For::Sqlite).enumerate() {
+            let file = payments::write(dir, number, &source);
+            scope.spawn(move || {
+                payments::check(way, 1_000, &|args| cns(dir, &[args, &[&file]].concat()));
+            });
+        }
+    });
 }
 
 /// Sends numbered requests with different limits, and says what came of each. So does the
@@ -402,6 +427,270 @@ fn check_faults((code, out, err): &(i32, String, String), counts: &mut BTreeMap<
         *counts.entry(kind).or_default() += 1;
     }
     assert!(seen.is_empty(), "{seen:?}");
+}
+
+/// Makes the same call in one new database after another. Says what came of it, when the next change was
+/// done, and when each row was added. All times are in microseconds.
+const CALLS: &str = r#"import std/sql
+
+fn insert() -> Sql { return sql"insert into t values (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))" }
+
+fn call(db: sql.Database, start: Time) -> Result<Int, sql.Error> {
+    CALL
+}
+
+fn since(start: Time, time: Time) -> Int { return (time - start).in_microseconds() }
+
+fn show(what: String, start: Time, result: Result<Int, sql.Error>) {
+    let kind = match result {
+        Ok(_) => "Ok"
+        Err(error) => match error {
+            Again(_) => "Again"
+            NotSent(_) => "NotSent"
+            NoAnswer(_) => "NoAnswer"
+            _ => "${error}"
+        }
+    }
+    print("${what} ${since(start, Time.now())} ${kind}")
+}
+
+fn rows(db: sql.Database) -> List<Time> {
+    while true {
+        let all: Result<List<Time>, sql.Error> = db.all(sql"select at from t")
+        match all { Ok(all) => return all, Err(_) => {} }
+    }
+    return []
+}
+
+fn round(start: Time) -> Result<Int, sql.Error> {
+    let db = sql.memory([sql"create table t (at text not null) strict", sql"create table u (n int) strict"])?
+    let result = call(db, start)
+    show("got", start, result)
+    let next = db.run(sql"insert into u values (1)")
+    show("next", start, next)
+    sleep(Duration.minutes(1))
+    var text = "end"
+    for time in rows(db) { text += " ${since(start, time)}" }
+    print(text)
+    return Ok(0)
+}
+
+fn main() {
+    let start = Time.now()
+    for _ in 0..12 {
+        match round(start) {
+            Ok(_) => {}
+            Err(error) => {
+                print(error)
+                assert(false)
+            }
+        }
+    }
+}
+"#;
+
+/// Each of these prints `sent` right before the call that this is about. The number is how many calls
+/// come after that one.
+const KINDS_OF_CALLS: &[(&str, i64, &str)] = &[
+    (
+        "begin",
+        2,
+        r#"SENT
+    let change = db.begin()?
+    change.run(insert())?
+    return change.commit()"#,
+    ),
+    (
+        "read",
+        1,
+        r#"SENT
+    let _: List<Time> = db.all(sql"select at from t")?
+    return db.run(insert())"#,
+    ),
+    (
+        "within",
+        1,
+        r#"let change = db.begin()?
+    SENT
+    change.run(insert())?
+    return change.commit()"#,
+    ),
+    // Here, the program does not commit itself.
+    (
+        "returning",
+        1,
+        r#"SENT
+    let _: List<Time> = db.all(insert() + sql" returning at")?
+    return Ok(1)"#,
+    ),
+    (
+        "commit",
+        0,
+        r#"let change = db.begin()?
+    change.run(insert())?
+    SENT
+    return change.commit()"#,
+    ),
+    (
+        "run",
+        0,
+        r#"SENT
+    return db.run(insert())"#,
+    ),
+];
+
+/// What the program was told, what the line about the fault says, and what is in the database in the end
+/// all have to fit together, to the microsecond.
+#[test]
+fn each_fault_of_a_database_does_what_it_says() {
+    let files = KINDS_OF_CALLS.iter().map(|(name, _, call)| {
+        let call = call.replace("SENT", r#"print("sent ${since(start, Time.now())}")"#);
+        (format!("{name}.cns"), CALLS.replace("CALL", &call))
+    });
+    let files: Vec<(String, String)> = files.collect();
+    let files: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(name, text)| (&**name, &**text))
+        .collect();
+    let dir = &folder("calls", &files);
+    let total = Mutex::new(BTreeMap::new());
+    std::thread::scope(|scope| {
+        for thread in 0..4 {
+            let total = &total;
+            scope.spawn(move || {
+                for seed in (thread..1_800).step_by(4) {
+                    let (name, more, _) = KINDS_OF_CALLS[seed % KINDS_OF_CALLS.len()];
+                    let file = format!("{name}.cns");
+                    let ran = cns(dir, &["--seed", &seed.to_string(), "--faults", &file]);
+                    let mut counts = BTreeMap::new();
+                    check_calls(name, more, &ran, &mut counts);
+                    let mut total = total.lock().unwrap();
+                    for (kind, count) in counts {
+                        *total.entry(kind).or_insert(0) += count;
+                    }
+                }
+            });
+        }
+    });
+    let total = total.into_inner().unwrap();
+    let count = |name: &str, kind: &str| total.get(&format!("{name}: {kind}")).copied();
+    for (name, ..) in KINDS_OF_CALLS {
+        let fine = count(name, "none").unwrap();
+        let can_change = ["commit", "run"].contains(name);
+        let mut wrong = 0;
+        for (i, kind) in KINDS_OF_FAULTS.iter().enumerate() {
+            let found = count(name, kind).unwrap_or(0);
+            assert_eq!(found > 5, i < 3 || can_change, "{name}, {kind}: {total:?}");
+            wrong += found;
+        }
+        // One in twenty.
+        assert!((12..30).contains(&(fine / wrong)), "{name}: {total:?}");
+    }
+    // The commit that the program does not see can go wrong like any other.
+    for kind in KINDS_OF_FAULTS {
+        assert!(count("its commit", kind) > Some(3), "{kind}: {total:?}");
+    }
+}
+
+/// How the lines about faults end. A program can only know after the first three what has happened.
+const KINDS_OF_FAULTS: [&str; 6] = [
+    "is not sent",
+    "is refused, as if others were in the way",
+    "gets its answer late",
+    "gets lost",
+    "loses its connection, but arrives later",
+    "arrives, but its answer gets lost",
+];
+
+fn check_calls(
+    name: &str,
+    more: i64,
+    (code, out, err): &(i32, String, String),
+    counts: &mut BTreeMap<String, usize>,
+) {
+    assert_eq!(*code, 0, "{out}{err}");
+    // There were too many for the list.
+    if err.contains(" more ...") {
+        return;
+    }
+    // What went wrong, by when it was sent.
+    let faults = err.lines().skip(1).map(|line| {
+        let (_, line) = line.split_once(", sent after ").unwrap();
+        let (time, what) = line.split_once(", ").unwrap();
+        (micros(time), what)
+    });
+    let faults: BTreeMap<i64, &str> = faults.collect();
+    let shown = format!("{name}\n{out}{err}");
+    for round in out.split_inclusive("end").collect::<Vec<_>>().windows(2) {
+        // The rest of the last line is at the start of the next part.
+        let rows = round[1].lines().next().unwrap().split_whitespace();
+        let rows: Vec<i64> = rows.map(|time| time.parse().unwrap()).collect();
+        let line = |what: &str| {
+            let mut lines = round[0].lines();
+            let line = lines.find_map(|line| line.strip_prefix(what)?.strip_prefix(' '))?;
+            let (time, kind) = line.split_once(' ').unwrap_or((line, ""));
+            Some((time.parse::<i64>().unwrap(), kind))
+        };
+        // Something before this call went wrong.
+        let Some((sent, _)) = line("sent") else {
+            continue;
+        };
+        let (got, next) = (line("got").unwrap(), line("next").unwrap());
+        // Every call takes a millisecond.
+        let mut there = sent + 1_000;
+        let mut within = faults.range(there..=got.0);
+        let (mut name, mut more) = (name, more);
+        let fault = match (within.next(), within.next()) {
+            (None, _) => None,
+            (Some((&time, what)), None) if time == there => Some(*what),
+            (Some((&time, what)), None) if name == "returning" => {
+                (name, more, there) = ("its commit", 0, there + 1_000);
+                assert_eq!(time, there, "{shown}");
+                Some(*what)
+            }
+            // There are more of them, or it was another call.
+            _ => continue,
+        };
+        let late = |before: &str, after: &str| {
+            let time = micros(fault?.strip_prefix(before)?.strip_suffix(after)?);
+            assert!((1_000..8_192_000).contains(&time), "{shown}");
+            Some(time)
+        };
+        let end = there + 1_000 * more;
+        // What it is told and when, when the row is there, and when others can go on.
+        let (kind, wanted, row, free) = if let Some(late) = late("gets its answer ", " late") {
+            (KINDS_OF_FAULTS[2], ("Ok", end + late), Some(there), 0)
+        } else if let Some(late) = late("loses its connection, but arrives ", " later") {
+            let at = there + late;
+            (KINDS_OF_FAULTS[4], ("NoAnswer", there), Some(at), at)
+        } else if let Some(kind) = fault {
+            let (wanted, row) = match kind {
+                "is not sent" => ("NotSent", None),
+                "is refused, as if others were in the way" => ("Again", None),
+                "gets lost" => ("NoAnswer", None),
+                "arrives, but its answer gets lost" => ("NoAnswer", Some(there)),
+                _ => panic!("{shown}"),
+            };
+            (kind, (wanted, there), row, 0)
+        } else {
+            ("none", ("Ok", end), Some(there), 0)
+        };
+        assert_eq!((got.1, got.0), wanted, "{kind} in {shown}");
+        assert_eq!(rows.len(), usize::from(row.is_some()), "{kind} in {shown}");
+        // For all others, the row is not from this call, or it is not visible at once. The time of a row is
+        // only in milliseconds.
+        if name == "run"
+            && let Some(row) = row
+        {
+            assert!((rows[0] - row).abs() <= 1_000, "{kind} in {shown}");
+        }
+        // A transaction that is late holds up everybody. A single query does not need to have begun.
+        if next.1 == "Ok" && !faults.range(got.0..=next.0).any(|_| true) {
+            let free = if name == "run" { 0 } else { free };
+            assert_eq!(next.0, free.max(got.0 + 1_000), "{kind} in {shown}");
+        }
+        *counts.entry(format!("{name}: {kind}")).or_default() += 1;
+    }
 }
 
 /// The example checks itself. It notices if the service forgets the ids, and if it can stop

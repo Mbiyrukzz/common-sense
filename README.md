@@ -36,8 +36,8 @@ cargo build --release
 `cns help` lists the options of `run`, such as limits. `--seeds 1000` runs a program with tasks in many
 orders to find mistakes, and `--seed` repeats one of these runs exactly. In such runs, services and
 those who send them requests are in the same program, as in `examples/stock/src/test.cns`. With
-`--faults`, some requests get lost or come late, as in `examples/stock/src/faults.cns`. `examples/library.cns` uses
-a database.
+`--faults`, some requests and some calls to databases fail, get lost or come late, as in
+`examples/stock/src/faults.cns`. `examples/library.cns` uses a database.
 
 Without a file, these work on the project in the current folder: the one with a
 `common.toml`, which starts at `src/main.cns`. `examples/stock` is one, with a service that answers
@@ -76,10 +76,11 @@ answer the same in every order, and leave nothing behind when they fail, are too
 A real server gives the same answers as a simulated one to requests that arrive in any pieces, and
 survives broken ones. When a connection breaks, after any byte, a program that has sent a request
 knows whether the other side can have seen it. This is also tested with TLS, false certificates, and the
-server of Python, if there is one. With `--faults`, programs that pay twice are found, and those that do it
-right pass. Values of random types go into JSON and back, and if one place in the JSON is broken, the message names
-exactly this place. Random queries give what the SQLite of Python gives for them, if there is one. A database that others change
-at the same time, or that was left by a crash, is copied for a simulated run as it was at one moment, and stays as it is.
+server of Python, if there is one. With `--faults`, programs that pay twice are found, and those that do it right pass, with
+requests as well as with databases. Values of random types go into JSON and back, and if one place in the JSON is broken, the
+message names exactly this place. Random queries give what the SQLite of Python gives for them, if there is one. A database that
+others change at the same time, or that was left by a crash, is copied for a simulated run as it was at one moment, and stays as
+it is.
 What random transactions in many tasks see and do is the same as if one ran after the other, even if some fail or are stopped anywhere.
 Queries and transactions do the same in real runs. A program that changes a database is killed again and again, and what it was told is
 always there. With a stand-in for the disk, this also holds if the power fails.
@@ -91,7 +92,7 @@ run a second time with native programs. `tests/arm/run.sh` does all of this for 
 
 `tests/postgres/run.sh` starts a server with PostgreSQL and runs the tests that need one, and `tests/mysql/run.sh` does this with MySQL.
 Without them, `cargo test` leaves these tests out. Both also run the tests of simulated runs with a server: random programs give
-the same twice for each seed, also on a busy computer, and nothing is left behind there.
+the same twice for each seed, also with `--faults` and on a busy computer, and nothing is left behind there.
 Random programs do the same there as with SQLite. When a connection breaks, after any byte in either direction, the program knows what
 has happened. False servers on another computer learn nothing, as the connection has to be secure. On this computer, one with
 PostgreSQL does not get the password either. With MySQL it could, see the [language reference](docs/language.md#mysql). If a program

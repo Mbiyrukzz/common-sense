@@ -183,28 +183,41 @@ fn report(who: Int, result: Result<Int, sql.Error>) {
 // What others see of it.
 fn watch(db: sql.Database, pause: Int) {
     for i in 0..12 {
-        look(db, "seen")
+        let _ = look(db, "seen")
         sleep(Duration.milliseconds(pause))
     }
 }
 
-fn look(db: sql.Database, what: String) {
+fn look(db: sql.Database, what: String) -> Bool {
     let all: Result<Option<String>, sql.Error> = db.first(sql"{look}")
     match all {
         Ok(all) => match all { Some(all) => print("${what} ${all}"), None => assert(false) }
-        Err(error) => print("cannot look: ${error}")
+        Err(error) => {
+            print("cannot look: ${error}")
+            return false
+        }
     }
+    return true
 }
 
 struct Entry: sql.Row { n: Int, who: Int, text: String }
 
-fn finish(db: sql.Database) {
+fn show_log(db: sql.Database) -> Bool {
     let all: Result<List<Entry>, sql.Error> = db.all(sql"select * from log order by n")
     match all {
         Ok(all) => { for entry in all { print("log ${entry.n} ${entry.who}${entry.text}") } }
-        Err(error) => print(error)
+        Err(error) => {
+            print("cannot look: ${error}")
+            return false
+        }
     }
-    look(db, "end")
+    return true
+}
+
+// Only with `--faults`, this needs more than one try.
+fn finish(db: sql.Database) {
+    for _ in 0..20 { if show_log(db) { break } }
+    for _ in 0..20 { if look(db, "end") { break } }
 }
 "#;
 
@@ -379,6 +392,13 @@ fn main() {{ match run() {{ Ok(_) => print(\"done\"), Err(error) => print(\"cann
     (text, tasks)
 }
 
+/// The same program for runs with `--faults`: at the end, it waits until everything has arrived.
+pub fn patient(program: &str) -> String {
+    let end = "    finish(first)\n";
+    assert_eq!(program.matches(end).count(), 1);
+    program.replace(end, &format!("    sleep(Duration.minutes(1))\n{end}"))
+}
+
 /// What `items` has.
 type Items = BTreeMap<usize, i64>;
 
@@ -437,6 +457,11 @@ pub struct Seen {
     pub not_serial: usize,
     /// How often others saw a number that is neither the first nor the last one.
     pub between: usize,
+    /// Those for which a fault was simulated: nothing has happened, or the program does not know it, and it was
+    /// committed or not.
+    pub not_done: usize,
+    pub unknown_done: usize,
+    pub unknown_undone: usize,
 }
 
 impl Seen {
@@ -449,9 +474,18 @@ impl Seen {
         self.in_a_circle += more.in_a_circle;
         self.not_serial += more.not_serial;
         self.between += more.between;
+        self.not_done += more.not_done;
+        self.unknown_done += more.unknown_done;
+        self.unknown_undone += more.unknown_undone;
     }
 }
 
+const NO_ANSWER: &str =
+    "this has happened or not: the connection broke, which is a simulated fault";
+const NOT_DONE: [&str; 2] = [
+    "others were in the way: somebody else changes the same, which is a simulated fault",
+    "this could not be sent: there is no connection, which is a simulated fault",
+];
 const IN_A_CIRCLE: &str =
     "others were in the way: transactions have waited for each other, so one of them had to end";
 
@@ -502,8 +536,19 @@ pub fn check(out: &str, tasks: usize, seen: &mut Seen) {
     }
     for result in all("failed") {
         let (who, why) = result.split_once(' ').unwrap();
-        assert!(!committed.contains_key(who));
         known.insert(who);
+        if why == NO_ANSWER {
+            match committed.contains_key(who) {
+                true => seen.unknown_done += 1,
+                false => seen.unknown_undone += 1,
+            }
+            continue;
+        }
+        assert!(!committed.contains_key(who));
+        if NOT_DONE.contains(&why) {
+            seen.not_done += 1;
+            continue;
+        }
         let reasons = [
             "this is not allowed: CHECK constraint failed: value >= 0",
             "this is not allowed: new row for relation \"items\" violates check constraint \"items_value_check\"",

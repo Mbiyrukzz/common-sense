@@ -10,6 +10,9 @@ mod certificates;
 #[allow(dead_code)]
 mod common;
 #[allow(dead_code)]
+#[path = "common/payments.rs"]
+mod payments;
+#[allow(dead_code)]
 #[path = "common/transactions.rs"]
 mod programs;
 #[allow(dead_code)]
@@ -26,7 +29,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Once, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
-use programs::{For, Seen, check, program};
+use programs::{For, Seen, check, patient, program};
 use servers::{Fate, Kind, Server, as_text, folder, proxy, server};
 
 /// The user for simulated runs, and the password.
@@ -198,29 +201,43 @@ fn first() -> u64 {
     first.map_or(1, |first| first.parse().unwrap())
 }
 
-/// The transactions are like one after the other, and the seed alone decides which one comes first. The
-/// second time, everything takes much longer.
+fn is_for(server: &Server) -> For {
+    server.pick(For::Postgres, For::Mysql)
+}
+
+/// The transactions are like one after the other, and the seed alone decides which one comes first. This is
+/// also so if some calls go wrong. The second time, everything takes much longer.
 #[test]
 fn random_programs_give_the_same_twice() {
     with_each(|server| {
-        let is_for = server.pick(For::Postgres, For::Mysql);
         let seen = Mutex::new((Seen::default(), Vec::new()));
-        let source = |i: usize| program(first() + i as u64, is_for);
+        let source = |i: usize| program(first() + i as u64, is_for(server));
         in_threads(3, count(), |i| {
             let (text, tasks) = source(i);
             let dir = start::place().join(name(server, &format!("random-{i}")));
             std::fs::create_dir_all(&dir).unwrap();
-            std::fs::write(dir.join("main.cns"), text).unwrap();
-            for seed in ["1", "2"] {
-                let out = good(&dir, server, &["--seed", seed]);
+            std::fs::write(dir.join("main.cns"), patient(&text)).unwrap();
+            // Other calls go wrong in each program.
+            let other = format!("{}", first() + i as u64 + 2);
+            for args in [
+                vec!["--seed", "1"],
+                vec!["--seed", "2"],
+                vec!["--faults", "--seed", &other],
+            ] {
+                let args: Vec<String> = args.into_iter().map(str::to_string).collect();
+                let (out, err) = ended(&dir, server, &args);
                 let mut new = Seen::default();
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     check(&out, tasks, &mut new);
                 }));
-                assert!(result.is_ok(), "{} with seed {seed}:\n{out}", dir.display());
+                assert!(
+                    result.is_ok(),
+                    "{} with {args:?}:\n{out}{err}",
+                    dir.display()
+                );
                 let mut seen = seen.lock().unwrap();
                 seen.0.add(new);
-                seen.1.push((dir.clone(), seed, out));
+                seen.1.push((dir.clone(), args, (out, err)));
             }
         });
         let (sum, runs) = seen.into_inner().unwrap();
@@ -231,17 +248,86 @@ fn random_programs_give_the_same_twice() {
                 && sum.failed > 60
                 && sum.stopped > 30
                 && sum.between > 100
-                && of_others > 10;
+                && of_others > 10
+                && sum.not_done > 10
+                && sum.unknown_done + sum.unknown_undone > 0;
             assert!(enough, "{sum:?}");
         }
 
         let busy = Busy::start();
         in_threads(8, runs.len(), |i| {
-            let (dir, seed, before) = &runs[i];
-            let out = good(dir, server, &["--seed", seed]);
-            assert_eq!(&out, before, "{} with seed {seed}", dir.display());
+            let (dir, args, before) = &runs[i];
+            let now = ended(dir, server, args);
+            assert_eq!(&now, before, "{} with {args:?}", dir.display());
         });
         drop(busy);
+    });
+}
+
+/// What a program has printed that was not stopped. With `--faults`, there is also a list of them.
+fn ended(dir: &Path, server: &Server, args: &[String]) -> (String, String) {
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let (code, out, err) = cns(dir, server, &args);
+    let has_faults = args.contains(&"--faults");
+    assert!(
+        code == 0 && (has_faults || err.is_empty()),
+        "{:?} {args:?}: {out}{err}",
+        server.kind
+    );
+    (out, err)
+}
+
+/// The same mistakes are found as with SQLite. As long as nobody has to wait, this is even so with the same
+/// seeds, and to the letter.
+#[test]
+fn mistakes_are_found_with_faults() {
+    with_each(|server| {
+        let [here, there] = [For::Sqlite, is_for(server)].map(|is_for| {
+            let kind = format!("{is_for:?}-for-{}", server.kind.scheme());
+            let dir = start::place().join(format!("ways-{kind}"));
+            let all = payments::all(is_for).enumerate().map(|(i, (way, source))| {
+                payments::write(&dir, i, &source);
+                way
+            });
+            let ways: Vec<_> = all.collect();
+            (dir, ways)
+        });
+        let ways = here.1.len();
+        assert_eq!(ways, there.1.len());
+        in_threads(2, ways, |i| {
+            let (file, way) = (format!("way{i}.cns"), here.1[i]);
+            let on_server = |args: &[&str]| {
+                let url = server.url();
+                let args = [&["run", &file, "--database", &url, "--faults"], args].concat();
+                let output = start::cns(&there.0, &args).output().unwrap();
+                let code = output.status.code().unwrap();
+                (code, as_text(&output.stdout), as_text(&output.stderr))
+            };
+            // In these, two tasks wait for each other.
+            if payments::has_tasks(way) {
+                let (code, out, err) = on_server(&["--seeds", "40"]);
+                assert_eq!(code == 0, way.wrong.is_empty(), "{}: {out}{err}", way.name);
+                return;
+            }
+            if way.wrong.is_empty() {
+                let (code, out, err) = on_server(&["--seeds", "140"]);
+                assert_eq!(code, 0, "{}: {out}{err}", way.name);
+                return;
+            }
+            let without = |args: &[&str]| {
+                let args = [&["run", &file, "--faults"], args].concat();
+                let output = start::cns(&here.0, &args).output().unwrap();
+                let code = output.status.code().unwrap();
+                (code, as_text(&output.stdout), as_text(&output.stderr))
+            };
+            let (code, _, err) = without(&["--seeds", "1000"]);
+            assert_eq!(code, 3, "{}: {err}", way.name);
+            let (_, seed) = err.rsplit_once("use --seed ").unwrap();
+            let (seed, _) = seed.split_once(' ').unwrap();
+            let found = without(&["--seed", seed]);
+            assert_eq!(found.0, 3, "{}", way.name);
+            assert_eq!(on_server(&["--seed", seed]), found, "{}", way.name);
+        });
     });
 }
 
@@ -854,7 +940,10 @@ fn main() {
     let _others = OTHERS.read().unwrap_or_else(PoisonError::into_inner);
     if let Some(server) = server(Kind::Postgres) {
         let dir = folder("looks-after", SOURCE);
-        assert_eq!(good(&dir, server, &["--seed", "1"]), "now\n");
+        let seen = good(&dir, server, &["--seed", "1"]);
+        // By default, a server only looks after its databases once a minute.
+        let needs = "the server needs autovacuum_naptime=1, as in tests/postgres/run.sh";
+        assert_eq!(seen, "now\n", "{needs}");
     }
 }
 

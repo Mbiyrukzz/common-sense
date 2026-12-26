@@ -468,9 +468,28 @@ be what `--seeds 7` has found.
 **The server for tests is an option, and not in `common.toml`.** Its URL has a password in it, and is different for each computer.
 Whoever has a program that connects to a real database can try it without changing anything, also if the URL comes from `Env.get`.
 
+**Calls to all databases go wrong in the same way with `--faults`.** SQLite alone never gives `NotSent`, and hardly ever `NoAnswer`. But most
+tests use it, also those of programs that have a server later. So this is a layer between the program and any database, and knows none of them.
+
+**One call to a database in twenty goes wrong.** For requests it is one in ten. But a transaction has about five calls, and with one in ten,
+four in ten transactions would fail.
+
+**A change can arrive after the program has given up on it,** as with requests. A server can still be busy with a `commit` when
+the connection breaks. If this was left out, a program that looks whether its payment is there, and pays again if not, would seem to be right.
+
+**An answer from a database can be late, but by less than 10 seconds.** This finds programs that take a time limit for a sign that nothing
+has happened. If it took longer, a single late transaction would make all others give up, and a test would mostly show that.
+
+**Opening a database never goes wrong with `--faults`.** Nearly every test starts with it, and could only stop if it failed. What a program does
+without its database is easy to try, with a wrong URL.
+
+**The seed decides about databases apart from all else,** also from requests. So the same requests go wrong as before
+when a program gets a database.
+
 ## Next, in order
 
 The [roadmap](roadmap.md) has the goals and the order. The first step for [native programs](native.md) showed that they
 are fast enough. [Databases](databases.md#steps) with SQLite are done as well, and `examples/stock` keeps its data in one. So version
 0.2 is done. So is 0.3, the other steps for native programs, on Linux with processors by Intel, AMD and ARM. macOS is still to be tried. Next is
-0.4. Its first parts are done: PostgreSQL, MySQL, and simulated runs with both. `--faults` for databases comes next.
+0.4. Its first part is done: PostgreSQL and MySQL, simulated runs with both, and `--faults` for all databases. Next is everything around
+the language: a licence, `cns` to download, and tests that run by themselves for each change.

@@ -264,7 +264,8 @@ fn main() {
   middle of one. It is made without SQLite, which would make new files next to the real one.
 - The copies are gone after the run. If `cns` was killed, the next run with a database removes what is left.
 - With `--faults`, some calls give `Again`, `NotSent` or `NoAnswer`, whatever the database can really do. After a `NoAnswer`,
-  a commit has happened in some runs and not in others.
+  a commit has happened in some runs and not in others. It can also still come later, and an answer can be late. The
+  [language reference](language.md#calls-that-go-wrong) has the list.
 
 ## PostgreSQL and MySQL
 
@@ -443,7 +444,9 @@ JSON](json.md#steps) comes before them.
 5. *Done.* `sql.connect` for MySQL. *Test:* the same as for PostgreSQL, and a program that ends in the middle of any step is noticed.
 6. *Done.* Simulated runs with both servers. *Test:* as in 2, and random programs give the same twice for each seed, also on
    a computer that is busy. Nothing is left behind on the server, and its other databases stay as they were.
-7. `--faults` for all three. *Test:* a program that gives up after `Again`, or repeats a payment after `NoAnswer`, is found.
+7. *Done.* `--faults` for all three. *Test:* a program that gives up after `Again`, or repeats a payment after `NoAnswer`, is found.
+   Four other mistakes of this kind are found too, and programs that do it right pass 1,000 seeds. What random transactions are told
+   about their `commit` is always true.
 
 From the first step on, the types, errors and `Sql` are made for all three, and the tests of step 1 already compare what each of
 them would be sent.

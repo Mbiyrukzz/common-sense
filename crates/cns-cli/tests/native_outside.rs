@@ -12,6 +12,7 @@ mod native;
 mod queries;
 #[path = "common/services.rs"]
 mod services;
+#[allow(dead_code)]
 #[path = "common/transactions.rs"]
 mod transactions;
 

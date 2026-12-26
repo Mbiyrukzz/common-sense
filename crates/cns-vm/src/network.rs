@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use crate::clock::Clock;
-use crate::faults::{Fault, Faults};
+use crate::faults::{Fault, Faults, Line};
 use crate::http::{Address, MAX_ANSWER_HEAD, MAX_HEAD, Request, Response, SendError};
 
 /// Where a server listens, and what it accepts.
@@ -305,7 +305,7 @@ impl SimulatedNetwork {
     }
 
     /// A line for each request that went wrong.
-    pub fn faults(&self) -> Vec<String> {
+    pub fn faults(&self) -> Vec<Line> {
         let state = self.0.borrow();
         let faults = state.faults.as_ref();
         faults.map_or_else(Vec::new, Faults::lines)

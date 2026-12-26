@@ -1,4 +1,5 @@
-//! Requests that go wrong in simulated runs, to see how a program deals with that.
+//! Requests that go wrong in simulated runs, to see how a program deals with that. Calls to databases do
+//! so in `database_faults.rs`.
 
 use std::collections::BTreeMap;
 
@@ -7,8 +8,8 @@ use crate::http::path;
 use crate::network::Outgoing;
 use crate::random::Random;
 
-/// What goes wrong with a request. Times are in microseconds, and come on top of those that
-/// each request takes.
+/// What goes wrong with a request, or with a call to a database. Times are in microseconds, and come on
+/// top of those that each of them takes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fault {
     /// There is no connection.
@@ -26,10 +27,12 @@ pub enum Fault {
     NoAnswer,
     /// The answer comes late.
     LateAnswer(i64),
+    /// Only for databases: others were in the way, so nothing has happened.
+    Again,
 }
 
 impl Fault {
-    fn text(self) -> String {
+    pub fn text(self) -> String {
         let time = calendar::duration_text;
         match self {
             Fault::NotSent => "is not sent".to_string(),
@@ -41,6 +44,7 @@ impl Fault {
             Fault::Late(late) => format!("arrives {} late", time(late)),
             Fault::NoAnswer => "arrives, but its answer gets lost".to_string(),
             Fault::LateAnswer(late) => format!("gets its answer {} late", time(late)),
+            Fault::Again => "is refused, as if others were in the way".to_string(),
         }
     }
 }
@@ -53,7 +57,17 @@ const ONE_IN: u64 = 10;
 pub struct Faults {
     random: Random,
     /// Those that did, by their id, each with a line about it.
-    wrong: BTreeMap<u64, (Fault, String)>,
+    wrong: BTreeMap<u64, (Fault, Line)>,
+}
+
+/// Something that went wrong, and when it was sent.
+pub type Line = (i64, String);
+
+/// Any time from a millisecond up to `2^sizes` of them. Those of a few milliseconds are as likely as those of
+/// many seconds, as programs have limits of all sizes.
+pub fn some_time(random: &mut Random, sizes: u64) -> i64 {
+    let least = 1_000 << random.below(sizes);
+    least + random.below(least as u64) as i64
 }
 
 impl Faults {
@@ -66,7 +80,7 @@ impl Faults {
     }
 
     /// A line for each request that went wrong, in the order in which they were sent.
-    pub fn lines(&self) -> Vec<String> {
+    pub fn lines(&self) -> Vec<Line> {
         self.wrong.values().map(|(_, line)| line.clone()).collect()
     }
 
@@ -85,7 +99,8 @@ impl Faults {
         if self.random.below(ONE_IN) > 0 {
             return None;
         }
-        let late = self.time();
+        // Up to about a minute.
+        let late = some_time(&mut self.random, 16);
         let fault = match self.random.below(7) {
             0 => Fault::NotSent,
             1 => Fault::SlowStart(late),
@@ -104,14 +119,7 @@ impl Faults {
             calendar::duration_text(now),
             fault.text()
         );
-        self.wrong.insert(id, (fault, line));
+        self.wrong.insert(id, (fault, (now, line)));
         Some(fault)
-    }
-
-    /// From a millisecond to a minute. Those of a few milliseconds are as likely as those of
-    /// many seconds, as programs have limits of all sizes.
-    fn time(&mut self) -> i64 {
-        let least = 1_000 << self.random.below(16);
-        least + self.random.below(least as u64) as i64
     }
 }

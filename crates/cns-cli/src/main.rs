@@ -20,7 +20,10 @@ use cns_system::network::RealNetwork;
 use cns_system::real_databases::{OpenFiles, RealDatabases, is_database};
 use cns_system::test_servers::TestServer;
 use cns_system::{RealClock, say};
-use cns_vm::{Host, Limits, SimulatedClock, SimulatedNetwork, Trap, TrapKind};
+use cns_vm::{
+    Databases, DatabasesWithFaults, Host, Limits, Line, SimulatedClock, SimulatedNetwork, Trap,
+    TrapKind,
+};
 
 use crate::project::{Problem, Root, Target};
 
@@ -53,7 +56,8 @@ Options for run:
                           they are
   --faults                Let some requests go wrong in the simulated network: one
                           in ten is not sent, gets lost, has no answer or takes
-                          long. This needs --seed or --seeds, which decide
+                          long. The same happens to one in twenty calls to a
+                          database. This needs --seed or --seeds, which decide
                           which ones
   --memory <mb>           Stop when strings, lists, maps and channels need more
                           than this many megabytes (default 1024)
@@ -584,7 +588,7 @@ struct Simulation<'a> {
     limits: &'a Limits,
     /// What the clock shows first.
     now: i64,
-    /// Whether some requests go wrong.
+    /// Whether some requests and calls to databases go wrong.
     faults: bool,
     /// For copies of databases.
     folder: Rc<TemporaryFolder>,
@@ -593,26 +597,44 @@ struct Simulation<'a> {
 }
 
 impl Simulation<'_> {
+    /// Also gives a line for all that went wrong because of `--faults`.
     fn run(
         &self,
         seed: Option<u64>,
         out: &mut dyn Write,
         disk: &Rc<SimulatedDisk>,
-        network: &SimulatedNetwork,
-    ) -> Result<(), Trap> {
+    ) -> (Result<(), Trap>, Vec<Line>) {
         let server = self.server.as_ref();
         let databases = SimulatedDatabases::new(seed.unwrap_or(0), disk, &self.folder, server);
+        let databases: Rc<dyn Databases> = Rc::new(databases);
+        let clock = Rc::new(SimulatedClock::new(self.now));
+        let (network, faulty) = match seed.filter(|_| self.faults) {
+            None => (SimulatedNetwork::default(), None),
+            Some(seed) => {
+                let (databases, clock) =
+                    (Rc::clone(&databases), Rc::<SimulatedClock>::clone(&clock));
+                let faulty = DatabasesWithFaults::new(seed, databases, clock);
+                (SimulatedNetwork::with_faults(seed), Some(Rc::new(faulty)))
+            }
+        };
         let host = Host {
             out,
-            clock: &SimulatedClock::new(self.now),
+            clock: &*clock,
             disk: &**disk,
             env: &cns_system::variable,
-            network,
-            databases: Rc::new(databases),
+            network: &network,
+            databases: match &faulty {
+                Some(faulty) => Rc::<DatabasesWithFaults>::clone(faulty),
+                None => databases,
+            },
             failed: None,
             seed,
         };
-        cns_vm::run(self.module, self.limits, host)
+        let result = cns_vm::run(self.module, self.limits, host);
+        let mut lines = network.faults();
+        lines.extend(faulty.iter().flat_map(|faulty| faulty.faults()));
+        lines.sort_by_key(|(time, _)| *time);
+        (result, lines)
     }
 
     /// If something is wrong with the server, a run says nothing about the program.
@@ -621,15 +643,10 @@ impl Simulation<'_> {
         problem.map_or(Ok(()), |why| Err(Failure::Other(why)))
     }
 
-    fn network(&self, seed: Option<u64>) -> SimulatedNetwork {
-        let seed = seed.filter(|_| self.faults);
-        seed.map_or_else(SimulatedNetwork::default, SimulatedNetwork::with_faults)
-    }
-
     /// Runs the program once, and shows everything.
     fn show(&self, seed: Option<u64>) -> Result<(), Failure> {
-        let (disk, network) = (Rc::<SimulatedDisk>::default(), self.network(seed));
-        let result = self.run(seed, &mut io::stdout().lock(), &disk, &network);
+        let disk = Rc::<SimulatedDisk>::default();
+        let (result, faults) = self.run(seed, &mut io::stdout().lock(), &disk);
         let result = show_result(result);
         let changes = disk.changes();
         if !changes.is_empty() {
@@ -645,15 +662,15 @@ impl Simulation<'_> {
             }
             say(&lines.join("\n"));
         }
-        let faults = network.faults();
         if !faults.is_empty() {
-            let mut lines = vec!["These requests went wrong because of --faults:".to_string()];
+            let mut lines = vec!["This went wrong because of --faults:".to_string()];
             // The last ones are the most likely reason if the program has stopped.
             let hidden = faults.len().saturating_sub(MAX_LINES);
             if hidden > 0 {
                 lines.push(format!("  ... {hidden} more ..."));
             }
-            lines.extend(faults[hidden..].iter().map(|fault| format!("  {fault}")));
+            let shown = faults[hidden..].iter();
+            lines.extend(shown.map(|(_, fault)| format!("  {fault}")));
             say(&lines.join("\n"));
         }
         self.check_server()?;
@@ -663,8 +680,7 @@ impl Simulation<'_> {
     /// Looks for a seed that stops the program, starting at 1.
     fn try_seeds(&self, seeds: u64) -> Result<(), Failure> {
         for seed in 1..=seeds {
-            let (disk, network) = (Rc::<SimulatedDisk>::default(), self.network(Some(seed)));
-            let result = self.run(Some(seed), &mut io::sink(), &disk, &network);
+            let (result, _) = self.run(Some(seed), &mut io::sink(), &Rc::default());
             self.check_server()?;
             if result.is_ok() {
                 continue;

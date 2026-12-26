@@ -71,6 +71,15 @@ pub trait Databases {
     /// it any more.
     fn forget(&self, _: u64) {}
 
+    /// When something happens next that no call waits for, or that one waits for only until then, such
+    /// as a change that arrives late. This is a time by `Clock::elapsed`.
+    fn next_event(&self) -> Option<i64> {
+        None
+    }
+
+    /// Lets all of that happen that is due by now.
+    fn go_on(&self, _: i64) {}
+
     /// How many microseconds each call takes, on top of the time for which the program really
     /// waits. In a simulated run, others can go on in this time, as they do with a real database.
     fn delay(&self) -> i64 {

@@ -11,7 +11,7 @@ mod programs;
 use std::collections::BTreeSet;
 
 use common::{cns, folder};
-use programs::{For, Seen, check, program};
+use programs::{For, Seen, check, patient, program};
 
 /// Does something with each number, in as many threads as there are cores.
 fn at_once<T: Send>(numbers: std::ops::Range<u64>, run: impl Fn(u64) -> T + Sync) -> Vec<T> {
@@ -71,6 +71,45 @@ fn random_transactions_are_like_one_after_the_other() {
         && sum.too_long > 5
         && sum.between > 1_000;
     assert!(enough, "{sum:?}");
+}
+
+/// If some calls go wrong, what the program is told about them is true, and the others are still like one
+/// after the other.
+#[test]
+fn random_transactions_with_faults() {
+    let dir = folder("sql-faulty-transactions", &[]);
+    std::fs::create_dir_all(&dir).unwrap();
+    let all = at_once(1..400, |number| {
+        let (text, tasks) = program(number, For::Sqlite);
+        let name = format!("{number}.cns");
+        std::fs::write(dir.join(&name), patient(&text)).unwrap();
+        let mut seen = Seen::default();
+        // With the same seed, the same calls would go wrong in each program.
+        for seed in 3 * number..3 * number + 3 {
+            let args = ["run", "--seed", &seed.to_string(), "--faults", &name];
+            let (code, out, err) = cns(&dir, &args);
+            let shown = format!("{name} with seed {seed}:\n{out}{err}");
+            assert_eq!(code, 0, "{shown}");
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                check(&out, tasks, &mut seen);
+            }));
+            assert!(result.is_ok(), "{shown}");
+            if seed % 3 == 0 {
+                assert_eq!(cns(&dir, &args), (code, out, err), "{shown}");
+            }
+        }
+        seen
+    });
+    let mut sum = Seen::default();
+    all.into_iter().for_each(|seen| sum.add(seen));
+    let enough = sum.committed > 2_000
+        && sum.stopped_late > 20
+        && sum.between > 1_000
+        && sum.not_done > 500
+        && sum.unknown_done > 30
+        && sum.unknown_undone > 15;
+    assert!(enough, "{sum:?}");
+    println!("{sum:?}");
 }
 
 /// The same in real runs, which take as long as the tasks sleep. So this is shorter.

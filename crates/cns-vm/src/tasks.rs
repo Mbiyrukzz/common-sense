@@ -283,9 +283,13 @@ impl<'m> Vm<'m, '_> {
 
     /// Returns once one of the tasks may be able to go on, as all of them wait.
     fn wait_outside(&self) -> Result<(), TrapKind> {
-        let alarm = self.tasks.schedule.next_alarm();
-        let until = alarm.into_iter().chain(self.requests.deadline()).min();
         let Host { network, clock, .. } = self.host;
+        let times = [
+            self.tasks.schedule.next_alarm(),
+            self.requests.deadline(),
+            self.host.databases.next_event(),
+        ];
+        let until = times.into_iter().flatten().min();
         let goes_on = match self.requests.need_network() {
             true => network.wait(until, clock),
             false => until.map(|time| clock.wait_until(time)).is_some(),
@@ -296,11 +300,16 @@ impl<'m> Vm<'m, '_> {
     /// Puts all tasks in the queue whose alarm is due, or for which something has
     /// arrived.
     fn wake(&mut self) {
-        if self.tasks.schedule.next_alarm().is_none() && self.requests.is_idle() {
+        let databases = &self.host.databases;
+        if self.tasks.schedule.next_alarm().is_none()
+            && self.requests.is_idle()
+            && databases.next_event().is_none()
+        {
             return;
         }
         let now = self.host.clock.elapsed();
         self.tasks.schedule.wake(now);
+        databases.go_on(now);
         let schedule = &mut self.tasks.schedule;
         self.requests.call_next(schedule, &*self.host.databases);
         self.look_outside(now);

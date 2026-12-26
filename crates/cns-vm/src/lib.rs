@@ -7,6 +7,7 @@
 pub mod calendar;
 mod channel;
 mod clock;
+mod database_faults;
 pub mod databases;
 pub mod decimal;
 mod disk;
@@ -40,9 +41,11 @@ pub use calendar::{http_time, parse_date, parse_time, time_text};
 use channel::Channel;
 pub use clock::{Clock, SimulatedClock};
 pub use cns_bytecode::Pos;
+pub use database_faults::DatabasesWithFaults;
 use databases::Link;
 pub use databases::{Answer, Databases, Done, NoDatabases, Query, Refused, SqlError, Value, Wants};
 pub use disk::{Disk, FileError, NoDisk, read_text};
+pub use faults::Line;
 pub use heap::float_order;
 use heap::{Given, Handle, Key, List, Map, Meter, Object, Slot, Text, give, object};
 pub use http::{

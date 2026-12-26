@@ -1613,7 +1613,7 @@ A test with a bank that counts its payments works with every order. But if an an
 $ cns run --seeds 1000 --faults pay.cns
 [R0021] Stopped: `count <= 1` is false
   in main (pay.cns:33:5)
-These requests went wrong because of --faults:
+This went wrong because of --faults:
   POST localhost:8080/payments, sent after 0s, arrives, but its answer gets lost
 This was seed 27. To repeat it, use --seed 27 --faults
 ```
@@ -1635,7 +1635,8 @@ These can happen, all equally often. What takes longer does so by a millisecond 
   `examples/stock` works like this, and `src/faults.cns` tests it.
 - A program that gives up after a few tries should be able to say that it does not know what happened.
 - A test should wait a few minutes before it counts, as in `sleep(Duration.minutes(5))`. That takes no time here.
-- `--faults` needs `--seed` or `--seeds`, as the seed decides what goes wrong. Files never fail this way.
+- `--faults` needs `--seed` or `--seeds`, as the seed decides what goes wrong. It also makes [calls to databases](#calls-that-go-wrong)
+  fail, but never files.
 
 ## Databases
 
@@ -1823,7 +1824,7 @@ It is fine to commit only sometimes, for example after looking at what the queri
 | `Failed(why)` | anything else, such as a mistake in the query |
 
 Only with `NoAnswer`, something can have happened. With SQLite, it means that the disk had an error, and the database cannot be used any
-more until it is opened again. `NotSent` does not come from SQLite. The texts never contain a value, as that could be a password.
+more until it is opened again. `NotSent` does not come from SQLite, except with [`--faults`](#calls-that-go-wrong). The texts never contain a value, as that could be a password.
 
 A query cannot do what would get in the way of others: `begin` and `commit`, for which there are [transactions](#transactions),
 `vacuum`, and `temp` tables. In SQLite, this includes `attach` and `pragma`s that change something, and on a server `set`, `listen`,
@@ -2036,6 +2037,71 @@ podman run -d -p 127.0.0.1:5432:5432 -e POSTGRES_PASSWORD=secret --tmpfs /var/li
 podman run -d -p 127.0.0.1:3306:3306 -e MYSQL_ROOT_PASSWORD=secret --tmpfs /var/lib/mysql \
     docker.io/library/mysql:8.4 --skip-log-bin
 ```
+
+#### Calls that go wrong
+
+With `--faults`, one in twenty calls to a database goes wrong in a simulated run. This is the same for SQLite, PostgreSQL and MySQL, so a
+program can be tested with `sql.memory` before it gets a server. This one tries again after each error:
+
+```
+fn pay(db: sql.Database) -> Bool {
+    for _ in 0..3 {
+        match db.run(sql"insert into payments values ('tea', 5)") {
+            Ok(_) => return true
+            Err(_) => {}    // try again
+        }
+    }
+    return false
+}
+```
+
+If an answer gets lost, it pays twice. A test that counts the payments finds this:
+
+```
+$ cns run --seeds 1000 --faults pay.cns
+[R0021] Stopped: `count <= 1` is false
+  in main (pay.cns:29:5)
+This went wrong because of --faults:
+  `insert into payments values ('tea', 5)`, sent after 0.002s, arrives, but its answer gets lost
+This was seed 123. To repeat it, use --seed 123 --faults
+```
+
+These can happen. What takes longer does so by a millisecond up to about 8 seconds:
+
+| What goes wrong | The program gets | It happens |
+|---|---|---|
+| There is no connection | `NotSent` | never |
+| Others are in the way | `Again` | never |
+| The answer takes long | the answer | yes |
+| The connection breaks before the call arrives | `NoAnswer` | never |
+| The connection breaks, but the call is on its way | `NoAnswer` | later |
+| The connection breaks before the answer is there | `NoAnswer` | yes |
+
+The last three only happen to `db.run` and `commit`, and to a query such as `insert ... returning`, which has a `commit` of its own. For
+these, all six happen equally often, and for all others the first three do. After `NotSent` or `Again`, a transaction is undone, as after any
+other error.
+
+**After `Again` and `NotSent`, try again. After `NoAnswer`, find out first.** For that, a payment needs an id, and the transaction that adds
+it looks whether it is there already. This one can be called as often as necessary:
+
+```
+fn try_to_pay(db: sql.Database, id: String) -> Result<Int, sql.Error> {
+    let change = db.begin()?
+    let known: Option<Int> = change.first(sql"select amount from payments where id = ${id}")?
+    match known {
+        Some(_) => {}    // an earlier try has worked
+        None => { change.run(sql"insert into payments values (${id}, 5)")? }
+    }
+    return change.commit()
+}
+```
+
+- It is not enough to look first and then pay without an id. The first payment can still be on its way, and arrive after that. With an id
+  that is a `primary key` or `unique`, only one of the two can stay.
+- If the time is up for a task, nobody knows either whether something has happened. The answer could have been late.
+- A program that gives up after a few tries should be able to say that it does not know what happened.
+- A test should wait a minute before it counts, as in `sleep(Duration.minutes(1))`, and has to ask again if counting itself goes wrong.
+- `sql.open`, `sql.memory` and `sql.connect` do not fail this way, as a test can do nothing without its database.
 
 ## Stopping
 
