@@ -1,0 +1,196 @@
+# Checking queries
+
+*Status: approved. The [steps](#steps) say what is implemented.*
+
+A wrong name in `sql"..."` is only noticed when the query runs. If no test gets there, a customer does. This document says how the compiler can find such mistakes, and
+what it cannot find. [Choices](#choices) gives the reasons.
+
+## Example
+
+```
+import std/sql
+
+struct Item: sql.Row {
+    name: String
+    price: Decimal
+}
+
+fn tables() -> List<Sql> {
+    return [sql"create table items (name text primary key, count int not null, price text) strict"]
+}
+
+fn count(db: sql.Database, name: String) -> Result<Option<Int>, sql.Error> {
+    return db.first(sql"select cuont from items where name = ${name}")
+}
+
+fn all(db: sql.Database) -> Result<List<Item>, sql.Error> {
+    return db.all(sql"select * from items order by name")
+}
+
+fn main() {
+    match sql.open("shop.db", tables()) {
+        Ok(db) => serve(db)
+        Err(error) => print(error)
+    }
+}
+```
+
+```
+$ cns check shop.cns
+[E0801] Error: this query does not work: there is no column `cuont`
+    ╭─[ shop.cns:13:32 ]
+ 13 │     return db.first(sql"select cuont from items where name = ${name}")
+    │                                ──┬──
+    │                                  ╰──── did you mean `count`?
+────╯
+[E0802] Error: `price` can be null here, but it is a Decimal
+    ╭─[ shop.cns:17:19 ]
+ 17 │     return db.all(sql"select * from items order by name")
+    │                   ───────────────────┬───────────────────
+    │                                      ╰──── the column `items.price` allows null
+    │ Help: make the field an `Option<Decimal>`, or the column `not null`
+────╯
+2 errors
+```
+
+The second one is the worse of the two. It works in every test, until the first item without a price is in the table.
+
+## What it finds
+
+| Mistake | Such as |
+|---|---|
+| The database does not take the query | a wrong table, column or function, a mistake in the grammar, two values for three columns |
+| The query cannot be used here | `begin`, or what [others would notice](databases.md#what-a-query-cannot-do) |
+| The wrong call | `run` for a query that gives rows, `all` or `first` for one that gives none |
+| A field without a column | `price` in the struct, but not in the `select` |
+| A type that never fits | a text column for an `Int` |
+| `null` without an Option | a column that allows it, a `left join`, or `sum(count)`, which is `null` if there are no rows |
+| A value that does not fit into its column | `insert into items (count) values (${name})` |
+| Steps that do not work | a `create table` that is wrong, or not `strict` |
+
+All of these are errors like any other. So `cns run`, `cns test` and `cns build` show them too, and an editor while typing. What a query does with rows that are really there, such as
+finding none, is for tests.
+
+## Which tables
+
+The compiler looks for each `sql.open`, `sql.memory` and `sql.connect` in the program and its tests, and carries out their steps in a new database in memory. This only works if the
+steps are the same in every run: a List, or a function without parameters and [effects](effects.md) such as `tables()`, also by way of a `let`.
+
+- If there are several databases, a query has to work with one of them. The compiler does not follow which one a function gets.
+- **Tables come from the steps.** If a program makes one with `db.run`, a query that uses it is an error. It belongs in a step.
+- With `[]`, `sql.open` and `sql.connect` say nothing about the tables. Then a query can be right, and is not checked.
+- If other programs make some of the tables, a step can say what they look like: `create table if not exists users (...)`. It does nothing if they are there. In a test, it makes them.
+
+## Which queries
+
+Those that are written directly in the call are always checked, and also those that a function puts together itself:
+
+```
+var query = sql"select * from items where count > ${least}"
+if only_tea { query += sql" and name = 'tea'" }
+let order = match by { Name => sql"name", Count => sql"count desc" }
+db.all(sql"${query} order by ${order}")
+```
+
+Here, these are four queries, and each has to be right. What happens in a loop counts once and not at all. From 100 on, and if a part comes from another function, the query is not
+checked. In this project, about 9 of 10 queries are written directly in the call.
+
+`cns check` says what it could not check:
+
+```
+$ cns check
+no errors
+2 of 31 queries were not checked, as they depend on the run: src/report.cns:12, src/report.cns:40
+```
+
+## PostgreSQL and MySQL
+
+`cns` has no copy of these in it, so checking takes a server, as with [simulated runs](databases.md#postgresql-and-mysql):
+
+```
+$ cns check --database postgres://postgres:secret@localhost:5432
+no errors
+```
+
+- It makes a new database there, carries out the steps, asks about each query, and removes the database again. `cns test --database` does the same before it runs the tests.
+- Without `--database`, `cns check` says how many queries were not checked, and why.
+- The server is only asked, and no query runs. Otherwise, one with `pg_sleep` or `pg_terminate_backend` would really do that. So some mistakes stay hidden:
+
+| | SQLite | PostgreSQL | MySQL |
+|---|---|---|---|
+| Wrong names, grammar, fields without a column, types of columns | yes | yes | yes |
+| A column that allows `null`, in a query without a condition | yes | yes | yes |
+| The same with `where`, `having` or a view | yes | no | no |
+| `null` from `sum`, or from a `left join` | yes | no | yes, without a condition |
+| A value that does not fit into its column | yes | yes | no |
+| `where count = ${name}` with a String | no | yes | no |
+
+Both servers only know what the table allows. For `select price from items where price is not null`, MySQL still says that `price` can be `null`. An error there would be a wrong alarm, so the
+compiler says nothing about `null` in a query with a condition. PostgreSQL also says which type each `${...}` should have, and MySQL does not.
+
+## What this does not do
+
+- With SQLite, `where count = ${name}` just finds nothing if `name` is a String. SQLite does not say so.
+- It does not say whether a text in a column is a date, JSON, or a name of an enum. It only knows that it is a text.
+- It does not know the tables of a database that is already there, only those of the steps.
+- In an editor, queries for a server are not checked. That would need a server all the time.
+- A `.csbc` file is not checked again, as the source is not there any more.
+
+## Choices
+
+**The database itself is asked.** Knowing SQL as well as SQLite does would be more work than the whole compiler, and still not be the same. This way, the answer is that of the real
+run, with every function and every rule. The price is that PostgreSQL and MySQL need a server.
+
+**No wrong alarms.** An error stops the whole program, so it has to be certain. If something is only likely, the compiler says nothing. There are three rules for which a program can
+work today and be rejected then. All of them can be followed with a small change:
+
+| Rule | Why | In this project |
+|---|---|---|
+| Tables come from the steps | otherwise, nobody but the running program knows them | 1 of 126 queries |
+| A column that allows `null` needs an Option | the table says that it can happen | 3 of 126 queries |
+| A String does not fit into an `int` column | SQLite takes `"5"`, but not `"five"` | not counted yet |
+
+**Trying queries out, and not only asking about them.** For `sum(count)`, SQLite says neither the type nor that it can be `null`. But if the compiler runs the query, both can be
+seen. This also answers what no simple rule could: `select price from items` can give `null`, and with `where price is not null` it cannot.
+
+**Not a list of all tables in a file of its own.** Other tools read the tables from a real database and keep that in a file. Such a file can be old. The steps are already in the program,
+and `open` makes sure that the real database has had them.
+
+**No way to turn it off for one query.** For tables of others there is a step, and a query that is put together in two functions is not checked anyway. If this is not enough, somebody will
+say so.
+
+**Several databases, and no types for them.** With `sql.Database<Shop>`, the compiler would know which one a function gets. But every function would have to say so, and nearly all
+programs have one database.
+
+## In the compiler
+
+- **The steps.** The compiler makes a hidden function for each set of steps, as it does for a test. The VM runs it with little memory, a limit for how long it takes, and a `Host` that has
+  nothing. As it has no effects, it can only calculate. This is also true for a package, and in an editor for a project from somebody else.
+- **The queries.** They are found in the program after it was checked, when all types are known. A `${...}` with an `Sql` is a part of the query, and any other is a value of
+  a known type.
+- **The first look.** SQLite prepares the query. That finds wrong names, and gives the type of each column that comes from a table. For many mistakes it also says where they are, down to the word.
+  For `no such table`, it does not, so the compiler looks for the name in the query.
+- **Trying it out.** Each query runs three times, and everything is undone after each: with the tables as they are after the steps, with one more row in each table, and with a
+  row that is `null` wherever the table allows it. For a `${...}`, there is a value of its type, which is the same as in the rows, so that `where name = ${name}` finds something.
+- A column can be `null` if it is that in the first or third try, and is a value in the second. `date(${text})` is `null` in all three, because the text is no date, so this says nothing.
+- If the rows with `null` break a `check` of the table, they are left out, as they could never be there.
+- An error in such a try only counts if a value had the wrong type for its column. All others, such as `malformed JSON`, come from the values that the compiler has made up.
+- A query without an end is stopped, and counts as fine.
+- **I tried this** with a prototype outside of the compiler, with the SQLite that `cns` has, and 126 queries from this project that a script could find. SQLite did not take 14 of them: 8 are for
+  PostgreSQL or MySQL, 4 were misread by the script, one is wrong on purpose, and one uses a table that a query had made.
+- Of 16 queries that I wrote to try out `null`, 14 were judged right. Two were missed: in one, the made-up row broke a `check`, and in the other, a new row had the same key as the made-up one.
+  None was wrongly an error.
+- **It is fast.** Making four tables with a row in each takes 0.3 ms. Preparing a join takes 7 µs, and preparing and running one 10 µs. So 50 queries should take about 2 ms in all.
+  With a server, the new database takes [9 to 42 ms](databases.md#in-the-compiler-and-the-vm).
+- [`cns lsp`](editor.md) then runs a part of the program, which it never did before. Its document has to say what that part can do.
+
+## Steps
+
+Each is finished with its tests and a part in the language reference before the next one starts.
+
+1. SQLite, for queries written directly in the call: the steps, wrong queries, the wrong call, and fields without a column. In all commands and in editors. *Test:* random queries,
+   right and wrong ones. What is rejected is a `Failed` when it runs, and what is a `Failed` because of a name is rejected. All programs in this project still compile.
+2. Types, `null`, and values that do not fit. *Test:* random tables and structs, filled with random rows. What is rejected goes wrong with some of these rows. The test also counts what
+   goes wrong and was not rejected, which has to be rare.
+3. Queries that a function puts together. *Test:* random functions, which note each query they really make. The compiler knew all of them, or says that it did not check.
+4. PostgreSQL and MySQL with `--database`. *Test:* as in 1 and 2, with both servers. Nothing is left behind there, also if `cns` is killed.
