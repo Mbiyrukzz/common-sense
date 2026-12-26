@@ -303,6 +303,11 @@ impl SimulatedServers {
         }
     }
 
+    /// True if the program has connected to one. The server uses the seed for its random numbers.
+    pub fn has_used_seed(&self) -> bool {
+        !self.databases.borrow().is_empty()
+    }
+
     pub fn has(&self, id: u64) -> bool {
         self.open.borrow().contains_key(&id)
     }

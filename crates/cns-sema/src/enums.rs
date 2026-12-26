@@ -273,6 +273,20 @@ impl Checker<'_, '_> {
             self.diags.push(diag);
             return error(span);
         };
+        let ty = self.payload(inner.ty, 0).unwrap_or(Type::Error);
+        if self.is_test {
+            let why = self.failure(self.payload(inner.ty, 1), span);
+            let inner = if inner.is_borrowed() {
+                inner
+            } else {
+                self.consume(inner)
+            };
+            let kind = ExprKind::TryInTest {
+                value: Box::new(inner),
+                why: Box::new(why),
+            };
+            return Expr { kind, ty, span };
+        }
         let fits = self.ret == Type::Error
             || self.enum_kind(self.ret) == Some(kind)
                 && self.payload(self.ret, 1) == self.payload(inner.ty, 1);
@@ -299,7 +313,6 @@ impl Checker<'_, '_> {
         if let Some(error) = self.payload(inner.ty, 1) {
             self.check_returned(error, span);
         }
-        let ty = self.payload(inner.ty, 0).unwrap_or(Type::Error);
         // Getting to an element that way does not take it out of its list, unless
         // that would pass on an error from it.
         let passes = self.payload(inner.ty, 1);
@@ -308,6 +321,76 @@ impl Checker<'_, '_> {
         Expr {
             kind: ExprKind::Try(Box::new(inner)),
             ty,
+            span,
+        }
+    }
+
+    /// What `?` in a test says about the value that is not there. Without an error, it is None.
+    fn failure(&mut self, error: Option<Type>, span: Span) -> Expr {
+        let text = |text: &str| Expr {
+            kind: ExprKind::Str(text.to_string()),
+            ty: Type::String,
+            span,
+        };
+        let Some(ty) = error else {
+            return text("None");
+        };
+        let error = Expr {
+            kind: ExprKind::Failure,
+            ty,
+            span,
+        };
+        let shown = if self.types.allows(ty, Constraint::Text) {
+            self.printable(error)
+        } else if self.enum_kind(ty).is_some() {
+            // Whoever reads this wants at least to know which one it is.
+            self.variant_name(error)
+        } else {
+            text(&self.types.name(ty))
+        };
+        let parts = vec![text("an error: "), shown];
+        Expr {
+            kind: ExprKind::Format(parts),
+            ty: Type::String,
+            span,
+        }
+    }
+
+    /// The name of the variant that an enum has.
+    fn variant_name(&mut self, value: Expr) -> Expr {
+        let Type::Enum(id) = value.ty else {
+            unreachable!("only enums have variants");
+        };
+        let span = value.span;
+        let name = Ident {
+            name: "error".to_string(),
+            span,
+        };
+        let local = self.new_local(&name, value.ty, Binding::Item);
+        self.used.insert(local);
+        let variants = self.types.enums[id].variants.iter().enumerate();
+        let arms = variants.map(|(index, variant)| Arm {
+            variant: Some(index),
+            copies: Vec::new(),
+            aliases: Vec::new(),
+            body: ArmBody::Value(Expr {
+                kind: ExprKind::Str(variant.name.clone()),
+                ty: Type::String,
+                span,
+            }),
+        });
+        let found = Match {
+            place: Place {
+                local,
+                path: Vec::new(),
+                alias: None,
+            },
+            arms: arms.collect(),
+            init: Some(value),
+        };
+        Expr {
+            kind: ExprKind::Match(Box::new(found)),
+            ty: Type::String,
             span,
         }
     }

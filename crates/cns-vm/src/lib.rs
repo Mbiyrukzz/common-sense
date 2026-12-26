@@ -33,7 +33,7 @@ use std::io::{self, Write};
 use std::rc::Rc;
 
 use cns_bytecode::{
-    ArgsIdx, Collection, Const, Decimal, Effect, Files, Function, Instr, Module, Reg, Ty,
+    ArgsIdx, Collection, Const, Decimal, Effect, Files, FuncIdx, Function, Instr, Module, Reg, Ty,
     VerifiedModule,
 };
 
@@ -157,6 +157,8 @@ pub enum TrapKind {
     },
     /// With the text of the condition.
     NotTrue(String),
+    /// By `?` in a test. Says what gives no value, and what is there instead.
+    NoValue(String),
     /// A part of a request or response that cannot be. Says which, and why.
     NotHttp(String),
     /// A Float that a Json cannot hold.
@@ -191,6 +193,7 @@ impl TrapKind {
             TrapKind::NotTrue(_) => "R0021",
             TrapKind::NotHttp(_) => "R0022",
             TrapKind::NotInJson { .. } => "R0023",
+            TrapKind::NoValue(_) => "R0024",
         }
     }
 }
@@ -244,6 +247,7 @@ impl fmt::Display for TrapKind {
                 return write!(f, "a scope needs room for at least 1 task, not {limit}");
             }
             TrapKind::NotTrue(condition) => return write!(f, "`{condition}` is false"),
+            TrapKind::NoValue(message) => return f.write_str(message),
             TrapKind::NotHttp(why) => why,
             TrapKind::NotInJson { value } => {
                 return write!(f, "{value:?} cannot be a number in JSON");
@@ -280,37 +284,33 @@ pub struct Location {
 
 /// Runs a program from its entry function until it finishes or traps.
 pub fn run(module: &VerifiedModule, limits: &Limits, host: Host) -> Result<(), Trap> {
+    run_from(module.module().entry, module, limits, host).result
+}
+
+/// What `run_from` can tell about a run.
+pub struct Outcome {
+    pub result: Result<(), Trap>,
+    /// If there was only one task, the seed did not decide anything in the VM.
+    pub had_tasks: bool,
+}
+
+/// The same from any function that takes nothing and returns nothing, as tests do.
+pub fn run_from(entry: FuncIdx, module: &VerifiedModule, limits: &Limits, host: Host) -> Outcome {
     let module = module.module();
-    let meter = Meter::new(limits.max_memory);
-    let start = |kind| Trap {
-        kind,
-        trace: Vec::new(),
-        waiting: Vec::new(),
-        request: None,
-        listening: false,
-    };
-    let strings = module.consts.iter().map(|value| string(value, &meter));
-    let empty = module.collections.iter().map(|ty| empty(ty, &meter));
-    let entry = &module.funcs[module.entry.idx()];
-    let vm = Vm {
-        module,
-        funcs: &module.funcs,
-        collections: &module.collections,
-        numbers: module.consts.iter().map(number).collect(),
-        strings: strings.collect::<Result<_, _>>().map_err(start)?,
-        empty: empty.collect::<Result<_, _>>().map_err(start)?,
-        meter: Rc::clone(&meter),
-        limits,
-        max_calls: limits.max_calls,
-        max_registers: limits.max_registers,
-        stack: Stack::default(),
-        tasks: Tasks::new(entry, host.seed),
-        requests: Requests::default(),
-        budget: limits.budget.unwrap_or(u64::MAX),
-        later: 0,
-        host,
-    };
-    vm.run(entry).map_err(|stop| stop.trap(module))
+    let entry = &module.funcs[entry.idx()];
+    let takes_nothing = entry.params == Files::default();
+    let gives_nothing = entry.results == Files::default();
+    assert!(takes_nothing && gives_nothing, "nobody would use it");
+    match Vm::new(module, entry, limits, host) {
+        Ok(mut vm) => Outcome {
+            result: vm.run(entry).map_err(|stop| stop.trap(module)),
+            had_tasks: vm.tasks.schedule.had_others(),
+        },
+        Err(trap) => Outcome {
+            result: Err(trap),
+            had_tasks: false,
+        },
+    }
 }
 
 /// Like a `Trap`, but with the active calls as the VM knows them.
@@ -414,6 +414,45 @@ struct Vm<'m, 'o> {
     budget: u64,
     later: u64,
     host: Host<'o>,
+}
+
+impl<'m, 'o> Vm<'m, 'o> {
+    /// This fails if not even the constants of the program fit in its memory.
+    fn new(
+        module: &'m Module,
+        entry: &'m Function,
+        limits: &'m Limits,
+        host: Host<'o>,
+    ) -> Result<Self, Trap> {
+        let meter = Meter::new(limits.max_memory);
+        let start = |kind| Trap {
+            kind,
+            trace: Vec::new(),
+            waiting: Vec::new(),
+            request: None,
+            listening: false,
+        };
+        let strings = module.consts.iter().map(|value| string(value, &meter));
+        let empty = module.collections.iter().map(|ty| empty(ty, &meter));
+        Ok(Vm {
+            module,
+            funcs: &module.funcs,
+            collections: &module.collections,
+            numbers: module.consts.iter().map(number).collect(),
+            strings: strings.collect::<Result<_, _>>().map_err(start)?,
+            empty: empty.collect::<Result<_, _>>().map_err(start)?,
+            meter: Rc::clone(&meter),
+            limits,
+            max_calls: limits.max_calls,
+            max_registers: limits.max_registers,
+            stack: Stack::default(),
+            tasks: Tasks::new(entry, host.seed),
+            requests: Requests::default(),
+            budget: limits.budget.unwrap_or(u64::MAX),
+            later: 0,
+            host,
+        })
+    }
 }
 
 impl<'m> Vm<'m, '_> {
@@ -698,6 +737,11 @@ impl<'m> Vm<'m, '_> {
                 Instr::Fail { text } => {
                     let text = object(&self.strings[text.idx()]).text().str();
                     trap!(TrapKind::NotTrue(text.to_string()));
+                }
+                Instr::Stop { text, why } => {
+                    let what = object(&self.strings[text.idx()]).text().str();
+                    let why = object(&objs[why.o()]).text().str();
+                    trap!(TrapKind::NoValue(format!("`{what}` gives {why}")));
                 }
 
                 Instr::OpenScope {}

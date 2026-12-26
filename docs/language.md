@@ -881,7 +881,7 @@ version = "0.1.0"
 
 The name consists of `a` to `z`, digits and `-`. The version may be left out.
 
-In a project, `cns run`, `cns check`, `cns build` and `cns effects` need no file name. `cns check`
+In a project, `cns run`, `cns test`, `cns check`, `cns build` and `cns effects` need no file name. `cns test`, `cns check`
 and `cns effects` then cover every file in `src`, including those that nothing imports yet.
 `cns build` writes `my-api.csbc` next to `common.toml`.
 
@@ -1371,6 +1371,7 @@ This was seed 2. To repeat it, use --seed 2
 only shown for that one. Without `assert`, this finds programs that get stuck, send to a closed channel, or
 stop for any other reason, but not those that only give a wrong result.
 
+- In a [test](#tests), this happens by itself.
 - An order that no seed has shown can still exist, so this finds mistakes, but cannot prove that there are none. More seeds
   find rarer ones.
 - A program that may go on forever needs `--budget`, or the search does not end either.
@@ -1632,7 +1633,7 @@ These can happen, all equally often. What takes longer does so by a millisecond 
 
 - `NoAnswer` alone does not say whether something was done. It does not help to ask the service either, as the request can
   still arrive after that. What helps is an id in the request, with which the service does the same thing only once.
-  `examples/stock` works like this, and `src/faults.cns` tests it.
+  `examples/stock` works like this, and `src/shop_test.cns` tests it.
 - A program that gives up after a few tries should be able to say that it does not know what happened.
 - A test should wait a few minutes before it counts, as in `sleep(Duration.minutes(5))`. That takes no time here.
 - `--faults` needs `--seed` or `--seeds`, as the seed decides what goes wrong. It also makes [calls to databases](#calls-that-go-wrong)
@@ -2132,8 +2133,93 @@ These stop the program and show the active calls:
 | R0021 | The condition of an `assert` is false |
 | R0022 | A method, path, status or header that [HTTP](#http) does not have |
 | R0023 | `to_json` of a Float that a Json cannot hold |
+| R0024 | `?` in a [test](#tests), if there is an error or None |
 
 The limits on nested calls, on memory and on the budget count for all tasks together.
+
+## Tests
+
+A test says what has to be true, and does something to find out whether it is:
+
+```
+fn price(count: Int) -> Result<Int, String> {
+    if count < 1 { return Err("nothing to pay") }
+    return Ok(count * 3)
+}
+
+test "ten cost less than ten times one" {
+    assert(price(10)? < price(1)? * 10)
+}
+```
+
+```
+$ cns test shop.cns
+shop: ten cost less than ten times one ... stopped
+[R0021] Stopped: `price(10)? < price(1)? * 10` is false
+  in test "ten cost less than ten times one" (shop.cns:7:5)
+To repeat it, use: cns test shop.cns "ten cost less than ten times one"
+
+1 of 1 test was stopped
+```
+
+- A test stands next to functions, in any file, and can use all that is private there. `test` is only a special word in front of the name of one,
+  so a function can also be called `test`.
+- It has passed when its block ends. It has not if something [stops](#stopping) it, or if all its tasks wait forever.
+- In a test, `?` works with every Option and Result. If there is no value, it stops the test and shows the error. Outside of tests, it only
+  passes them on, to a caller that expects one.
+- `cns run`, `cns build` and `cns effects` leave tests out, as if they were not there. `cns check` also checks them.
+- Two tests in one file need different names.
+
+| Command | Runs |
+|---|---|
+| `cns test` | all tests of the project in the current folder, but not those of packages that it uses |
+| `cns test "pays twice"` | those with this in their name |
+| `cns test src/orders.cns` | those in this file. A part of their name can come after it |
+
+Each test is a [simulated run](#finding-mistakes-in-the-order) of its own, and is tried with the seeds 1 to 100. So it finds mistakes that
+depend on the order of tasks, sleeping takes no time, and nothing real changes: files and databases are copies, and
+requests only reach servers in the test itself.
+
+```
+fn put(numbers: Channel<Int>, n: Int) { numbers.send(n) }
+
+test "one comes before two" {
+    let numbers: Channel<Int> = Channel.new(2)
+    scope {
+        spawn put(numbers, 1)
+        spawn put(numbers, 2)
+    }
+    assert(numbers.receive()? == 1)
+}
+```
+
+```
+$ cns test numbers.cns
+numbers: one comes before two ... stopped with seed 2
+[R0021] Stopped: `numbers.receive()? == 1` is false
+  in test "one comes before two" (numbers.cns:9:5)
+To repeat it, use: cns test --seed 2 numbers.cns "one comes before two"
+
+1 of 1 test was stopped
+```
+
+- If the seed decides nothing, because there are no tasks and no random numbers from a database, one run is enough. So a test without them
+  takes no longer than what it does.
+- A test ends with the first seed that stops it. The others still run, on all cores, and are always shown in the same order.
+- What a test prints is only shown if it was stopped, or with `--seed`.
+- `--seeds 1000` tries more, and `--seed 2` only this one. `--budget`, `--memory` and `--database` work as for `cns run`.
+- The exit code is 0 if all tests have passed, 1 if the code has errors, 2 if there is no such test, and 3 if a test was stopped.
+
+A test can ask for [requests that go wrong](#requests-that-go-wrong), and for [calls to databases](#calls-that-go-wrong) that do:
+
+```
+test "nobody pays twice" with faults {
+    ...
+}
+```
+
+This is like `--faults`, and with 1,000 seeds, as mistakes of this kind are rarer. `examples/stock` has such a test. Most other tests expect that a request arrives, so there is no
+option for all of them.
 
 ## Native programs
 
@@ -2187,5 +2273,6 @@ Functions that the program never calls do not count. A debugger such as `gdb` sh
 ## Reserved words
 
 `self` is only for [methods](#methods).
+`test`, `with` and `faults` are only special in the first line of a [test](#tests).
 `const actor unsafe` are set aside for later.
 `impl`, `async` and `await` are rejected on purpose; see [decisions](decisions.md).

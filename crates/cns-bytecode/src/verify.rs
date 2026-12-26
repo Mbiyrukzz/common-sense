@@ -16,8 +16,8 @@
 use std::fmt;
 
 use crate::{
-    ArgsIdx, Collection, Const, Files, FuncIdx, Function, Instr, Kind, MAX_PARTS, MAX_REGS, Module,
-    Reg, Ty,
+    ArgsIdx, Collection, Const, ConstIdx, Files, FuncIdx, Function, Instr, Kind, MAX_PARTS,
+    MAX_REGS, Module, Reg, Ty,
 };
 
 /// A module that passed verification. Only [`verify`] can create one.
@@ -396,11 +396,11 @@ impl<'m> Checker<'m> {
                 }
             }
             Wait { task, results } => self.expect_list(results, self.expect_task(task)?),
-            Fail { text } => match self.module.consts.get(text.idx()) {
-                Some(Const::Str(_)) => Ok(()),
-                Some(_) => Err(format!("{text} is not a String")),
-                None => Err(format!("{text} does not exist")),
-            },
+            Fail { text } => self.expect_constant_text(text),
+            Stop { text, why } => {
+                self.expect_constant_text(text)?;
+                self.expect(why, Ty::Str)
+            }
             OpenScope {} | JoinScope {} | CancelScope {} => Ok(()),
             OpenLimited { limit } => self.expect(limit, Ty::Int),
             Cancel { task } => self.expect_task(task).map(|_| ()),
@@ -583,6 +583,14 @@ impl<'m> Checker<'m> {
         }
     }
 
+    fn expect_constant_text(&self, text: ConstIdx) -> Result<(), String> {
+        match self.module.consts.get(text.idx()) {
+            Some(Const::Str(_)) => Ok(()),
+            Some(_) => Err(format!("{text} is not a String")),
+            None => Err(format!("{text} does not exist")),
+        }
+    }
+
     /// Checks registers against part of the signature of a native function.
     fn expect_kinds(&self, start: ArgsIdx, want: &[Kind]) -> Result<(), String> {
         let regs = self.arg_list(start, want.len())?;
@@ -732,6 +740,7 @@ impl<'m> Checker<'m> {
             Fail { .. } | OpenScope {} | JoinScope {} | CancelScope {} => {
                 access(Regs::None, Regs::None)
             }
+            Stop { why, .. } => access(Regs::One([why]), Regs::None),
             OpenLimited { limit } => access(Regs::One([limit]), Regs::None),
             Cancel { task } => Access {
                 reads: Regs::None,
@@ -1604,6 +1613,24 @@ mod tests {
         verify(good).unwrap();
         rejects(with(vec![fail(0)]), "is not a String");
         rejects(with(vec![fail(2)]), "does not exist");
+
+        let stop = |text, why| Instr::Stop {
+            text: ConstIdx(text),
+            why,
+        };
+        let load = Instr::LoadStr {
+            dst: O0,
+            value: ConstIdx(1),
+        };
+        let good = with(vec![OPEN, load, stop(1, O0)]);
+        assert_eq!(decode(&encode(&good)), Ok(good.clone()));
+        verify(good).unwrap();
+        rejects(with(vec![load, stop(0, O0)]), "is not a String");
+        rejects(with(vec![load, stop(2, O0)]), "does not exist");
+        let mut number = with(vec![load, stop(1, R0)]);
+        number.funcs[0].regs = Files::sort(vec![Ty::Int, Ty::Str]);
+        rejects(number, "r0 is Int, expected Str");
+        rejects(with(vec![stop(1, O0)]), "o0 is read before it is written");
     }
 
     #[test]

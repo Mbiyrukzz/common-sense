@@ -175,7 +175,7 @@ impl<'m> Tasks<'m> {
 }
 
 impl<'m> Vm<'m, '_> {
-    pub fn run(mut self, entry: &'m Function) -> Result<(), Stop<'m>> {
+    pub fn run(&mut self, entry: &'m Function) -> Result<(), Stop<'m>> {
         self.reserve(entry.regs.count());
         let used = self.meter.used();
         let mut at = self.tasks.schedule.own(MAIN).at;

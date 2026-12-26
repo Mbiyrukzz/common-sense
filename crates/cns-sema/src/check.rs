@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use cns_syntax::ast::{self, BinOp, Ident, Path, UnOp};
-use cns_syntax::{Diagnostic, FROM_JSON, Program as Source, STD, STD_JSON, Span, TO_JSON};
+use cns_syntax::{Diagnostic, FROM_JSON, Program as Source, STD, STD_JSON, Span, TO_JSON, Tests};
 
 use crate::channels::is_channel_method;
 use crate::effects::{Effects, Use, What, Written};
@@ -74,7 +74,13 @@ pub fn check(program: &Source) -> Result<Program, Vec<Diagnostic>> {
     let mut signatures = Vec::new();
     let mut plain = 0;
 
-    for (id, &Item { module, of, func }) in all.iter().enumerate() {
+    for (
+        id,
+        &Item {
+            module, of, func, ..
+        },
+    ) in all.iter().enumerate()
+    {
         types.module = module;
         let name = &func.name;
         if let Some((Type::Trait(_), _)) = of {
@@ -94,14 +100,13 @@ pub fn check(program: &Source) -> Result<Program, Vec<Diagnostic>> {
             ));
         } else if let Some(&first) = ids.get(&(module, name.name.as_str())) {
             let first: &Signature = &signatures[first];
+            let message = match all[id].test {
+                Some(_) => "two tests in this file have the same name".to_string(),
+                None => format!("function `{}` is defined twice", name.name),
+            };
             diags.push(
-                Diagnostic::new(
-                    "E0301",
-                    name.span,
-                    format!("function `{}` is defined twice", name.name),
-                    "second definition",
-                )
-                .note(first.span, "first definition"),
+                Diagnostic::new("E0301", name.span, message, "second definition")
+                    .note(first.span, "first definition"),
             );
         } else {
             ids.insert((module, &name.name), id);
@@ -241,8 +246,20 @@ pub fn check(program: &Source) -> Result<Program, Vec<Diagnostic>> {
         }
     }
 
+    let tests = all.iter().zip(&signatures);
+    let tests = tests.filter_map(|(item, signature)| {
+        let test = item.test?;
+        Some(Test {
+            name: test.name.clone(),
+            has_faults: test.has_faults,
+            module: item.module,
+            func: signature.id,
+        })
+    });
+    let tests: Vec<Test> = tests.collect();
     let main = ids.get(&(0, "main")).copied();
     match main {
+        None if program.tests == Tests::Wanted && !tests.is_empty() => {}
         None => diags.push(
             Diagnostic::new(
                 "E0302",
@@ -286,6 +303,7 @@ pub fn check(program: &Source) -> Result<Program, Vec<Diagnostic>> {
             versions: &mut versions,
             uses: &mut uses,
             index,
+            is_test: item.test.is_some(),
             origin: None,
             ret: signature.ret,
             locals: Vec::new(),
@@ -369,6 +387,7 @@ pub fn check(program: &Source) -> Result<Program, Vec<Diagnostic>> {
             versions: &mut versions,
             uses: &mut uses,
             index,
+            is_test: false,
             origin: Some(origin),
             ret,
             locals: Vec::new(),
@@ -398,7 +417,8 @@ pub fn check(program: &Source) -> Result<Program, Vec<Diagnostic>> {
         false => Effects::default(),
     };
 
-    match main {
+    let main = main.map(|main| signatures[main].id);
+    match main.or(tests.first().map(|test| test.func)) {
         Some(main) if diags.is_empty() => Ok(Program {
             structs: types.structs,
             enums: types.enums,
@@ -409,7 +429,8 @@ pub fn check(program: &Source) -> Result<Program, Vec<Diagnostic>> {
             params: types.params,
             funcs,
             generic,
-            main: signatures[main].id,
+            main,
+            tests,
             effects,
         }),
         _ => {
@@ -425,6 +446,8 @@ pub struct Item<'p> {
     /// The struct, enum or trait it is in, with the parameters of that type.
     pub of: Option<(Type, &'p [ast::TypeParam])>,
     pub func: &'p ast::Func,
+    /// Set if this is what a test does.
+    test: Option<&'p ast::Test>,
 }
 
 fn functions<'p>(program: &'p Source) -> Vec<Item<'p>> {
@@ -436,7 +459,12 @@ fn functions<'p>(program: &'p Source) -> Vec<Item<'p>> {
             // Those in a trait without a body are written by each type.
             let items = <[ast::Func]>::iter(funcs);
             let items = items.filter(|func| func.has_body || of.is_none());
-            all.extend(items.map(|func| Item { module, of, func }));
+            all.extend(items.map(|func| Item {
+                module,
+                of,
+                func,
+                test: None,
+            }));
         };
         add(None, &source.file.funcs);
         for decl in &source.file.structs {
@@ -454,6 +482,12 @@ fn functions<'p>(program: &'p Source) -> Vec<Item<'p>> {
             add(Some((Type::Trait(traits), &decl.type_params)), &decl.funcs);
             traits += 1;
         }
+        all.extend(source.file.tests.iter().map(|test| Item {
+            module,
+            of: None,
+            func: &test.func,
+            test: Some(test),
+        }));
     }
     all
 }
@@ -506,6 +540,8 @@ pub struct Checker<'a, 'p> {
     uses: &'a mut Vec<Use>,
     /// Which function this is, by its position in the program.
     index: usize,
+    /// True if this is what a test does. There, `?` stops the test.
+    pub is_test: bool,
     /// If this is a version of a generic function: the call that led to it.
     pub origin: Option<Span>,
     pub ret: Type,
@@ -1581,7 +1617,7 @@ impl<'a> Checker<'a, '_> {
     }
 
     /// Reports an error if a value has no text form.
-    fn printable(&mut self, expr: Expr) -> Expr {
+    pub fn printable(&mut self, expr: Expr) -> Expr {
         let by_vm = match self.enum_kind(expr.ty) {
             Some(EnumKind::Json) => Some(Native::JsonToString),
             Some(EnumKind::FileError) => Some(Native::FileErrorToString),

@@ -243,6 +243,9 @@ instructions! {
     0x54 Return { values: ArgsIdx }
     /// Stops the program, because the condition with this text is false.
     0x55 Fail { text: ConstIdx }
+    /// Stops the program, because what has this text gives no value. `why` says what it gives
+    /// instead.
+    0x56 Stop { text: ConstIdx, why: Reg }
 
     // Tasks. A task belongs to the innermost open scope of the task that starts
     // it. Scopes are closed in the function that opened them.
@@ -338,7 +341,7 @@ impl Instr {
     pub fn ends_flow(self) -> bool {
         matches!(
             self,
-            Instr::Jump { .. } | Instr::Return { .. } | Instr::Fail { .. }
+            Instr::Jump { .. } | Instr::Return { .. } | Instr::Fail { .. } | Instr::Stop { .. }
         )
     }
 }

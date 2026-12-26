@@ -338,6 +338,11 @@ impl<T> Schedule<T> {
         (self.count > 0).then(|| self.order.turn().max(needs))
     }
 
+    /// True if there was ever another task than the first one.
+    pub fn had_others(&self) -> bool {
+        self.all.len() > 1
+    }
+
     /// A task that is about to be added.
     pub fn new_id(&mut self) -> TaskId {
         self.stamps += 1;

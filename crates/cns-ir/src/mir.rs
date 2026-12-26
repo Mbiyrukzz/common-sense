@@ -228,6 +228,12 @@ pub enum Terminator {
     Return(Vec<LocalId>),
     /// Stops the program, because the condition here is false.
     Fail(Span),
+    /// Stops the program, because what is written here has no value. The String says what is
+    /// there instead. Only tests have this.
+    Stop {
+        what: Span,
+        why: LocalId,
+    },
     /// The block is not finished. Only blocks that cannot be reached may keep
     /// this.
     Open,
@@ -239,7 +245,10 @@ impl Terminator {
         let (first, second) = match *self {
             Terminator::Goto(next) => (Some(next), None),
             Terminator::Branch { yes, no, .. } => (Some(yes), Some(no)),
-            Terminator::Return(_) | Terminator::Fail(_) | Terminator::Open => (None, None),
+            Terminator::Return(_)
+            | Terminator::Fail(_)
+            | Terminator::Stop { .. }
+            | Terminator::Open => (None, None),
         };
         first.into_iter().chain(second)
     }

@@ -693,14 +693,15 @@ fn check_calls(
     }
 }
 
-/// The example checks itself. It notices if the service forgets the ids, and if it can stop
+/// The tests of the example pass. They notice if the service forgets the ids, and if it can stop
 /// between taking something from the stock and keeping the order.
 #[test]
 fn the_example_works() {
-    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/stock/src");
-    let read = |name: &str| std::fs::read_to_string(example.join(name)).unwrap();
-    let args = ["--seeds", "1000", "--faults", "faults.cns"];
-    assert_eq!(cns(&example, &args), all_good(1_000));
+    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/stock");
+    let read = |name: &str| std::fs::read_to_string(example.join("src").join(name)).unwrap();
+    let (code, out, err) = common::cns(&example, &["test"]);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    assert!(out.ends_with("all 3 tests passed\n"), "{out}");
 
     let forgets = [("values (${order.id}, ", "values (null, ")];
     let in_parts = [
@@ -715,15 +716,16 @@ fn the_example_works() {
             assert_eq!(shop.matches(from).count(), 1, "{from}");
             shop = shop.replace(from, to);
         }
-        let [buying, faults] = ["buying.cns", "faults.cns"].map(read);
+        let [buying, tests] = ["buying.cns", "shop_test.cns"].map(read);
         let files = [
             ("shop.cns", shop.as_str()),
             ("buying.cns", &buying),
-            ("faults.cns", &faults),
+            ("shop_test.cns", &tests),
         ];
-        let (code, _, err) = cns(&folder(name, &files), &args);
-        assert_eq!(code, 3, "{name}: {err}");
-        assert!(err.contains("[R0021] Stopped: "), "{name}: {err}");
+        let args = ["test", "shop_test.cns", "twice or forgotten"];
+        let (code, out, _) = common::cns(&folder(name, &files), &args);
+        assert_eq!(code, 3, "{name}: {out}");
+        assert!(out.contains("[R0021] Stopped: "), "{name}: {out}");
     }
 }
 

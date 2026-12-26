@@ -78,8 +78,20 @@ pub struct Program {
     /// Each generic function as written. Only for checks that depend on what it
     /// may do with any type: calls in it do not lead to the right function.
     pub generic: Vec<Func>,
+    /// Without a `main`, this is the first test.
     pub main: FuncId,
+    /// In the order in which they are written. Empty if they were left out.
+    pub tests: Vec<Test>,
     pub effects: Effects,
+}
+
+#[derive(Debug)]
+pub struct Test {
+    pub name: String,
+    pub has_faults: bool,
+    /// The module that it is in, by its position in the source.
+    pub module: usize,
+    pub func: FuncId,
 }
 
 impl Program {
@@ -530,6 +542,14 @@ pub enum ExprKind {
     /// Yields the first value of the first variant. For any other variant,
     /// makes the function return that variant in its own return type.
     Try(Box<Expr>),
+    /// The same in a test, which has nobody to return an error to. So it stops the program,
+    /// and this String says what is there instead of the value.
+    TryInTest {
+        value: Box<Expr>,
+        why: Box<Expr>,
+    },
+    /// The error that the `why` around this is about.
+    Failure,
     Match(Box<Match>),
     /// `-` also works on a Duration.
     Unary(UnOp, Box<Expr>),
@@ -696,6 +716,7 @@ impl Expr {
             ExprKind::Element(_) => true,
             ExprKind::Method { on, .. } => *on == Method::Get,
             ExprKind::Field(inner, _) | ExprKind::Try(inner) => inner.is_borrowed(),
+            ExprKind::TryInTest { value, .. } => value.is_borrowed(),
             _ => false,
         }
     }
@@ -721,6 +742,7 @@ impl Expr {
             | ExprKind::Decimal(_)
             | ExprKind::Bool(_)
             | ExprKind::Str(_)
+            | ExprKind::Failure
             | ExprKind::Old => {}
             ExprKind::Element(element) => {
                 element.of.actions(visit);
@@ -762,6 +784,8 @@ impl Expr {
                 inner.actions(visit);
                 visit(Action::Leaves);
             }
+            // Nothing in the function runs after it has stopped the program.
+            ExprKind::TryInTest { value, .. } => value.actions(visit),
             ExprKind::Variant(_, values)
             | ExprKind::Native(_, values)
             | ExprKind::Spawn(_, values) => values.iter().for_each(|value| value.actions(visit)),

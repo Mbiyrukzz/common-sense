@@ -1184,12 +1184,6 @@ fn the_example_works() {
     let server = Server::start("example", &main);
     assert_eq!(get(&server, "/stock/tea").body, "2");
     assert_eq!(server.stop().out, "answered 1 requests\n");
-
-    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/stock/src");
-    let mut test = start::cns(&example, &["run", "--seeds", "50", "test.cns"]);
-    let output = test.output().unwrap();
-    let out = String::from_utf8(output.stdout).unwrap();
-    assert_eq!(out, "no seed from 1 to 50 stops the program\n");
 }
 
 /// Sends an order, and gives the status. Without an answer, nobody knows what came of it.

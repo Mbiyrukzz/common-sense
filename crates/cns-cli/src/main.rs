@@ -3,6 +3,8 @@
 mod effects;
 mod native;
 mod project;
+mod simulation;
+mod testing;
 
 use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
@@ -10,22 +12,20 @@ use std::process::ExitCode;
 use std::rc::Rc;
 
 use ariadne::{Color, Config, IndexType, Label, Report, ReportKind};
-use cns_bytecode::{MAGIC, Module, VerifiedModule};
+use cns_bytecode::{FuncIdx, MAGIC, Module, VerifiedModule};
 use cns_ir::{CFile, NativeLimits};
-use cns_syntax::{Diagnostic, Sources, Text};
-use cns_system::databases::{SimulatedDatabases, TemporaryFolder};
-use cns_system::disk::SimulatedDisk;
+use cns_syntax::{Diagnostic, Sources, Tests, Text};
+use cns_system::databases::TemporaryFolder;
 use cns_system::files::RealDisk;
 use cns_system::network::RealNetwork;
 use cns_system::real_databases::{OpenFiles, RealDatabases, is_database};
 use cns_system::test_servers::TestServer;
 use cns_system::{RealClock, say};
-use cns_vm::{
-    Databases, DatabasesWithFaults, Host, Limits, Line, SimulatedClock, SimulatedNetwork, Trap,
-    TrapKind,
-};
+use cns_vm::{Host, Limits, Trap, TrapKind};
 
 use crate::project::{Problem, Root, Target};
+use crate::simulation::{SEED_TIME, Simulation};
+use crate::testing::{How, Seeds, Test};
 
 const USAGE: &str = "\
 Common Sense
@@ -34,6 +34,8 @@ Usage: cns <command> [file]
 
 Commands:
   run [file]              Run a program (.cns source or .csbc bytecode)
+  test [file] [name]      Run the tests of a project or file. With a name, only
+                          those that have it in theirs
   check [file]            Look for errors without running
   build [file] [-o out]   Compile to bytecode, or to a program of its own
   disasm [file]           Show the bytecode
@@ -75,6 +77,13 @@ Options for run:
                           and show everything
   --tasks <n>             Stop when there are more than n tasks at once
                           (default 100000)
+
+Options for test:
+  --seed <n>              Only try this seed, and show what the tests print
+  --seeds <n>             Try the seeds 1 to n for each test, and not 1 to 100, or
+                          to 1000 for one with faults
+  --budget <n>, --database <url>, --memory <mb>
+                          As for run
 
 Without a file, this is about the project in the current folder: the one with a
 common.toml, which starts at src/main.cns. A project without that file is a
@@ -134,27 +143,8 @@ fn command(args: &[String]) -> Result<(), Failure> {
                 "--tasks",
             ];
             let options = Options::parse(rest, &flags, &["--faults"])?;
-            let mut limits = Limits::default();
-            if let Some(n) = options.value("--budget") {
-                let budget = n.parse().map_err(|_| format!("invalid budget `{n}`"))?;
-                limits.budget = Some(budget);
-            }
-            limits.max_memory = options.memory()?;
-            limits.max_tasks = options.tasks()?;
-            let seed = options.value("--seed").map(|n| {
-                let seed = n.parse::<u64>();
-                seed.map_err(|_| format!("invalid seed `{n}`; it is a number from 0 on"))
-            });
-            let seed = seed.transpose()?;
-            let seeds = options.value("--seeds").map(|n| {
-                let seeds = n.parse::<u64>().ok().filter(|&n| n > 0);
-                seeds.ok_or(format!("invalid number of seeds `{n}`"))
-            });
-            let seeds = seeds.transpose()?;
-            if seed.and(seeds).is_some() {
-                let message = "--seed runs one seed and --seeds tries many; use one of them";
-                return Err(Failure::Other(message.to_string()));
-            }
+            let limits = options.limits()?;
+            let (seed, seeds) = options.seeds()?;
             let faults = options.has("--faults");
             if faults && seed.or(seeds).is_none() {
                 let message = "--faults needs --seed or --seeds, which decide what goes wrong";
@@ -176,6 +166,7 @@ fn command(args: &[String]) -> Result<(), Failure> {
             let module = load(&options.program()?)?;
             let simulation = Simulation {
                 module: &module,
+                entry: module.module().entry,
                 limits: &limits,
                 now: now.unwrap_or(SEED_TIME),
                 faults,
@@ -213,13 +204,20 @@ fn command(args: &[String]) -> Result<(), Failure> {
                 }
             }
         }
+        "test" => {
+            let flags = ["--budget", "--database", "--memory", "--seed", "--seeds"];
+            let (options, names) = Options::parse_all(rest, &flags, &[])?;
+            test(options, names)
+        }
         "check" => {
             let options = Options::parse(rest, &[], &[])?;
             let target = options.target()?;
             let whole = target.project.is_some();
             let module = match read(&target)? {
                 Input::Bytecode(module) => module,
-                Input::Source(text) => compile(&target, text, whole)?.module,
+                Input::Source(text) => {
+                    only_allowed(compile_anyway(&target, text, whole, Tests::Included)?)?.module
+                }
             };
             verify(module, &target.file)?;
             println!("no errors");
@@ -294,7 +292,7 @@ fn command(args: &[String]) -> Result<(), Failure> {
                 )));
             };
             // To decide what to allow, one has to know what there is.
-            let compiled = compile_anyway(&target, text, whole)?;
+            let compiled = compile_anyway(&target, text, whole, Tests::LeftOut)?;
             let mut shown = effects::table(&compiled);
             if whole {
                 shown += &effects::unused(&compiled);
@@ -327,7 +325,23 @@ struct Options {
 impl Options {
     /// `flags` have a value, and `switches` have none.
     fn parse(args: &[String], flags: &[&str], switches: &[&str]) -> Result<Options, String> {
-        let mut file = None;
+        let (mut options, files) = Options::parse_all(args, flags, switches)?;
+        let mut files = files.into_iter();
+        options.file = files.next().map(PathBuf::from);
+        match files.next() {
+            Some(_) => Err("only one file can be given".to_string()),
+            None => Ok(options),
+        }
+    }
+
+    /// The same for a command that decides itself what to do with the arguments that are no
+    /// options. They come after the options here, which have no file.
+    fn parse_all(
+        args: &[String],
+        flags: &[&str],
+        switches: &[&str],
+    ) -> Result<(Options, Vec<String>), String> {
+        let mut others = Vec::new();
         let mut given_switches = Vec::new();
         let mut values = Vec::new();
         let mut args = args.iter();
@@ -339,15 +353,46 @@ impl Options {
                 given_switches.push(arg.clone());
             } else if arg.starts_with('-') {
                 return Err(format!("unknown option `{arg}`"));
-            } else if file.replace(PathBuf::from(arg)).is_some() {
-                return Err("only one file can be given".to_string());
+            } else {
+                others.push(arg.clone());
             }
         }
-        Ok(Options {
-            file,
+        let options = Options {
+            file: None,
             switches: given_switches,
             values,
+        };
+        Ok((options, others))
+    }
+
+    /// What a run may use.
+    fn limits(&self) -> Result<Limits, String> {
+        let budget = self.value("--budget");
+        let budget = budget.map(|n| n.parse().map_err(|_| format!("invalid budget `{n}`")));
+        Ok(Limits {
+            budget: budget.transpose()?,
+            max_memory: self.memory()?,
+            max_tasks: self.tasks()?,
+            ..Limits::default()
         })
+    }
+
+    /// The values of `--seed` and `--seeds`, of which there can only be one.
+    fn seeds(&self) -> Result<(Option<u64>, Option<u64>), String> {
+        let seed = self.value("--seed").map(|n| {
+            let seed = n.parse::<u64>();
+            seed.map_err(|_| format!("invalid seed `{n}`; it is a number from 0 on"))
+        });
+        let seeds = self.value("--seeds").map(|n| {
+            let seeds = n.parse::<u64>().ok().filter(|&n| n > 0);
+            seeds.ok_or(format!("invalid number of seeds `{n}`"))
+        });
+        match (seed.transpose()?, seeds.transpose()?) {
+            (Some(_), Some(_)) => {
+                Err("--seed runs one seed and --seeds tries many; use one of them".to_string())
+            }
+            given => Ok(given),
+        }
     }
 
     /// How many bytes a program may use.
@@ -401,6 +446,73 @@ impl Options {
     }
 }
 
+/// Runs tests. `names` can have a file, and a part of the names of the tests that are wanted.
+fn test(mut options: Options, names: Vec<String>) -> Result<(), Failure> {
+    let (files, names): (Vec<_>, Vec<_>) = names.iter().partition(|name| name.ends_with(".cns"));
+    let (&[] | &[_], &[] | &[_]) = (&files[..], &names[..]) else {
+        let message = "only one file and one name can be given; if the name has spaces, put it in \
+                       quotes, as in `cns test \"nobody pays twice\"`";
+        return Err(Failure::Other(message.to_string()));
+    };
+    options.file = files.first().map(PathBuf::from);
+    let wanted = names.first();
+    let limits = options.limits()?;
+    let seeds = match options.seeds()? {
+        (Some(seed), _) => Seeds::Only(seed),
+        (None, Some(seeds)) => Seeds::UpTo(seeds),
+        (None, None) => Seeds::Usual,
+    };
+    let server = options.value("--database").map(TestServer::connect);
+    let server = server.transpose()?;
+
+    let target = options.target()?;
+    let whole = target.project.is_some();
+    let Input::Source(text) = read(&target)? else {
+        let file = target.file.display();
+        let message = format!("{file} is bytecode, which has no tests; name a source file");
+        return Err(Failure::Other(message));
+    };
+    let compiled = compile_anyway(&target, text, whole, Tests::Wanted)?;
+    let compiled = only_allowed(compiled)?;
+    let all = compiled.checked.tests.iter();
+    let all = all.filter(|test| whole || test.module == 0);
+    let mut tests: Vec<Test> = all
+        .map(|test| Test {
+            module: compiled.source.modules[test.module].path.clone(),
+            name: test.name.clone(),
+            has_faults: test.has_faults,
+            func: FuncIdx(test.func as u16),
+        })
+        .collect();
+    let place = match (&options.file, &target.project) {
+        (Some(file), _) => file.display().to_string(),
+        (None, Some((_, name))) => format!("the project {name}"),
+        (None, None) => "this project".to_string(),
+    };
+    if tests.is_empty() {
+        let message = format!(
+            "there are no tests in {place}; write one as in `test \"nobody pays twice\" {{ ... }}`"
+        );
+        return Err(Failure::Other(message));
+    }
+    if let Some(wanted) = wanted {
+        tests.retain(|test| test.name.contains(wanted.as_str()));
+        if tests.is_empty() {
+            let message = format!("no test in {place} has `{wanted}` in its name");
+            return Err(Failure::Other(message));
+        }
+    }
+    // Which file imports which one says nothing to whoever reads this.
+    tests.sort_by(|a, b| a.module.cmp(&b.module));
+    let module = &verify(compiled.module, &target.file)?;
+    let how = How {
+        module,
+        limits: &limits,
+        seeds,
+    };
+    testing::run(&tests, how, options.file.as_deref(), server)
+}
+
 /// Reads and verifies a program. Freshly compiled code is verified too, so a
 /// compiler bug cannot reach the VM.
 fn load(target: &Target) -> Result<VerifiedModule, Failure> {
@@ -415,7 +527,7 @@ fn verify(module: Module, path: &Path) -> Result<VerifiedModule, Failure> {
 fn read_module(target: &Target) -> Result<Module, Failure> {
     match read(target)? {
         Input::Bytecode(module) => Ok(module),
-        Input::Source(text) => Ok(compile(target, text, false)?.module),
+        Input::Source(text) => Ok(compile(target, text)?.module),
     }
 }
 
@@ -428,7 +540,7 @@ fn to_c(target: &Target, limits: NativeLimits) -> Result<Vec<CFile>, Failure> {
             target.file.display()
         )));
     };
-    let compiled = compile(target, text, false)?;
+    let compiled = compile(target, text)?;
     let sources = &compiled.source.sources;
     let code = cns_ir::to_c(&compiled.checked, sources, limits);
     let code = code.map_err(|diags| reject(&diags, sources))?;
@@ -467,10 +579,9 @@ struct Compiled {
     module: Module,
 }
 
-/// Compiles the program that starts with this text. `whole` includes the files
-/// of the project that nothing imports.
-fn compile(target: &Target, text: Text, whole: bool) -> Result<Compiled, Failure> {
-    only_allowed(compile_anyway(target, text, whole)?)
+/// Compiles the program that starts with this text, to run it.
+fn compile(target: &Target, text: Text) -> Result<Compiled, Failure> {
+    only_allowed(compile_anyway(target, text, false, Tests::LeftOut)?)
 }
 
 /// Rejects a program if one of its packages does what it may not.
@@ -482,8 +593,14 @@ fn only_allowed(compiled: Compiled) -> Result<Compiled, Failure> {
     }
 }
 
-/// The same as `compile`, whatever its packages do.
-fn compile_anyway(target: &Target, text: Text, whole: bool) -> Result<Compiled, Failure> {
+/// The same whatever its packages do. `whole` includes the files of the project that nothing
+/// imports.
+fn compile_anyway(
+    target: &Target,
+    text: Text,
+    whole: bool,
+    tests: Tests,
+) -> Result<Compiled, Failure> {
     let (root, name) = Root::of(&target.file)?;
     // No import can lead to a module without a name.
     let name = if target.is_library() { "" } else { &name };
@@ -491,9 +608,11 @@ fn compile_anyway(target: &Target, text: Text, whole: bool) -> Result<Compiled, 
         true => root.all(),
         false => (Vec::new(), Vec::new()),
     };
-    let (source, diags) = cns_syntax::load(name, text, others, &root.packages, &mut |wanted| {
-        root.find(wanted)
-    });
+    let packages = &root.packages;
+    let (source, diags) =
+        cns_syntax::load_with(tests, name, text, others, packages, &mut |wanted| {
+            root.find(wanted)
+        });
     let compiled = match diags.is_empty() {
         true => cns_sema::check(&source).and_then(|checked| {
             let module = cns_ir::compile(&checked, &source.sources)?;
@@ -559,10 +678,6 @@ fn show(diag: &Diagnostic, sources: &Sources) {
     let _ = report.finish().eprint(ariadne::sources(texts));
 }
 
-/// What the clock first shows with `--seed`, if there is no `--now`: the start of
-/// 2000.
-const SEED_TIME: i64 = 946_684_800_000_000;
-
 /// Shows why a program was stopped, if it was.
 fn show_result(result: Result<(), Trap>) -> Result<(), Failure> {
     match result {
@@ -576,129 +691,6 @@ fn show_result(result: Result<(), Trap>) -> Result<(), Failure> {
             show_trap(&trap, false);
             Err(Failure::Trapped)
         }
-    }
-}
-
-/// How many changed files and faults to show after a simulated run.
-const MAX_LINES: usize = 10;
-
-/// Runs a program in a way that can be repeated exactly.
-struct Simulation<'a> {
-    module: &'a VerifiedModule,
-    limits: &'a Limits,
-    /// What the clock shows first.
-    now: i64,
-    /// Whether some requests and calls to databases go wrong.
-    faults: bool,
-    /// For copies of databases.
-    folder: Rc<TemporaryFolder>,
-    /// For databases on a server.
-    server: Option<Rc<TestServer>>,
-}
-
-impl Simulation<'_> {
-    /// Also gives a line for all that went wrong because of `--faults`.
-    fn run(
-        &self,
-        seed: Option<u64>,
-        out: &mut dyn Write,
-        disk: &Rc<SimulatedDisk>,
-    ) -> (Result<(), Trap>, Vec<Line>) {
-        let server = self.server.as_ref();
-        let databases = SimulatedDatabases::new(seed.unwrap_or(0), disk, &self.folder, server);
-        let databases: Rc<dyn Databases> = Rc::new(databases);
-        let clock = Rc::new(SimulatedClock::new(self.now));
-        let (network, faulty) = match seed.filter(|_| self.faults) {
-            None => (SimulatedNetwork::default(), None),
-            Some(seed) => {
-                let (databases, clock) =
-                    (Rc::clone(&databases), Rc::<SimulatedClock>::clone(&clock));
-                let faulty = DatabasesWithFaults::new(seed, databases, clock);
-                (SimulatedNetwork::with_faults(seed), Some(Rc::new(faulty)))
-            }
-        };
-        let host = Host {
-            out,
-            clock: &*clock,
-            disk: &**disk,
-            env: &cns_system::variable,
-            network: &network,
-            databases: match &faulty {
-                Some(faulty) => Rc::<DatabasesWithFaults>::clone(faulty),
-                None => databases,
-            },
-            failed: None,
-            seed,
-        };
-        let result = cns_vm::run(self.module, self.limits, host);
-        let mut lines = network.faults();
-        lines.extend(faulty.iter().flat_map(|faulty| faulty.faults()));
-        lines.sort_by_key(|(time, _)| *time);
-        (result, lines)
-    }
-
-    /// If something is wrong with the server, a run says nothing about the program.
-    fn check_server(&self) -> Result<(), Failure> {
-        let problem = self.server.as_ref().and_then(|server| server.problem());
-        problem.map_or(Ok(()), |why| Err(Failure::Other(why)))
-    }
-
-    /// Runs the program once, and shows everything.
-    fn show(&self, seed: Option<u64>) -> Result<(), Failure> {
-        let disk = Rc::<SimulatedDisk>::default();
-        let (result, faults) = self.run(seed, &mut io::stdout().lock(), &disk);
-        let result = show_result(result);
-        let changes = disk.changes();
-        if !changes.is_empty() {
-            let mut lines = vec![
-                "This run was simulated, and nothing on the disk has changed. These files would have:"
-                    .to_string(),
-            ];
-            let shown = changes.iter().take(MAX_LINES);
-            lines.extend(shown.map(|path| format!("  {path}")));
-            let hidden = changes.len().saturating_sub(MAX_LINES);
-            if hidden > 0 {
-                lines.push(format!("  ... {hidden} more ..."));
-            }
-            say(&lines.join("\n"));
-        }
-        if !faults.is_empty() {
-            let mut lines = vec!["This went wrong because of --faults:".to_string()];
-            // The last ones are the most likely reason if the program has stopped.
-            let hidden = faults.len().saturating_sub(MAX_LINES);
-            if hidden > 0 {
-                lines.push(format!("  ... {hidden} more ..."));
-            }
-            let shown = faults[hidden..].iter();
-            lines.extend(shown.map(|(_, fault)| format!("  {fault}")));
-            say(&lines.join("\n"));
-        }
-        self.check_server()?;
-        result
-    }
-
-    /// Looks for a seed that stops the program, starting at 1.
-    fn try_seeds(&self, seeds: u64) -> Result<(), Failure> {
-        for seed in 1..=seeds {
-            let (result, _) = self.run(Some(seed), &mut io::sink(), &Rc::default());
-            self.check_server()?;
-            if result.is_ok() {
-                continue;
-            }
-            // A seed always gives the same run, so there was no need to keep the output.
-            let result = self.show(Some(seed));
-            let faults = if self.faults { " --faults" } else { "" };
-            let server = match self.server {
-                Some(_) => " and the same --database",
-                None => "",
-            };
-            say(&format!(
-                "This was seed {seed}. To repeat it, use --seed {seed}{faults}{server}"
-            ));
-            return result;
-        }
-        println!("no seed from 1 to {seeds} stops the program");
-        Ok(())
     }
 }
 

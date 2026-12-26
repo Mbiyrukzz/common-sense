@@ -27,6 +27,7 @@ cargo build --release
 | Command | Does |
 |---|---|
 | `cns run [file]` | Runs a `.cns` source or `.csbc` bytecode file |
+| `cns test [file] [name]` | Runs the [tests](docs/language.md#tests), each one with many orders of its tasks |
 | `cns check [file]` | Reports errors without running |
 | `cns build [file] [-o out]` | Compiles to bytecode |
 | `cns build --native [file] [-o out]` | Makes a program that needs no `cns` and is [much faster](docs/language.md#native-programs) |
@@ -34,10 +35,10 @@ cargo build --release
 | `cns effects [file]` | Shows which packages use files, the network, databases or environment variables, how, and whether they may |
 
 `cns help` lists the options of `run`, such as limits. `--seeds 1000` runs a program with tasks in many
-orders to find mistakes, and `--seed` repeats one of these runs exactly. In such runs, services and
-those who send them requests are in the same program, as in `examples/stock/src/test.cns`. With
-`--faults`, some requests and some calls to databases fail, get lost or come late, as in
-`examples/stock/src/faults.cns`. `examples/library.cns` uses a database.
+orders to find mistakes, and `--seed` repeats one of these runs exactly. With `--faults`, some requests
+and some calls to databases fail, get lost or come late. `cns test` does all this for each test. There, services and
+those who send them requests are in the same program, as in `examples/stock/src/shop_test.cns`. `examples/library.cns`
+uses a database.
 
 Without a file, these work on the project in the current folder: the one with a
 `common.toml`, which starts at `src/main.cns`. `examples/stock` is one, with a service that answers
@@ -123,6 +124,7 @@ before it counts. `release/README.md` is what others read there.
 - [Design for JSON from structs](docs/json.md)
 - [Design for databases](docs/databases.md)
 - [Design for native programs](docs/native.md)
+- [Design for tests](docs/tools.md)
 
 ## Licence
 

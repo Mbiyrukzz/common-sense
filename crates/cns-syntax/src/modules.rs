@@ -28,9 +28,22 @@ pub fn is_std(source: &str) -> bool {
     source.starts_with("<std/")
 }
 
+/// What to do with the tests of a program. Those of other packages are always left out.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Tests {
+    /// It is as if they were not there. Only their grammar has to be right.
+    #[default]
+    LeftOut,
+    /// They are a part of the program, which still starts at `main`.
+    Included,
+    /// The program is there for its tests, so it needs no `main`.
+    Wanted,
+}
+
 /// A whole program as written.
 #[derive(Debug, Default)]
 pub struct Program {
+    pub tests: Tests,
     /// The first one is where the program starts.
     pub modules: Vec<Module>,
     pub sources: Sources,
@@ -96,14 +109,30 @@ pub struct Missing {
 /// The program is only meaningful if no diagnostics are returned with it.
 pub fn load(
     path: &str,
+    text: Text,
+    others: Vec<(String, Text)>,
+    packages: &[Package],
+    find: &mut Find,
+) -> (Program, Vec<Diagnostic>) {
+    load_with(Tests::LeftOut, path, text, others, packages, find)
+}
+
+/// The same with the tests of the first package.
+pub fn load_with(
+    tests: Tests,
+    path: &str,
     (name, text): Text,
     others: Vec<(String, Text)>,
     packages: &[Package],
     find: &mut Find,
 ) -> (Program, Vec<Diagnostic>) {
+    let program = Program {
+        tests,
+        ..Program::default()
+    };
     let mut loader = Loader {
         packages,
-        program: Program::default(),
+        program,
         known: HashMap::new(),
         needs_sql: false,
         needs_json: false,
@@ -166,8 +195,14 @@ impl Loader<'_> {
         let start = self.program.sources.add(name, text)?;
         let source = self.program.sources.files().last()?;
         let before = self.diags.len();
-        let tokens = lexer::lex(&source.text, start, &mut self.diags);
+        let mut tokens = lexer::lex(&source.text, start, &mut self.diags);
         let mut file = parser::parse(&tokens, package == STD, &mut self.diags);
+        if package != 0 || self.program.tests == Tests::LeftOut {
+            // Whatever only they need is not a part of the program either.
+            for test in file.tests.drain(..).rev() {
+                tokens.drain(test.tokens);
+            }
+        }
         self.needs_sql |= derive::needs_sql(&tokens);
         self.needs_json |= derive::needs_json(&tokens);
         // After other mistakes, a part of the file can be missing.

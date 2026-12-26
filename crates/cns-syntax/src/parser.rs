@@ -47,6 +47,8 @@ pub fn parse(tokens: &[Token], in_std: bool, diags: &mut Vec<Diagnostic>) -> Fil
             let types = structs.len() + enums.len() + traits.len();
             let late = types + funcs.len() > 0;
             p.import(late).map(|i| file.imports.push(i))
+        } else if p.is_test() {
+            p.test().map(|t| file.tests.push(t))
         } else {
             let public = p.eat(&Tok::Pub);
             match p.peek() {
@@ -248,6 +250,72 @@ impl<'t> Parser<'t, '_> {
             ));
         }
         Ok(Import { path, span, name })
+    }
+
+    /// `test` is a name like any other, except before the name of a test.
+    fn is_test(&self) -> bool {
+        // There is at least the end of the code after it.
+        self.peek() == &Tok::Ident("test".to_string())
+            && matches!(self.tokens[self.pos + 1].tok, Tok::Str(_))
+    }
+
+    fn test(&mut self) -> Parse<Test> {
+        let start = self.pos;
+        let keyword = self.advance().span;
+        let span = self.span();
+        let name = match self.peek() {
+            Tok::Str(parts) => match &parts[..] {
+                [StrTok::Text(text)] if text.contains(char::is_control) => {
+                    let message = "the name of a test is a single line";
+                    let label = "this has a break or another character that cannot be seen";
+                    return self.fail(Diagnostic::new("E0201", span, message, label));
+                }
+                [StrTok::Text(text)] if !text.trim().is_empty() => text.clone(),
+                [] | [StrTok::Text(_)] => {
+                    let message = "a test needs a name";
+                    let diag = Diagnostic::new("E0201", span, message, "nothing in here");
+                    let help = "say what has to be true, as in `test \"nobody pays twice\"`";
+                    return self.fail(diag.help(help));
+                }
+                _ => {
+                    let message = "the name of a test is always the same";
+                    let label = "`${...}` cannot be used here";
+                    return self.fail(Diagnostic::new("E0201", span, message, label));
+                }
+            },
+            _ => return self.unexpected("the name of the test"),
+        };
+        self.advance();
+        let word = |tok: &Tok, word: &str| matches!(tok, Tok::Ident(name) if name == word);
+        let has_faults = word(self.peek(), "with");
+        if has_faults {
+            self.advance();
+            if !word(self.peek(), "faults") {
+                return self.unexpected("`faults`");
+            }
+            self.advance();
+        }
+        let body = self.block()?;
+        let func = Func {
+            public: false,
+            name: Ident {
+                name: format!("test \"{name}\""),
+                span: keyword.to(span),
+            },
+            type_params: Vec::new(),
+            receiver: None,
+            params: Vec::new(),
+            ret: None,
+            has_body: true,
+            is_derived: false,
+            body,
+        };
+        Ok(Test {
+            name,
+            has_faults,
+            func,
+            tokens: start..self.pos,
+        })
     }
 
     fn structure(&mut self, public: bool) -> Parse<Struct> {

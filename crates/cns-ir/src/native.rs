@@ -915,6 +915,7 @@ impl Emitter<'_, '_> {
                 let place = self.place(block.end_span);
                 line!(self.out, "    cns_stop({place}, cns_not_true({text}));");
             }
+            Terminator::Stop { .. } => unreachable!("native programs have no tests"),
             Terminator::Open => unreachable!("reachable blocks are finished"),
         }
     }

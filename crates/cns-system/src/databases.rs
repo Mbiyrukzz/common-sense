@@ -118,6 +118,12 @@ impl SimulatedDatabases {
         }
     }
 
+    /// False if this would have been the same with any other seed, as far as databases can tell.
+    pub fn has_used_seed(&self) -> bool {
+        let own = self.own.get();
+        self.servers.has_used_seed() || own.is_some_and(|own| own.simulated.has_used_seed())
+    }
+
     fn own(&self) -> Result<&Own, SqlError> {
         if let Some(own) = self.own.get() {
             return Ok(own);

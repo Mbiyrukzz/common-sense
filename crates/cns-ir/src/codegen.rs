@@ -246,7 +246,7 @@ pub fn reachable(blocks: &[Block], next: &[BlockId]) -> Vec<BlockId> {
             Terminator::Goto(next) => work.push((next, false)),
             // `no` is visited first so that `yes` ends up right after `id`.
             Terminator::Branch { yes, no, .. } => work.extend([(yes, false), (no, false)]),
-            Terminator::Return(_) | Terminator::Fail(_) => {}
+            Terminator::Return(_) | Terminator::Fail(_) | Terminator::Stop { .. } => {}
             Terminator::Open => unreachable!("reachable blocks are finished"),
         }
     }
@@ -414,6 +414,11 @@ impl Emitter<'_> {
             Terminator::Fail(condition) => {
                 let text = self.consts.add(Const::Str(self.lines.text(condition)));
                 self.emit(Instr::Fail { text }, span);
+            }
+            Terminator::Stop { what, why } => {
+                let text = self.consts.add(Const::Str(self.lines.text(what)));
+                let why = self.reg(why);
+                self.emit(Instr::Stop { text, why }, span);
             }
             Terminator::Open => unreachable!("reachable blocks are finished"),
         }

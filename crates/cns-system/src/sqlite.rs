@@ -83,7 +83,20 @@ fn lock<T>(of: &Mutex<T>) -> MutexGuard<'_, T> {
 pub struct Simulated {
     /// Another database, only for its functions. They do what ours do for any other time.
     dates: Arc<Mutex<Connection>>,
-    random: Arc<Mutex<Random>>,
+    random: Arc<Mutex<Numbers>>,
+}
+
+/// Random numbers, and whether anything was done with them.
+struct Numbers {
+    random: Random,
+    used: bool,
+}
+
+impl Numbers {
+    fn next(&mut self) -> u64 {
+        self.used = true;
+        self.random.number()
+    }
 }
 
 impl Simulated {
@@ -91,8 +104,16 @@ impl Simulated {
         let dates = Connection::open_in_memory().map_err(|error| failed(error.to_string()))?;
         Ok(Simulated {
             dates: Arc::new(Mutex::new(dates)),
-            random: Arc::new(Mutex::new(Random::new(seed))),
+            random: Arc::new(Mutex::new(Numbers {
+                random: Random::new(seed),
+                used: false,
+            })),
         })
+    }
+
+    /// True if there was a query that needed the seed.
+    pub fn has_used_seed(&self) -> bool {
+        lock(&self.random).used
     }
 }
 
@@ -645,7 +666,7 @@ fn replace_functions(
     let random = Arc::clone(&simulated.random);
     connection.create_scalar_function("random", 0, always, move |_| {
         // As in SQLite, `abs` has to work with it.
-        Ok((lock(&random).number() as i64).max(-i64::MAX))
+        Ok((lock(&random).next() as i64).max(-i64::MAX))
     })?;
     let random = Arc::clone(&simulated.random);
     connection.create_scalar_function("randomblob", 1, always, move |args| {
@@ -659,7 +680,7 @@ fn replace_functions(
         let mut random = lock(&random);
         let mut bytes = Vec::with_capacity(count + 8);
         while bytes.len() < count {
-            bytes.extend(random.number().to_le_bytes());
+            bytes.extend(random.next().to_le_bytes());
         }
         bytes.truncate(count);
         Ok(bytes)

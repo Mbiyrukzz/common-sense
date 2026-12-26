@@ -1,0 +1,105 @@
+// Tries the service out. No port is opened, and each seed has another order of the tasks:
+//
+//     cns test
+
+import std/http
+import std/sql
+import buying
+import shop
+
+fn new_shop() -> Result<shop.Shop, sql.Error> { return Ok(shop.Shop { db: sql.memory(shop.tables())? }) }
+
+// `answer` is a method like any other, so many tests need no network.
+test "wrong requests get an answer that says why" {
+    let tea_shop = new_shop()?
+    let wrong = tea_shop.answer(http.Request.new("POST", "/orders").with_json(["item": "tea"]))
+    assert(wrong.status == 400 && wrong.body == "count: missing")
+    assert(tea_shop.answer(http.Request.new("DELETE", "/stock/tea")).status == 404)
+}
+
+// Gives the status.
+fn order(id: Option<String>, count: Int) -> Result<Int, http.Error> {
+    let order = shop.Order { id: id, item: "tea", count: count }
+    return Ok(http.post("http://localhost:8080/orders", order)?.status)
+}
+
+// Sends the same order three times at the same time, and gives all statuses.
+fn order_thrice(id: Option<String>, count: Int) -> Result<String, http.Error> {
+    scope {
+        let answers = [spawn order(id, count), spawn order(id, count), spawn order(id, count)].wait_all()
+        var statuses = [answers[0]?, answers[1]?, answers[2]?]
+        statuses.sort()
+        return Ok("${statuses[0]} ${statuses[1]} ${statuses[2]}")
+    }
+}
+
+fn get(path: String) -> Result<String, http.Error> {
+    let response = http.get("http://localhost:8080${path}")?
+    return Ok("${response.status} ${response.body}")
+}
+
+test "nobody gets what is not there, and an id counts once" {
+    scope {
+        let server = spawn http.serve(8080, new_shop()?)
+        assert(get("/stock/${http.encode("green tea")}")? == "200 3")
+        assert(get("/stock/coffee")? == "404 we do not sell coffee")
+
+        // Three want four of ten. Whoever is last gets none.
+        assert(order_thrice(None, 4)? == "201 201 409")
+        assert(get("/stock/tea")? == "200 2")
+        // With an id, it is one order that arrives three times.
+        assert(order_thrice(Some("a"), 1)? == "201 201 201")
+        assert(get("/stock/tea")? == "200 1")
+        // An order that came to nothing stays like that too.
+        assert(order_thrice(Some("b"), 2)? == "409 409 409")
+        assert(get("/stock/tea")? == "200 1")
+        server.cancel()
+    }
+}
+
+// How many are left. Asking again does no harm.
+fn left(item: String) -> Int {
+    while true {
+        match http.get("http://localhost:8080/stock/${item}") {
+            Ok(response) => match response.body.parse_int() { Some(count) => return count, None => {} }
+            Err(_) => {}
+        }
+    }
+    return 0
+}
+
+// The network has faults, and the shop breaks down again and again.
+test "nothing is ordered twice or forgotten" with faults {
+    let db = sql.memory(shop.tables())?
+    scope {
+        let customers = [
+            spawn buying.order("a", "tea", 1),
+            spawn buying.order("b", "tea", 2),
+            spawn buying.order("c", "tea", 3),
+            spawn buying.order("d", "tea", 4),
+        ]
+        // Whatever the shop is doing, it stops in the middle of it.
+        for i in 1..20 {
+            let server = spawn http.serve(8080, shop.Shop { db: db })
+            sleep(Duration.milliseconds(i))
+            server.cancel()
+        }
+        let server = spawn http.serve(8080, shop.Shop { db: db })
+        let outcomes = customers.wait_all()
+        // Some requests arrive when nobody expects them any more.
+        sleep(Duration.minutes(5))
+        var most = 10
+        var least = 10
+        for i in 0..outcomes.len() {
+            match outcomes[i] {
+                Ordered => { most -= i + 1; least -= i + 1 }
+                NotOrdered(why) => print(why)
+                Unknown => least -= i + 1
+            }
+        }
+        let left = left("tea")
+        print("${left} left")
+        assert(left >= least && left <= most)
+        server.cancel()
+    }
+}

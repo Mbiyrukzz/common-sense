@@ -13,7 +13,8 @@ mod sql;
 pub use derive::{FROM_CELL, FROM_JSON, HIDDEN, ROWS, SQL, TO_JSON, TO_SQL};
 pub use diag::{Diagnostic, Span};
 pub use modules::{
-    ENTRY, Missing, Module, Package, Program, STD, STD_JSON, STD_SQL, Text, Wanted, is_std, load,
+    ENTRY, Missing, Module, Package, Program, STD, STD_JSON, STD_SQL, Tests, Text, Wanted, is_std,
+    load, load_with,
 };
 pub use source::{MAX_SOURCE, Source, Sources};
 

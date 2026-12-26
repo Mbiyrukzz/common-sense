@@ -62,6 +62,10 @@ The instruction set is defined in one table in
 - With a seed, the next task is a random one, and so is the length of its turn: 1, 2, 4 or up to 1,024 units. In half of
   the seeds, all turns have one unit. Mistakes that need tasks to change places at every step would be very rare otherwise.
 - `Fail` stops the program, and names a constant with the text of the condition that is false.
+- `Stop` does this for `?` in a test. The constant has the text of what gives no value, and a register has a String that says what it
+  gives instead. Only tests have this instruction, and they are never in a `.csbc` file. The VM starts them with
+  `run_from`, which can start at any function that takes nothing and gives nothing. That also says whether there was more
+  than one task. If not, and if no database has used the seed, all other seeds would do the same.
 - Only the seed decides who is next. Nothing in the VM depends on time or on addresses in memory,
   so a run with the same seed, clock, files and program is the same. With `--faults`, the seed also decides which requests go
   wrong, in `faults.rs`. The VM itself knows nothing of that: only `SimulatedNetwork` does. For databases, this is

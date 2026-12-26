@@ -444,6 +444,67 @@ fn transfers_keep_their_sum() {
     });
 }
 
+/// `cns test` finds the same with the same seed, and leaves nothing on the server.
+#[test]
+fn tests_run_with_a_server() {
+    const TESTS: &str = r#"
+test "nothing is needed" { assert(1 + 1 == 2) }
+
+test "the sum stays" {
+    let db = open()?
+    scope {
+        for i in 0..5 { spawn mover(db, i) }
+        spawn checks(db)
+    }
+    check(db)
+}
+
+test "it is a new one" {
+    let db = open()?
+    assert(count(db, sql"select count(*) from moves") == 0)
+}
+"#;
+    let test = |dir: &Path, server: &Server, args: &[&str]| {
+        let mut command = start::cns(dir, &["test", "main.cns"]);
+        command.args(args).env("DATABASE_URL", wanted(server));
+        let output = command.output().unwrap();
+        assert_eq!(as_text(&output.stderr), "");
+        (output.status.code(), as_text(&output.stdout))
+    };
+    alone_with_each(|server| {
+        let source = |how: &str| TRANSFERS.replace("MOVE", how) + MOVERS + TESTS;
+        let url = server.url();
+        let dir = folder(&name(server, "tested"), &source(WHOLE));
+        let args = ["--database", &url, "--seeds", "20"];
+        let passed = "main: nothing is needed ... ok\nmain: the sum stays ... ok\n\
+                      main: it is a new one ... ok\nall 3 tests passed\n";
+        assert_eq!(test(&dir, server, &args), (Some(0), passed.to_string()));
+
+        let forgotten = WHOLE
+            .replace("let change = db.begin()?", "let change = db")
+            .replace("return change.commit()", "return Ok(3)");
+        let dir = folder(&name(server, "tested-forgotten"), &source(&forgotten));
+        let (_, _, err) = cns(&dir, server, &["--seeds", "40"]);
+        let seed = err.split("This was seed ").nth(1).unwrap();
+        let seed = seed.split('.').next().unwrap();
+        let (code, out) = test(&dir, server, &["--database", &url, "the sum"]);
+        assert_eq!(code, Some(3), "{out}");
+        let first = format!("main: the sum stays ... stopped with seed {seed}\n");
+        assert!(out.starts_with(&first), "{out}");
+        let hint = format!(
+            "To repeat it, use: cns test --seed {seed} main.cns \"the sum stays\"\n\
+             This also needs the same --database\n"
+        );
+        assert!(out.contains(&hint), "{out}");
+        assert_eq!(server.databases("cns_run_"), BTreeSet::new());
+
+        // Without a server, the test says what is missing.
+        let (code, out) = test(&dir, server, &["it is"]);
+        assert_eq!(code, Some(3), "{out}");
+        assert!(out.contains("--database"), "{out}");
+    });
+}
+
 /// Stops the same transfer after each half of a millisecond. Each query takes a whole one, however long
 /// the server really needs.
 #[test]

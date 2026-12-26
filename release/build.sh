@@ -49,7 +49,7 @@ says 6765 "$cns" run examples/fibonacci.cns
 "$cns" build --native examples/fibonacci.cns -o "$try/fibonacci"
 says 6765 "$try/fibonacci"
 # This one has HTTP and a database in it, so it needs all of the libraries.
-(cd examples/stock && "$cns" run --seeds 20 src/test.cns && "$cns" build --native -o "$try/stock")
+(cd examples/stock && "$cns" test && "$cns" build --native -o "$try/stock")
 "$cns" run examples/library.cns > "$try/simulated"
 "$cns" build --native examples/library.cns -o "$try/library"
 (cd "$try" && ./library > real)

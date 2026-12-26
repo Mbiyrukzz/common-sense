@@ -30,6 +30,7 @@ pub fn lower(program: &hir::Program, layouts: &Layouts, func: &hir::Func) -> Bod
         scopes: 0,
         aliases: Vec::new(),
         old: None,
+        failure: None,
         declared: (0..func.locals.len()).map(|i| i < func.params).collect(),
         open: Vec::new(),
     };
@@ -114,6 +115,8 @@ pub struct Lower<'a> {
     aliases: Vec<AliasId>,
     /// The element that is being assigned to, for reading its old value.
     pub old: Option<Target>,
+    /// The error that `?` in a test is just turning into text.
+    failure: Option<Slots>,
     /// Which variables have been given their first value.
     declared: Vec<bool>,
     /// The variables of all blocks around the current statement.
@@ -522,7 +525,9 @@ impl Lower<'_> {
                     owned: slots.owned,
                 }
             }
-            ExprKind::Try(inner) => self.try_operand(inner, expr.span),
+            ExprKind::Try(inner) => self.try_operand(inner, None, expr.span),
+            ExprKind::TryInTest { value, why } => self.try_operand(value, Some(why), expr.span),
+            ExprKind::Failure => self.failure.expect("only in what `?` says"),
             _ => {
                 let temp = self.temp(expr.ty);
                 self.expr_into(expr, temp.first);
@@ -715,15 +720,46 @@ impl Lower<'_> {
     }
 
     /// Evaluates `inner?`: returns from the function if it failed, and gives the
-    /// slots of the value inside otherwise.
-    fn try_operand(&mut self, inner: &Expr, span: Span) -> Slots {
+    /// slots of the value inside otherwise. In a test, `why` is what it stops with.
+    fn try_operand(&mut self, inner: &Expr, why: Option<&Expr>, span: Span) -> Slots {
         let whole = self.operand(inner);
         let (success, failure) = (self.new_block(), self.new_block());
         self.branch_on_variant(whole.first, 0, success, failure, span);
 
-        // The error keeps its type, but the function may return another Result.
         self.current = failure;
         let outer_temps = self.used_temps.len();
+        match why {
+            Some(why) => self.stop_without_value(inner, whole, why, span),
+            None => self.pass_on(inner, whole, span),
+        }
+        self.forget_temps(outer_temps);
+
+        self.current = success;
+        let (start, ty) = self.layouts.payload(inner.ty, 0)[0];
+        Slots {
+            first: whole.first + start,
+            count: self.layouts.slots(ty).len(),
+            owned: whole.owned,
+        }
+    }
+
+    /// Stops the program because `inner` has no value, which is in `whole`.
+    fn stop_without_value(&mut self, inner: &Expr, whole: Slots, why: &Expr, span: Span) {
+        let error = self.layouts.payload(inner.ty, 1).first();
+        self.failure = error.map(|&(start, ty)| Slots {
+            first: whole.first + start,
+            count: self.layouts.slots(ty).len(),
+            owned: false,
+        });
+        let why = self.operand(why).first;
+        self.failure = None;
+        let what = inner.span;
+        self.end(Terminator::Stop { what, why }, span);
+    }
+
+    /// Returns what is in `whole`, which has no value.
+    fn pass_on(&mut self, inner: &Expr, whole: Slots, span: Span) {
+        // The error keeps its type, but the function may return another Result.
         let ret = self.func.ret;
         let failed = self.temp(ret);
         let layouts = self.layouts;
@@ -740,15 +776,6 @@ impl Lower<'_> {
         self.cancel_scopes(0, span);
         let values = self.returned.iter().copied().chain(failed.iter());
         self.end(Terminator::Return(values.collect()), span);
-        self.forget_temps(outer_temps);
-
-        self.current = success;
-        let (start, ty) = layouts.payload(inner.ty, 0)[0];
-        Slots {
-            first: whole.first + start,
-            count: layouts.slots(ty).len(),
-            owned: whole.owned,
-        }
     }
 
     /// Runs the arm that fits. If the `match` produces a value, it ends up in
@@ -846,7 +873,12 @@ impl Lower<'_> {
             }
             ExprKind::Bool(b) => Rvalue::Bool(*b),
             ExprKind::Str(s) => Rvalue::Str(s.clone()),
-            ExprKind::Place(_) | ExprKind::Move(_) | ExprKind::Field(..) | ExprKind::Try(_) => {
+            ExprKind::Place(_)
+            | ExprKind::Move(_)
+            | ExprKind::Field(..)
+            | ExprKind::Try(_)
+            | ExprKind::TryInTest { .. }
+            | ExprKind::Failure => {
                 let from = self.operand(expr);
                 self.copy_slots(from, dst, span);
                 return self.reuse_temps(outer_temps, span);
@@ -1021,6 +1053,7 @@ pub fn in_place(expr: &Expr) -> Option<&Place> {
     match &expr.kind {
         ExprKind::Place(place) | ExprKind::Move(place) => Some(place),
         ExprKind::Field(inner, _) | ExprKind::Try(inner) => in_place(inner),
+        ExprKind::TryInTest { value, .. } => in_place(value),
         _ => None,
     }
 }

@@ -100,7 +100,7 @@ This is the first launch, as a preview that says so.
 2. Everything around the language: a licence, which is *done* (MIT or Apache 2.0), tests that run by themselves for each change, and `cns` to
    download for Linux and macOS, with the licences of the libraries that are in it. Tests and downloads are there, but have not run on GitHub yet. For
    macOS, both only start by hand until somebody has seen them work.
-3. For each day: `cns new`, `cns test`, which finds the tests and runs them with many seeds, and `cns fmt`.
+3. For each day: `cns new`, [`cns test`](tools.md), which finds the tests and runs them with many seeds, and `cns fmt`. `cns test` is *done.*
 4. An extension for VS Code, with colours and the errors of `cns check` while typing.
 5. Queries are checked against the tables when compiling.
 6. Two or three programs of several hundred lines, to find what is missing or annoying in the language. What they need most is

@@ -8,6 +8,20 @@ pub struct File {
     pub enums: Vec<Enum>,
     pub traits: Vec<Trait>,
     pub funcs: Vec<Func>,
+    /// Only if somebody asked for them, see `Tests`.
+    pub tests: Vec<Test>,
+}
+
+/// `test "name" { ... }`, or `test "name" with faults { ... }`
+#[derive(Debug)]
+pub struct Test {
+    pub name: String,
+    /// True if requests and calls to databases go wrong in it.
+    pub has_faults: bool,
+    /// What it does. The name of this function has spaces in it, so nothing can call it.
+    pub func: Func,
+    /// Which tokens of the file it consists of.
+    pub tokens: std::ops::Range<usize>,
 }
 
 #[derive(Clone, Debug)]
