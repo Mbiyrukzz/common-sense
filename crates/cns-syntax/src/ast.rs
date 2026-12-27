@@ -113,6 +113,8 @@ pub struct Variant {
     pub name: Ident,
     /// The types of the values that come with this variant.
     pub payload: Vec<TypeExpr>,
+    /// Where `from` is, as in `Disk(from FileError)`, if `?` may make this out of such an error.
+    pub from: Option<Span>,
     /// Its name in JSON if that is another one, as in `Open as "open"`.
     pub in_json: Option<Ident>,
 }

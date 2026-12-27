@@ -410,8 +410,10 @@ impl<'t> Parser<'t, '_> {
             }
             let name = self.ident("a variant name")?;
             let mut payload = Vec::new();
+            let mut from = None;
             if self.eat(&Tok::LParen) {
                 loop {
+                    from = from.or(self.eat_from());
                     payload.push(self.ty()?);
                     if !self.eat(&Tok::Comma) || self.peek() == &Tok::RParen {
                         break;
@@ -423,6 +425,7 @@ impl<'t> Parser<'t, '_> {
             variants.push(Variant {
                 name,
                 payload,
+                from,
                 in_json,
             });
             self.end_of_field()?;
@@ -612,7 +615,13 @@ impl<'t> Parser<'t, '_> {
         })
     }
 
-    /// Fields are separated by commas, line breaks or both.
+    /// `from` in front of the type of an error. Without a type after it, it is one itself.
+    fn eat_from(&mut self) -> Option<Span> {
+        let next = self.tokens.get(self.pos + 1).map(|token| &token.tok);
+        let is_from = self.peek() == &Tok::Ident("from".to_string());
+        (is_from && matches!(next, Some(Tok::Ident(_)))).then(|| self.advance().span)
+    }
+
     /// `as`, which is a name like any other in all other places.
     fn eat_as(&mut self) -> bool {
         let is_as = self.peek() == &Tok::Ident("as".to_string()) && !self.token().newline;
@@ -643,6 +652,7 @@ impl<'t> Parser<'t, '_> {
         Ok(Some(Ident { name, span }))
     }
 
+    /// Fields are separated by commas, line breaks or both.
     fn end_of_field(&mut self) -> Parse<()> {
         if self.eat(&Tok::Comma) || self.token().newline || self.peek() == &Tok::RBrace {
             Ok(())

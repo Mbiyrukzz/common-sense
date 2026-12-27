@@ -257,7 +257,7 @@ These are built in, and their variants are written without the enum's name:
 
 `value?` gives the value inside. If there is none, the function returns the
 `None` or `Err` at once, so it must return an Option, or a Result with the same
-error type.
+error type. An enum can also have a [place for errors of another type](#errors-of-another-type).
 
 `None`, `Ok` and `Err` need to know their full type from where they are used: a
 declared variable, a parameter, a field or a return type. A `?` in between does not change that, so in
@@ -265,6 +265,35 @@ declared variable, a parameter, a field or a return type. A `?` in between does 
 
 A call that returns a Result cannot be used as a statement. Handle the Result,
 or ignore it openly with `let _ = save()`.
+
+### Errors of another type
+
+A function that does several things can fail in several ways. `from` in an enum says into which variant `?` puts an error of this type:
+
+```
+enum Problem {
+    NotAllowed
+    Disk(from FileError)
+    Wrong(from String)
+}
+
+fn total(path: String) -> Result<Int, Problem> {
+    let text = File.read(path)?                // a FileError becomes a Problem.Disk
+    let numbers: List<Int> = from_json(text.parse_json()?)?    // a String becomes a Problem.Wrong
+    var sum = 0
+    for number in numbers { sum += number }
+    return Ok(sum)
+}
+```
+
+- Without `from`, nothing changes: `?` then only passes on errors of the same type.
+- A variant with `from` has only this one value. It is still an ordinary variant, for `match` as well as for `Problem.Wrong("...")`.
+- There can only be one for each type, or it would not be clear which one `?` makes. In a generic enum, this also goes for types that could turn out to be the same, such as
+  `from E` and `from FileError`.
+- Only `?` does this, and only one step: if `Problem` were in a variant of another enum, a FileError would not get there by itself.
+- `from` is a name like any other in all other places.
+
+`examples/rooms` uses this for the errors of its database and for requests that make no sense.
 
 ## Lists
 
@@ -2549,6 +2578,7 @@ Functions that the program never calls do not count. A debugger such as `gdb` sh
 ## Reserved words
 
 `self` is only for [methods](#methods).
-`test`, `with` and `faults` are only special in the first line of a [test](#tests).
+`test`, `with` and `faults` are only special in the first line of a [test](#tests), and `from` only in front of the
+[type of an error](#errors-of-another-type).
 `const actor unsafe` are set aside for later.
 `impl`, `async` and `await` are rejected on purpose; see [decisions](decisions.md).

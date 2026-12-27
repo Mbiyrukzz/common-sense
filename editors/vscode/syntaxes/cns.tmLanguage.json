@@ -298,6 +298,11 @@
           "match": "\\b(?:if|else|match|while|for|in|break|continue|return|scope|spawn|import)\\b"
         },
         {
+          "$comment": "`Disk(from FileError)`. It is a name like any other if no type comes after it.",
+          "name": "keyword.control.from.cns",
+          "match": "(?<=\\()\\s*from(?=\\s+[\\p{L}_])"
+        },
+        {
           "name": "keyword.control.limit.cns",
           "match": "(?<=\\bscope\\s)\\s*limit\\b"
         },

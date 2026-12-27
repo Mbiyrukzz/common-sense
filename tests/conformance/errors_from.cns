@@ -1,0 +1,113 @@
+// options: --now 2026-01-01T00:00:00Z
+// `?` puts an error into the variant that says `from`.
+
+enum Problem {
+    NotAllowed
+    Disk(from FileError)
+    Wrong(from String)
+    // This one is only made by hand.
+    Missing(String)
+    Many(from Mistakes)
+
+    fn to_string(self) -> String {
+        return match self {
+            NotAllowed => "not allowed"
+            Disk(error) => "disk: ${error}"
+            Wrong(why) => "wrong: ${why}"
+            Missing(what) => "no ${what}"
+            Many(mistakes) => "${mistakes.lines.len()} mistakes, the last in line ${mistakes.lines[mistakes.lines.len() - 1]}"
+        }
+    }
+}
+
+struct Mistakes { lines: List<Int> }
+
+fn number(text: String) -> Result<Int, String> {
+    return match text.parse_int() { Some(number) => Ok(number), None => Err("`${text}` is no number") }
+}
+
+fn check(text: String) -> Result<Int, Mistakes> {
+    var lines: List<Int> = []
+    let all = text.split("\n")
+    for i in 0..all.len() { if all[i] == "" { lines.push(i + 1) } }
+    if lines.len() > 0 { return Err(Mistakes { lines: lines }) }
+    return Ok(all.len())
+}
+
+fn use_all(path: String, text: String) -> Result<Int, Problem> {
+    if text == "secret" { return Err(Problem.NotAllowed) }
+    if text == "nothing" { return Err(Problem.Missing("text")) }
+    if path != "" { File.read(path)? }
+    let lines = check(text)?
+    // An error of the function's own type stays as it is.
+    return Ok(more(text)? + lines)
+}
+
+fn more(text: String) -> Result<Int, Problem> { return Ok(number(text)? * 10) }
+
+fn show(result: Result<Int, Problem>) {
+    match result { Ok(number) => print(number), Err(problem) => print(problem) }
+}
+
+// The type of the value is still known from where it is used.
+fn numbers(text: String) -> Result<List<Int>, Problem> {
+    let found: List<Int> = from_json(text.parse_json()?)?
+    return Ok(found)
+}
+
+// An open type can be the error.
+enum Around<E> {
+    Later(Int)
+    Now(from E)
+}
+
+fn around<E>(result: take Result<Int, E>) -> Result<Int, Around<E>> { return Ok(result? + 1) }
+
+fn kind<E>(result: Result<Int, Around<E>>) -> String {
+    return match result {
+        Ok(number) => "ok ${number}"
+        Err(error) => match error { Later(_) => "later", Now(_) => "now" }
+    }
+}
+
+// What is in a scope ends first, and `mut` gives back what it has.
+fn first_of(texts: List<String>, seen: mut List<String>) -> Result<Int, Problem> {
+    scope {
+        spawn wait_long()
+        for text in texts {
+            seen.push(text)
+            let found = spawn number(text)
+            found.wait()?
+        }
+    }
+    return Ok(texts.len())
+}
+
+fn wait_long() { sleep(Duration.hours(1)) }
+
+struct Outer { from: Int }
+
+fn main() {
+    show(use_all("", "1"))                       // expect: 11
+    show(use_all("", "secret"))                  // expect: not allowed
+    show(use_all("", "nothing"))                 // expect: no text
+    show(use_all("cns-test-nothing", "1"))       // expect: disk: there is no such file or folder
+    show(use_all("", "x"))                       // expect: wrong: `x` is no number
+    show(use_all("", "a\n\nb\n"))                // expect: 2 mistakes, the last in line 4
+
+    match numbers("[1, 2]") { Ok(all) => print(all.len()), Err(problem) => print(problem) }    // expect: 2
+    match numbers("[1, true]") { Ok(all) => print(all.len()), Err(problem) => print(problem) } // expect: wrong: [1]: expected a whole number, found a boolean
+
+    print(kind(around(number("4"))))             // expect: ok 5
+    print(kind(around(number("a"))))             // expect: now
+    print(kind(around(check(""))))               // expect: now
+    print(kind(around(around(number("a")))))     // expect: now
+
+    var seen: List<String> = []
+    show(first_of(["1", "b", "3"], mut seen))    // expect: wrong: `b` is no number
+    print(seen.join(" "))                        // expect: 1 b
+
+    // `from` is a name like any other.
+    let from = Outer { from: 1 }
+    print(from.from)                             // expect: 1
+}

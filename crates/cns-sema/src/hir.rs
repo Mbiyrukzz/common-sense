@@ -262,6 +262,18 @@ pub enum EnumKind {
 pub struct Variant {
     pub name: String,
     pub payload: Vec<Type>,
+    /// Whether `?` may make this out of an error of the type that is in it.
+    pub from: bool,
+}
+
+impl Variant {
+    pub fn new(name: &str, payload: Vec<Type>) -> Self {
+        Variant {
+            name: name.to_string(),
+            payload,
+            from: false,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -540,8 +552,9 @@ pub enum ExprKind {
         args: Vec<Expr>,
     },
     /// Yields the first value of the first variant. For any other variant,
-    /// makes the function return that variant in its own return type.
-    Try(Box<Expr>),
+    /// makes the function return that variant in its own return type. If the function has another
+    /// type of error, this says which variant of that the error goes into.
+    Try(Box<Expr>, Option<usize>),
     /// The same in a test, which has nobody to return an error to. So it stops the program,
     /// and this String says what is there instead of the value.
     TryInTest {
@@ -804,7 +817,7 @@ impl Expr {
             }
             ExprKind::Copy(inner)
             | ExprKind::Field(inner, _)
-            | ExprKind::Try(inner)
+            | ExprKind::Try(inner, _)
             | ExprKind::Unary(_, inner)
             | ExprKind::Wait(inner)
             | ExprKind::Cancel(inner)
@@ -871,7 +884,7 @@ impl Expr {
         match &self.kind {
             ExprKind::Element(_) => true,
             ExprKind::Method { on, .. } => *on == Method::Get,
-            ExprKind::Field(inner, _) | ExprKind::Try(inner) => inner.is_borrowed(),
+            ExprKind::Field(inner, _) | ExprKind::Try(inner, _) => inner.is_borrowed(),
             ExprKind::TryInTest { value, .. } => value.is_borrowed(),
             _ => false,
         }
@@ -936,7 +949,7 @@ impl Expr {
                 a.actions(visit);
                 b.actions(visit);
             }
-            ExprKind::Try(inner) => {
+            ExprKind::Try(inner, _) => {
                 inner.actions(visit);
                 visit(Action::Leaves);
             }

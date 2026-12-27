@@ -287,16 +287,29 @@ impl Checker<'_, '_> {
             };
             return Expr { kind, ty, span };
         }
+        let is_same_kind = self.enum_kind(self.ret) == Some(kind);
         let fits = self.ret == Type::Error
-            || self.enum_kind(self.ret) == Some(kind)
-                && self.payload(self.ret, 1) == self.payload(inner.ty, 1);
-        if !fits {
+            || is_same_kind && self.payload(self.ret, 1) == self.payload(inner.ty, 1);
+        // If it does not fit by itself, the function's own error can have a place for it.
+        let into = match (fits, self.payload(inner.ty, 1)) {
+            (false, Some(error)) if is_same_kind => self.variant_from(error),
+            _ => None,
+        };
+        if !fits && into.is_none() {
             let (failure, needed) = match self.payload(inner.ty, 1) {
                 Some(ty) => {
                     let ty = self.types.name(ty);
                     (format!("a {ty} error"), format!("Result<..., {ty}>"))
                 }
                 None => ("None".to_string(), "Option<...>".to_string()),
+            };
+            let place = match self.payload(inner.ty, 1) {
+                Some(error) if is_same_kind => self.place_for(error),
+                _ => None,
+            };
+            let help = match place {
+                Some(place) => format!("handle it with `match`, or {place}"),
+                None => format!("handle it with `match`, or make the function return `{needed}`"),
             };
             self.diags.push(
                 Diagnostic::new(
@@ -305,9 +318,7 @@ impl Checker<'_, '_> {
                     format!("`?` cannot pass {failure} on from here"),
                     format!("this function returns {}", self.types.name(self.ret)),
                 )
-                .help(format!(
-                    "handle it with `match`, or make the function return `{needed}`"
-                )),
+                .help(help),
             );
         }
         if let Some(error) = self.payload(inner.ty, 1) {
@@ -319,10 +330,44 @@ impl Checker<'_, '_> {
         let looks = inner.is_borrowed() && !passes.is_some_and(|ty| self.types.moves(ty));
         let inner = if looks { inner } else { self.consume(inner) };
         Expr {
-            kind: ExprKind::Try(Box::new(inner)),
+            kind: ExprKind::Try(Box::new(inner), into),
             ty,
             span,
         }
+    }
+
+    /// The variants of the error that the current function returns, if it is an enum.
+    fn variants_of_error(&self) -> &[Variant] {
+        match self.payload(self.ret, 1) {
+            Some(Type::Enum(id)) => &self.types.enums[id].variants,
+            _ => &[],
+        }
+    }
+
+    /// The variant with `from` for such an error. There is only one.
+    fn variant_from(&self, error: Type) -> Option<usize> {
+        let mut variants = self.variants_of_error().iter();
+        variants.position(|variant| variant.from && variant.payload == [error])
+    }
+
+    /// How the error of the current function could get a place for this one.
+    fn place_for(&self, error: Type) -> Option<String> {
+        let own = self.payload(self.ret, 1)?;
+        if !self.types.is_declared_here(own) || self.types.is_open(error) {
+            return None;
+        }
+        let (own, error) = (self.types.name(own), self.types.name(error));
+        let variants = self.variants_of_error().iter();
+        let holds = |variant: &&Variant| match &variant.payload[..] {
+            [only] => self.types.name(*only) == error,
+            _ => false,
+        };
+        let holding: Vec<&str> = variants.filter(holds).map(|v| v.name.as_str()).collect();
+        Some(match holding[..] {
+            [] => format!("give `{own}` a variant for it, such as `Other(from {error})`"),
+            [name] => format!("write `{name}(from {error})` in `{own}`"),
+            _ => format!("write `from` in front of `{error}` in one variant of `{own}`"),
+        })
     }
 
     /// What `?` in a test says about the value that is not there. Without an error, it is None.

@@ -1,6 +1,6 @@
 # What larger programs need
 
-*Status: approved, and [step 1](#1-tools) is done. The [language reference](language.md) says how it works. The other [steps](#proposal) are next.*
+*Status: approved, and steps [1](#1-tools) and [2](#2-errors-of-another-type) are done. The [language reference](language.md) says how they work. The other [steps](#proposal) are next.*
 
 To find out what is missing in the language, I wrote three programs of 500 to 700 lines, using only what the [language reference](language.md) says:
 
@@ -75,6 +75,8 @@ Single keys, as a real game needs them, come with calls to C in 0.5.
 
 ### 2. Errors of another type
 
+*Done.* `examples/rooms` uses it for its database, and for requests that cannot be read. In `examples/site`, each error also has the name of a file, so it stays as it was.
+
 ```
 enum Problem {
     NotAllowed
@@ -87,7 +89,7 @@ fn person(db: sql.Database, token: String) -> Result<store.Person, Problem> {
 }
 ```
 
-`from` says that `?` may make this variant out of such an error. Without it, nothing changes. It cannot be there twice for the same type.
+`from` says that `?` may make this variant out of such an error. Without it, nothing changes. It cannot be there twice for the same type, or for two that could be the same in a generic enum.
 
 ### 3. Choosing
 

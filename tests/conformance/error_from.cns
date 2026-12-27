@@ -1,0 +1,54 @@
+enum Problem {
+    Disk(from FileError)
+    Wrong(from String)
+    Text(from String)                            // expect-error: E0357
+    Line(from Int, String)                       // expect-error: E0356
+    Other(String, from Bool)                     // expect-error: E0356
+}
+
+enum Open<E> {
+    One(from E)
+    Two(from FileError)                          // expect-error: E0357
+}
+
+enum Lists<A, B> {
+    A(from List<A>)
+    B(from List<B>)                              // expect-error: E0357
+    C(from Map<String, A>)
+    D(from Nothing)                              // expect-error: E0304
+}
+
+enum Small {
+    Disk(FileError)
+    A(String)
+    B(String)
+}
+
+enum Big { Problem(from Problem) }
+
+fn disk() -> Result<Int, FileError> { return Ok(File.read("a")?.len()) }
+fn text() -> Result<Int, String> { return Err("a") }
+fn none() -> Option<Int> { return None }
+
+fn small() -> Result<Int, Small> {
+    disk()?                                      // expect-error: E0325
+    return Ok(text()?)                           // expect-error: E0325
+}
+
+// Only one step, and not back.
+fn big() -> Result<Int, Big> { return Ok(disk()?) }                    // expect-error: E0325
+fn back(result: Result<Int, Problem>) -> Result<Int, FileError> {
+    return Ok(result?)                           // expect-error: E0325
+}
+
+// None is no error, and an Option has no place for one.
+fn missing() -> Result<Int, Problem> { return Ok(none()?) }            // expect-error: E0325
+fn lost() -> Option<Int> { return Some(disk()?) }                      // expect-error: E0325
+
+// For some `E`, this would be a String.
+fn open<E>(result: take Result<Int, E>) -> Result<Int, Problem> { return Ok(result?) }  // expect-error: E0325
+
+// Only `?` does it.
+fn by_hand() -> Result<Int, Problem> { return Err("a") }               // expect-error: E0310
+
+fn main() {}

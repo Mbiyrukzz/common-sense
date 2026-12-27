@@ -386,6 +386,7 @@ impl<'a> Types<'a> {
             let variants = types.variants(decl, diags);
             let used: Vec<Type> = variants.iter().flat_map(|v| v.payload.clone()).collect();
             types.check_used(&decl.type_params, &used, "variant", diags);
+            types.check_from(decl, &variants, diags);
             types.enums[id].variants = variants;
             if decl.public {
                 for ty in decl.variants.iter().flat_map(|variant| &variant.payload) {
@@ -701,8 +702,59 @@ impl<'a> Types<'a> {
                     .iter()
                     .map(|ty| self.resolve(ty, diags))
                     .collect(),
+                from: variant.from.is_some(),
             })
             .collect()
+    }
+
+    /// Checks that it is always clear what `?` makes out of an error.
+    fn check_from(&self, decl: &ast::Enum, variants: &[Variant], diags: &mut Vec<Diagnostic>) {
+        let mut earlier: Vec<(Type, Span)> = Vec::new();
+        for (written, variant) in decl.variants.iter().zip(variants) {
+            let Some(from) = written.from else { continue };
+            let &[ty] = &variant.payload[..] else {
+                let message = format!("`{}` has more in it than the error", variant.name);
+                let label = "with `from`, there can only be one value";
+                diags.push(
+                    Diagnostic::new("E0356", from, message, label)
+                        .help("leave out `from`, and make this variant with `match`"),
+                );
+                continue;
+            };
+            let span = from.to(written.payload[0].span);
+            let same = earlier
+                .iter()
+                .find(|&&(other, _)| self.can_be_same(ty, other));
+            if let Some(&(other, first)) = same {
+                let message = match ty == other {
+                    true => format!("`?` could make two variants out of {}", self.name(ty)),
+                    false => format!(
+                        "{} and {} can be the same type",
+                        self.name(other),
+                        self.name(ty)
+                    ),
+                };
+                diags.push(
+                    Diagnostic::new("E0357", span, message, "the second one")
+                        .note(first, "the first one")
+                        .help("leave out `from` in one of them, and make that one with `match`"),
+                );
+            }
+            earlier.push((ty, span));
+        }
+    }
+
+    /// Whether two types are the same for some choice of the parameters in them.
+    fn can_be_same(&self, a: Type, b: Type) -> bool {
+        if a == b || matches!(a, Type::Param(_)) || matches!(b, Type::Param(_)) {
+            // What is wrong with a type has been reported.
+            return a != Type::Error;
+        }
+        let (Some(a), Some(b)) = (self.generics.get(&a), self.generics.get(&b)) else {
+            return false;
+        };
+        let mut args = a.args.iter().zip(&b.args);
+        a.generic == b.generic && args.all(|(&a, &b)| self.can_be_same(a, b))
     }
 
     /// The struct, enum or trait with this name in the current module, or in the one for
@@ -1063,10 +1115,9 @@ impl<'a> Types<'a> {
             ("Array", Some(list)),
             ("Object", Some(map)),
         ];
-        let variants = variants.into_iter().map(|(name, payload)| Variant {
-            name: name.to_string(),
-            payload: payload.into_iter().collect(),
-        });
+        let variants = variants.into_iter();
+        let variants =
+            variants.map(|(name, payload)| Variant::new(name, payload.into_iter().collect()));
         self.enums[id].variants = variants.collect();
         self.measure(json, span, 1, diags);
         json
@@ -1097,10 +1148,9 @@ impl<'a> Types<'a> {
             ("NotText", None),
             ("Failed", Some(Type::String)),
         ];
-        let variants = variants.into_iter().map(|(name, payload)| Variant {
-            name: name.to_string(),
-            payload: payload.into_iter().collect(),
-        });
+        let variants = variants.into_iter();
+        let variants =
+            variants.map(|(name, payload)| Variant::new(name, payload.into_iter().collect()));
         self.enums.push(Enum {
             kind: EnumKind::FileError,
             variants: variants.collect(),
@@ -1159,10 +1209,7 @@ impl<'a> Types<'a> {
             kind,
             variants: variants
                 .into_iter()
-                .map(|(name, payload)| Variant {
-                    name: name.to_string(),
-                    payload,
-                })
+                .map(|(name, payload)| Variant::new(name, payload))
                 .collect(),
             moves: false,
         };
@@ -1347,12 +1394,18 @@ impl<'a> Types<'a> {
                 }
                 (Type::Enum(new), Generic::Enum(id)) => {
                     for i in 0..self.enums[id].variants.len() {
-                        let Variant { name, payload } = &self.enums[id].variants[i];
-                        let (name, payload) = (name.clone(), payload.clone());
+                        let variant = &self.enums[id].variants[i];
+                        let (name, from) = (variant.name.clone(), variant.from);
+                        let payload = variant.payload.clone();
                         let payload = payload.into_iter();
                         let payload = payload.map(|ty| self.replace(ty, &found, span, diags));
                         let payload = payload.collect();
-                        self.enums[new].variants.push(Variant { name, payload });
+                        let variant = Variant {
+                            name,
+                            payload,
+                            from,
+                        };
+                        self.enums[new].variants.push(variant);
                     }
                 }
                 _ => unreachable!("only declared types are filled in"),
@@ -1771,6 +1824,12 @@ impl<'a> Types<'a> {
     }
 
     /// The name of a declared type, with its module if that is another one.
+    /// Whether a type is declared in the source of this program, and not in the standard library.
+    pub fn is_declared_here(&self, ty: Type) -> bool {
+        let home = self.declared_type(ty).and_then(|ty| self.homes.get(&ty));
+        home.is_some_and(|home| !self.path(home.module).starts_with("std/"))
+    }
+
     fn home_name(&self, declared: Type) -> String {
         let home = &self.homes[&declared];
         let name = &home.name.name;

@@ -252,7 +252,9 @@ impl<'a> Follower<'a> {
             Piece::Expr(expr) => {
                 places.contains(&id(expr))
                     || match &expr.kind {
-                        ExprKind::Try(_) | ExprKind::TryInTest { .. } | ExprKind::Assert(_) => true,
+                        ExprKind::Try(..) | ExprKind::TryInTest { .. } | ExprKind::Assert(_) => {
+                            true
+                        }
                         ExprKind::Method { on, base, .. } => on.changes() && is_known(base.root()),
                         ExprKind::Call(_, args) => args
                             .iter()
@@ -906,7 +908,7 @@ impl<'a> Follower<'a> {
                     .map(|(way, values)| (way, self.limited(Known::List(values))))
                     .collect());
             }
-            ExprKind::Try(inner) | ExprKind::TryInTest { value: inner, .. } => {
+            ExprKind::Try(inner, _) | ExprKind::TryInTest { value: inner, .. } => {
                 let of = Of::Enum(self.finder.variants(inner.ty));
                 let mut ways = Vec::new();
                 for (way, value) in self.value(inner, way)? {

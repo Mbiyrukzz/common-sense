@@ -67,6 +67,14 @@ pub fn lower(program: &hir::Program, layouts: &Layouts, func: &hir::Func) -> Bod
     }
 }
 
+/// What happens to a `?` without a value.
+enum Failed<'e> {
+    /// The function returns that, with the error in this variant of its own error if there is one.
+    Return(Option<usize>),
+    /// In a test, the program stops with this.
+    Stop(&'e Expr),
+}
+
 /// The run of locals that holds a value: several for a struct or enum, and
 /// none for the result of a function that returns nothing.
 #[derive(Clone, Copy)]
@@ -525,8 +533,10 @@ impl Lower<'_> {
                     owned: slots.owned,
                 }
             }
-            ExprKind::Try(inner) => self.try_operand(inner, None, expr.span),
-            ExprKind::TryInTest { value, why } => self.try_operand(value, Some(why), expr.span),
+            ExprKind::Try(inner, into) => self.try_operand(inner, Failed::Return(*into), expr.span),
+            ExprKind::TryInTest { value, why } => {
+                self.try_operand(value, Failed::Stop(why), expr.span)
+            }
             ExprKind::Failure => self.failure.expect("only in what `?` says"),
             _ => {
                 let temp = self.temp(expr.ty);
@@ -719,18 +729,18 @@ impl Lower<'_> {
         self.reuse_temps(outer_temps, span);
     }
 
-    /// Evaluates `inner?`: returns from the function if it failed, and gives the
-    /// slots of the value inside otherwise. In a test, `why` is what it stops with.
-    fn try_operand(&mut self, inner: &Expr, why: Option<&Expr>, span: Span) -> Slots {
+    /// Evaluates `inner?`: does what `failed` says if there is no value, and gives the slots of the
+    /// value inside otherwise.
+    fn try_operand(&mut self, inner: &Expr, failed: Failed, span: Span) -> Slots {
         let whole = self.operand(inner);
         let (success, failure) = (self.new_block(), self.new_block());
         self.branch_on_variant(whole.first, 0, success, failure, span);
 
         self.current = failure;
         let outer_temps = self.used_temps.len();
-        match why {
-            Some(why) => self.stop_without_value(inner, whole, why, span),
-            None => self.pass_on(inner, whole, span),
+        match failed {
+            Failed::Stop(why) => self.stop_without_value(inner, whole, why, span),
+            Failed::Return(into) => self.pass_on(inner, whole, into, span),
         }
         self.forget_temps(outer_temps);
 
@@ -757,20 +767,29 @@ impl Lower<'_> {
         self.end(Terminator::Stop { what, why }, span);
     }
 
-    /// Returns what is in `whole`, which has no value.
-    fn pass_on(&mut self, inner: &Expr, whole: Slots, span: Span) {
-        // The error keeps its type, but the function may return another Result.
+    /// Returns what is in `whole`, which has no value. An error can go `into` a variant of the one
+    /// that the function has.
+    fn pass_on(&mut self, inner: &Expr, whole: Slots, into: Option<usize>, span: Span) {
+        // Without that, the error keeps its type, but the function may return another Result.
         let ret = self.func.ret;
         let failed = self.temp(ret);
         let layouts = self.layouts;
         let errors = layouts.payload(inner.ty, 1);
-        for (&(from, ty), &(to, _)) in errors.iter().zip(layouts.payload(ret, 1)) {
+        let around = into.map(|variant| (layouts.payload(ret, 1)[0], variant));
+        let (start, places) = match around {
+            Some(((start, ty), variant)) => (failed.first + start, layouts.payload(ty, variant)),
+            None => (failed.first, layouts.payload(ret, 1)),
+        };
+        for (&(from, ty), &(to, _)) in errors.iter().zip(places) {
             let error = Slots {
                 first: whole.first + from,
                 count: layouts.slots(ty).len(),
                 owned: whole.owned,
             };
-            self.copy_slots(error, failed.first + to, span);
+            self.copy_slots(error, start + to, span);
+        }
+        if let Some(((_, ty), variant)) = around {
+            self.finish_variant(ty, variant, start, span);
         }
         self.finish_variant(ret, 1, failed.first, span);
         self.cancel_scopes(0, span);
@@ -876,7 +895,7 @@ impl Lower<'_> {
             ExprKind::Place(_)
             | ExprKind::Move(_)
             | ExprKind::Field(..)
-            | ExprKind::Try(_)
+            | ExprKind::Try(..)
             | ExprKind::TryInTest { .. }
             | ExprKind::Failure => {
                 let from = self.operand(expr);
@@ -1052,7 +1071,7 @@ impl Lower<'_> {
 pub fn in_place(expr: &Expr) -> Option<&Place> {
     match &expr.kind {
         ExprKind::Place(place) | ExprKind::Move(place) => Some(place),
-        ExprKind::Field(inner, _) | ExprKind::Try(inner) => in_place(inner),
+        ExprKind::Field(inner, _) | ExprKind::Try(inner, _) => in_place(inner),
         ExprKind::TryInTest { value, .. } => in_place(value),
         _ => None,
     }
