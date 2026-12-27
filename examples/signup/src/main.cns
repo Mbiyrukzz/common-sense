@@ -1,0 +1,13 @@
+import std/http
+import std/sql
+import events
+
+fn main() {
+    match sql.open("signup.db", events.tables()) {
+        Ok(db) => match http.serve(8080, events.Events { db: db }) {
+            Ok(count) => print("answered ${count} requests")
+            Err(why) => print("cannot start: ${why}")
+        }
+        Err(error) => print("cannot open signup.db: ${error}")
+    }
+}

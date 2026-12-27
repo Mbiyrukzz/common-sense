@@ -584,6 +584,12 @@ all three.
 **Simulated runs read no input.** A run that somebody can repeat with its seed cannot depend on what was typed. As it is always at its end, a program that waits for lines
 does not get stuck, and `--seeds` can run it many times. A test that needs lines gives them to a function.
 
+**The tutorial has a comment in front of each block of code.** Readers do not see it. It says whether the block is a file, a change or a command, so a test can follow the tutorial as
+they do, and compare each output. Without that, the first change of a message or a function would make it wrong, and those who notice are the ones who know the language least.
+
+**Its two mistakes are ones that people make by themselves.** Looking first and then writing is what everybody does by hand, and an answer that gets lost is easy to forget. The first one shows
+with any seed, as both requests come at the same moment, and the second one with one in forty. So readers see both: how a mistake is found, and why one try is not enough.
+
 ## Next, in order
 
 The [roadmap](roadmap.md) has the goals and the order. The first step for [native programs](native.md) showed that they
@@ -594,4 +600,5 @@ the language. The licence is there, and so are tests for each change and `cns` t
 there. The commands for each day are done too: `cns new`, `cns test` and `cns fmt`. So is an extension for VS Code, which is on the
 Marketplace. Queries are checked against the tables when compiling, for PostgreSQL and MySQL with a server for tests. Three programs of 500 to 700 lines
 are in `examples`. They found a bug, and what is missing in the language. The five steps for [what they need most](programs.md) are done: arguments, exit codes, input and new
-folders, errors of another type, more ways to choose, more for Lists, and small structs. Next is the tutorial.
+folders, errors of another type, more ways to choose, more for Lists, and small structs. The [tutorial](tutorial.md) is written. Next, people have to
+try it.

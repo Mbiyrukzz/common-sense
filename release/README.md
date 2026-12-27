@@ -37,6 +37,8 @@ cns run
 cns test
 ```
 
+The [tutorial](https://github.com/Mbiyrukzz/common-sense/blob/HEAD/docs/tutorial.md) goes on from there, and builds a service with a database.
+
 `cns help` lists all commands. Only `cns build --native` needs something else, a C compiler: `sudo apt install gcc` or
 `sudo dnf install gcc`.
 

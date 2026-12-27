@@ -1,0 +1,213 @@
+import std/http
+import std/sql
+
+// If something here has to change later, that is a new step at the end.
+pub fn tables() -> List<Sql> {
+    return [
+        sql"create table events (id integer primary key, name text not null, places int not null) strict",
+        sql"
+            create table guests (
+                event int not null references events (id),
+                name text not null,
+                primary key (event, name)
+            ) strict",
+    ]
+}
+
+struct NewEvent: FromJson + ToJson {
+    name: String
+    places: Int
+}
+
+struct Event: sql.Row + ToJson {
+    id: Int
+    name: String
+    places: Int
+}
+
+struct Guest: FromJson + ToJson { name: String }
+
+// Why somebody does not get what they have asked for.
+enum Problem {
+    Wrong(from String)
+    NotFound(String)
+    Taken(String)
+    Database(from sql.Error)
+
+    fn response(self) -> http.Response {
+        return match self {
+            Wrong(why) => http.text(400, why)
+            NotFound(what) => http.text(404, "there is no ${what}")
+            Taken(why) => http.text(409, why)
+            Database(error) => {
+                // This is for whoever runs the service, and not for those who use it.
+                print(error)
+                return http.text(503, "try again later")
+            }
+        }
+    }
+}
+
+pub struct Events: http.Service {
+    db: sql.Database
+
+    fn answer(self, request: http.Request) -> http.Response {
+        return match self.route(request) {
+            Ok(response) => response
+            Err(problem) => problem.response()
+        }
+    }
+
+    fn route(self, request: http.Request) -> Result<http.Response, Problem> {
+        if request.is("GET", "/events") { return self.list() }
+        if request.is("POST", "/events") { return self.add(request) }
+        if request.is("GET", "/events/_/guests") { return self.guests(number(request.part(1))?) }
+        if request.is("POST", "/events/_/guests") { return self.sign_up(number(request.part(1))?, request) }
+        if request.is("DELETE", "/events/_/guests/_") { return self.cancel(number(request.part(1))?, request.part(3)) }
+        return Err(Problem.NotFound("such page"))
+    }
+
+    fn list(self) -> Result<http.Response, Problem> {
+        let events: List<Event> = self.db.all(sql"select * from events order by id")?
+        return Ok(http.json(200, events))
+    }
+
+    fn add(self, request: http.Request) -> Result<http.Response, Problem> {
+        let event = read_event(request.body)?
+        let id: Option<Int> = self.db.first(sql"
+            insert into events (name, places) values (${event.name}, ${event.places}) returning id")?
+        return Ok(http.json(201, id))
+    }
+
+    fn guests(self, event: Int) -> Result<http.Response, Problem> {
+        let guests: List<String> = self.db.all(sql"select name from guests where event = ${event} order by name")?
+        return Ok(http.json(200, guests))
+    }
+
+    fn sign_up(self, event: Int, request: http.Request) -> Result<http.Response, Problem> {
+        let guest: Guest = from_json(request.body.parse_json()?)?
+        if guest.name.trim() == "" { return Err(Problem.Wrong("name: must not be empty")) }
+
+        let change = self.db.begin()?
+        let found: Option<Int> = change.first(sql"select places from events where id = ${event}")?
+        let places = match found {
+            Some(places) => places
+            None => return Err(Problem.NotFound("event ${event}"))
+        }
+        let guests: List<String> = change.all(sql"select name from guests where event = ${event}")?
+        // Whoever got no answer sends this again, and still has the place.
+        if !guests.contains(guest.name) {
+            if guests.len() >= places { return Err(Problem.Taken("all ${places} places are taken")) }
+            change.run(sql"insert into guests (event, name) values (${event}, ${guest.name})")?
+        }
+        change.commit()?
+        return Ok(http.text(201, "${guest.name} has a place"))
+    }
+
+    fn cancel(self, event: Int, name: String) -> Result<http.Response, Problem> {
+        let gone = self.db.run(sql"delete from guests where event = ${event} and name = ${name}")?
+        if gone == 0 { return Err(Problem.NotFound("${name} on the list")) }
+        return Ok(http.Response.new(204))
+    }
+}
+
+fn read_event(body: String) -> Result<NewEvent, String> {
+    let event: NewEvent = from_json(body.parse_json()?)?
+    if event.name.trim() == "" { return Err("name: must not be empty") }
+    if event.places < 1 { return Err("places: has to be at least 1") }
+    return Ok(event)
+}
+
+fn number(text: String) -> Result<Int, Problem> {
+    return match text.parse_int() {
+        Some(number) => Ok(number)
+        None => Err(Problem.NotFound("event `${text}`"))
+    }
+}
+
+fn new_service() -> Result<Events, sql.Error> { return Ok(Events { db: sql.memory(tables())? }) }
+
+fn get(path: String) -> http.Request { return http.Request.new("GET", path) }
+
+fn post<T: ToJson>(path: String, value: T) -> http.Request {
+    return http.Request.new("POST", path).with_json(value)
+}
+
+// What the service answers, such as `404 there is no such page`.
+fn ask(service: Events, request: http.Request) -> String {
+    let response = service.answer(request)
+    return "${response.status} ${response.body}"
+}
+
+test "an event is on the list" {
+    let service = new_service()?
+    assert(ask(service, get("/events")) == "200 []")
+    assert(ask(service, post("/events", NewEvent { name: "Chess", places: 8 })) == "201 1")
+    assert(ask(service, get("/events")) == "200 [{\"id\":1,\"name\":\"Chess\",\"places\":8}]")
+}
+
+test "an event needs places" {
+    let service = new_service()?
+    assert(ask(service, post("/events", ["name": "Chess"])) == "400 places: missing")
+    assert(ask(service, get("/events")) == "200 []")
+}
+
+test "an event has only so many places" {
+    let service = new_service()?
+    assert(ask(service, post("/events", NewEvent { name: "Chess", places: 2 })) == "201 1")
+    assert(ask(service, post("/events/1/guests", Guest { name: "Ann" })) == "201 Ann has a place")
+    assert(ask(service, post("/events/1/guests", Guest { name: "Bo" })) == "201 Bo has a place")
+    assert(ask(service, post("/events/1/guests", Guest { name: "Cem" })) == "409 all 2 places are taken")
+    assert(ask(service, get("/events/1/guests")) == "200 [\"Ann\",\"Bo\"]")
+    assert(ask(service, post("/events/7/guests", Guest { name: "Ann" })) == "404 there is no event 7")
+}
+
+// A service with one event, which has a single place.
+fn with_one_place() -> Result<Events, sql.Error> {
+    var steps = tables()
+    steps.push(sql"insert into events (name, places) values ('Chess', 1)")
+    return Ok(Events { db: sql.memory(steps)? })
+}
+
+// Gives the status of the answer.
+fn send(name: String) -> Result<Int, http.Error> {
+    return Ok(http.post("http://localhost:8080/events/1/guests", Guest { name: name })?.status)
+}
+
+test "the last place goes to one of two" {
+    let service = with_one_place()?
+    scope {
+        let server = spawn http.serve(8080, service)
+        let both = [spawn send("Ann"), spawn send("Bo")].wait_all()
+        assert(both[0]? != both[1]?)
+        server.cancel()
+    }
+}
+
+// Tries again until there is an answer.
+fn surely_send(name: String) -> Int {
+    while true {
+        if let Ok(status) = send(name) {
+            if status != 503 { return status }
+        }
+    }
+    return 0
+}
+
+test "who has the last place is told so" with faults {
+    let service = with_one_place()?
+    scope {
+        let server = spawn http.serve(8080, service)
+        assert(surely_send("Ann") == 201)
+        server.cancel()
+    }
+}
+
+test "a place that nobody needs is free again" {
+    let service = with_one_place()?
+    assert(ask(service, post("/events/1/guests", Guest { name: "Ann" })) == "201 Ann has a place")
+    assert(ask(service, post("/events/1/guests", Guest { name: "Bo" })) == "409 all 1 places are taken")
+    assert(ask(service, http.Request.new("DELETE", "/events/1/guests/Ann")) == "204 ")
+    assert(ask(service, http.Request.new("DELETE", "/events/1/guests/Ann")) == "404 there is no Ann on the list")
+    assert(ask(service, post("/events/1/guests", Guest { name: "Bo" })) == "201 Bo has a place")
+}

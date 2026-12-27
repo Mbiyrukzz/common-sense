@@ -110,7 +110,8 @@ This is the first launch, as a preview that says so.
    [What they need](programs.md) had five steps: tools, with arguments, exit codes, input and new folders, `?` for errors of another type,
    more ways to choose, such as `if let` and `match` for Strings, more for Lists, such as an order of one's own, and small structs
    that are copied. *Done.*
-7. A tutorial that builds one service from nothing, with a mistake that `--seeds` finds.
+7. A [tutorial](tutorial.md) that builds one service from nothing, with a mistake that `--seeds` finds. It is written, with a second mistake that needs a
+   lost answer to show. A test follows it step by step, so it stays true. Nobody has tried it yet.
 
 *Done when* four of five people get through the tutorial in 3 hours without help.
 

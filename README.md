@@ -17,6 +17,8 @@ fn main() {
 }
 ```
 
+The [tutorial](docs/tutorial.md) builds a service with a database and tests from nothing.
+
 ## Use
 
 ```
@@ -50,7 +52,7 @@ requests and keeps its data in a database. `examples/shop` uses the packages in 
 
 Three of the projects in `examples` have more than 500 lines: `site` makes a website out of Markdown
 files, `caves` is a game that you can play or watch, and `rooms` is a service that books rooms. All have tests, and the first
-lines of `src/main.cns` say how to start them.
+lines of `src/main.cns` say how to start them. `examples/signup` is the service from the tutorial.
 
 Exit codes: 0 success, 1 the code has errors, 2 `cns` was misused or could not
 read a file, 3 the program was stopped while running. With `cns run`, a program can also
@@ -97,6 +99,7 @@ it is.
 What random transactions in many tasks see and do is the same as if one ran after the other, even if some fail or are stopped anywhere.
 Queries and transactions do the same in real runs. A program that changes a database is killed again and again, and what it was told is
 always there. With a stand-in for the disk, this also holds if the power fails.
+Another test follows the tutorial step by step, and compares what each command prints with what stands there.
 Native programs do the same as the VM, also random ones, and watch their own memory while they are tested. Their tasks take turns
 in the same order, and leave nothing behind, wherever they are stopped. `CNS_PROGRAMS=1000 cargo test --test native random` tries
 more programs, with `native_tasks` more of those with tasks, and with `native_outside` more with requests and databases. An error in a
@@ -132,6 +135,7 @@ needs a higher version in `Cargo.toml`.
 
 ## Documents
 
+- [Tutorial](docs/tutorial.md)
 - [Language reference](docs/language.md)
 - [Bytecode and VM](docs/bytecode.md)
 - [Goals and roadmap](docs/roadmap.md)
