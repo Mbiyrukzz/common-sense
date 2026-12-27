@@ -27,8 +27,8 @@ fn main() {
     list("cns-made/d")                           // expect: []
 
     // A file is no folder, neither at the end nor on the way.
-    show(File.make_folder("cns-made/a/b/c.txt"))    // expect: there is a file in the way
-    show(File.make_folder("cns-made/a/b/c.txt/d"))  // expect: there is a file in the way
-    match File.write("cns-made/a", "") { Ok(_) => print("written"), Err(_) => print("not written") }  // expect: not written
-    show(File.make_folder(""))                      // expect: there is no such file or folder
+    show(File.make_folder("cns-made/a/b/c.txt"))                                                     // expect: there is a file in the way
+    show(File.make_folder("cns-made/a/b/c.txt/d"))                                                   // expect: there is a file in the way
+    match File.write("cns-made/a", "") { Ok(_) => print("written"), Err(_) => print("not written") } // expect: not written
+    show(File.make_folder(""))                                                                       // expect: there is no such file or folder
 }

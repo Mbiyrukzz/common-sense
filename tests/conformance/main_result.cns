@@ -14,8 +14,8 @@ fn find(name: String) -> Result<Int, Problem> {
 }
 
 fn main() -> Result<Int, Problem> {
-    print(Env.args().len())                      // expect: 0
-    match find("salt") { Ok(_) => print("found"), Err(problem) => print(problem) }  // expect: there is no salt
-    print(find("tea")?)                          // expect: 3
+    print(Env.args().len())                                                        // expect: 0
+    match find("salt") { Ok(_) => print("found"), Err(problem) => print(problem) } // expect: there is no salt
+    print(find("tea")?)                                                            // expect: 3
     return Ok(0)
 }
