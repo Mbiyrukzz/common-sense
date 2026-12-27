@@ -280,6 +280,7 @@ match key {
 ```
 
 - For an Int or a String, there has to be a `_`. A Bool has `true` and `false`.
+- A pattern can also be a [constant](#constants) for one of these three: `UP => ...`, or `keys.UP => ...` from another file.
 - A pattern cannot be a variable or have `${...}` in it. `if` compares with these, and with a Float, a Decimal or a Date.
 
 ### if let
@@ -1264,6 +1265,37 @@ count += 1
 
 A name can be defined once per block. An inner block may reuse a name from an
 outer one.
+
+## Constants
+
+```
+const WIDTH = 32
+const AREA = WIDTH * HEIGHT
+const HEIGHT = 10 + 2 * 3
+const PRICE: Decimal = 19.99d
+const TITLE = "${WIDTH} × ${HEIGHT}"
+const START = Place { x: 1, y: HEIGHT - 1 }
+
+pub const LONGEST_WAIT = Duration.minutes(2)
+
+struct Place: Plain { x: Int, y: Int }
+```
+
+A constant stands next to the functions of a file, in any order. It is calculated once, when compiling, and then its value stands wherever its name does. So it costs nothing
+while the program runs, and a mistake such as `1 / 0` is an error of the compiler. The type can be left out where the value shows it.
+Others can use it with `pub`: `game.LONGEST_WAIT`.
+
+| It can be | It can be made of |
+|---|---|
+| Int, Float, Decimal, Bool, String | literals, `"${...}"`, and all operators |
+| Duration, Date | `Duration.minutes(2)` and the others like it, `Date.new(2028, 2, 29)` |
+| [`Plain`](#plain-structs) structs, and enums, Options and Results that hold only these | other constants, also of other files, and their fields |
+| | `to_int`, `to_float`, `to_decimal` and `to_string` |
+
+Nothing else can be called, and there is no `if` or `match`. A List, a Map and all that belongs to somebody cannot be constants, as each use would have to copy them.
+A function that returns one does the same, and shows that it makes a new one each time.
+
+A constant cannot change. A variable with the same name hides it, as in an inner block. By custom, constants are written in capitals, but `cns` does not ask for it.
 
 ## Functions
 
@@ -2673,5 +2705,5 @@ Functions that the program never calls do not count. A debugger such as `gdb` sh
 `self` is only for [methods](#methods).
 `test`, `with` and `faults` are only special in the first line of a [test](#tests), and `from` only in front of the
 [type of an error](#errors-of-another-type).
-`const actor unsafe` are set aside for later.
+`actor` and `unsafe` are set aside for later.
 `impl`, `async` and `await` are rejected on purpose; see [decisions](decisions.md).

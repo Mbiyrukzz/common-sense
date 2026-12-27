@@ -1,0 +1,72 @@
+const PRINT = 1
+const print = 1                                      // expect-error: E0301
+const Int = 1                                        // expect-error: E0301
+const main = 1                                       // expect-error: E0301
+const Place = 1                                      // expect-error: E0301
+const TWICE = 1
+const TWICE = 2                                      // expect-error: E0301
+const None = 1                                       // expect-error: E0301
+
+const LARGE = 9223372036854775807 + 1                // expect-error: E0361
+const NEGATIVE = -(-9223372036854775807 - 1)         // expect-error: E0361
+const NOTHING = 5 % (3 - 3)                          // expect-error: E0361
+const NO_MONEY = 1d / 0d                             // expect-error: E0361
+const NO_DAY = Date.new(2027, 2, 29)                 // expect-error: E0361
+const NO_INT = to_int(1.0e30)                        // expect-error: E0361
+const LONG = Duration.days(9223372036854775807)      // expect-error: E0361
+const FOLLOWS = LARGE + 1
+
+const LOOP = AROUND + 1
+const AROUND = LOOP * 2                              // expect-error: E0362
+const SELF = SELF                                    // expect-error: E0362
+
+const TOTAL = total()                                // expect-error: E0360
+const NOW = Time.now()                               // expect-error: E0360
+const LETTERS = "tea".len()                          // expect-error: E0360
+const TEXT = "${TOTAL} ${"a".to_upper()}"            // expect-error: E0360
+const BIG = "a".to_upper()                           // expect-error: E0360
+const NAMES = ["a", "b"]                             // expect-error: E0360
+const EMPTY: Map<String, Int> = [:]                  // expect-error: E0360
+const OWNED = Owned { names: [] }                    // expect-error: E0360
+const CHOSEN = if LARGE > 1 { 1 } else { 2 }         // expect-error: E0360
+const EITHER = if TWICE > 1 { 1 } else { 2 }         // expect-error: E0360
+
+const WRONG: Int = "1"                               // expect-error: E0310
+const MIXED = 1 + 1.5                                // expect-error: E0313
+const MISSING = NOWHERE                              // expect-error: E0311
+const OPEN = None                                    // expect-error: E0323
+pub const HERE = Place { x: 1 }                      // expect-error: E0339
+pub const THERE: Place = Place { x: 1 }              // expect-error: E0339
+
+struct Place: Plain { x: Int }
+struct Owned { names: List<String> }
+enum Level { Easy, Hard }
+
+fn total() -> Int { return 1 }
+fn change(number: mut Int) { number += 1 }
+
+fn main() {
+    TWICE = 2                                        // expect-error: E0306
+    TWICE += 2                                       // expect-error: E0306
+    change(mut TWICE)                                // expect-error: E0319
+    let word: String = TWICE                         // expect-error: E0310
+    print(TWICES)                                    // expect-error: E0311
+    print(TWICE())                                   // expect-error: E0311
+    print(LARGE + "")
+    match 1 {
+        PRINT => print("one")
+        TWICE => print("again")                      // expect-error: E0328
+        WRONG => print("nothing")
+        FOLLOWS => print("nothing")
+        _ => {}
+    }
+    match "a" {
+        TWICE => print("a number")                   // expect-error: E0310
+        _ => {}
+    }
+    match Level.Easy {
+        TWICE => {}                                  // expect-error: E0316
+        Level.Hard => {}                             // expect-error: E0208
+        _ => {}
+    }
+}

@@ -140,6 +140,7 @@ fn role(tokens: &[Token], index: usize, is_type: bool, in_brackets: bool, in_pat
         | Tok::Take
         | Tok::Let
         | Tok::Var
+        | Tok::Const
         | Tok::Return
         | Tok::If
         | Tok::Else
@@ -235,7 +236,7 @@ fn starts_header(tok: &Tok) -> bool {
 fn goes_on(tok: &Tok, role: Role) -> bool {
     let is_header = matches!(
         tok,
-        Tok::If | Tok::While | Tok::For | Tok::In | Tok::Match | Tok::Let | Tok::Var
+        Tok::If | Tok::While | Tok::For | Tok::In | Tok::Match | Tok::Let | Tok::Var | Tok::Const
     );
     matches!(role, Role::Between | Role::Sign | Role::Dots) || is_header || *tok == Tok::Colon
 }

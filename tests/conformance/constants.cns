@@ -1,0 +1,85 @@
+// The order in the file does not matter.
+const AREA = WIDTH * HEIGHT
+const WIDTH = 0x20
+const HEIGHT = 10 + 2 * 3
+const LOWEST = -9223372036854775807 - 1
+const REST = LOWEST % -1
+const BACK = -7 / 2 + -7 % 2
+const HALF = to_float(WIDTH) / 64.0 - 1.0e-3
+const CUT = to_int(-2.9) + to_int(3.99d)
+const PRICE: Decimal = 19.99d * 2d - to_decimal(WIDTH)
+const LESS = 1.5d - 20.25d
+const THIRD = 1d / 3d
+const NAME = "tea"
+const TITLE = "${NAME}: ${WIDTH} × ${HEIGHT}, " + "${HALF} ${LESS} ${IS_WIDE} ${WAIT} ${OPENING}"
+const IS_WIDE = WIDTH > HEIGHT && !(NAME == "cake" || HALF != HALF)
+const NEVER = false && 1 / 0 == 1
+const WAIT = Duration.minutes(2) + Duration.seconds(5) * 3
+const OPENING = Date.new(2028, 2, 29)
+const START = Place { x: 1, y: -WIDTH }
+const FIRST_X = START.x + 1
+const SAME = START == Place { y: -32, x: 1 }
+const LEVEL = Level.Hard
+const IS_HARD = LEVEL == Level.Hard
+const NOBODY: Option<Int> = None
+const SOMEBODY = Some(WIDTH)
+const NO_NUMBER = 0.0 / 0.0
+const IS_NUMBER = NO_NUMBER <= 1.0 || NO_NUMBER == NO_NUMBER
+
+const UP = 1
+const DOWN = 2
+const QUIT = "quit"
+
+struct Place: Plain { x: Int, y: Int }
+
+enum Level { Easy, Hard }
+
+struct Counter {
+    count: Int
+
+    fn is_full(self) -> Bool { return self.count == WIDTH }
+}
+
+fn step(key: Int) -> Int {
+    return match key { UP => -1, DOWN => 1, _ => 0 }
+}
+
+fn wants_to_end(word: String) -> Bool {
+    return match word { QUIT => true, "exit" => true, _ => false }
+}
+
+// Each is what a function would calculate.
+fn width() -> Int { return 0x20 }
+fn third(of: Decimal) -> Decimal { return of / 3d }
+fn half(width: Int) -> Float { return to_float(width) / 64.0 - 1.0e-3 }
+
+fn add_width<T: Number>(value: T, to: T) -> T { return value + to }
+
+fn main() {
+    print(AREA)                                                                               // expect: 512
+    print("${LOWEST} ${REST} ${BACK}")                                                        // expect: -9223372036854775808 0 -4
+    print("${HALF} ${HALF == half(width())}")                                                 // expect: 0.499 true
+    print("${CUT} ${PRICE} ${LESS}")                                                          // expect: 1 7.98 -18.75
+    print("${THIRD} ${THIRD == third(1d)}")                                                   // expect: 0.3333333333333333333333333333333333 true
+    print(TITLE)                                                                              // expect: tea: 32 × 16, 0.499 -18.75 true 2m 15s 2028-02-29
+    print("${NEVER} ${SAME} ${FIRST_X} ${START.y}")                                           // expect: false true 2 -32
+    print("${WAIT.in_seconds()} ${OPENING.add_days(1)}")                                      // expect: 135 2028-03-01
+    print("${LEVEL == Level.Easy} ${IS_HARD} ${IS_NUMBER}")                                   // expect: false true false
+    print("${step(UP)} ${step(DOWN)} ${step(3)} ${wants_to_end(QUIT)} ${wants_to_end(NAME)}") // expect: -1 1 0 true false
+    print(add_width(WIDTH, 1))                                                                // expect: 33
+    print(Counter { count: 32 }.is_full())                                                    // expect: true
+    if let Some(number) = SOMEBODY { print(number) }                                          // expect: 32
+    print(match NOBODY { Some(_) => "somebody", None => "nobody" })                           // expect: nobody
+
+    // Each use is a value of its own.
+    var place = START
+    place.x += UP
+    print("${place.x} ${START.x}")                   // expect: 2 1
+    let places = [START: NAME]
+    print(places[START])                             // expect: tea
+    // A variable can have the same name.
+    for UP in 0..DOWN { print(UP) }                  // expect: 0
+    // expect: 1
+    let NAME = NAME.to_upper()
+    print(NAME)                                      // expect: TEA
+}

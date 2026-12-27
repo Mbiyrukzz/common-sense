@@ -3,6 +3,9 @@
 import cave
 import random
 
+pub const MOST_HEALTH = 30
+pub const LAST_LEVEL = 4
+
 pub enum Kind {
     Rat
     Goblin
@@ -87,7 +90,7 @@ pub struct Game {
         let start = first.rooms[0]
         var game = Game {
             cave: first
-            hero: Hero { at: start, health: most_health(), strength: 3, gold: 0, potions: 1 }
+            hero: Hero { at: start, health: MOST_HEALTH, strength: 3, gold: 0, potions: 1 }
             monsters: []
             items: []
             level: 1
@@ -221,7 +224,7 @@ pub struct Game {
         }
         self.hero.potions -= 1
         self.hero.health += 12
-        if self.hero.health > most_health() { self.hero.health = most_health() }
+        if self.hero.health > MOST_HEALTH { self.hero.health = MOST_HEALTH }
         self.news.push("you feel better")
     }
 
@@ -230,7 +233,7 @@ pub struct Game {
             self.news.push("there are no stairs here")
             return
         }
-        if self.level == last_level() {
+        if self.level == LAST_LEVEL {
             self.state = State.Won
             return
         }
@@ -309,7 +312,3 @@ pub struct Game {
         return match self.cave.at(place) { Rock => "#", Floor => ".", Stairs => ">" }
     }
 }
-
-pub fn most_health() -> Int { return 30 }
-
-pub fn last_level() -> Int { return 4 }

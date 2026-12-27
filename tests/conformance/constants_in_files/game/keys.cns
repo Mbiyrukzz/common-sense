@@ -1,0 +1,2 @@
+pub const UP = -1
+pub const DOWN = 1

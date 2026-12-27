@@ -1,0 +1,503 @@
+//! Constants, as in `const LIMIT = 10`. The compiler calculates each one once, and its value stands wherever its name does.
+//! So nothing after the checker knows that there are any.
+//!
+//! What calculates here is the code of the VM, so a constant is the same as what a function would give.
+
+use std::cmp::Ordering;
+use std::collections::HashMap;
+
+use cns_bytecode::Decimal;
+use cns_syntax::ast::{self, Ident};
+use cns_syntax::{Diagnostic, Program, Span};
+use cns_vm::{append_float, calendar, decimal};
+
+use crate::check::Checker;
+use crate::hir::{BinOp, Expr, ExprKind, Native, Type, UnOp};
+use crate::types::{Types, builtin_name, is_builtin};
+
+/// The constants of all modules.
+pub struct Constants<'p> {
+    all: Vec<Constant<'p>>,
+    /// Positions in `all`, by module and name.
+    ids: HashMap<(usize, &'p str), usize>,
+}
+
+struct Constant<'p> {
+    module: usize,
+    declared: &'p ast::Constant,
+    state: State,
+}
+
+enum State {
+    Waiting,
+    /// Somebody is just doing it. Whoever asks now asks for something that needs itself.
+    Busy,
+    /// Only consists of values that are written down.
+    Known(Expr),
+    /// The reason was reported.
+    Wrong,
+}
+
+impl<'p> Constants<'p> {
+    pub fn new(program: &'p Program) -> Self {
+        let count = program.modules.iter().map(|m| m.file.constants.len());
+        Constants {
+            all: Vec::with_capacity(count.sum()),
+            ids: HashMap::new(),
+        }
+    }
+
+    /// Adds one, unless its name means something else already. `func` is where a function with this name is.
+    pub fn declare(
+        &mut self,
+        module: usize,
+        declared: &'p ast::Constant,
+        func: Option<Span>,
+        types: &Types,
+        diags: &mut Vec<Diagnostic>,
+    ) {
+        let name = &declared.name;
+        let twice = |first: Span| {
+            let message = format!("`{}` is already defined in this file", name.name);
+            Diagnostic::new("E0301", name.span, message, "defined again here")
+                .note(first, "first definition")
+        };
+        let known = self.ids.get(&(module, name.name.as_str()));
+        let known = known.map(|&id| self.all[id].declared.name.span);
+        if is_builtin(&name.name) {
+            diags.push(builtin_name(name));
+        } else if crate::check::is_builtin_function(&name.name) {
+            let message = format!("`{}` is built in", name.name);
+            let label = "choose another name";
+            diags.push(Diagnostic::new("E0301", name.span, message, label));
+        } else if let Some(first) = known.or(func).or_else(|| types.declared_at(&name.name)) {
+            diags.push(twice(first));
+        } else if types.imported(&name.name).is_some() {
+            let message = format!("`{}` is also the name of a module", name.name);
+            let help = "give the module another name, as in `import shop/orders as o`";
+            let diag = Diagnostic::new("E0301", name.span, message, "already imported");
+            diags.push(diag.help(help));
+        } else {
+            self.ids.insert((module, &name.name), self.all.len());
+        }
+        if let Some(ty) = &declared.ty
+            && declared.public
+        {
+            types.check_exposed(ty, name, diags);
+        }
+        // Even if it has no name, its value can have mistakes.
+        self.all.push(Constant {
+            module,
+            declared,
+            state: State::Waiting,
+        });
+    }
+
+    pub fn find(&self, module: usize, name: &str) -> Option<&'p ast::Constant> {
+        let id = *self.ids.get(&(module, name))?;
+        Some(self.all[id].declared)
+    }
+
+    /// The names of those in a module, or only of those that others can use.
+    pub fn names(&self, module: usize, only_public: bool) -> impl Iterator<Item = &'p str> + '_ {
+        let ids = self.ids.iter().filter(move |((of, _), id)| {
+            *of == module && (self.all[**id].declared.public || !only_public)
+        });
+        ids.map(|((_, name), _)| *name)
+    }
+}
+
+/// Why there is no value.
+enum Failed {
+    /// This part is nothing that the compiler can calculate.
+    Unknown(Span),
+    /// This calculation has no result, as `1 / 0`.
+    Nothing(Span, &'static str),
+}
+
+type Calculated<T> = Result<T, Failed>;
+
+impl Checker<'_, '_> {
+    /// Calculates all constants, whether somebody uses them or not.
+    pub fn calculate_constants(&mut self) {
+        for id in 0..self.constants.all.len() {
+            if let State::Waiting = self.constants.all[id].state {
+                self.calculate(id);
+            }
+        }
+    }
+
+    /// The value of a constant in this file, if `name` is one and no variable hides it.
+    pub fn own_constant(&mut self, name: &Ident) -> Option<Expr> {
+        if self.lookup(&name.name).is_some() {
+            return None;
+        }
+        let key = (self.types.module, name.name.as_str());
+        let id = *self.constants.ids.get(&key)?;
+        Some(self.value_of(id, name.span))
+    }
+
+    /// The value of a constant that another module shares.
+    pub fn shared_constant(&mut self, module: usize, name: &Ident, span: Span) -> Option<Expr> {
+        let id = *self.constants.ids.get(&(module, name.name.as_str()))?;
+        let is_public = self.constants.all[id].declared.public;
+        is_public.then(|| self.value_of(id, span))
+    }
+
+    fn value_of(&mut self, id: usize, span: Span) -> Expr {
+        if let State::Waiting = self.constants.all[id].state {
+            self.calculate(id);
+        }
+        let constant = &mut self.constants.all[id];
+        match &constant.state {
+            State::Known(value) => return placed(value, span),
+            State::Busy => {
+                let name = &constant.declared.name;
+                let message = format!("the value of `{}` needs itself", name.name);
+                let diag = Diagnostic::new("E0362", span, message, "used here");
+                self.diags.push(diag.note(name.span, "to calculate this"));
+                constant.state = State::Wrong;
+            }
+            State::Wrong | State::Waiting => {}
+        }
+        crate::check::error(span)
+    }
+
+    fn calculate(&mut self, id: usize) {
+        let Constant {
+            module, declared, ..
+        } = self.constants.all[id];
+        self.constants.all[id].state = State::Busy;
+        // This can be in the middle of another one, in another file.
+        let outer = std::mem::replace(&mut self.types.module, module);
+        let scopes = std::mem::replace(&mut self.scopes, vec![HashMap::new()]);
+        let names = std::mem::take(&mut self.types.scope);
+        let before = self.diags.len();
+        let value = self.constant(declared);
+        self.types.module = outer;
+        self.scopes = scopes;
+        self.types.scope = names;
+        let state = &mut self.constants.all[id].state;
+        *state = match value {
+            // One that needs itself was found on the way.
+            Some(value) if before == self.diags.len() => State::Known(value),
+            _ => State::Wrong,
+        };
+    }
+
+    fn constant(&mut self, declared: &ast::Constant) -> Option<Expr> {
+        let want = declared.ty.as_ref();
+        let want = want.map(|ty| (self.types.resolve(ty, self.diags), ty.span));
+        let value = self.value(&declared.value, want.map(|(ty, _)| ty));
+        if let Some((ty, span)) = want {
+            let name = format!("declared as {}", self.types.name(ty));
+            self.expect_type(&value, ty, |diag| diag.note(span, name));
+        }
+        if value.ty == Type::Error {
+            return None;
+        }
+        let ty = self.types.name(value.ty);
+        let name = &declared.name;
+        let func = format!(
+            "write a function that gives it: `fn {}() -> {ty} {{ return ... }}`",
+            name.name.to_lowercase()
+        );
+        if self.types.moves(value.ty) {
+            let message = format!("a constant cannot be {ty}");
+            let label = "only what is copied when it is used can be a constant";
+            let diag = Diagnostic::new("E0360", value.span, message, label);
+            self.diags.push(diag.help(func));
+            return None;
+        }
+        if declared.public && want.is_none() {
+            self.types.check_shared(value.ty, name, self.diags);
+        }
+        let ty = value.ty;
+        match calculate(value) {
+            Ok(value) => Some(Expr { ty, ..value }),
+            Err(Failed::Unknown(span)) => {
+                let message = "this cannot be in a constant";
+                let label =
+                    "the compiler only calculates with values, operators and other constants";
+                let diag = Diagnostic::new("E0360", span, message, label);
+                self.diags.push(diag.help(func));
+                None
+            }
+            Err(Failed::Nothing(span, why)) => {
+                let diag = Diagnostic::new("E0361", span, "this has no result", why);
+                self.diags.push(diag);
+                None
+            }
+        }
+    }
+}
+
+/// The same value, as if it was written at another place.
+fn placed(value: &Expr, span: Span) -> Expr {
+    let kind = match &value.kind {
+        ExprKind::Unary(op, of) => ExprKind::Unary(*op, Box::new(placed(of, span))),
+        ExprKind::Struct(fields) => {
+            let fields = fields.iter();
+            ExprKind::Struct(fields.map(|(at, of)| (*at, placed(of, span))).collect())
+        }
+        ExprKind::Variant(which, values) => {
+            let values = values.iter().map(|of| placed(of, span));
+            ExprKind::Variant(*which, values.collect())
+        }
+        kind => kind.clone(),
+    };
+    Expr {
+        kind,
+        ty: value.ty,
+        span,
+    }
+}
+
+/// Turns this into a value without anything left to do.
+fn calculate(expr: Expr) -> Calculated<Expr> {
+    let Expr { kind, ty, span } = expr;
+    let all = |values: Vec<Expr>| values.into_iter().map(calculate).collect();
+    let kind = match kind {
+        ExprKind::Int(_)
+        | ExprKind::Float(_)
+        | ExprKind::Decimal(_)
+        | ExprKind::Bool(_)
+        | ExprKind::Str(_) => kind,
+        ExprKind::Struct(fields) => {
+            let fields = fields.into_iter();
+            let fields = fields.map(|(at, value)| Ok((at, calculate(value)?)));
+            ExprKind::Struct(fields.collect::<Calculated<_>>()?)
+        }
+        ExprKind::Variant(which, values) => {
+            let values: Calculated<Vec<Expr>> = all(values);
+            ExprKind::Variant(which, values?)
+        }
+        ExprKind::Field(base, index) => match calculate(*base)?.kind {
+            ExprKind::Struct(fields) => {
+                let field = fields.into_iter().find(|(at, _)| *at == index);
+                field.ok_or(Failed::Unknown(span))?.1.kind
+            }
+            _ => return Err(Failed::Unknown(span)),
+        },
+        ExprKind::Unary(op, of) => unary(op, calculate(*of)?, span)?,
+        // The right side only counts if it is needed, as in a program.
+        ExprKind::Binary(op @ (BinOp::And | BinOp::Or), left, right) => {
+            match calculate(*left)?.kind {
+                ExprKind::Bool(is) if is == (op == BinOp::Or) => ExprKind::Bool(is),
+                _ => calculate(*right)?.kind,
+            }
+        }
+        ExprKind::Binary(op, left, right) => {
+            binary(op, &calculate(*left)?, &calculate(*right)?, span)?
+        }
+        ExprKind::ToInt(of) => {
+            let of = calculate(*of)?;
+            let whole = match of.kind {
+                ExprKind::Float(value) => whole(value),
+                _ => decimal::to_int(number(&of).ok_or(Failed::Unknown(span))?),
+            };
+            ExprKind::Int(whole.ok_or(Failed::Nothing(span, "does not fit into an Int"))?)
+        }
+        ExprKind::ToFloat(of) => {
+            let of = calculate(*of)?;
+            ExprKind::Float(match of.kind {
+                ExprKind::Int(value) => value as f64,
+                _ => decimal::to_float(number(&of).ok_or(Failed::Unknown(span))?),
+            })
+        }
+        ExprKind::Format(parts) => {
+            let mut text = String::new();
+            for part in parts {
+                let part = calculate(part)?;
+                match (&part.kind, part.ty) {
+                    (ExprKind::Str(part), _) => text.push_str(part),
+                    (ExprKind::Int(value), Type::Int) => text.push_str(&value.to_string()),
+                    (ExprKind::Int(value), Type::Date) => {
+                        text.push_str(&calendar::date_text(*value));
+                    }
+                    (ExprKind::Int(value), Type::Duration) => {
+                        text.push_str(&calendar::duration_text(*value));
+                    }
+                    (ExprKind::Bool(value), _) => text.push_str(&value.to_string()),
+                    (ExprKind::Float(value), _) => append_float(*value, &mut text),
+                    _ => {
+                        let value = number(&part).ok_or(Failed::Unknown(part.span))?;
+                        text.push_str(&value.to_string());
+                    }
+                }
+            }
+            ExprKind::Str(text)
+        }
+        ExprKind::Native(func, args) => {
+            let args: Calculated<Vec<Expr>> = all(args);
+            native(func, &args?, span)?
+        }
+        _ => return Err(Failed::Unknown(span)),
+    };
+    Ok(Expr { kind, ty, span })
+}
+
+/// A Float without what is behind the point, if that fits. Both bounds are powers of two, and NaN fails both.
+fn whole(value: f64) -> Option<i64> {
+    let value = value.trunc();
+    (value >= i64::MIN as f64 && value < -(i64::MIN as f64)).then_some(value as i64)
+}
+
+/// A Decimal can have a minus in front of it.
+fn number(expr: &Expr) -> Option<Decimal> {
+    match &expr.kind {
+        ExprKind::Decimal(value) => {
+            Decimal::new(i128::try_from(value.coefficient).ok()?, value.scale)
+        }
+        ExprKind::Unary(UnOp::Neg, of) => number(of).map(decimal::neg),
+        _ => None,
+    }
+}
+
+/// The other way round.
+fn written(value: Decimal, span: Span) -> ExprKind {
+    let size = ExprKind::Decimal(ast::Decimal {
+        coefficient: value.coefficient().unsigned_abs(),
+        scale: value.scale(),
+    });
+    match value.coefficient() < 0 {
+        true => ExprKind::Unary(
+            UnOp::Neg,
+            Box::new(Expr {
+                kind: size,
+                ty: Type::Decimal,
+                span,
+            }),
+        ),
+        false => size,
+    }
+}
+
+const TOO_LARGE: &str = "does not fit into an Int";
+const TOO_MANY_DIGITS: &str = "has too many digits for a Decimal";
+const BY_ZERO: &str = "divides by zero";
+
+fn unary(op: UnOp, of: Expr, span: Span) -> Calculated<ExprKind> {
+    Ok(match (op, &of.kind) {
+        (UnOp::Neg, ExprKind::Int(value)) => {
+            let value = value.checked_neg();
+            ExprKind::Int(value.ok_or(Failed::Nothing(span, TOO_LARGE))?)
+        }
+        (UnOp::Neg, ExprKind::Float(value)) => ExprKind::Float(-value),
+        (UnOp::Not, ExprKind::Bool(value)) => ExprKind::Bool(!value),
+        (UnOp::Neg, _) => {
+            let value = number(&of).ok_or(Failed::Unknown(span))?;
+            written(decimal::neg(value), span)
+        }
+        _ => return Err(Failed::Unknown(span)),
+    })
+}
+
+fn binary(op: BinOp, a: &Expr, b: &Expr, span: Span) -> Calculated<ExprKind> {
+    use BinOp::*;
+    if let Some(is) = match op {
+        Eq => same(a, b),
+        Ne => same(a, b).map(|is| !is),
+        // With a Float that is no number, each of these is false.
+        Lt | Le | Gt | Ge => {
+            let order = order(a, b).ok_or(Failed::Unknown(span))?;
+            Some(order.is_some_and(|order| match op {
+                Lt => order.is_lt(),
+                Le => order.is_le(),
+                Gt => order.is_gt(),
+                _ => order.is_ge(),
+            }))
+        }
+        _ => None,
+    } {
+        return Ok(ExprKind::Bool(is));
+    }
+    let nothing = |why| Failed::Nothing(span, why);
+    if let (ExprKind::Int(a), ExprKind::Int(b)) = (&a.kind, &b.kind) {
+        let (a, b) = (*a, *b);
+        let value = match op {
+            Div | Rem if b == 0 => return Err(nothing(BY_ZERO)),
+            Add => a.checked_add(b),
+            Sub => a.checked_sub(b),
+            Mul => a.checked_mul(b),
+            Div => a.checked_div(b),
+            // The lowest Int % -1 is 0.
+            Rem => Some(a.wrapping_rem(b)),
+            _ => return Err(Failed::Unknown(span)),
+        };
+        return Ok(ExprKind::Int(value.ok_or(nothing(TOO_LARGE))?));
+    }
+    if let (ExprKind::Float(a), ExprKind::Float(b)) = (&a.kind, &b.kind) {
+        return Ok(ExprKind::Float(match op {
+            Add => a + b,
+            Sub => a - b,
+            Mul => a * b,
+            Div => a / b,
+            Rem => a % b,
+            _ => return Err(Failed::Unknown(span)),
+        }));
+    }
+    let (Some(a), Some(b)) = (number(a), number(b)) else {
+        return Err(Failed::Unknown(span));
+    };
+    let value = match op {
+        Div | Rem if b.coefficient() == 0 => return Err(nothing(BY_ZERO)),
+        Add => decimal::add(a, b),
+        Sub => decimal::sub(a, b),
+        Mul => decimal::mul(a, b),
+        Div => decimal::div(a, b),
+        Rem => decimal::rem(a, b),
+        _ => return Err(Failed::Unknown(span)),
+    };
+    Ok(written(value.ok_or(nothing(TOO_MANY_DIGITS))?, span))
+}
+
+/// Which of two values comes first. Inside is nothing if a Float is no number.
+fn order(a: &Expr, b: &Expr) -> Option<Option<Ordering>> {
+    Some(match (&a.kind, &b.kind) {
+        (ExprKind::Int(a), ExprKind::Int(b)) => Some(a.cmp(b)),
+        (ExprKind::Float(a), ExprKind::Float(b)) => a.partial_cmp(b),
+        (ExprKind::Str(a), ExprKind::Str(b)) => Some(a.cmp(b)),
+        _ => Some(decimal::compare(number(a)?, number(b)?)),
+    })
+}
+
+fn same(a: &Expr, b: &Expr) -> Option<bool> {
+    let all = |pairs: Vec<(&Expr, &Expr)>| {
+        let mut each = pairs.into_iter().map(|(a, b)| same(a, b));
+        each.try_fold(true, |all, is| Some(all & is?))
+    };
+    match (&a.kind, &b.kind) {
+        (ExprKind::Bool(a), ExprKind::Bool(b)) => Some(a == b),
+        (ExprKind::Variant(a, one), ExprKind::Variant(b, other)) => match a == b {
+            true => all(one.iter().zip(other).collect()),
+            false => Some(false),
+        },
+        (ExprKind::Struct(one), ExprKind::Struct(other)) => {
+            // Each lists its fields in an order of its own.
+            let field = |index| other.iter().find(|(at, _)| *at == index);
+            let pairs = one.iter().map(|(at, a)| Some((a, &field(*at)?.1)));
+            all(pairs.collect::<Option<Vec<_>>>()?)
+        }
+        _ => order(a, b).map(|order| order == Some(Ordering::Equal)),
+    }
+}
+
+/// The few built-in functions that make a value.
+fn native(func: Native, args: &[Expr], span: Span) -> Calculated<ExprKind> {
+    let ints: Vec<i64> = args
+        .iter()
+        .filter_map(|arg| match arg.kind {
+            ExprKind::Int(value) => Some(value),
+            _ => None,
+        })
+        .collect();
+    Ok(match (func, &ints[..]) {
+        (Native::IntToDecimal, &[value]) => written(Decimal::from(value), span),
+        (Native::NewDate, &[year, month, day]) => {
+            let date = calendar::new_date(year, month, day);
+            ExprKind::Int(date.map_err(|_| Failed::Nothing(span, "there is no such date"))?)
+        }
+        _ => return Err(Failed::Unknown(span)),
+    })
+}

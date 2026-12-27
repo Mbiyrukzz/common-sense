@@ -145,7 +145,8 @@ The game of 0.5 will need this for every position and colour.
 
 ## Written down for later
 
-- **Constants, and functions as values.** They are planned for [0.5](roadmap.md#05-the-low-level-part). Until then, `fn last_level() -> Int { return 4 }` does the same.
+- **Functions as values.** They are planned for [0.5](roadmap.md#05-the-low-level-part). *[Constants](language.md#constants) are done:* `pub const LAST_LEVEL = 4`
+  in `examples/caves` was a function before.
 - **Patterns in patterns, and one arm for two variants.** Without them, there were 4 times a `match` in a `match`, and 10 arms that say the same as the one before.
 - **Texts over several lines.** The frame of a page is one line with 250 characters.
 - **A variable hides a module with the same name.** `game: game.Game` is natural, but then `game.Move` is an error. It says so, and the way out is another name.

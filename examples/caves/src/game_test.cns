@@ -51,7 +51,7 @@ fn play(seed: Int, turns: Int) -> game.Game {
         let move = player.choose(one)
         one.play(move)
         assert(one.cave.at(one.hero.at) != cave.Tile.Rock)
-        assert(one.hero.health <= game.most_health() && one.hero.potions >= 0)
+        assert(one.hero.health <= game.MOST_HEALTH && one.hero.potions >= 0)
         for i, monster in one.monsters {
             assert(monster.health > 0 && monster.at != one.hero.at)
             assert(one.cave.at(monster.at) != cave.Tile.Rock)
@@ -67,7 +67,7 @@ test "each game has an end, and the rules hold until then" {
     for seed in [1, 3, 7] {
         let one = play(seed, 5000)
         match one.state {
-            Won => { won += 1; assert(one.level == game.last_level()) }
+            Won => { won += 1; assert(one.level == game.LAST_LEVEL) }
             Dead(_) => { lost += 1; assert(one.hero.health <= 0) }
             Playing => assert(false)
         }

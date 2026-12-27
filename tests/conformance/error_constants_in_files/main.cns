@@ -1,0 +1,16 @@
+import keys
+import keys as other
+
+const keys = 1                    // expect-error: E0301
+const UP = keys.UP
+const DOWN = keys.DOWN            // expect-error: E0338
+const LEFT = keys.LEFT            // expect-error: E0311
+const ROUND = other.ROUND
+
+fn main() {
+    print(keys.UP())              // expect-error: E0311
+    print(keys.HIDDEN)            // expect-error: E0338
+    print(keys.UPP)               // expect-error: E0311
+    keys.UP = 2                   // expect-error: E0306
+    print(ROUND)
+}

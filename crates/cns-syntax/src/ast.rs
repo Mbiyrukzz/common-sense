@@ -8,8 +8,19 @@ pub struct File {
     pub enums: Vec<Enum>,
     pub traits: Vec<Trait>,
     pub funcs: Vec<Func>,
+    pub constants: Vec<Constant>,
     /// Only if somebody asked for them, see `Tests`.
     pub tests: Vec<Test>,
+}
+
+/// `const LIMIT = 10`, or `pub const LIMIT: Int = 10`
+#[derive(Debug)]
+pub struct Constant {
+    /// True if other modules can use it.
+    pub public: bool,
+    pub name: Ident,
+    pub ty: Option<TypeExpr>,
+    pub value: Expr,
 }
 
 /// `test "name" { ... }`, or `test "name" with faults { ... }`
@@ -342,7 +353,7 @@ pub struct Arm {
 pub enum Pattern {
     /// `Variant`, `Variant(name, ...)` or `_`.
     Variant { name: Ident, bindings: Vec<Ident> },
-    /// An Int, `true`, `false`, or a String without `${...}`.
+    /// An Int, `true`, `false`, a String without `${...}`, or a name in another module, such as `keys.UP`.
     Value(Expr),
 }
 

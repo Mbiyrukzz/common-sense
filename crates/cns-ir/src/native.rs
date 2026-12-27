@@ -1544,7 +1544,10 @@ impl Emitter<'_, '_> {
             Rvalue::Int(i64::MIN) => "INT64_MIN".to_string(),
             Rvalue::Int(n) => format!("INT64_C({n})"),
             Rvalue::Float(f) if f.is_finite() => format!("{f:?}"),
-            Rvalue::Float(_) => unreachable!("the lexer makes sure that literals fit"),
+            // Only a constant can be one of these, as `1.0e308 * 10.0`.
+            Rvalue::Float(f) if f.is_nan() => "(double)NAN".to_string(),
+            Rvalue::Float(f) if *f > 0.0 => "(double)INFINITY".to_string(),
+            Rvalue::Float(_) => "-(double)INFINITY".to_string(),
             Rvalue::Bool(value) => value.to_string(),
             Rvalue::Str(text) => {
                 let text = self.file.text(text);

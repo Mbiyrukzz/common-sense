@@ -16,8 +16,10 @@ const MAX_DEPTH: u32 = 100;
 /// Height limit for expression trees; long `a + b + c ...` chains are tall.
 const MAX_HEIGHT: u32 = 250;
 
+/// What can stand next to others in a file.
+const ITEM: &str = "a function, struct, enum, trait or constant";
 /// Words set aside for features that do not exist yet.
-const RESERVED: &[&str] = &["const", "actor", "unsafe"];
+const RESERVED: &[&str] = &["actor", "unsafe"];
 
 /// Marks that an error was already added to the diagnostics.
 struct Reported;
@@ -80,10 +82,11 @@ fn parse_all(
                 enums,
                 traits,
                 funcs,
+                constants,
                 ..
             } = &file;
             let types = structs.len() + enums.len() + traits.len();
-            let late = types + funcs.len() > 0;
+            let late = types + funcs.len() + constants.len() > 0;
             p.import(late).map(|i| file.imports.push(i))
         } else if p.is_test() {
             p.test().map(|t| file.tests.push(t))
@@ -93,6 +96,7 @@ fn parse_all(
                 Tok::Struct => p.structure(public).map(|s| file.structs.push(s)),
                 Tok::Enum => p.enumeration(public).map(|e| file.enums.push(e)),
                 Tok::Trait => p.trait_item(public).map(|t| file.traits.push(t)),
+                Tok::Const => p.constant(public).map(|c| file.constants.push(c)),
                 _ => p.func(public, false).map(|f| file.funcs.push(f)),
             }
         };
@@ -192,8 +196,10 @@ impl<'t> Parser<'t, '_> {
             diag = diag.help("this goes before the type, as in `user: mut User`");
         } else if self.peek() == &Tok::This && wanted == "a parameter name" {
             diag = diag.help("`self` goes first, as in `fn rename(mut self, name: String)`");
-        } else if self.peek() == &Tok::Private && wanted == "a function, struct, enum or trait" {
+        } else if self.peek() == &Tok::Private && wanted == ITEM {
             diag = diag.help("leave this out: only what is marked with `pub` is not private");
+        } else if self.peek() == &Tok::Const {
+            diag = diag.help("a constant stands next to functions; in here, use `let`");
         } else if self.peek() == &Tok::Mut && wanted == "a variable name" {
             diag = diag.help("a variable that can change is declared with `var`");
         }
@@ -360,6 +366,24 @@ impl<'t> Parser<'t, '_> {
             has_faults,
             func,
             tokens: start..self.pos,
+        })
+    }
+
+    fn constant(&mut self, public: bool) -> Parse<Constant> {
+        self.advance();
+        let name = self.ident("a name for the constant")?;
+        let ty = match self.eat(&Tok::Colon) {
+            true => Some(self.ty()?),
+            false => None,
+        };
+        self.expect(Tok::Assign)?;
+        let value = self.expr()?;
+        self.end_of_stmt()?;
+        Ok(Constant {
+            public,
+            name,
+            ty,
+            value,
         })
     }
 
@@ -680,7 +704,7 @@ impl<'t> Parser<'t, '_> {
     /// is in a struct, enum or trait.
     fn func_head(&mut self, public: bool, inside: bool) -> Parse<Func> {
         if self.peek() != &Tok::Fn {
-            return self.unexpected("a function, struct, enum or trait");
+            return self.unexpected(ITEM);
         }
         self.advance();
         let name = self.ident("a function name")?;
@@ -1448,14 +1472,16 @@ impl<'t> Parser<'t, '_> {
         }
         let name = self.ident("a variant name, an Int, a String or `_`")?;
         let mut bindings = Vec::new();
-        if self.peek() == &Tok::Dot {
-            let diag = Diagnostic::new(
-                "E0208",
-                name.span,
-                "a pattern is only the name of the variant",
-                "leave this out",
-            );
-            return self.fail(diag);
+        if self.eat(&Tok::Dot) {
+            // A constant of another module, or a variant with too much in front of it. That depends on the type.
+            let part = self.ident("the name of a constant")?;
+            if self.peek() == &Tok::LParen {
+                return self.fail(only_the_variant(name.span));
+            }
+            let span = name.span.to(part.span);
+            let base = Box::new(self.node(ExprKind::Name(name.name), name.span, 1)?);
+            let value = self.node(ExprKind::Field { base, name: part }, span, 2)?;
+            return Ok(Pattern::Value(value));
         }
         if self.eat(&Tok::LParen) {
             loop {
@@ -1536,6 +1562,12 @@ fn binary_op(tok: &Tok) -> Option<(BinOp, u8)> {
     })
 }
 
+/// The error for `Payment.Paid` as a pattern, where `span` is `Payment`.
+pub fn only_the_variant(span: Span) -> Diagnostic {
+    let message = "a pattern is only the name of the variant";
+    Diagnostic::new("E0208", span, message, "leave this out")
+}
+
 /// Explains words that cannot be used as names.
 fn word_help(word: &str) -> Option<String> {
     if word == "async" || word == "await" {
@@ -1566,6 +1598,7 @@ fn describe(tok: &Tok) -> String {
         Tok::Fn => "`fn`",
         Tok::Struct => "`struct`",
         Tok::Enum => "`enum`",
+        Tok::Const => "`const`",
         Tok::Match => "`match`",
         Tok::Mut => "`mut`",
         Tok::Take => "`take`",

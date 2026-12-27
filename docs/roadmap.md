@@ -119,7 +119,7 @@ This is the first launch, as a preview that says so.
 
 1. Small numbers with and without a sign, Floats with 32 bits, and operations on bits.
 2. Bytes, arrays with a fixed size, and structs whose layout in memory is fixed.
-3. Constants, and functions as values.
+3. [Constants](language.md#constants), and functions as values. *Constants are done.*
 4. Calls to C, and from C.
 5. Raw memory, marked and allowed as above.
 6. Programs without an operating system: no files, no memory that is there by itself, and interrupts. In simulated runs, these come at random

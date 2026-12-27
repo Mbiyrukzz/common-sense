@@ -1,0 +1,7 @@
+import main
+
+pub const UP = 1
+const DOWN = 2
+const HIDDEN = Place { x: 1 }
+pub const ROUND = main.ROUND      // expect-error: E0338
+struct Place: Plain { x: Int }

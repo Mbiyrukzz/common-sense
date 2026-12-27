@@ -1,0 +1,14 @@
+import game/keys
+
+pub const LAST = 12 * keys.DOWN
+pub const START = Place { y: LAST * 2, x: 10 }
+pub const NAME = "level"
+pub const KIND = Kind.Cave
+const ZERO = 0
+
+pub struct Place: Plain { x: Int, y: Int }
+pub enum Kind { Cave, Town }
+
+pub fn double_last() -> Int { return LAST * 2 }
+
+pub fn shown() -> Int { return LAST / ZERO }  // expect-trap: R0002

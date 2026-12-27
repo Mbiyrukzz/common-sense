@@ -994,6 +994,28 @@ impl<'a> Types<'a> {
         }
     }
 
+    /// The same for a value whose type is not written there.
+    pub fn check_shared(&self, ty: Type, by: &Ident, diags: &mut Vec<Diagnostic>) {
+        let home = self.declared_type(ty).and_then(|ty| self.homes.get(&ty));
+        let Some(home) = home.filter(|home| !home.public) else {
+            return;
+        };
+        let name = &home.name.name;
+        let message = format!("`{}` is `pub`, but `{name}` is private", by.name);
+        let label = "other modules cannot use its type";
+        diags.push(
+            Diagnostic::new("E0339", by.span, message, label)
+                .note(home.name.span, "not declared with `pub`")
+                .help(format!("write `pub {} {name}`", keyword(ty))),
+        );
+    }
+
+    /// Where the type with this name is declared in the current module.
+    pub fn declared_at(&self, name: &str) -> Option<Span> {
+        let ty = self.declared(name)?;
+        self.homes.get(&ty).map(|home| home.name.span)
+    }
+
     /// The type that is written here.
     pub fn resolve(&mut self, ty: &TypeExpr, diags: &mut Vec<Diagnostic>) -> Type {
         let found = self.resolve_any(ty, diags);
@@ -2133,13 +2155,13 @@ pub fn is_primitive(ty: Type) -> bool {
     PRIMITIVES.iter().any(|&(_, known)| known == ty)
 }
 
-fn is_builtin(name: &str) -> bool {
+pub fn is_builtin(name: &str) -> bool {
     PRIMITIVES.iter().any(|(known, _)| *known == name)
         || GENERICS.iter().any(|(known, ..)| *known == name)
         || [JSON, FILE_ERROR, FILE, ENV, INPUT, SELF, SQL].contains(&name)
 }
 
-fn builtin_name(name: &Ident) -> Diagnostic {
+pub fn builtin_name(name: &Ident) -> Diagnostic {
     Diagnostic::new(
         "E0301",
         name.span,

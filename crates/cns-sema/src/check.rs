@@ -7,6 +7,7 @@ use cns_syntax::{
 };
 
 use crate::channels::is_channel_method;
+use crate::constants::Constants;
 use crate::effects::{Effects, Use, What, Written};
 use crate::forms::{Does, Forms, wrong_form};
 use crate::generics::{Request, Versions};
@@ -28,6 +29,12 @@ const BUILTINS: &[&str] = &[
     "sleep",
     "assert",
 ];
+
+/// Whether this is a function or variant that every file has.
+pub fn is_builtin_function(name: &str) -> bool {
+    BUILTINS.contains(&name) || BUILTIN_VARIANTS.contains(&name)
+}
+
 /// How to get something from where it cannot be moved from, if it cannot be copied.
 fn take_out(what: OnlyOne) -> String {
     let first = "take it out of the List or Map first, with `remove`";
@@ -91,10 +98,7 @@ pub fn check(program: &Source) -> Result<Program, Vec<Diagnostic>> {
         } else if let Some((ty, _)) = of {
             // Names that appear twice were reported with the type.
             members.entry((ty, &name.name)).or_insert(id);
-        } else if [BUILTINS, BUILTIN_VARIANTS]
-            .concat()
-            .contains(&name.name.as_str())
-        {
+        } else if is_builtin_function(&name.name) {
             diags.push(Diagnostic::new(
                 "E0301",
                 name.span,
@@ -241,11 +245,19 @@ pub fn check(program: &Source) -> Result<Program, Vec<Diagnostic>> {
         &mut diags,
     );
 
+    let mut constants = Constants::new(program);
     for (m, module) in program.modules.iter().enumerate() {
+        types.module = m;
         for import in &module.file.imports {
             if let Some(&func) = ids.get(&(m, import.name.name.as_str())) {
                 diags.push(name_taken(&import.name, signatures[func].span));
             }
+        }
+        for constant in &module.file.constants {
+            let name = &constant.name;
+            let func = ids.get(&(m, name.name.as_str()));
+            let func = func.map(|&func| signatures[func].span);
+            constants.declare(m, constant, func, &types, &mut diags);
         }
     }
 
@@ -307,6 +319,29 @@ pub fn check(program: &Source) -> Result<Program, Vec<Diagnostic>> {
     let mut generic = Vec::new();
     let mut uses = Vec::new();
     let mut written = Vec::new();
+    let mut checker = Checker {
+        types: &mut types,
+        ids: &ids,
+        members: &members,
+        constants: &mut constants,
+        forms,
+        signatures: &signatures,
+        versions: &mut versions,
+        uses: &mut uses,
+        index: 0,
+        is_test: false,
+        // There are no effects in a constant.
+        origin: Some(Span::default()),
+        ret: Type::Unit,
+        locals: Vec::new(),
+        scopes: vec![HashMap::new()],
+        aliases: Vec::new(),
+        loops: Vec::new(),
+        task_scopes: Vec::new(),
+        used: HashSet::new(),
+        diags: &mut diags,
+    };
+    checker.calculate_constants();
     for (index, (item, signature)) in all.iter().zip(&signatures).enumerate() {
         types.module = item.module;
         types.enter_params(&signature.own);
@@ -314,6 +349,7 @@ pub fn check(program: &Source) -> Result<Program, Vec<Diagnostic>> {
             types: &mut types,
             ids: &ids,
             members: &members,
+            constants: &mut constants,
             forms,
             signatures: &signatures,
             versions: &mut versions,
@@ -399,6 +435,7 @@ pub fn check(program: &Source) -> Result<Program, Vec<Diagnostic>> {
             types: &mut types,
             ids: &ids,
             members: &members,
+            constants: &mut constants,
             forms,
             signatures: &signatures,
             versions: &mut versions,
@@ -551,6 +588,7 @@ pub struct Checker<'a, 'p> {
     pub types: &'a mut Types<'p>,
     ids: &'a HashMap<(usize, &'p str), usize>,
     pub members: &'a HashMap<(Type, &'p str), usize>,
+    pub constants: &'a mut Constants<'p>,
     pub forms: Forms<'a, 'p>,
     pub signatures: &'a [Signature],
     pub versions: &'a mut Versions,
@@ -659,8 +697,11 @@ impl<'a> Checker<'a, '_> {
         let full = format!("{}.{}", module.name, name.name);
         let func = self.signature_in(index, &name.name).map(|(_, found)| found);
         let ty = self.types.public_type(index, &name.name);
+        let constant = self.constants.find(index, &name.name);
         let diag = if let Some(func) = func.filter(|func| !func.public) {
             private(name, self.types.path(index), "fn", func.span)
+        } else if let Some(constant) = constant.filter(|constant| !constant.public) {
+            private(name, self.types.path(index), "const", constant.name.span)
         } else if let Some(diag) = self.types.private_type(index, name) {
             diag
         } else {
@@ -678,12 +719,15 @@ impl<'a> Checker<'a, '_> {
                     "is a function",
                     Some(format!("to call it, write `{full}(...)`")),
                 ),
+                None if constant.is_some() => ("is a constant", None),
                 None => {
                     let ids = self.ids.iter();
                     let funcs =
                         ids.filter(|&(&(m, _), &f)| m == index && self.signatures[f].public);
                     let names = funcs.map(|(&(_, name), _)| name);
-                    let similar = closest(&name.name, names.chain(self.types.public_types(index)));
+                    let names = names.chain(self.types.public_types(index));
+                    let names = names.chain(self.constants.names(index, true));
+                    let similar = closest(&name.name, names);
                     let help = similar.map(|s| format!("did you mean `{}.{s}`?", module.name));
                     ("", help)
                 }
@@ -845,8 +889,16 @@ impl<'a> Checker<'a, '_> {
                 let target = self.expr(target, None);
                 let want = op.is_none().then_some(target.ty);
                 let value = self.value(value, want);
-                // Anything else is an unknown name, which was just reported.
-                let place = target.root()?.clone();
+                let Some(place) = target.root().cloned() else {
+                    // Anything else is an unknown name, which was just reported.
+                    if target.ty != Type::Error {
+                        let message = "a constant cannot change";
+                        let diag = Diagnostic::new("E0306", target.span, message, "assigned here");
+                        let help = "a variable that changes is declared in a function, with `var`";
+                        self.diags.push(diag.help(help));
+                    }
+                    return None;
+                };
                 let text = self.text(&target);
                 self.check_mutable(&place, &text, target.span, "assigned here");
                 let ty = target.ty;
@@ -1200,6 +1252,7 @@ impl<'a> Checker<'a, '_> {
                 let names = self.scopes.iter().flat_map(|s| s.keys());
                 let names = names.map(String::as_str);
                 let names = names.chain(self.types.declared_names());
+                let names = names.chain(self.constants.names(self.types.module, false));
                 if let Some(similar) = closest(&name.name, names) {
                     diag = diag.help(format!("did you mean `{similar}`?"));
                 }
@@ -1247,6 +1300,9 @@ impl<'a> Checker<'a, '_> {
                 };
                 if self.is_builtin_variant(&name) {
                     return self.builtin_variant(&name, &[], want, span);
+                }
+                if let Some(value) = self.own_constant(&name) {
+                    return value;
                 }
                 match self.variable(&name) {
                     Some((place, ty)) => (ExprKind::Place(place), ty),
@@ -1343,6 +1399,9 @@ impl<'a> Checker<'a, '_> {
                     return self.on_type(ty, name, None, want, span);
                 }
                 if let Some((module, index)) = self.module_named(base) {
+                    if let Some(value) = self.shared_constant(index, name, span) {
+                        return value;
+                    }
                     return self.not_in_module(&module, index, name, false);
                 }
                 let before = self.diags.len();
@@ -2038,7 +2097,9 @@ impl<'a> Checker<'a, '_> {
             .filter(|name| !name.starts_with(HIDDEN))
             .chain(BUILTINS)
             .chain(BUILTIN_VARIANTS);
-        if let Some(similar) = closest(&name.name, names.copied()) {
+        if self.constants.find(self.types.module, &name.name).is_some() {
+            diag = diag.help("this is a constant; leave out the parentheses");
+        } else if let Some(similar) = closest(&name.name, names.copied()) {
             diag = diag.help(format!("did you mean `{similar}`?"));
         }
         self.diags.push(diag);

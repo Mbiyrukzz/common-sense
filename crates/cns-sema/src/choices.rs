@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use cns_syntax::ast::{self, Cond, Ident, Pattern};
-use cns_syntax::{Diagnostic, Span};
+use cns_syntax::{Diagnostic, Span, only_the_variant};
 
 use crate::check::{Checker, Named, always_leaves};
 use crate::hir::*;
@@ -333,17 +333,23 @@ impl Checker<'_, '_> {
     fn fits(&mut self, pattern: &Pattern, ty: Type) -> Option<Fits> {
         let name = match pattern {
             Pattern::Variant { name, .. } if name.name == "_" => return Some(Fits::All),
-            Pattern::Variant { name, .. } => name,
+            Pattern::Variant { name, bindings } => {
+                let is_plain = matches!(ty, Type::Int | Type::Bool | Type::String);
+                if is_plain
+                    && bindings.is_empty()
+                    && let Some(value) = self.own_constant(name)
+                {
+                    return self.fits_value(value, ty);
+                }
+                name
+            }
             Pattern::Value(value) => {
+                if let (ast::ExprKind::Field { base, .. }, Type::Enum(_)) = (&value.kind, ty) {
+                    self.diags.push(only_the_variant(base.span));
+                    return None;
+                }
                 let value = self.value(value, None);
-                self.expect_type(&value, ty, |d| d);
-                return match value.kind {
-                    _ if value.ty != ty => None,
-                    ExprKind::Int(number) => Some(Fits::Int(number)),
-                    ExprKind::Bool(is) => Some(Fits::Bool(is)),
-                    ExprKind::Str(text) => Some(Fits::Text(text)),
-                    _ => unreachable!("the parser only takes these"),
-                };
+                return self.fits_value(value, ty);
             }
         };
         match ty {
@@ -363,6 +369,24 @@ impl Checker<'_, '_> {
                 None
             }
             _ => None,
+        }
+    }
+
+    /// The same for a pattern that is a value.
+    fn fits_value(&mut self, value: Expr, ty: Type) -> Option<Fits> {
+        self.expect_type(&value, ty, |d| d);
+        match value.kind {
+            _ if value.ty != ty => None,
+            ExprKind::Int(number) => Some(Fits::Int(number)),
+            ExprKind::Bool(is) => Some(Fits::Bool(is)),
+            ExprKind::Str(text) => Some(Fits::Text(text)),
+            _ => {
+                let message = "a pattern is a value that is always the same";
+                let label = "this is only known while the program runs";
+                let diag = Diagnostic::new("E0358", value.span, message, label);
+                self.diags.push(diag.help("use `if` to compare with this"));
+                None
+            }
         }
     }
 

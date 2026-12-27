@@ -12,3 +12,5 @@ workspace = true
 cns-syntax.workspace = true
 # Only for the names of the functions in the VM.
 cns-bytecode.workspace = true
+# Only for what calculates constants, so that they are the same as in a program that runs.
+cns-vm.workspace = true

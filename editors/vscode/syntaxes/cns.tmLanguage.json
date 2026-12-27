@@ -288,6 +288,17 @@
               "name": "entity.name.type.$1.cns"
             }
           }
+        },
+        {
+          "match": "\\b(const)\\s+([\\p{L}_][\\p{L}\\p{N}_]*)",
+          "captures": {
+            "1": {
+              "name": "storage.type.const.cns"
+            },
+            "2": {
+              "name": "entity.name.constant.cns"
+            }
+          }
         }
       ]
     },
@@ -308,7 +319,7 @@
         },
         {
           "name": "storage.type.cns",
-          "match": "\\b(?:fn|struct|enum|trait|let|var)\\b"
+          "match": "\\b(?:fn|struct|enum|trait|const|let|var)\\b"
         },
         {
           "name": "storage.modifier.cns",

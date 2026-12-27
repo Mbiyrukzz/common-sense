@@ -584,6 +584,17 @@ all three.
 **Simulated runs read no input.** A run that somebody can repeat with its seed cannot depend on what was typed. As it is always at its end, a program that waits for lines
 does not get stuck, and `--seeds` can run it many times. A test that needs lines gives them to a function.
 
+**A constant is calculated by the compiler, with the code that the VM uses.** So `1d / 3d` has the same digits in both, and an overflow is found before the program runs. A test compares
+random calculations as a constant, in the VM and in a native program.
+
+**A constant cannot call functions of the program.** Then the compiler would have to run programs, and one that never ends would keep it busy forever. What needs a
+function can be calculated at the start of `main`.
+
+**Only what is copied can be a constant.** `NAMES[0]` with a List as constant would either copy the List each time, without anybody seeing it, or share something that nobody owns.
+
+**A constant can be a pattern, though a variable cannot.** It is always the same, which is what `match` needs. A name that is no constant is an error there, so a
+typing mistake cannot turn it into something that matches everything.
+
 **The tutorial has a comment in front of each block of code.** Readers do not see it. It says whether the block is a file, a change or a command, so a test can follow the tutorial as
 they do, and compare each output. Without that, the first change of a message or a function would make it wrong, and those who notice are the ones who know the language least.
 
@@ -600,5 +611,5 @@ the language. The licence is there, and so are tests for each change and `cns` t
 there. The commands for each day are done too: `cns new`, `cns test` and `cns fmt`. So is an extension for VS Code, which is on the
 Marketplace. Queries are checked against the tables when compiling, for PostgreSQL and MySQL with a server for tests. Three programs of 500 to 700 lines
 are in `examples`. They found a bug, and what is missing in the language. The five steps for [what they need most](programs.md) are done: arguments, exit codes, input and new
-folders, errors of another type, more ways to choose, more for Lists, and small structs. The [tutorial](tutorial.md) is written. Next, people have to
-try it.
+folders, errors of another type, more ways to choose, more for Lists, and small structs. The [tutorial](tutorial.md) is written, and people have to
+try it. 0.5 has started with constants, as the size of an array will be one.

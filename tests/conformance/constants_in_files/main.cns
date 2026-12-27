@@ -1,0 +1,23 @@
+import game/keys
+import game/level
+
+const STEPS = level.LAST * keys.UP
+const FIRST = level.START.x + 1
+pub const LAST = 7
+
+fn turn(key: Int) -> String {
+    return match key {
+        keys.UP => "up"
+        keys.DOWN => "down"
+        _ => "nothing"
+    }
+}
+
+fn main() {
+    print("${STEPS} ${FIRST} ${level.START.y} ${level.NAME.len()}")  // expect: -12 11 24 5
+    print("${turn(-1)} ${turn(keys.DOWN)} ${turn(5)}")               // expect: up down nothing
+    // The same name in another file is another constant.
+    print("${LAST} ${level.LAST} ${level.double_last()}")            // expect: 7 12 24
+    if level.KIND == level.Kind.Cave { print(level.NAME) }           // expect: level
+    print(level.shown())
+}
