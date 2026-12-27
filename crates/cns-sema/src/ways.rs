@@ -1335,6 +1335,9 @@ impl<'a> Follower<'a> {
             Le if !is_float => return not(&self.binary(Lt, second, first, ty)),
             _ => {}
         }
+        if let (Eq, Some(fields)) = (op, self.finder.fields(ty)) {
+            return self.is_same(first, second, &fields);
+        }
         if let (Eq, Known::Int(_) | Known::Str(_)) = (op, &**first)
             && !matches!(**second, Known::Int(_) | Known::Str(_))
         {
@@ -1381,6 +1384,24 @@ impl<'a> Follower<'a> {
             None if op == Eq && !is_float && first == second => Rc::new(Known::Bool(true)),
             None => self.made(format!("{op:?}"), vec![first.clone(), second.clone()]),
         }
+    }
+
+    /// Whether two structs with these fields are equal.
+    fn is_same(&mut self, first: &Value, second: &Value, fields: &[Type]) -> Value {
+        let mut open = Vec::new();
+        for (at, &ty) in fields.iter().enumerate() {
+            let step = Step::Field(at);
+            let same = self.binary(BinOp::Eq, &part(first, step), &part(second, step), ty);
+            match *same {
+                Known::Bool(true) => {}
+                Known::Bool(false) => return same,
+                _ => open.push(same),
+            }
+        }
+        let all = open
+            .into_iter()
+            .reduce(|all, same| self.made("And".to_string(), vec![all, same]));
+        all.unwrap_or_else(|| Rc::new(Known::Bool(true)))
     }
 
     fn is_variant(&self, value: &Value, at: usize, ty: Type) -> Known {

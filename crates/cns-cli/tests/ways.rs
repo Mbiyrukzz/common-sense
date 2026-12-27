@@ -20,7 +20,7 @@ use cns_vm::{
 use common::{Compiled, Random, compile};
 
 /// What a function can get.
-const PARAMS: [(&str, &str); 9] = [
+const PARAMS: [(&str, &str); 10] = [
     ("a", "Bool"),
     ("b", "Bool"),
     ("c", "Bool"),
@@ -30,6 +30,7 @@ const PARAMS: [(&str, &str); 9] = [
     ("text", "String"),
     ("all", "List<String>"),
     ("filter", "Filter"),
+    ("order", "Order"),
 ];
 
 /// The values that it is tried with. They have to lead to every way that there is, so what the functions look at is
@@ -57,6 +58,16 @@ fn values_for(ty: &str) -> Vec<String> {
             });
             some.collect()
         }
+        "Order" => {
+            let some = ["false", "true"].into_iter().flat_map(|up| {
+                let by = ["Name", "Count", "Kind"].into_iter();
+                let all = by.flat_map(|by| ints.iter().map(move |first| (by, first)));
+                all.map(move |(by, first)| {
+                    format!("Order {{ up: {up}, by: By.{by}, first: {first} }}")
+                })
+            });
+            some.collect()
+        }
         "List<String>" => {
             let mut all: Vec<Vec<String>> = vec![Vec::new()];
             let mut start = 0;
@@ -80,6 +91,7 @@ fn values_for(ty: &str) -> Vec<String> {
 const HELPERS: &str = r#"
 enum By { Name, Count, Kind }
 struct Filter { a: Bool, only: Option<Int> }
+struct Order: Plain { up: Bool, by: By, first: Int }
 fn is_big(n: Int) -> Bool { return n > 2 }
 fn is_x(text: String) -> Bool { return text == "x" }
 fn part(n: Int) -> Sql { return if_big(sql" big", n) }
@@ -219,7 +231,7 @@ impl Writer<'_> {
         }
         let ints = ["==", "!=", "<", ">", "<=", ">="];
         for _ in 0..20 {
-            let found = match self.random.below(12) {
+            let found = match self.random.below(14) {
                 0..3 => ["a", "b", "c"].map(|name| self.has(name).then_some(name))
                     [self.random.below(3)]
                 .map(str::to_string),
@@ -239,6 +251,17 @@ impl Writer<'_> {
                     _ => format!("is_x({text})"),
                 }),
                 10 if self.has("by") => Some("(by == By.Name)".to_string()),
+                12 if self.has("order") => {
+                    let all = ["order.up", "(order.by == By.Name)", "(order.first == 1)"];
+                    Some(self.random.pick(&all).to_string())
+                }
+                13 if self.has("order") => {
+                    let (op, up) = (self.random.pick(&ints[..2]), self.random.percent(50));
+                    let first = self.random.below(3);
+                    Some(format!(
+                        "(order {op} Order {{ up: {up}, by: By.Name, first: {first} }})"
+                    ))
+                }
                 11 => self.some_int().map(|int| format!("is_big({int})")),
                 _ => None,
             };

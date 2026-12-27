@@ -273,6 +273,13 @@ impl<'a> Finder<'a> {
         false
     }
 
+    /// The types of the fields, if this is a struct.
+    pub fn fields(&self, ty: Type) -> Option<Vec<Type>> {
+        let Type::Struct(id) = ty else { return None };
+        let fields = self.program.structs[id].fields.iter();
+        Some(fields.map(|field| field.ty).collect())
+    }
+
     /// How many variants there are, if this is an enum.
     pub fn variants(&self, ty: Type) -> usize {
         match ty {

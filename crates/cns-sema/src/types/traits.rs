@@ -122,7 +122,8 @@ impl Types<'_> {
                     }
                     continue;
                 }
-                if !constraint.is_for_types() {
+                let fits = constraint != Constraint::Plain || matches!(ty, Type::Struct(_));
+                if !constraint.is_for_types() || !fits {
                     diags.push(cannot_add(wanted, constraint));
                 } else if let Some(first) = self.asked.insert((ty, constraint), wanted.span) {
                     diags.push(twice("trait", &wanted.name.name, first));
@@ -620,7 +621,12 @@ fn cannot_add(wanted: &TypeExpr, constraint: Constraint) -> Diagnostic {
                 .to_string()
         }
         Constraint::Equal | Constraint::Key => {
-            "leave this out: enums without values have it, and no other declared type".to_string()
+            "leave this out: enums without values have it, and a struct gets it with `Plain`"
+                .to_string()
+        }
+        Constraint::Plain => {
+            "leave this out: enums without values are like that anyway, and others cannot be"
+                .to_string()
         }
         _ => unreachable!("types can have these"),
     };

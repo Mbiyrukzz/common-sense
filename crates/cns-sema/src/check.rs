@@ -1449,7 +1449,18 @@ impl<'a> Checker<'a, '_> {
             } else if op == Add && (ty == Type::String || right.ty == Type::String) {
                 Some("to build text from other values, write \"${value}\"".to_string())
             } else if matches!((ty, right.ty), (Type::Struct(a), Type::Struct(b)) if a == b) {
-                Some("structs have no operators; compare their fields".to_string())
+                let name = self.types.base_name(ty);
+                Some(match op {
+                    Eq | Ne if self.types.could_be_plain(ty) => {
+                        format!("give the type this trait: `struct {name}: Plain`")
+                    }
+                    Eq | Ne => "only structs that are `Plain` have `==`; compare the fields that \
+                                matter"
+                        .to_string(),
+                    _ => "structs have no operators, except `==` and `!=` if they are `Plain`; \
+                          use their fields"
+                        .to_string(),
+                })
             } else if matches!((ty, right.ty), (Type::Enum(a), Type::Enum(b)) if a == b) {
                 Some("use `match` to look at the values inside".to_string())
             } else if matches!(ty, Type::List(_) | Type::Map(_)) && ty == right.ty {

@@ -21,7 +21,7 @@ pub fn choose(current: game.Game) -> game.Move {
 fn goals(current: game.Game) -> List<cave.Place> {
     var found: List<cave.Place> = []
     for item in current.items {
-        if current.has_seen(item.at) { found.push(copy(item.at)) }
+        if current.has_seen(item.at) { found.push(item.at) }
     }
     if found.len() > 0 { return found }
 
@@ -30,7 +30,7 @@ fn goals(current: game.Game) -> List<cave.Place> {
         for x in 1..current.cave.width - 1 {
             let place = cave.Place { x: x, y: y }
             if !current.has_seen(place) || current.cave.at(place) == cave.Tile.Rock { continue }
-            if current.cave.at(place) == cave.Tile.Stairs { stairs.push(copy(place)) }
+            if current.cave.at(place) == cave.Tile.Stairs { stairs.push(place) }
             var is_edge = false
             for way in cave.ways() {
                 if !current.has_seen(place.next(way)) { is_edge = true }

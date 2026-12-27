@@ -481,6 +481,15 @@ impl Lower<'_> {
                 self.current = second;
                 self.branch(b, yes, no);
             }
+            ExprKind::Binary(op, a, b) if matches!(a.ty, Type::Struct(_)) => {
+                let (yes, no) = match op {
+                    BinOp::Ne => (no, yes),
+                    _ => (yes, no),
+                };
+                let both = self.operands(&[a, b]);
+                self.go_on_if_same(both[0].first, both[1].first, a.ty, no, cond.span);
+                self.end(Terminator::Goto(yes), cond.span);
+            }
             ExprKind::Binary(BinOp::Ne, a, b) if a.ty != Type::Decimal => {
                 let (a, b) = self.pair(a, b);
                 let equal = self.temp(Type::Bool).first;
@@ -506,6 +515,39 @@ impl Lower<'_> {
                 );
             }
         }
+    }
+
+    /// Compares the values of type `ty` that start in these slots, one part after the other. Goes
+    /// to `no` once two parts are different.
+    fn go_on_if_same(&mut self, a: LocalId, b: LocalId, ty: Type, no: BlockId, span: Span) {
+        if let Type::Struct(id) = ty {
+            for index in 0..self.program.structs[id].fields.len() {
+                let (start, ty) = self.layouts.field(ty, index);
+                self.go_on_if_same(a + start, b + start, ty, no, span);
+            }
+            return;
+        }
+        let cond = self.temp(Type::Bool).first;
+        if ty == Type::Decimal {
+            let count = self.layouts.slots(ty).len();
+            let slots = |first| Slots {
+                first,
+                count,
+                owned: false,
+            };
+            self.native(
+                Native::DecimalEq,
+                &[slots(a), slots(b)],
+                Type::Bool,
+                cond,
+                span,
+            );
+        } else {
+            self.assign(cond, Rvalue::Binary(BinOp::Eq, a, b), span);
+        }
+        let yes = self.new_block();
+        self.end(Terminator::Branch { cond, yes, no }, span);
+        self.current = yes;
     }
 
     /// Evaluates `expr` and returns the slots that hold it. Variables are used
@@ -580,7 +622,7 @@ impl Lower<'_> {
     }
 
     /// Evaluates two expressions that `==` or arithmetic works on, except for
-    /// Decimals. For enums without values that leaves only the Int that tells the
+    /// structs and Decimals. For enums without values that leaves only the Int that tells the
     /// variant.
     fn pair(&mut self, a: &Expr, b: &Expr) -> (LocalId, LocalId) {
         let slots = self.operands(&[a, b]);
@@ -661,7 +703,7 @@ impl Lower<'_> {
                 Arg::Mut(target) => {
                     let count = steps(target).len();
                     let keys = values.by_ref().take(count);
-                    let mut keys: Vec<LocalId> = keys.map(|key| key.first).collect();
+                    let mut keys: Vec<Slots> = keys.collect();
                     self.keep_keys(target, &mut keys);
                     let target = self.target(target, &mut keys.into_iter());
                     let (slots, opened) = self.open(&target);
@@ -980,7 +1022,9 @@ impl Lower<'_> {
                 return self.reuse_temps(outer_temps, span);
             }
             ExprKind::Unary(op, operand) => Rvalue::Unary(*op, self.operand(operand).first),
-            ExprKind::Binary(BinOp::And | BinOp::Or, ..) => {
+            ExprKind::Binary(op, a, _)
+                if matches!(op, BinOp::And | BinOp::Or) || matches!(a.ty, Type::Struct(_)) =>
+            {
                 let (yes, no, done) = (self.new_block(), self.new_block(), self.new_block());
                 self.branch(expr, yes, no);
                 for (block, value) in [(yes, true), (no, false)] {

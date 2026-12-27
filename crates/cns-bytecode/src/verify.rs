@@ -103,10 +103,14 @@ fn check_collections(module: &Module) -> Result<(), &'static str> {
         if !sorted(module, parts) {
             return Err("collection of a type that does not exist here");
         }
-        if let Collection::Map { key, .. } = collection
-            && !matches!(key, Ty::Int | Ty::Bool | Ty::Str)
-        {
-            return Err("this type cannot be the key of a map");
+        if let Collection::Map { key, .. } = collection {
+            if !(1..=MAX_PARTS).contains(&key.count().total()) {
+                return Err("key with a wrong number of parts");
+            }
+            let is_key = |ty| matches!(ty, Ty::Int | Ty::Bool | Ty::Str);
+            if !key.iter().all(is_key) || !sorted(module, key) {
+                return Err("this type cannot be the key of a map");
+            }
         }
     }
     match carries_itself(&module.collections) {
@@ -279,9 +283,10 @@ impl<'m> Checker<'m> {
         }
     }
 
-    fn expect_map(&self, reg: Reg) -> Result<(Ty, &'m Files<Vec<Ty>>), String> {
+    /// The types of a key and of a value.
+    fn expect_map(&self, reg: Reg) -> Result<[&'m Files<Vec<Ty>>; 2], String> {
         match self.collection(reg)? {
-            Collection::Map { key, value } => Ok((*key, value)),
+            Collection::Map { key, value } => Ok([key, value]),
             other => Err(format!("{reg} is a {}, expected a Map", other.kind())),
         }
     }
@@ -443,13 +448,13 @@ impl<'m> Checker<'m> {
             Find { dst, from, key } => {
                 self.expect(dst, Ty::Int)?;
                 match self.collection(from)? {
-                    Collection::Map { key: ty, .. } => self.expect(key, *ty),
-                    _ => self.expect(key, Ty::Int),
+                    Collection::Map { key: types, .. } => self.expect_list(key, types),
+                    _ => self.expect(self.arg_list(key, 1)?[0], Ty::Int),
                 }
             }
             Locate { dst, map, key } => {
                 self.expect(dst, Ty::Int)?;
-                self.expect(key, self.expect_map(map)?.0)
+                self.expect_list(key, self.expect_map(map)?[0])
             }
             Get {
                 dst,
@@ -485,8 +490,8 @@ impl<'m> Checker<'m> {
                 self.expect_list(values, self.expect_list_type(list)?)
             }
             Put { map, key, values } => {
-                let (key_ty, value) = self.expect_map(map)?;
-                self.expect(key, key_ty)?;
+                let [types, value] = self.expect_map(map)?;
+                self.expect_list(key, types)?;
                 self.expect_list(values, value)
             }
             Remove { from, at } => {
@@ -494,11 +499,11 @@ impl<'m> Checker<'m> {
                 self.expect(at, Ty::Int)
             }
             Keys { dst, map } => {
-                let (key, _) = self.expect_map(map)?;
-                self.expect_same(dst, self.expect_list_type(dst)?, &Files::sort([key]))
+                let [key, _] = self.expect_map(map)?;
+                self.expect_same(dst, self.expect_list_type(dst)?, key)
             }
             Values { dst, map } => {
-                let (_, value) = self.expect_map(map)?;
+                let [_, value] = self.expect_map(map)?;
                 self.expect_same(dst, self.expect_list_type(dst)?, value)
             }
             Sort { list } => {
@@ -571,7 +576,7 @@ impl<'m> Checker<'m> {
             let is_list = matches!(collection(list)?, Collection::List(of) if of == parts);
             let is_map = matches!(
                 collection(map)?,
-                Collection::Map { key: Ty::Str, value } if value == parts
+                Collection::Map { key, value } if key.iter().eq([Ty::Str]) && value == parts
             );
             let wanted = if *kind == Kind::JsonList { list } else { map };
             let words = parts.words == [Ty::Int, Ty::Bool, Ty::Int, Ty::Int];
@@ -637,6 +642,14 @@ impl<'m> Checker<'m> {
             Ok(collection) => list(start, collection.parts().count().total()),
             Err(_) => unreachable!("established by `check_types`"),
         };
+        // What is searched, and the values of the key.
+        let search = |from: Reg, key: ArgsIdx| {
+            let count = match self.collection(from) {
+                Ok(Collection::Map { key, .. }) => key.count().total(),
+                _ => 1,
+            };
+            Regs::Key([from], &self.func.args[key.idx()..][..count])
+        };
         // The arguments for a function.
         let given = |func: FuncIdx, args: ArgsIdx| {
             let params = self.module.funcs[func.idx()].params;
@@ -686,16 +699,6 @@ impl<'m> Checker<'m> {
             | EqStr { dst, a, b }
             | LtStr { dst, a, b }
             | LeStr { dst, a, b }
-            | Find {
-                dst,
-                from: a,
-                key: b,
-            }
-            | Locate {
-                dst,
-                map: a,
-                key: b,
-            }
             | Get {
                 dst,
                 from: a,
@@ -714,6 +717,12 @@ impl<'m> Checker<'m> {
                 at: b,
                 ..
             } => access(Regs::Two([a, b]), Regs::One([dst])),
+            Find { dst, from, key }
+            | Locate {
+                dst,
+                map: from,
+                key,
+            } => access(search(from, key), Regs::One([dst])),
             Format { dst, args, count } => access(list(args, count.into()), Regs::One([dst])),
             Call {
                 func,
@@ -802,7 +811,7 @@ impl<'m> Checker<'m> {
                 writes: Regs::None,
             },
             Put { map, key, values } => Access {
-                reads: Regs::Two([map, key]),
+                reads: search(map, key),
                 moves: element(map, values),
                 writes: Regs::None,
             },
@@ -881,7 +890,7 @@ impl<'m> Checker<'m> {
                 let unwritten = |reg| (Some(pc), format!("{reg} is read before it is written"));
                 // Moves come first. That way an instruction cannot use the same
                 // collection twice, not even to store it in itself.
-                for &reg in access.moves.slice() {
+                for &reg in access.moves.iter() {
                     if !set.contains(self.bit(reg)) {
                         return Err(unwritten(reg));
                     }
@@ -889,14 +898,14 @@ impl<'m> Checker<'m> {
                         set.remove(self.bit(reg));
                     }
                 }
-                let mut reads = access.reads.slice().iter();
+                let mut reads = access.reads.iter();
                 if let Some(&reg) = reads.find(|&&reg| !set.contains(self.bit(reg))) {
                     return Err(unwritten(reg));
                 }
                 if let Instr::Clear { reg } = instr {
                     set.remove(self.bit(reg));
                 }
-                for &reg in access.writes.slice() {
+                for &reg in access.writes.iter() {
                     set.insert(self.bit(reg));
                 }
                 if let Some(to) = instr.target() {
@@ -924,16 +933,20 @@ enum Regs<'a> {
     One([Reg; 1]),
     Two([Reg; 2]),
     List(&'a [Reg]),
+    /// A collection and a key for it.
+    Key([Reg; 1], &'a [Reg]),
 }
 
 impl Regs<'_> {
-    fn slice(&self) -> &[Reg] {
-        match self {
-            Regs::None => &[],
-            Regs::One(regs) => regs,
-            Regs::Two(regs) => regs,
-            Regs::List(regs) => regs,
-        }
+    fn iter(&self) -> impl Iterator<Item = &Reg> {
+        let (first, rest): (&[Reg], &[Reg]) = match self {
+            Regs::None => (&[], &[]),
+            Regs::One(regs) => (regs, &[]),
+            Regs::Two(regs) => (regs, &[]),
+            Regs::List(regs) => (regs, &[]),
+            Regs::Key(from, key) => (from, key),
+        };
+        first.iter().chain(rest)
     }
 }
 
@@ -998,7 +1011,7 @@ mod tests {
                 // A list whose elements can be lists of the same type.
                 Collection::List(Files::sort([Ty::Collection(CollectionIdx(0))])),
                 Collection::Map {
-                    key: Ty::Str,
+                    key: Files::sort([Ty::Str]),
                     value: Files::sort([Ty::Int, Ty::Bool]),
                 },
             ],
@@ -1343,11 +1356,27 @@ mod tests {
             with(Collection::List(Files::sort([unknown]))),
             "does not exist",
         );
-        let map = Collection::Map {
-            key: Ty::Float,
+        let map = |key: &[Ty]| Collection::Map {
+            key: Files::sort(key.iter().copied()),
             value: Files::sort([Ty::Int]),
         };
-        rejects(with(map), "cannot be the key");
+        assert!(verify(with(map(&[Ty::Int, Ty::Str, Ty::Int, Ty::Bool]))).is_ok());
+        rejects(with(map(&[Ty::Float])), "cannot be the key");
+        rejects(with(map(&[Ty::Int, Ty::Float])), "cannot be the key");
+        rejects(with(map(&[])), "wrong number of parts");
+        rejects(
+            with(map(&[Ty::Int; MAX_PARTS + 1])),
+            "wrong number of parts",
+        );
+        // A word among the objects.
+        let mixed = Collection::Map {
+            key: Files {
+                words: vec![],
+                objects: vec![Ty::Int],
+            },
+            value: Files::sort([Ty::Int]),
+        };
+        rejects(with(mixed), "cannot be the key");
     }
 
     #[test]
@@ -1396,7 +1425,7 @@ mod tests {
             objects: vec![Ty::Str, list, map],
         };
         let of_text = |value| Collection::Map {
-            key: Ty::Str,
+            key: Files::sort([Ty::Str]),
             value,
         };
         let build = |list: Collection, map: Collection, result: Ty| {
@@ -1422,7 +1451,7 @@ mod tests {
         assert!(verify(build(list(), map(), ty(2))).is_ok());
 
         let numbers = Collection::Map {
-            key: Ty::Int,
+            key: Files::sort([Ty::Int]),
             value: good.clone(),
         };
         let floats = Files {

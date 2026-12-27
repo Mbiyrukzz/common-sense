@@ -111,12 +111,14 @@ impl Program {
 #[derive(Debug)]
 pub struct Struct {
     pub fields: Vec<Field>,
+    /// True if it says that it is `Plain`, so that it is copied and has `==`.
+    pub plain: bool,
 }
 
 impl Struct {
-    /// False if it is only a name for a Link, which is copied.
+    /// False if it is `Plain`, or only a name for a Link, which is copied.
     pub fn moves(&self) -> bool {
-        !matches!(self.fields[..], [Field { ty: Type::Link, .. }])
+        !self.plain && !matches!(self.fields[..], [Field { ty: Type::Link, .. }])
     }
 }
 
@@ -147,7 +149,6 @@ pub struct List {
 
 #[derive(Debug)]
 pub struct Map {
-    /// Takes up one slot.
     pub key: Type,
     pub value: Type,
     /// As in `List`.
@@ -294,11 +295,13 @@ pub struct Param {
 pub enum Constraint {
     /// `==` and `!=`
     Equal,
-    /// To be the key of a Map. Also `Equal`.
+    /// To be copied when it is used, and `Equal`. Declared structs say so themselves.
+    Plain,
+    /// To be the key of a Map. Also `Plain`.
     Key,
-    /// `<` and the like, and sorting. Also `Equal`.
+    /// `<` and the like, and sorting. Also `Plain`.
     Sortable,
-    /// Arithmetic and comparisons. Also `Sortable`, `Equal` and `Text`.
+    /// Arithmetic and comparisons. Also `Sortable` and `Text`.
     Number,
     /// To be shown as text.
     Text,
@@ -315,8 +318,9 @@ pub enum Constraint {
 
 impl Constraint {
     /// Those that every program can name.
-    pub const ALL: [(&str, Constraint); 7] = [
+    pub const ALL: [(&str, Constraint); 8] = [
         ("Equal", Constraint::Equal),
+        ("Plain", Constraint::Plain),
         ("Key", Constraint::Key),
         ("Sortable", Constraint::Sortable),
         ("Number", Constraint::Number),
@@ -329,7 +333,7 @@ impl Constraint {
     pub fn is_for_types(self) -> bool {
         matches!(
             self,
-            Constraint::ToJson | Constraint::FromJson | Constraint::Row
+            Constraint::Plain | Constraint::ToJson | Constraint::FromJson | Constraint::Row
         )
     }
 
@@ -338,7 +342,9 @@ impl Constraint {
         self == other
             || matches!(
                 (self, other),
-                (Key | Sortable, Equal) | (Number, Sortable | Equal | Text)
+                (Plain, Equal)
+                    | (Key | Sortable, Plain | Equal)
+                    | (Number, Sortable | Plain | Equal | Text)
             )
     }
 }
@@ -349,9 +355,9 @@ impl Param {
         all.any(|c| c.includes(constraint))
     }
 
-    /// What can be sorted or be a key never moves. Anything else might.
+    /// What is `Plain` never moves. Anything else might.
     pub fn moves(&self) -> bool {
-        !self.allows(Constraint::Sortable) && !self.allows(Constraint::Key)
+        !self.allows(Constraint::Plain)
     }
 }
 

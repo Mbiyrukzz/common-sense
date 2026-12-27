@@ -47,7 +47,10 @@ fn collection(contents: Contents) -> Collection {
     let value = Files::sort(contents.parts.iter().copied());
     match contents.kind {
         Kind::List => Collection::List(value),
-        Kind::Map(key) => Collection::Map { key, value },
+        Kind::Map(key) => Collection::Map {
+            key: Files::sort(key.iter().copied()),
+            value,
+        },
         Kind::Task => Collection::Task(value),
         Kind::Channel => Collection::Channel(value),
         Kind::Link => Collection::Link,
@@ -316,7 +319,7 @@ impl Emitter<'_> {
                 },
                 StmtKind::Put { map, key, values } => Instr::Put {
                     map: self.reg(*map),
-                    key: self.reg(*key),
+                    key: self.arg_list(key),
                     values: self.arg_list(values),
                 },
                 StmtKind::Remove { from, at } => Instr::Remove {
@@ -481,12 +484,12 @@ impl Emitter<'_> {
             Rvalue::Find(from, key) => Instr::Find {
                 dst,
                 from: self.reg(*from),
-                key: self.reg(*key),
+                key: self.arg_list(key),
             },
             Rvalue::Locate(map, key) => Instr::Locate {
                 dst,
                 map: self.reg(*map),
-                key: self.reg(*key),
+                key: self.arg_list(key),
             },
             Rvalue::Part {
                 from,

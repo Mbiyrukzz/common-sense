@@ -15,7 +15,7 @@ fn write_module(out: &mut String, module: &Module) -> std::fmt::Result {
         let parts = list(collection.parts());
         match collection {
             Collection::List(_) => writeln!(out, "c{i} = List {parts}")?,
-            Collection::Map { key, .. } => writeln!(out, "c{i} = Map {key} {parts}")?,
+            Collection::Map { key, .. } => writeln!(out, "c{i} = Map {} {parts}", list(key))?,
             Collection::Task(_) => writeln!(out, "c{i} = Task {parts}")?,
             Collection::Channel(_) => writeln!(out, "c{i} = Channel {parts}")?,
             Collection::Link => writeln!(out, "c{i} = Link")?,

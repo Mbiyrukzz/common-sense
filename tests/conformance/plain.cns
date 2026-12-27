@@ -1,0 +1,170 @@
+// Structs that are copied, compared with `==`, and used as keys.
+
+struct Place: Plain + ToJson {
+    x: Int
+    y: Int
+
+    fn moved(self, by: Place) -> Place { return Place { x: self.x + by.x, y: self.y + by.y } }
+    fn step(mut self) { self.x = self.x + 1 }
+}
+
+enum Kind: ToJson { Wall, Door }
+
+struct Tile: Plain + ToJson {
+    at: Place
+    kind: Kind
+    name: String
+    price: Decimal
+    open: Bool
+}
+
+struct Color: Plain { red: Float, green: Float }
+
+struct Line<T: Plain>: Plain { from: T, to: T }
+
+struct World { tiles: Map<Place, Tile>, start: Place }
+
+trait Named: Plain { fn name(self) -> String }
+struct Dog: Named + Plain {
+    age: Int
+    fn name(self) -> String { return "dog ${self.age}" }
+}
+
+fn twice<T: Plain>(value: T) -> List<T> { return [value, value] }
+fn is_same<T: Equal>(a: T, b: T) -> Bool { return a == b }
+fn count<K: Key>(items: List<K>) -> Map<K, Int> {
+    var found: Map<K, Int> = [:]
+    for item in items { found[item] = or(found.get(item), 0) + 1 }
+    return found
+}
+fn or<T>(value: take Option<T>, other: take T) -> T { return match value { Some(it) => it, None => other } }
+fn swap(a: mut Place, b: mut Place) {
+    let old = a
+    a = b
+    b = old
+}
+fn keep(place: take Place) -> Place { return place }
+fn show(place: Place) -> String { return "(${place.x}, ${place.y})" }
+
+fn main() {
+    // Copied, so both can be used.
+    let a = Place { x: 1, y: 2 }
+    var b = a
+    b.x = 5
+    b.step()
+    print("${show(a)} ${show(b)} ${show(keep(a))} ${show(a)}") // expect: (1, 2) (6, 2) (1, 2) (1, 2)
+    print("${a == b} ${a != b} ${a == Place { x: 1, y: 2 }}")  // expect: false true true
+    b = Place { x: b.y, y: b.x }
+    print(show(b))  // expect: (2, 6)
+    var c = a
+    swap(mut b, mut c)
+    print("${show(b)} ${show(c)} ${show(a)}")  // expect: (1, 2) (2, 6) (1, 2)
+
+    // Every part counts, whatever it is.
+    let tile = Tile { at: a, kind: Kind.Wall, name: "gate", price: 1.50d, open: true }
+    var other = tile
+    print("${tile == other}")  // expect: true
+    other.price = 1.5d
+    print("${tile == other}")  // expect: true
+    other.name = "ga" + "te"
+    print("${tile == other}")  // expect: true
+    other.at.y = 9
+    print("${tile == other} ${tile.at == other.at} ${tile.at.x == other.at.x}")  // expect: false false true
+    other = tile
+    other.kind = Kind.Door
+    print("${tile == other} ${tile != other}")  // expect: false true
+    other = tile
+    other.open = tile == other
+    print("${tile == other}")  // expect: true
+    other.open = tile != other
+    print("${tile == other} ${other.open}")                                     // expect: false false
+    if tile == other || a == b { print("same") } else { print("not the same") } // expect: same
+    if a != b && !(tile == other) { print("different") }
+
+    // A Float that is no number is not equal to itself.
+    let zero = 0.0
+    let color = Color { red: zero / zero, green: 1.0 }
+    print("${color == color} ${Color { red: 0.5, green: 1.0 } == Color { red: 0.5, green: 1.0 }}")  // expect: false true
+
+    // Generic ones.
+    let line = Line { from: a, to: Place { x: 3, y: 4 } }
+    let same = line
+    print("${line == same} ${show(line.to)} ${Line { from: "a", to: "b" } == Line { from: "a", to: "c" }}") // expect: true (3, 4) false
+    print("${is_same(a, a)} ${is_same(line, same)} ${is_same(tile, other)}")                                // expect: true true false
+    for place in twice(a) { print(show(place)) }
+    // expect: (1, 2)
+    // expect: (1, 2)
+    print(Dog { age: 3 }.name())  // expect: dog 3
+
+    // In Lists.
+    var places = [a, b, a]
+    let first = places[0]
+    places[0].x = 7
+    places[2] = first
+    places.push(places[1])
+    print("${show(first)} ${show(places[0])} ${places.contains(first)} ${places.contains(Place { x: 0, y: 0 })}")  // expect: (1, 2) (7, 2) true false
+    for place in places { print(show(place)) }
+    // expect: (7, 2)
+    // expect: (1, 2)
+    // expect: (1, 2)
+    // expect: (1, 2)
+    let last = or(places.pop(), a)
+    print("${show(last)} ${places[1] == last} ${places.len()}")  // expect: (1, 2) true 3
+
+    // As the keys of a Map.
+    var board: Map<Place, String> = [a: "start", Place { x: 0, y: 0 }: "corner"]
+    board[Place { x: 1, y: 2 }] = "first"
+    board[places[1]] = "second"
+    board[b] += "!"
+    print("${board.len()} ${board[a]} ${board[Place { x: 0, y: 0 }]} ${board[b]}")                // expect: 2 second! corner second!
+    print("${board.has(Place { x: 2, y: 1 })} ${or(board.get(Place { x: 9, y: 9 }), "nothing")}") // expect: false nothing
+    for place, text in board { print("${show(place)}: ${text}") }
+    // expect: (1, 2): second!
+    // expect: (0, 0): corner
+    print("${or(board.remove(a), "none")} ${or(board.remove(a), "none")} ${board.len()}") // expect: second! none 1
+    for place in board.keys() { print(show(place)) }                                      // expect: (0, 0)
+
+    // With a String inside, and structs in it.
+    var tiles: Map<Line<String>, Tile> = [:]
+    tiles[Line { from: "a", to: "b" }] = tile
+    tiles[Line { from: "ab", to: "" }] = other
+    tiles[Line { from: "a", to: "b" }].at.x = 40
+    print("${tiles.len()} ${show(tiles[Line { from: "a", to: "b" }].at)} ${show(tile.at)}")  // expect: 2 (40, 2) (1, 2)
+    let copied = copy(tiles)
+    tiles[Line { from: "", to: "ab" }] = tile
+    for line, tile in copied { print("${line.from}-${line.to} ${tile.name}") }
+    // expect: a-b gate
+    // expect: ab- gate
+    for line in tiles.keys() { print("${line.from}-${line.to}") }
+    // expect: a-b
+    // expect: ab-
+    // expect: -ab
+
+    // Many of them.
+    var sums: Map<Place, Int> = [:]
+    for x in 0..60 {
+        for y in 0..60 { sums[Place { x: x, y: y }] = x * 100 + y }
+    }
+    var sum = 0
+    for x in 0..60 {
+        for y in 0..60 { sum += sums[Place { x: y, y: x }] }
+    }
+    for x in 0..60 { let _ = sums.remove(Place { x: x, y: x }) }
+    print("${sums.len()} ${sum} ${sums.has(Place { x: 5, y: 5 })} ${sums[Place { x: 5, y: 6 }]}")  // expect: 3540 10726200 false 506
+    let counted = count([a, b, a, first, a])
+    for place, times in counted { print("${show(place)} ${times} times") }  // expect: (1, 2) 5 times
+
+    // In Options, which are copied then as well.
+    let maybe: Option<Place> = Some(a)
+    let again = maybe
+    if let Some(place) = maybe { print(show(place)) }                        // expect: (1, 2)
+    match again { Some(place) => print(show(place)), None => print("none") } // expect: (1, 2)
+
+    var world = World { tiles: [a: tile], start: a }
+    let start = world.start
+    world.start.x = 10
+    world.tiles[world.start] = tile
+    world.tiles[start].at = world.start
+    print("${show(start)} ${show(world.start)} ${show(world.tiles[start].at)} ${world.tiles.len()}") // expect: (1, 2) (10, 2) (10, 2) 2
+    print(to_json(tile))                                                                             // expect: {"at":{"x":1,"y":2},"kind":"Wall","name":"gate","price":1.50,"open":true}
+}

@@ -1,0 +1,41 @@
+struct Page: Plain { title: String, tags: List<String> }       // expect-error: E0359
+struct Point { x: Int }
+struct Line: Plain { from: Point, to: Point }                  // expect-error: E0359 E0359
+struct Maybe: Plain { at: Option<Int> }                        // expect-error: E0359
+struct Box<T>: Plain { value: T }                              // expect-error: E0359
+struct Pair<T: Plain>: Plain { a: T, b: T }
+enum Kind: Plain { A, B }                                      // expect-error: E0344
+struct Twice: Plain + Plain { x: Int }                         // expect-error: E0317
+struct Place: Plain { x: Int, y: Int }
+struct Color: Plain { red: Float }
+struct Wrong: Equal { x: Int }                                 // expect-error: E0344
+struct Named { names: List<String> }
+trait Flat: Plain { fn size(self) -> Int }
+struct Sheet: Flat { x: Int, fn size(self) -> Int { return 1 } } // expect-error: E0342
+trait Plain { fn a(self) }                                       // expect-error: E0301
+
+fn both<T: Plain>(value: T) -> List<T> { return [value, value] }
+fn same<T>(a: T, b: T) -> Bool { return a == b }               // expect-error: E0313
+fn lower<T: Plain>(a: T, b: T) -> Bool { return a < b }        // expect-error: E0313
+fn find<T: Plain>(all: Map<T, Int>) {}                         // expect-error: E0333
+fn known<K: Key>(all: Map<K, Int>) {}
+
+fn main() {
+    let point = Point { x: 1 }
+    print(point == Point { x: 1 })                             // expect-error: E0313
+    let named = Named { names: [] }
+    print(named != named)                                      // expect-error: E0313
+    let place = Place { x: 1, y: 2 }
+    print(place < place)                                       // expect-error: E0313
+    let points: Map<Point, Int> = [:]                          // expect-error: E0333
+    let colors: Map<Color, Int> = [:]                          // expect-error: E0333
+    let names: Map<Named, Int> = [:]                           // expect-error: E0333
+    let pair = Pair { a: [1], b: [2] }                         // expect-error: E0334
+    let _ = both(point)                                        // expect-error: E0334
+    let _ = [point].contains(point)                            // expect-error: E0345
+    place.x = 3                                                // expect-error: E0306
+    print(place)                                               // expect-error: E0322
+}
+
+struct Loop: Plain { next: Loop }                                // expect-error: E0318
+fn loops(all: Map<Loop, Int>) -> Bool { return all.len() == 0 }

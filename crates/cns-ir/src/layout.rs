@@ -38,15 +38,15 @@ pub struct Layouts<'p> {
 
 /// What bytecode has to know about a type of collection.
 pub struct Contents<'a> {
-    pub kind: Kind,
+    pub kind: Kind<'a>,
     /// The slots of an element, of the result of a task or of a value in a channel.
     pub parts: &'a [Ty],
 }
 
-pub enum Kind {
+pub enum Kind<'a> {
     List,
-    /// With the slot of a key.
-    Map(Ty),
+    /// With the slots of a key.
+    Map(&'a [Ty]),
     Task,
     Channel,
     Link,
@@ -201,7 +201,7 @@ impl<'p> Layouts<'p> {
                 Type::List(id) => (Kind::List, self.lists[id]),
                 Type::Map(id) => {
                     let (key, value) = self.maps[id];
-                    (Kind::Map(self.slots(key)[0]), value)
+                    (Kind::Map(self.slots(key)), value)
                 }
                 Type::Task(id) => (Kind::Task, self.tasks[id]),
                 Type::Channel(id) => (Kind::Channel, self.channels[id]),

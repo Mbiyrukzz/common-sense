@@ -313,7 +313,11 @@ fn check_constraints(
             ),
             Constraint::Key => (
                 format!("`{ty}` cannot be a key, which `{wanted}` requires"),
-                "of the declared types, only enums without values can",
+                "enums without values can, and so can `Plain` structs that have only keys in them",
+            ),
+            Constraint::Plain => (
+                format!("`{ty}` is not `Plain`, which `{wanted}` requires"),
+                "enums without values are, and so are structs with `Plain` among their traits",
             ),
             Constraint::ToJson => (
                 format!("`{ty}` is not `ToJson`, which `{wanted}` requires"),
@@ -329,7 +333,7 @@ fn check_constraints(
             ),
             Constraint::Equal | Constraint::Sortable | Constraint::Number => (
                 format!("`{ty}` does not work with `==`, which `{wanted}` requires"),
-                "of the declared types, only enums without values do",
+                "enums without values do, and so do structs with `Plain` among their traits",
             ),
         };
         let label = "asked for here";

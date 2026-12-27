@@ -60,7 +60,7 @@ pub enum State {
     Won
 }
 
-pub struct Hero {
+pub struct Hero: Plain {
     at: cave.Place
     health: Int
     strength: Int
@@ -84,7 +84,7 @@ pub struct Game {
     pub fn new(seed: Int) -> Game {
         var numbers = random.Random.new(seed)
         let first = cave.Cave.new(60, 18, mut numbers)
-        let start = copy(first.rooms[0])
+        let start = first.rooms[0]
         var game = Game {
             cave: first
             hero: Hero { at: start, health: most_health(), strength: 3, gold: 0, potions: 1 }
@@ -113,7 +113,7 @@ pub struct Game {
             if i == 0 { continue }
             if self.random.chance(40 + 10 * self.level) {
                 let kind = self.any_kind()
-                self.monsters.push(Monster { kind: kind, at: copy(room), health: kind.health(), is_awake: false })
+                self.monsters.push(Monster { kind: kind, at: room, health: kind.health(), is_awake: false })
             }
             let place = cave.Place { x: room.x + 1, y: room.y }
             let roll = self.random.below(100)
@@ -149,7 +149,7 @@ pub struct Game {
         // The hero does not move any more in this turn, so the way there is the same for all.
         var goals: List<cave.Place> = []
         for monster in self.monsters {
-            if monster.is_awake && goals.len() == 0 { goals.push(copy(self.hero.at)) }
+            if monster.is_awake && goals.len() == 0 { goals.push(self.hero.at) }
         }
         if goals.len() > 0 {
             let ways = self.cave.distances(goals)
@@ -172,7 +172,7 @@ pub struct Game {
 
     pub fn monster_at(self, place: cave.Place) -> Option<Int> {
         for i, monster in self.monsters {
-            if monster.at.is(place) { return Some(i) }
+            if monster.at == place { return Some(i) }
         }
         return None
     }
@@ -194,7 +194,7 @@ pub struct Game {
     fn collect(mut self) {
         var found = -1
         for i, item in self.items {
-            if item.at.is(self.hero.at) { found = i }
+            if item.at == self.hero.at { found = i }
         }
         if found == -1 { return }
         let item = self.items.remove(found)
@@ -236,7 +236,7 @@ pub struct Game {
         }
         self.level += 1
         self.cave = cave.Cave.new(self.cave.width, self.cave.height, mut self.random)
-        self.hero.at = copy(self.cave.rooms[0])
+        self.hero.at = self.cave.rooms[0]
         self.fill()
         self.news.push("you go down to level ${self.level}")
     }
@@ -253,8 +253,8 @@ pub struct Game {
 
     fn monster_turn(mut self, i: Int, ways: cave.Distances) {
         match self.state { Playing => {}, _ => return }
-        let hero = copy(self.hero.at)
-        let at = copy(self.monsters[i].at)
+        let hero = self.hero.at
+        let at = self.monsters[i].at
         if !self.monsters[i].is_awake { return }
         if at.steps_to(hero) == 1 {
             let damage = self.random.between(0, self.monsters[i].kind.strength())
@@ -290,19 +290,19 @@ pub struct Game {
             for x in 0..self.cave.width { line.push(self.letter(cave.Place { x: x, y: y })) }
             lines.push(line.join(""))
         }
-        let hero = copy(self.hero)
+        let hero = self.hero
         lines.push("level ${self.level}  health ${hero.health}  strength ${hero.strength}  gold ${hero.gold}  potions ${hero.potions}")
         return lines.join("\n")
     }
 
     fn letter(self, place: cave.Place) -> String {
-        if self.hero.at.is(place) { return "@" }
+        if self.hero.at == place { return "@" }
         if !self.has_seen(place) { return " " }
         if let Some(i) = self.monster_at(place) {
             if self.cave.sees(self.hero.at, place) { return self.monsters[i].kind.letter() }
         }
         for item in self.items {
-            if item.at.is(place) {
+            if item.at == place {
                 return match item.thing { Gold(_) => "$", Potion => "!", Sword => "/" }
             }
         }

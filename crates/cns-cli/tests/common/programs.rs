@@ -3,6 +3,8 @@
 //!
 //! The rules for moving are only known roughly here, so some of the programs have errors.
 
+use std::collections::HashSet;
+
 use crate::common::Random;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -16,7 +18,7 @@ enum Ty {
     Enum(usize),
     List(Box<Ty>),
     Option(Box<Ty>),
-    /// With the type of the keys: Int, Bool or Text.
+    /// With the type of the keys: Int, Bool, Text or a struct of these that is `Plain`.
     Map(Box<Ty>, Box<Ty>),
 }
 
@@ -54,6 +56,8 @@ struct Writer {
     enums: Vec<Vec<Vec<Ty>>>,
     /// The structs with an order of their own.
     ordered: Vec<usize>,
+    /// The structs that are copied, have `==`, and are keys if everything in them is.
+    plain: Vec<usize>,
     funcs: Vec<Func>,
     vars: Vec<Var>,
     loops: usize,
@@ -76,6 +80,7 @@ pub fn random_program(seed: u64) -> String {
         structs: Vec::new(),
         enums: Vec::new(),
         ordered: Vec::new(),
+        plain: Vec::new(),
         funcs: Vec::new(),
         vars: Vec::new(),
         loops: 0,
@@ -120,12 +125,24 @@ impl Writer {
     fn program(&mut self) {
         for i in 0..1 + self.random.below(3) {
             let count = 1 + self.random.below(4);
-            let fields: Vec<Ty> = (0..count).map(|_| self.ty(2)).collect();
+            let is_small = self.random.percent(50);
+            let fields: Vec<Ty> = (0..count)
+                .map(|_| match is_small {
+                    true => self.small_ty(),
+                    false => self.ty(2),
+                })
+                .collect();
+            let is_plain = fields.iter().all(|ty| self.is_plain(ty)) && self.random.percent(85);
             // What it is sorted by can be the same for many of them.
             let order = fields.iter().position(|ty| ORDERED.contains(ty));
             let has_order = order.is_some() && self.random.percent(70);
-            let is_sortable = if has_order { ": Sortable" } else { "" };
-            self.line(&format!("struct S{i}{is_sortable} {{"));
+            let traits = match (is_plain, has_order) {
+                (true, true) => ": Plain + Sortable",
+                (true, false) => ": Plain",
+                (false, true) => ": Sortable",
+                (false, false) => "",
+            };
+            self.line(&format!("struct S{i}{traits} {{"));
             for (field, ty) in fields.iter().enumerate() {
                 let text = format!("    f{field}: {}", show(ty));
                 self.line(&text);
@@ -139,6 +156,9 @@ impl Writer {
             }
             self.line("}");
             self.structs.push(fields);
+            if is_plain {
+                self.plain.push(i);
+            }
         }
         // One that can be nested as deep as it wants.
         let tree = self.structs.len();
@@ -195,8 +215,43 @@ impl Writer {
         }
     }
 
+    /// What can be in a struct that is `Plain`.
+    fn small_ty(&mut self) -> Ty {
+        match self.plain.is_empty() || self.random.percent(75) {
+            true => self.ty(0),
+            false => Ty::Struct(self.random.pick(&self.plain)),
+        }
+    }
+
+    fn is_plain(&self, ty: &Ty) -> bool {
+        match ty {
+            Ty::Int | Ty::Float | Ty::Decimal | Ty::Bool | Ty::Text => true,
+            Ty::Struct(id) => self.plain.contains(id),
+            _ => false,
+        }
+    }
+
+    fn is_key(&self, ty: &Ty) -> bool {
+        match ty {
+            Ty::Int | Ty::Bool | Ty::Text => true,
+            Ty::Struct(id) if self.plain.contains(id) => {
+                self.structs[*id].iter().all(|ty| self.is_key(ty))
+            }
+            _ => false,
+        }
+    }
+
+    fn key_ty(&mut self) -> Ty {
+        let structs = self.plain.iter().map(|id| Ty::Struct(*id));
+        let structs: Vec<Ty> = structs.filter(|ty| self.is_key(ty)).collect();
+        match !structs.is_empty() && self.random.percent(40) {
+            true => self.random.pick(&structs),
+            false => self.random.pick(&[Ty::Int, Ty::Bool, Ty::Text, Ty::Text]),
+        }
+    }
+
     fn map(&mut self, depth: usize) -> Ty {
-        let key = self.random.pick(&[Ty::Int, Ty::Bool, Ty::Text, Ty::Text]);
+        let key = self.key_ty();
         Ty::Map(Box::new(key), Box::new(self.ty(depth)))
     }
 
@@ -205,6 +260,14 @@ impl Writer {
         match ty {
             Ty::Int => self.random.below(5).to_string(),
             Ty::Text => format!("\"{}\"", self.random.pick(&TEXTS[..5])),
+            Ty::Struct(id) => {
+                let fields = self.structs[*id].clone();
+                let fields = fields.iter().enumerate();
+                let fields: Vec<String> = fields
+                    .map(|(i, ty)| format!("f{i}: {}", self.key(ty)))
+                    .collect();
+                format!("S{id} {{ {} }}", fields.join(", "))
+            }
             _ => self.random.pick(&["true", "false"]).to_string(),
         }
     }
@@ -213,7 +276,8 @@ impl Writer {
         match ty {
             Ty::Map(..) => true,
             Ty::Int | Ty::Float | Ty::Decimal | Ty::Bool | Ty::Text => false,
-            Ty::Struct(_) | Ty::List(_) => true,
+            Ty::Struct(id) => !self.plain.contains(id),
+            Ty::List(_) => true,
             Ty::Enum(id) => self.enums[*id].iter().flatten().any(|ty| self.moves(ty)),
             Ty::Option(ty) => self.moves(ty),
         }
@@ -451,7 +515,7 @@ impl Writer {
                 let item = self.ty(1);
                 let (list, key) = match self.random.percent(35) {
                     true => {
-                        let key = self.random.pick(&[Ty::Int, Ty::Bool, Ty::Text]);
+                        let key = self.key_ty();
                         let map = Ty::Map(Box::new(key.clone()), Box::new(item.clone()));
                         (map, key)
                     }
@@ -863,7 +927,7 @@ impl Writer {
             }
             Ty::List(item) if self.random.percent(20) => {
                 let other = self.ty(0);
-                let key = self.random.pick(&[Ty::Int, Ty::Bool, Ty::Text]);
+                let key = self.key_ty();
                 let (map, method) = match self.random.percent(50) && **item == key {
                     true => (Ty::Map(item.clone(), Box::new(other)), "keys"),
                     false => (Ty::Map(Box::new(key), item.clone()), "values"),
@@ -896,7 +960,7 @@ impl Writer {
                 format!("[{}]", items.join(", "))
             }
             Ty::Option(item) => {
-                let key = self.random.pick(&[Ty::Int, Ty::Bool, Ty::Text]);
+                let key = self.key_ty();
                 let map = Ty::Map(Box::new(key.clone()), item.clone());
                 let changes = self.random.percent(50);
                 if self.random.percent(30)
@@ -1181,9 +1245,12 @@ impl Writer {
         match self.random.below(11) {
             0 => self.simple(&Ty::Bool),
             10 => {
-                let item = self
-                    .random
-                    .pick(&[Ty::Int, Ty::Text, Ty::Bool, Ty::Decimal]);
+                let item = match self.random.percent(30) {
+                    true => self.small_ty(),
+                    false => self
+                        .random
+                        .pick(&[Ty::Int, Ty::Text, Ty::Bool, Ty::Decimal]),
+                };
                 let (list, value) = (Ty::List(Box::new(item.clone())), self.value(&item, 0));
                 match self.place(&list, false) {
                     Some(place) => format!("{place}.contains({value})"),
@@ -1210,6 +1277,12 @@ impl Writer {
             2 | 3 => {
                 let (a, b) = self.pair(&Ty::Bool, depth);
                 let sign = self.random.pick(&["&&", "||", "==", "!="]);
+                format!("({a} {sign} {b})")
+            }
+            _ if !self.plain.is_empty() && self.random.percent(25) => {
+                let ty = Ty::Struct(self.random.pick(&self.plain));
+                let (a, b) = self.pair(&ty, depth);
+                let sign = self.random.pick(&["==", "!="]);
                 format!("({a} {sign} {b})")
             }
             _ => {
@@ -1339,17 +1412,24 @@ impl Writer {
         for (id, _) in self.enums.iter().enumerate() {
             wanted.push(Ty::Enum(id));
         }
-        let mut all = all_types(&wanted, 3);
+        let structs = wanted.iter().filter(|ty| self.is_key(ty)).cloned();
+        let keys: Vec<Ty> = [Ty::Int, Ty::Bool, Ty::Text]
+            .into_iter()
+            .chain(structs)
+            .collect();
+        let mut all = all_types(&wanted, &keys, 3);
+        let words = self.out.split(|c: char| !c.is_alphanumeric() && c != '_');
+        let called: HashSet<String> = words.map(str::to_string).collect();
         for ty in &all {
             let (name, ty) = (ident(ty), show(ty));
-            if self.out.contains(&format!("typed_{name}(")) {
+            if called.contains(&format!("typed_{name}")) {
                 self.line(&format!(
                     "fn typed_{name}(x: take {ty}) -> {ty} {{ return x }}"
                 ));
             }
         }
         // Whatever was called, and what that leads to.
-        all.retain(|ty| self.out.contains(&format!("show_{}(", ident(ty))));
+        all.retain(|ty| called.contains(&format!("show_{}", ident(ty))));
         let mut done: Vec<Ty> = Vec::new();
         while let Some(ty) = all.pop() {
             if done.contains(&ty) {
@@ -1394,12 +1474,13 @@ impl Writer {
                     self.line("    return text + \"]\"");
                     all.push((**item).clone());
                 }
-                Ty::Map(_, item) => {
-                    let form = self.form(item, "y");
+                Ty::Map(key, item) => {
+                    let (key_form, form) = (self.form(key, "k"), self.form(item, "y"));
                     self.line("    var text = \"[\"");
                     self.line(&format!(
-                        "    for k, y in x {{ text = \"${{text}}${{k}}: ${{{form}}},\" }}"
+                        "    for k, y in x {{ text = \"${{text}}${{{key_form}}}: ${{{form}}},\" }}"
                     ));
+                    all.push((**key).clone());
                     self.line("    return text + \"]\"");
                     all.push((**item).clone());
                 }
@@ -1420,7 +1501,7 @@ impl Writer {
 }
 
 /// These types, and lists and options of them, nested this deep.
-fn all_types(wanted: &[Ty], depth: usize) -> Vec<Ty> {
+fn all_types(wanted: &[Ty], keys: &[Ty], depth: usize) -> Vec<Ty> {
     let mut all = vec![Ty::Int, Ty::Float, Ty::Decimal, Ty::Bool, Ty::Text];
     all.extend(wanted.iter().cloned());
     let mut last = all.clone();
@@ -1428,8 +1509,8 @@ fn all_types(wanted: &[Ty], depth: usize) -> Vec<Ty> {
         let lists = last.iter().map(|ty| Ty::List(Box::new(ty.clone())));
         let options = last.iter().map(|ty| Ty::Option(Box::new(ty.clone())));
         let maps = last.iter().flat_map(|ty| {
-            let keys = [Ty::Int, Ty::Bool, Ty::Text].into_iter();
-            keys.map(|key| Ty::Map(Box::new(key), Box::new(ty.clone())))
+            keys.iter()
+                .map(|key| Ty::Map(Box::new(key.clone()), Box::new(ty.clone())))
         });
         let next: Vec<Ty> = lists.chain(options).chain(maps).collect();
         all.extend(next.iter().cloned());

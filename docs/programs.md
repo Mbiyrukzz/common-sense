@@ -1,6 +1,6 @@
 # What larger programs need
 
-*Status: approved, and steps [1](#1-tools) to [4](#4-lists) are done. The [language reference](language.md) says how they work. The last [step](#5-small-structs) is next.*
+*Status: approved, and all five steps are done. The [language reference](language.md) says how they work.*
 
 To find out what is missing in the language, I wrote three programs of 500 to 700 lines, using only what the [language reference](language.md) says:
 
@@ -140,6 +140,8 @@ struct Place: Plain { x: Int, y: Int }
 
 A struct with `Plain` is copied when it is used, like an Int. It has `==`, and can be the key of a Map. All its fields have to be like that too, so a List cannot be one of them.
 The game of 0.5 will need this for every position and colour.
+
+*Done.* In `examples/caves`, places and the hero are `Plain`. That made 14 calls of `copy` and the method that compared two places unnecessary.
 
 ## Written down for later
 

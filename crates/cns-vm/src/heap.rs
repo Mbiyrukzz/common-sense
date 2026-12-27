@@ -444,13 +444,23 @@ impl Drop for List {
 pub enum Key {
     Word(Word),
     Text(Rc<Object>),
+    /// The values in a struct, the words first.
+    Several(Rc<Vec<Key>>),
 }
 
 impl Key {
     pub fn text(&self) -> Option<&str> {
         match self {
-            Key::Word(_) => None,
             Key::Text(text) => Some(text.str()),
+            Key::Word(_) | Key::Several(_) => None,
+        }
+    }
+
+    fn add_to(&self, parts: &mut Parts) {
+        match self {
+            Key::Word(word) => parts.words.push(*word),
+            Key::Text(text) => parts.objects.push(Some(Rc::clone(text))),
+            Key::Several(all) => all.iter().for_each(|key| key.add_to(parts)),
         }
     }
 }
@@ -459,7 +469,9 @@ impl PartialEq for Key {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
             (Key::Word(a), Key::Word(b)) => a == b,
-            _ => self.text() == other.text(),
+            (Key::Text(a), Key::Text(b)) => a.str() == b.str(),
+            (Key::Several(a), Key::Several(b)) => a == b,
+            _ => false,
         }
     }
 }
@@ -471,6 +483,7 @@ impl std::hash::Hash for Key {
         match self {
             Key::Word(word) => word.hash(state),
             Key::Text(text) => text.str().hash(state),
+            Key::Several(all) => all.iter().for_each(|key| key.hash(state)),
         }
     }
 }
@@ -485,14 +498,22 @@ pub struct Map {
     keys: Vec<Option<Key>>,
     /// The values of each entry. In a gap, these mean nothing.
     parts: Parts,
+    /// How many values a key consists of.
+    key_count: usize,
     charged: usize,
     meter: Rc<Meter>,
 }
 
 impl Map {
     pub fn new(width: Files<usize>, meter: &Rc<Meter>) -> Result<Self> {
+        Map::with_keys(1, width, meter)
+    }
+
+    /// A Map whose keys consist of `count` values.
+    pub fn with_keys(count: usize, width: Files<usize>, meter: &Rc<Meter>) -> Result<Self> {
         meter.charge(OBJECT)?;
         Ok(Map {
+            key_count: count,
             index: HashMap::new(),
             keys: Vec::new(),
             parts: Parts::new(width),
@@ -501,13 +522,23 @@ impl Map {
         })
     }
 
+    /// How many values a key consists of.
+    pub fn key_count(&self) -> usize {
+        self.key_count
+    }
+
     pub fn find(&self, key: &Key) -> Option<usize> {
         self.index.get(key).copied()
     }
 
     fn entry_size(&self) -> usize {
+        // Several values are together in memory of their own.
+        let key = match self.key_count {
+            1 => 0,
+            count => OBJECT + count * size_of::<Key>(),
+        };
         // Twice the entry itself, as vectors reserve room to grow.
-        2 * self.parts.width().total() * SLOT + MAP_ENTRY
+        2 * self.parts.width().total() * SLOT + MAP_ENTRY + key
     }
 
     pub fn put(&mut self, key: Key, given: Given) -> Result<()> {
@@ -569,13 +600,10 @@ impl Map {
 
     /// `width` is that of a list with keys.
     pub fn keys(&self, width: Files<usize>) -> Result<List> {
-        self.check_list(1)?;
+        self.check_list(width.total())?;
         let mut parts = Parts::new(width);
         for (_, key) in self.live() {
-            match key {
-                Key::Word(word) => parts.words.push(*word),
-                Key::Text(text) => parts.objects.push(Some(Rc::clone(text))),
-            }
+            key.add_to(&mut parts);
         }
         List::with(parts, self.index.len(), &self.meter)
     }
@@ -801,6 +829,7 @@ fn copy(object: &Object) -> Result<Object> {
                 index: map.index.clone(),
                 keys: map.keys.clone(),
                 parts: map.parts.clone(),
+                key_count: map.key_count,
                 charged: map.charged,
                 meter: Rc::clone(&map.meter),
             }))
@@ -964,6 +993,37 @@ mod tests {
             let at = map.map().find(&key(i)).unwrap();
             assert_eq!(map.word(at as i64, 0).unwrap().int(), -i);
         }
+    }
+
+    #[test]
+    fn keys_can_consist_of_several_values() {
+        let meter = Meter::new(1 << 20);
+        {
+            let text = |text: &str| -> Key {
+                let text = Object::Text(Text::new(text.to_string(), &meter).unwrap());
+                Key::Text(Rc::new(text))
+            };
+            let pair = |n: i64, name: &str| Key::Several(Rc::new(vec![key(n), text(name)]));
+            let mut map = Map::with_keys(2, WORD, &meter).unwrap();
+            for (at, (n, name)) in [(1, "a"), (1, "b"), (2, "a"), (1, "a")].iter().enumerate() {
+                let value = word(at as i64);
+                map.put(pair(*n, name), words(&value)).unwrap();
+            }
+            assert_eq!(map.index.len(), 3);
+            assert_eq!(map.find(&pair(1, "a")), Some(0));
+            assert_eq!(map.find(&pair(2, "b")), None);
+            assert_ne!(pair(1, "a"), key(1));
+            map.remove(1);
+            let width = Files {
+                words: 1,
+                objects: 1,
+            };
+            let keys = map.keys(width).unwrap();
+            let numbers: Vec<i64> = keys.parts.words.iter().map(|word| word.int()).collect();
+            assert_eq!((keys.len, numbers), (2, vec![1, 2]));
+            assert_eq!(keys.parts.objects.len(), 2);
+        }
+        assert_eq!(meter.used.get(), 0);
     }
 
     #[test]

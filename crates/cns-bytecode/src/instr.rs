@@ -301,10 +301,10 @@ instructions! {
     0x70 New { dst: Reg }
     0x71 Len { dst: Reg, src: Reg }
     /// The position of a key, or -1 if it is missing. The key of a List is the
-    /// position itself.
-    0x72 Find { dst: Reg, from: Reg, key: Reg }
+    /// position itself. The type of a Map gives the number of values in a key.
+    0x72 Find { dst: Reg, from: Reg, key: ArgsIdx }
     /// Like `Find`, but stops the program if a Map does not have the key.
-    0x73 Locate { dst: Reg, map: Reg, key: Reg }
+    0x73 Locate { dst: Reg, map: Reg, key: ArgsIdx }
     0x74 Get { dst: Reg, from: Reg, at: Reg, part: u8 }
     0x75 GetObject { dst: Reg, from: Reg, at: Reg, part: u8 }
     /// Takes a collection out of an element and leaves an empty one there.
@@ -317,7 +317,7 @@ instructions! {
     /// Adds an element before the one at `at`.
     0x7a Insert { list: Reg, at: Reg, values: ArgsIdx }
     /// Adds an entry to a Map, or replaces the one with the same key.
-    0x7b Put { map: Reg, key: Reg, values: ArgsIdx }
+    0x7b Put { map: Reg, key: ArgsIdx, values: ArgsIdx }
     0x7c Remove { from: Reg, at: Reg }
     /// The keys of a Map as a List, in the order they were added.
     0x7d Keys { dst: Reg, map: Reg }

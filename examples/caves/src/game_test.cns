@@ -18,7 +18,7 @@ test "there is a way to every place in a cave" {
     for seed in 1..20 {
         var numbers = random.Random.new(seed)
         let one = cave.Cave.new(50, 16, mut numbers)
-        let distances = one.distances([copy(one.rooms[0])])
+        let distances = one.distances([one.rooms[0]])
         var stairs = 0
         for y in 0..one.height {
             for x in 0..one.width {
@@ -37,7 +37,7 @@ test "there is a way to every place in a cave" {
 test "nobody sees through rock" {
     var numbers = random.Random.new(3)
     let one = cave.Cave.new(50, 16, mut numbers)
-    let here = copy(one.rooms[0])
+    let here = one.rooms[0]
     assert(one.sees(here, here) && one.sees(here, here.next(cave.Way.Up)))
     // All around the cave is rock, so what is behind it cannot be seen.
     for x in 0..one.width { assert(!one.sees(here, cave.Place { x: x, y: -2 })) }
@@ -53,7 +53,7 @@ fn play(seed: Int, turns: Int) -> game.Game {
         assert(one.cave.at(one.hero.at) != cave.Tile.Rock)
         assert(one.hero.health <= game.most_health() && one.hero.potions >= 0)
         for i, monster in one.monsters {
-            assert(monster.health > 0 && !monster.at.is(one.hero.at))
+            assert(monster.health > 0 && monster.at != one.hero.at)
             assert(one.cave.at(monster.at) != cave.Tile.Rock)
             match one.monster_at(monster.at) { Some(other) => assert(other == i), None => assert(false) }
         }

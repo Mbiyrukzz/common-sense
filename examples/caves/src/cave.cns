@@ -2,11 +2,9 @@
 
 import random
 
-pub struct Place {
+pub struct Place: Plain {
     x: Int
     y: Int
-
-    pub fn is(self, other: Place) -> Bool { return self.x == other.x && self.y == other.y }
 
     // How many steps it is, if nothing is in the way.
     pub fn steps_to(self, other: Place) -> Int { return size(self.x - other.x) + size(self.y - other.y) }
@@ -110,9 +108,9 @@ pub struct Cave {
     }
 
     fn dig_line(mut self, from: Place, to: Place) {
-        var at = copy(from)
+        var at = from
         self.set(at, Tile.Floor)
-        while !at.is(to) {
+        while at != to {
             at.x += sign(to.x - at.x)
             at.y += sign(to.y - at.y)
             self.set(at, Tile.Floor)
@@ -126,11 +124,11 @@ pub struct Cave {
         var next: List<Place> = []
         for place in from {
             all[self.position(place)] = 0
-            next.push(copy(place))
+            next.push(place)
         }
         var i = 0
         while i < next.len() {
-            let place = copy(next[i])
+            let place = next[i]
             i += 1
             for way in ways() {
                 let other = place.next(way)

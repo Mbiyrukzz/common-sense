@@ -94,7 +94,8 @@ impl fmt::Display for Ty {
 pub enum Collection {
     List(Files<Vec<Ty>>),
     Map {
-        key: Ty,
+        /// Ints, Bools and Strings. There are several if the key is a struct.
+        key: Files<Vec<Ty>>,
         value: Files<Vec<Ty>>,
     },
     /// The results of the function that the task runs. There may be none.

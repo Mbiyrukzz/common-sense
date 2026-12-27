@@ -133,7 +133,7 @@ Little-endian. Lists and strings start with a u32 length.
 | magic | `CSBC` |
 | version | u16 |
 | source files | list of names |
-| collection types | list of: tag byte (0 List, 1 Map, 2 Task, 3 Channel, 4 Link), key type for a Map, part types |
+| collection types | list of: tag byte (0 List, 1 Map, 2 Task, 3 Channel, 4 Link), key types for a Map, part types |
 | constants | list of: tag byte (0 Int, 1 Float, 2 String), then the value |
 | functions | list, see below |
 | entry | u16 function index |

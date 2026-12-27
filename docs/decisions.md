@@ -13,7 +13,7 @@ lifetime annotations. Shared data uses an explicit `Shared<T>` or ids.
 
 **Structs, lists and maps move; plain values copy.** Copying them can be expensive,
 so it is written out as `copy(x)`. Strings never change and share their text, so copying
-one is cheap.
+one is cheap. A small struct can say that it is `Plain`, and is copied as well.
 
 **`mut` is written at the call, `take` is not.** Forgetting that a call changes
 a variable goes unnoticed. Forgetting that it takes one is a compile error as
@@ -134,7 +134,7 @@ price is more bytecode.
 not in its callers, and changing a function's body cannot break them. This is why
 what a type must be able to do has to be written down.
 
-**Five constraints, built in.** `Equal`, `Key`, `Sortable`, `Number` and `Text` cover what the
+**Six constraints, built in.** `Equal`, `Plain`, `Key`, `Sortable`, `Number` and `Text` cover what the
 operators do. A type written in Common Sense can have `Text`, by way of `to_string`.
 Anything else is a trait.
 
@@ -572,6 +572,13 @@ native programs, simulated runs and all types from the start. A List of numbers 
 **`Sortable` on a struct is only for `sort`.** In a function with `T: Sortable`, values are copied and compared with `<`. If a struct could be a `T` there, both would need a second meaning. Whoever
 reads `a < b` can still be sure that these are numbers, texts or times.
 
+**`Plain` is one word for three things.** Being copied, having `==` and being a key go together: each needs fields that are like that too. With a word for each, most small structs would have
+all three.
+
+**A `Plain` struct cannot have a List in it, though both could be copied.** Copying it would take as long as the List is, and nobody would see that in the code.
+
+**A struct with a Float is `Plain`, but no key.** `0.0 / 0.0` is not equal to itself, so an entry with such a key could never be found again.
+
 **Reading input is no effect.** What somebody types is meant for the program, just as what it prints is meant for them. Arguments belong to `env`, as passwords can be in both.
 
 **Simulated runs read no input.** A run that somebody can repeat with its seed cannot depend on what was typed. As it is always at its end, a program that waits for lines
@@ -586,5 +593,5 @@ are fast enough. [Databases](databases.md#steps) with SQLite are done as well, a
 the language. The licence is there, and so are tests for each change and `cns` to download. Both still have to show on GitHub that they work, and macOS is to be tried
 there. The commands for each day are done too: `cns new`, `cns test` and `cns fmt`. So is an extension for VS Code, which is on the
 Marketplace. Queries are checked against the tables when compiling, for PostgreSQL and MySQL with a server for tests. Three programs of 500 to 700 lines
-are in `examples`. They found a bug, and what is missing in the language. Four of five steps for [what they need most](programs.md) are done: arguments, exit codes, input and new
-folders, errors of another type, more ways to choose, and more for Lists. Next are small structs, and then the tutorial.
+are in `examples`. They found a bug, and what is missing in the language. The five steps for [what they need most](programs.md) are done: arguments, exit codes, input and new
+folders, errors of another type, more ways to choose, more for Lists, and small structs. Next is the tutorial.

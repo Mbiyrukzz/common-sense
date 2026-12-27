@@ -628,6 +628,10 @@ impl<'a> File<'a> {
             if key.is_some() {
                 line!(out, "    cns_entry entry;");
             }
+            // The first value of a key is in `entry`.
+            for (i, ty) in key.iter().flat_map(|key| key.iter().enumerate().skip(1)) {
+                line!(out, "    {}k{i};", self.ty(*ty));
+            }
             for (i, ty) in parts.iter().enumerate() {
                 line!(out, "    {}p{i};", self.ty(*ty));
             }
@@ -646,7 +650,10 @@ impl<'a> File<'a> {
             line!(out, "}};");
             let objects = parts.iter().enumerate().filter(|(_, ty)| ty.is_object());
             let objects: Vec<(usize, Ty)> = objects.map(|(i, ty)| (i, *ty)).collect();
-            let has_objects = !objects.is_empty() || key == Some(Ty::Str);
+            let texts = key.iter().flat_map(|key| key.iter().enumerate());
+            let texts = texts.filter(|(_, ty)| **ty == Ty::Str);
+            let texts: Vec<String> = texts.map(|(i, ty)| key_part(i, *ty)).collect();
+            let has_objects = !objects.is_empty() || !texts.is_empty();
             // Nobody makes a copy of the others.
             let is_copied = matches!(kind, Kind::List | Kind::Map(_));
             for verb in ["share", "drop"] {
@@ -670,11 +677,11 @@ impl<'a> File<'a> {
                     }
                     _ => line!(out, "        E{id} *item = &list->items[i];"),
                 }
-                if let Some(key) = key {
+                if key.is_some() {
                     line!(out, "        if (!item->entry.there) continue;");
-                    if key == Ty::Str {
-                        line!(out, "        cns_{verb}_text(item->entry.key.text);");
-                    }
+                }
+                for text in &texts {
+                    line!(out, "        cns_{verb}_text(item->{text});");
                 }
                 for &(i, ty) in &objects {
                     let kind = if ty == Ty::Str { "_text" } else { "" };
@@ -709,7 +716,34 @@ impl<'a> File<'a> {
                 _ => head,
             };
             line!(out, "static L{id} empty{id} = {{{empty}}};");
+            if let Some(key @ [_, _, ..]) = key {
+                self.find(id, key, out);
+            }
         }
+    }
+
+    /// Defines the function that finds a key of several values in a Map. For the others, there is
+    /// one in `cns.c`.
+    fn find(&self, id: usize, key: &[Ty], out: &mut String) {
+        let params = key.iter().enumerate();
+        let params = params.map(|(i, ty)| format!("{}k{i}, ", self.ty(*ty)));
+        let params: String = params.collect();
+        let same = key.iter().enumerate().map(|(i, &ty)| {
+            let part = format!("all->items[at].{}", key_part(i, ty));
+            match ty {
+                Ty::Str => format!("cns_same_text({part}, k{i})"),
+                _ => format!("{part} == k{i}"),
+            }
+        });
+        let same: Vec<String> = same.collect();
+        line!(
+            out,
+            "static __attribute__((unused)) int64_t find{id}(const cns_map *map, {params}uint32_t \
+             hash) {{"
+        );
+        line!(out, "    const L{id} *all = (const L{id} *)map;");
+        line!(out, "    CNS_SEARCH(map, hash, {});", same.join(" && "));
+        line!(out, "}}");
     }
 
     /// The C for a String that is in the source.
@@ -754,6 +788,15 @@ impl<'a> File<'a> {
             emitter.block(id, &body.blocks[id], end, order.get(i + 1).copied());
         }
         emitter.finish(func)
+    }
+}
+
+/// Where an entry of a Map has a value of its key.
+fn key_part(index: usize, ty: Ty) -> String {
+    match (index, ty) {
+        (0, Ty::Str) => "entry.key.text".to_string(),
+        (0, _) => "entry.key.number".to_string(),
+        _ => format!("k{index}"),
     }
 }
 
@@ -811,22 +854,37 @@ impl Emitter<'_, '_> {
         (self.file.number(id), parts.to_vec())
     }
 
-    /// The type of the keys, if this is a Map.
-    fn key_type(&self, local: LocalId) -> Option<Ty> {
+    /// The types of the values in a key, if this is a Map.
+    fn key_types(&self, local: LocalId) -> Option<Vec<Ty>> {
         match self.file.all.collections[self.list(local)?.idx()].kind {
-            Kind::Map(key) => Some(key),
+            Kind::Map(key) => Some(key.to_vec()),
             _ => None,
         }
     }
 
     /// The hash of a key, and the position of its entry in a Map, or -1.
-    fn search(&self, map: LocalId, key: LocalId) -> (String, String) {
-        let form = match self.body.locals[key] {
+    fn search(&self, map: LocalId, key: &[LocalId]) -> (String, String) {
+        let form = |key: LocalId| match self.body.locals[key] {
             Ty::Str => "text",
             _ => "number",
         };
-        let hash = format!("cns_hash_{form}(v{key})");
-        (hash, format!("cns_find_{form}(&v{map}->map, v{key}, "))
+        let hash = |key: LocalId| format!("cns_hash_{}(v{key})", form(key));
+        if let &[key] = key {
+            return (
+                hash(key),
+                format!("cns_find_{}(&v{map}->map, v{key}, ", form(key)),
+            );
+        }
+        let hashes = key.iter().map(|&key| hash(key));
+        let all = hashes.reduce(|all, next| format!("cns_hash_both({all}, {next})"));
+        let id = self
+            .file
+            .number(self.list(map).expect("only Maps have keys"));
+        let values: String = key.iter().map(|key| format!("v{key}, ")).collect();
+        (
+            all.unwrap_or_default(),
+            format!("find{id}(&v{map}->map, {values}"),
+        )
     }
 
     /// What to store somewhere else. A List is moved there, and a String is shared.
@@ -948,7 +1006,7 @@ impl Emitter<'_, '_> {
 
     /// Fails unless there is an element at this position. In a Map, that was looked up before.
     fn check(&mut self, list: LocalId, at: LocalId, span: Span) {
-        if self.key_type(list).is_some() {
+        if self.key_types(list).is_some() {
             return;
         }
         let place = self.place(span);
@@ -962,7 +1020,7 @@ impl Emitter<'_, '_> {
     /// Makes sure that a change of this List or Map does not show elsewhere.
     fn own(&mut self, list: LocalId, span: Span) {
         let place = self.place(span);
-        let form = if self.key_type(list).is_some() {
+        let form = if self.key_types(list).is_some() {
             "_map"
         } else {
             ""
@@ -1007,21 +1065,30 @@ impl Emitter<'_, '_> {
             }
             StmtKind::Put { map, key, values } => {
                 self.at(span);
-                let (hash, search) = self.search(*map, *key);
+                let (hash, search) = self.search(*map, key);
                 line!(self.out, "    {{ uint32_t hash = {hash};");
                 line!(self.out, "    int64_t at = {search}hash);");
                 line!(self.out, "    if (at < 0) {{");
-                let (form, share) = match self.body.locals[*key] {
-                    // Only once it is there.
-                    Ty::Str => ("text", format!(" cns_share_text(v{key});")),
-                    _ => ("number", String::new()),
+                let form = match self.body.locals[key[0]] {
+                    Ty::Str => "text",
+                    _ => "number",
                 };
                 line!(
                     self.out,
-                    "    v{map} = (void *)cns_add_entry(&v{map}->map, (cns_key){{.{form} = v{key}}}, \
-                     hash);{share}"
+                    "    v{map} = (void *)cns_add_entry(&v{map}->map, (cns_key){{.{form} = v{}}}, \
+                     hash);",
+                    key[0]
                 );
                 line!(self.out, "    at = v{map}->map.used - 1;");
+                for (i, part) in key.iter().enumerate() {
+                    if i > 0 {
+                        line!(self.out, "    v{map}->items[at].k{i} = v{part};");
+                    }
+                    // Only once it is there.
+                    if self.body.locals[*part] == Ty::Str {
+                        line!(self.out, "    cns_share_text(v{part});");
+                    }
+                }
                 // Nothing is there yet that would have to be freed.
                 for (i, &value) in values.iter().enumerate() {
                     if self.body.locals[value].is_object() {
@@ -1063,13 +1130,13 @@ impl Emitter<'_, '_> {
                         line!(self.out, "    {drop}");
                     }
                 }
-                let Some(key) = self.key_type(*from) else {
+                let Some(key) = self.key_types(*from) else {
                     line!(self.out, "    cns_shift(v{from}, v{at} + 1, -1);");
                     return;
                 };
-                if key == Ty::Str {
-                    let key = format!("v{from}->items[v{at}].entry.key.text");
-                    line!(self.out, "    {}", drop(Ty::Str, &key));
+                for (i, ty) in key.into_iter().enumerate().filter(|(_, ty)| *ty == Ty::Str) {
+                    let part = format!("v{from}->items[v{at}].{}", key_part(i, ty));
+                    line!(self.out, "    {}", drop(ty, &part));
                 }
                 self.at(span);
                 line!(
@@ -1183,10 +1250,9 @@ impl Emitter<'_, '_> {
             "    if (!v{map}->items[from].entry.there) continue;"
         );
         for (i, ty) in parts.into_iter().enumerate() {
-            let place = match (are_keys, ty) {
-                (true, Ty::Str) => "entry.key.text".to_string(),
-                (true, _) => "entry.key.number".to_string(),
-                (false, _) => format!("p{i}"),
+            let place = match are_keys {
+                true => key_part(i, ty),
+                false => format!("p{i}"),
             };
             let value = format!("v{map}->items[from].{place}");
             let value = match ty {
@@ -1502,17 +1568,18 @@ impl Emitter<'_, '_> {
                 format!("cns_share(&empty{id})")
             }
             Rvalue::Len(src) => format!("v{src}->head.size"),
-            Rvalue::Find(from, key) if self.key_type(*from).is_some() => {
-                let (hash, search) = self.search(*from, *key);
+            Rvalue::Find(from, key) if self.key_types(*from).is_some() => {
+                let (hash, search) = self.search(*from, key);
                 format!("{search}{hash})")
             }
             // The key of a List is the position itself.
             Rvalue::Find(from, key) => {
+                let key = key[0];
                 format!("(uint64_t)v{key} < (uint64_t)v{from}->head.size ? v{key} : -1")
             }
             Rvalue::Locate(map, key) => {
                 let place = self.place(span);
-                let (hash, search) = self.search(*map, *key);
+                let (hash, search) = self.search(*map, key);
                 line!(self.out, "    v{dst} = {search}{hash});");
                 line!(
                     self.out,

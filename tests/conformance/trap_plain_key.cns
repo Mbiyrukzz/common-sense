@@ -1,0 +1,7 @@
+struct Place: Plain { x: Int, y: Int }
+
+fn main() {
+    let names = [Place { x: 1, y: 2 }: "door"]
+    print(names[Place { x: 1, y: 2 }])  // expect: door
+    print(names[Place { x: 2, y: 1 }])  // expect-trap: R0009
+}

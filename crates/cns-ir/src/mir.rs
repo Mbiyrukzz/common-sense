@@ -139,7 +139,8 @@ pub enum StmtKind {
     },
     Put {
         map: LocalId,
-        key: LocalId,
+        /// Several if the key is a struct.
+        key: Vec<LocalId>,
         values: Vec<LocalId>,
     },
     Remove {
@@ -201,10 +202,10 @@ pub enum Rvalue {
     /// A Channel of this size.
     Channel(LocalId),
     Len(LocalId),
-    /// The position of a key in a collection, or -1.
-    Find(LocalId, LocalId),
+    /// The position of a key in a collection, or -1. The key of a List is one Int.
+    Find(LocalId, Vec<LocalId>),
     /// The position of a key in a Map, which has to exist.
-    Locate(LocalId, LocalId),
+    Locate(LocalId, Vec<LocalId>),
     /// Part of the element at a position. If it is a collection, `take` moves
     /// it out and leaves an empty one.
     Part {

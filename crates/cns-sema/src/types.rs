@@ -326,7 +326,10 @@ impl<'a> Types<'a> {
             types.module = module;
             types.own(Type::Struct(id), &decl.type_params, diags);
             types.note_text(Type::Struct(id), &decl.funcs);
-            types.structs.push(Struct { fields: Vec::new() });
+            types.structs.push(Struct {
+                fields: Vec::new(),
+                plain: false,
+            });
         }
         for (id, &(module, decl)) in enums.iter().enumerate() {
             types.module = module;
@@ -353,6 +356,7 @@ impl<'a> Types<'a> {
             let ty = Type::Struct(id);
             types.own_traits(module, ty, &decl.type_params, &decl.name, diags);
             types.implement(ty, &decl.traits, &decl.name, &traits, diags);
+            types.structs[id].plain = types.asks_for(ty, Constraint::Plain).is_some();
         }
         for (id, &(module, decl)) in enums.iter().enumerate() {
             let ty = Type::Enum(id);
@@ -417,7 +421,92 @@ impl<'a> Types<'a> {
             }
         }
         types.settle(diags);
+        for (id, &(module, decl)) in structs.iter().enumerate() {
+            types.module = module;
+            types.check_plain(id, decl, diags);
+        }
         types
+    }
+
+    /// Checks that everything in a struct that is `Plain` is like that too.
+    fn check_plain(&self, id: StructId, decl: &ast::Struct, diags: &mut Vec<Diagnostic>) {
+        let Some(asked) = self.asks_for(Type::Struct(id), Constraint::Plain) else {
+            return;
+        };
+        for (field, written) in self.structs[id].fields.iter().zip(&decl.fields) {
+            if self.allows(field.ty, Constraint::Plain) {
+                continue;
+            }
+            let message = format!(
+                "`{}` cannot be `Plain` because of its field `{}`",
+                decl.name.name, field.name
+            );
+            let label = format!("{} is not `Plain`", self.name(field.ty));
+            diags.push(
+                Diagnostic::new("E0359", written.ty.span, message, label)
+                    .note(asked, "asked for here")
+                    .help(self.plain_help(field.ty)),
+            );
+        }
+    }
+
+    /// What is in a struct, or in one inside it, that cannot be a key.
+    fn no_key_in(&self, ty: Type) -> Option<Type> {
+        let mut seen = vec![ty];
+        let mut next = 0;
+        while let Some(&ty) = seen.get(next) {
+            next += 1;
+            for part in self.parts(ty) {
+                let is_plain = matches!(part, Type::Struct(id) if self.structs[id].plain);
+                if !is_plain && !self.allows(part, Constraint::Key) {
+                    return Some(part);
+                }
+                // One that contains itself is wrong, but that is reported elsewhere.
+                if is_plain && !seen.contains(&part) {
+                    seen.push(part);
+                }
+            }
+        }
+        None
+    }
+
+    /// What to do about a type that cannot be the key of a Map.
+    fn key_help(&self, ty: Type) -> String {
+        match ty {
+            Type::Struct(_) if self.is_declared_here(ty) => match self.no_key_in(ty) {
+                None => format!("give it this trait: `struct {}: Plain`", self.base_name(ty)),
+                Some(part) => format!(
+                    "a `Plain` struct can be one if everything in it can; {} cannot",
+                    self.name(part)
+                ),
+            },
+            _ => "keys can be Int, Bool, String, Date, Time, Duration, an enum without values, or \
+                  a `Plain` struct of these"
+                .to_string(),
+        }
+    }
+
+    /// Whether a struct in the source of this program only has to say that it is `Plain`.
+    pub fn could_be_plain(&self, ty: Type) -> bool {
+        let mut parts = self.parts(ty).into_iter();
+        self.is_declared_here(ty) && parts.all(|part| self.allows(part, Constraint::Plain))
+    }
+
+    /// What to do about a type that has to be `Plain`.
+    pub fn plain_help(&self, ty: Type) -> String {
+        if let Some(help) = self.constraint_help(ty, Constraint::Plain) {
+            return help;
+        }
+        match ty {
+            Type::Struct(_) if self.is_declared_here(ty) => match self.could_be_plain(ty) {
+                true => format!("give it this trait: `struct {}: Plain`", self.base_name(ty)),
+                false => "a struct can only be `Plain` if all its fields are".to_string(),
+            },
+            Type::Enum(_) => "of the enums, only those without values are `Plain`".to_string(),
+            _ => "numbers, Bool, String, dates, times and enums without values are `Plain`, and \
+                  so are structs that say so"
+                .to_string(),
+        }
     }
 
     /// Enters the parameters of a declared type.
@@ -1264,7 +1353,10 @@ impl<'a> Types<'a> {
                 Type::Enum(self.enums.len() - 1)
             }
             Generic::Struct(_) => {
-                self.structs.push(Struct { fields: Vec::new() });
+                self.structs.push(Struct {
+                    fields: Vec::new(),
+                    plain: false,
+                });
                 Type::Struct(self.structs.len() - 1)
             }
             Generic::Trait(_) => {
@@ -1390,6 +1482,7 @@ impl<'a> Types<'a> {
             };
             match (ty, generic) {
                 (Type::Struct(new), Generic::Struct(id)) => {
+                    self.structs[new].plain = self.structs[id].plain;
                     for i in 0..self.structs[id].fields.len() {
                         let field = &self.structs[id].fields[i];
                         let (name, private, ty) = (field.name.clone(), field.private, field.ty);
@@ -1512,7 +1605,13 @@ impl<'a> Types<'a> {
             }
             // Comparing which variant it is only says everything if there are
             // no values.
-            Type::Enum(_) => matches!(constraint, Equal | Key) && self.parts(ty).is_empty(),
+            Type::Enum(_) => matches!(constraint, Equal | Plain | Key) && self.parts(ty).is_empty(),
+            Type::Struct(id) if self.structs[id].plain => match constraint {
+                Equal | Plain => true,
+                // Some of what can be compared is no key, such as a Float.
+                Key => self.no_key_in(ty).is_none(),
+                _ => false,
+            },
             _ => false,
         }
     }
@@ -1685,10 +1784,7 @@ impl<'a> Types<'a> {
         let name = self.name(ty);
         let help = self
             .constraint_help(ty, Constraint::Key)
-            .unwrap_or_else(|| {
-                "keys can be Int, Bool, String, Date, Time, Duration, or an enum without values"
-                    .to_string()
-            });
+            .unwrap_or_else(|| self.key_help(ty));
         diags.push(
             Diagnostic::new(
                 "E0333",
@@ -1744,11 +1840,18 @@ impl<'a> Types<'a> {
         let (kind, help_for_known) = match constraint {
             Constraint::Equal => (
                 "Equal",
-                "that takes a type that works with `==`, such as Int or String",
+                "that takes a type that works with `==`, such as Int, String, or a struct that is \
+                 `Plain`",
+            ),
+            Constraint::Plain => (
+                "Plain",
+                "that takes a number, Bool, String, Date, Time, Duration, an enum without values, \
+                 or a struct that says that it is `Plain`",
             ),
             Constraint::Key => (
                 "Key",
-                "that takes Int, Bool, String, Date, Time, Duration, or an enum without values",
+                "that takes Int, Bool, String, Date, Time, Duration, an enum without values, or \
+                 a `Plain` struct of these",
             ),
             Constraint::Sortable => (
                 "Sortable",
@@ -1767,6 +1870,12 @@ impl<'a> Types<'a> {
         let (name, param) = (self.name(ty), &self.params[param].name);
         let help = match self.obstacle(ty, constraint) {
             Some(obstacle) if help_for_known.is_empty() => self.form_help(obstacle, constraint),
+            _ if constraint == Constraint::Plain && !matches!(ty, Type::Param(_)) => {
+                self.plain_help(ty)
+            }
+            _ if constraint == Constraint::Key && !matches!(ty, Type::Param(_)) => {
+                self.key_help(ty)
+            }
             _ if constraint == Constraint::Sortable && self.is_ordered(ty) => {
                 "here, it has to work with `<`; what the type itself says is only for `sort`"
                     .to_string()
@@ -1834,13 +1943,13 @@ impl<'a> Types<'a> {
         }
     }
 
-    /// The name of a declared type, with its module if that is another one.
     /// Whether a type is declared in the source of this program, and not in the standard library.
     pub fn is_declared_here(&self, ty: Type) -> bool {
         let home = self.declared_type(ty).and_then(|ty| self.homes.get(&ty));
         home.is_some_and(|home| !self.path(home.module).starts_with("std/"))
     }
 
+    /// The name of a declared type, with its module if that is another one.
     fn home_name(&self, declared: Type) -> String {
         let home = &self.homes[&declared];
         let name = &home.name.name;

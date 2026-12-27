@@ -200,8 +200,31 @@ user.address.city = "Nairobi"
 Fields are separated by commas or line breaks. A struct value lists every field,
 in any order. In the condition of `if`, `while` or `for` it needs parentheses.
 
-Structs have no operators; compare their fields. They can have
-[functions](#methods) and a [text form](#text-forms).
+A struct belongs to [one owner](#ownership), so using it elsewhere moves it. It has no operators, unless it is
+[`Plain`](#plain-structs). It can have [functions](#methods) and a [text form](#text-forms).
+
+### Plain structs
+
+For something small, such as a position or a colour, a struct can say that it is `Plain`:
+
+```
+struct Place: Plain { x: Int, y: Int }
+
+let start = Place { x: 1, y: 2 }
+var hero = start                    // a copy; `start` can still be used
+hero.x += 1                         // does not change `start`
+print(hero == start)                // false
+
+var names: Map<Place, String> = [start: "the door"]
+print(names[Place { x: 1, y: 2 }])  // the door
+```
+
+- It is copied when it is used, like an Int, so there is no need for `copy(...)`.
+- `==` and `!=` compare all its fields. There is no `<`.
+- It can be the [key of a Map](#maps) if each of its fields can be one. A Float or a Decimal cannot.
+- All its fields have to be `Plain` as well: numbers, Bool, String, dates and times, enums without values, and other
+  structs that say so. With a List in it, for example, copying could take long, so that has to be written out.
+- A generic struct needs parameters that are `Plain`, as in `struct Line<T: Plain>: Plain { from: T, to: T }`.
 
 ## Enums
 
@@ -389,8 +412,8 @@ ages["Cy"] = 7               // adds or replaces
 ages["Ann"] += 1             // has to exist
 ```
 
-Keys are Int, Bool, String, or an enum without values. Entries stay in the order
-in which they were added. `map[key]` stops the program if the key is missing;
+Keys are Int, Bool, String, dates and times, enums without values, or [`Plain` structs](#plain-structs) of
+these. Entries stay in the order in which they were added. `map[key]` stops the program if the key is missing;
 `map.get(key)` gives an Option instead.
 
 | Method | Does |
@@ -796,9 +819,10 @@ has to be able to do:
 
 | Constraint | Allows | Types |
 |---|---|---|
-| `T: Equal` | `==` `!=` | numbers, Bool, String, dates and times, enums without values |
-| `T: Key` | keys of a Map, `==` `!=` | Int, Bool, String, dates and times, enums without values |
-| `T: Sortable` | `<` `<=` `>` `>=`, `sort` on a List, `==` `!=` | numbers, String, dates and times. For others, it is only for [`sort`](#sorting) |
+| `T: Equal` | `==` `!=` | numbers, Bool, String, dates and times, enums without values, [`Plain` structs](#plain-structs) |
+| `T: Plain` | values are copied when used, `==` `!=` | the same |
+| `T: Key` | keys of a Map, all of `Plain` | Int, Bool, String, dates and times, enums without values, `Plain` structs of these |
+| `T: Sortable` | `<` `<=` `>` `>=`, `sort` on a List, all of `Plain` | numbers, String, dates and times. For others, it is only for [`sort`](#sorting) |
 | `T: Number` | arithmetic, all of `Sortable`, text | Int, Float, Decimal |
 | `T: Text` | `print`, `to_string`, `"${...}"` | numbers, Bool, String, dates and times, Json, types with a [text form](#text-forms) |
 | `T: ToJson` | `to_json` | what has a [form in JSON](#json-from-structs-and-back) |
@@ -816,7 +840,7 @@ fn largest<T: Number>(items: List<T>, start: T) -> T {
 ```
 
 Others can be defined as [traits](#traits). Several are joined with `+`, as in
-`<T: Key + Text>`. Values of a type with `Key`,
+`<T: Key + Text>`. Values of a type with `Plain`, `Key`,
 `Sortable` or `Number` do not move. A literal such as `0` is an Int, not a `T`, so a function
 like this takes its starting value as a parameter.
 
@@ -859,7 +883,7 @@ print(save(mut note))
 - Functions in a trait have `self`, and no type parameters.
 - Built-in types have no traits, and only the declaration of a type can give it one.
 - For `ToJson` and `FromJson`, the [compiler writes the functions](#json-from-structs-and-back). `Sortable` asks for
-  [`is_before`](#sorting).
+  [`is_before`](#sorting), and `Plain` says that a struct [is copied](#plain-structs).
 - A trait is not a type. There is no `List<Storable>` with different types in it; use an
   enum for that.
 
@@ -905,8 +929,8 @@ print(Note { text: "hi" }.line())         // note = hi
 ```
 
 A type that names `Saved` also has `Keyed`, so it needs the functions of both, and
-with `T: Saved` generic code can use both. A trait can also require `Text`, `Key` and
-`Equal`; the last two are only possible for enums without values. A trait can give a body to a
+with `T: Saved` generic code can use both. A trait can also require `Text`, `Equal`, `Plain` and
+`Key`; the last three are only possible for enums without values and `Plain` structs. A trait can give a body to a
 function of a trait that it requires, and that one is then used. A trait with
 requirements needs no functions of its own. It can require at most 100 others,
 counting those that these require.
@@ -1175,7 +1199,7 @@ an error.
 
 ## Ownership
 
-Every struct, Sql, List and Map has one owner, and so has every enum with one of these
+Every struct, Sql, List and Map has one owner, except [`Plain` structs](#plain-structs), and so has every enum with one of these
 somewhere inside, such as `Option<User>`. Storing it in another variable or field, returning
 it, or passing it to a `take` parameter moves it, and the old variable can no
 longer be used:
@@ -1314,7 +1338,7 @@ From tightest to loosest:
 | `*` `/` `%` | two numbers of the same type; for Duration see [Dates and times](#dates-and-times) |
 | `+` `-` | the same; `+` also joins two Strings, or two Sql |
 | `<` `<=` `>` `>=` | two numbers, Strings, Dates, Times or Durations of the same type |
-| `==` `!=` | two values of one type, except structs, enums with values, lists and maps |
+| `==` `!=` | two values of one type, except enums with values, lists, maps, and structs that are not [`Plain`](#plain-structs) |
 | `&&` | Bool; the right side runs only if needed |
 | <code>&#124;&#124;</code> | Bool; the right side runs only if needed |
 

@@ -332,10 +332,11 @@ impl Checker<'_, '_> {
             "contains" if !self.types.allows(item, Constraint::Equal) => {
                 let message = format!("a List of {} cannot be searched", self.types.name(item));
                 let help = self.types.constraint_help(item, Constraint::Equal);
-                let help = help.unwrap_or_else(|| {
-                    "`contains` compares with `==`, which this type does not have; compare what \
-                     matters in a loop"
-                        .to_string()
+                let help = help.unwrap_or_else(|| match self.types.could_be_plain(item) {
+                    true => self.types.plain_help(item),
+                    false => "`contains` compares with `==`, which this type does not have; \
+                              compare what matters in a loop"
+                        .to_string(),
                 });
                 let label = "not for these elements";
                 self.diags

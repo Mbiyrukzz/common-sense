@@ -28,7 +28,7 @@ pub struct Target {
 struct Level {
     /// The List or Map to look in.
     of: Type,
-    key: LocalId,
+    key: Slots,
     /// Which part of the element is meant: where it starts, and its type.
     start: usize,
     ty: Type,
@@ -102,7 +102,7 @@ impl Lower<'_> {
     }
 
     /// Puts together a target from keys that have been evaluated.
-    pub fn target(&self, target: &Expr, keys: &mut impl Iterator<Item = LocalId>) -> Target {
+    pub fn target(&self, target: &Expr, keys: &mut impl Iterator<Item = Slots>) -> Target {
         let levels = steps(target).into_iter().map(|element| {
             let (start, ty) = self.layouts.element(element.of.ty, &element.path);
             Level {
@@ -125,10 +125,11 @@ impl Lower<'_> {
         match level.of {
             Type::Map(_) => {
                 let at = self.temp(Type::Int).first;
-                self.assign(at, Rvalue::Locate(from, level.key), span);
+                let key = level.key.iter().collect();
+                self.assign(at, Rvalue::Locate(from, key), span);
                 at
             }
-            _ => level.key,
+            _ => level.key.first,
         }
     }
 
@@ -197,7 +198,7 @@ impl Lower<'_> {
         let mut later = HashSet::new();
         value.actions(&mut |action| later.extend(action.ends()));
         let keys = self.operands_before(&keys, later);
-        let target = self.target(target, &mut keys.iter().map(|key| key.first));
+        let target = self.target(target, &mut keys.into_iter());
 
         let outer = self.old.replace(target.clone());
         let slots = self.operand(value);
@@ -210,7 +211,7 @@ impl Lower<'_> {
         if last.whole && matches!(last.of, Type::Map(_)) {
             let kind = StmtKind::Put {
                 map: from,
-                key: last.key,
+                key: last.key.iter().collect(),
                 values: self.given(slots, span),
             };
             self.emit(kind, span);
@@ -269,7 +270,7 @@ impl Lower<'_> {
         let operands = self.operands(&[&element.of, &element.key]);
         let level = Level {
             of: element.of.ty,
-            key: operands[1].first,
+            key: operands[1],
             start,
             ty,
             whole: element.path.is_empty(),
@@ -305,7 +306,7 @@ impl Lower<'_> {
             let operands = self.operands(&[key, value]);
             let kind = StmtKind::Put {
                 map: dst,
-                key: operands[0].first,
+                key: operands[0].iter().collect(),
                 values: self.given(operands[1], value.span),
             };
             self.emit(kind, key.span);
@@ -340,13 +341,13 @@ impl Lower<'_> {
                 Method::Values => self.assign(dst, Rvalue::Values(from), span),
                 Method::Has => {
                     let at = self.temp(Type::Int).first;
-                    self.assign(at, Rvalue::Find(from, operands[1].first), span);
+                    let key = operands[1].iter().collect();
+                    self.assign(at, Rvalue::Find(from, key), span);
                     let zero = self.int(0, span);
                     self.assign(dst, Rvalue::Binary(BinOp::Le, zero, at), span);
                 }
                 _ => {
-                    let key = operands[1].first;
-                    self.find(from, key, false, result, dst, span);
+                    self.find(from, operands[1], false, result, dst, span);
                 }
             }
             return;
@@ -356,7 +357,7 @@ impl Lower<'_> {
         let exprs: Vec<&Expr> = keys.iter().copied().chain(args).collect();
         let operands = self.operands(&exprs);
         let (keys, args) = operands.split_at(keys.len());
-        let target = self.target(base, &mut keys.iter().map(|key| key.first));
+        let target = self.target(base, &mut keys.iter().copied());
         let (collection, opened) = self.open(&target);
         let from = collection.first;
         match on {
@@ -390,9 +391,13 @@ impl Lower<'_> {
                 self.assign(last, Rvalue::Len(from), span);
                 let one = self.int(1, span);
                 self.assign(last, Rvalue::Binary(BinOp::Sub, last, one), span);
+                let last = Slots {
+                    first: last,
+                    ..self.layouts_slots(Type::Int)
+                };
                 self.find(from, last, true, result, dst, span);
             }
-            _ => self.find(from, args[0].first, true, result, dst, span),
+            _ => self.find(from, args[0], true, result, dst, span),
         }
         self.close(&target, opened);
     }
@@ -419,14 +424,14 @@ impl Lower<'_> {
     fn find(
         &mut self,
         from: LocalId,
-        key: LocalId,
+        key: Slots,
         take: bool,
         option: Type,
         dst: LocalId,
         span: Span,
     ) {
         let at = self.temp(Type::Int).first;
-        self.assign(at, Rvalue::Find(from, key), span);
+        self.assign(at, Rvalue::Find(from, key.iter().collect()), span);
         let zero = self.int(0, span);
         let missing = self.temp(Type::Bool).first;
         self.assign(missing, Rvalue::Binary(BinOp::Lt, at, zero), span);
@@ -537,11 +542,11 @@ impl Lower<'_> {
 
     /// Copies keys that are read straight from a variable, for when the
     /// variable may change before the last use of the key.
-    pub fn keep_keys(&mut self, target: &Expr, keys: &mut [LocalId]) {
+    pub fn keep_keys(&mut self, target: &Expr, keys: &mut [Slots]) {
         for (element, key) in steps(target).into_iter().zip(keys) {
             if in_place(&element.key).is_some() {
-                let kept = self.temp(element.key.ty).first;
-                self.assign(kept, Rvalue::Copy(*key), element.key.span);
+                let kept = self.temp(element.key.ty);
+                self.copy_slots(*key, kept.first, element.key.span);
                 *key = kept;
             }
         }

@@ -430,7 +430,10 @@ fn empty(ty: &Collection, meter: &Rc<Meter>) -> Result<Slot, TrapKind> {
     let width = ty.parts().count();
     Ok(match ty {
         Collection::List(_) => Object::List(List::new(width, meter)?).into(),
-        Collection::Map { .. } => Object::Map(Box::new(Map::new(width, meter)?)).into(),
+        Collection::Map { key, .. } => {
+            let map = Map::with_keys(key.count().total(), width, meter)?;
+            Object::Map(Box::new(map)).into()
+        }
         Collection::Task(_) => Object::Task(Box::new(Handle::new(None, width, meter)?)).into(),
         Collection::Channel(_) => {
             let channel = Channel::new(1, width, meter)?;
@@ -901,9 +904,17 @@ fn collection(
         Ty::Collection(ty) => &empties[ty.idx()],
         _ => unreachable!("verified to be a collection"),
     };
-    let key = |reg: Reg, regs: &[Word], objs: &[Slot]| match reg.is_object() {
-        false => Key::Word(regs[reg.w()]),
-        true => Key::Text(objs[reg.o()].clone().expect("verified to be written")),
+    // The key of a Map that is given by the registers from here on.
+    let key = |map: Reg, start: ArgsIdx, regs: &[Word], objs: &[Slot]| {
+        let part = |reg: &Reg| match reg.is_object() {
+            false => Key::Word(regs[reg.w()]),
+            true => Key::Text(objs[reg.o()].clone().expect("verified to be written")),
+        };
+        let count = object(&objs[map.o()]).map().key_count();
+        match &func.args[start.idx()..][..count] {
+            [one] => part(one),
+            several => Key::Several(Rc::new(several.iter().map(part).collect())),
+        }
     };
     // Changes the collection in a register, using the values in others. It is
     // taken out meanwhile, as they are all in the same slice.
@@ -930,11 +941,11 @@ fn collection(
             let found = match object(&objs[from.o()]) {
                 // The key of a list is the position.
                 list @ Object::List(_) => {
-                    let at = regs[by.w()].int();
+                    let at = regs[func.args[by.idx()].w()].int();
                     if list.has(at) { at } else { -1 }
                 }
                 // No collection comes close to that many elements.
-                map => match map.map().find(&key(by, regs, objs)) {
+                map => match map.map().find(&key(from, by, regs, objs)) {
                     Some(at) => at as i64,
                     None => -1,
                 },
@@ -942,8 +953,8 @@ fn collection(
             regs[dst.w()] = found.into();
         }
         Instr::Locate { dst, map, key: by } => {
-            let map = object(&objs[map.o()]).map();
-            let Some(at) = map.find(&key(by, regs, objs)) else {
+            let key = key(map, by, regs, objs);
+            let Some(at) = object(&objs[map.o()]).map().find(&key) else {
                 return Err(TrapKind::NoSuchKey);
             };
             regs[dst.w()] = (at as i64).into();
@@ -1001,7 +1012,7 @@ fn collection(
             key: by,
             values,
         } => {
-            let key = key(by, regs, objs);
+            let key = key(map, by, regs, objs);
             change!(map, values, |map, given| heap::map_mut(map)?
                 .put(key, given));
         }

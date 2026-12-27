@@ -146,40 +146,12 @@ static inline size_t cns_index_size(int64_t room) {
     return room > CNS_SMALL_MAP ? 2 * room * sizeof(uint64_t) : 0;
 }
 
-static inline cns_entry *cns_entry_at(const cns_map *map, int64_t at) {
-    return (cns_entry *)((char *)(map + 1) + at * map->head.kind->item);
-}
-
-/* The position of a key, or -1. */
-static inline __attribute__((always_inline)) int64_t cns_search(const cns_map *map, cns_key key,
-                                                                uint32_t hash, bool is_text) {
-#define CNS_IS_KEY(entry)                                                         \
-    ((entry)->there && (is_text ? cns_same_text((entry)->key.text, key.text)      \
-                                : (entry)->key.number == key.number))
-    if (!map->index) {
-        for (int64_t at = 0; at < map->used; at++) {
-            const cns_entry *entry = cns_entry_at(map, at);
-            if (entry->hash == hash && CNS_IS_KEY(entry)) return at;
-        }
-        return -1;
-    }
-    uint32_t mask = 2 * map->head.room - 1;
-    for (uint32_t i = hash & mask;; i = (i + 1) & mask) {
-        uint64_t found = map->index[i];
-        if (!found) return -1;
-        if (found >> 32 != hash) continue;
-        int64_t at = (int64_t)(uint32_t)found - 1;
-        if (CNS_IS_KEY(cns_entry_at(map, at))) return at;
-    }
-#undef CNS_IS_KEY
-}
-
 int64_t cns_find_number(const cns_map *map, int64_t key, uint32_t hash) {
-    return cns_search(map, (cns_key){.number = key}, hash, false);
+    CNS_SEARCH(map, hash, cns_entry_at(map, at)->key.number == key);
 }
 
 int64_t cns_find_text(const cns_map *map, cns_text *key, uint32_t hash) {
-    return cns_search(map, (cns_key){.text = key}, hash, true);
+    CNS_SEARCH(map, hash, cns_same_text(cns_entry_at(map, at)->key.text, key));
 }
 
 static void cns_note_position(cns_map *map, uint32_t hash, int64_t at) {

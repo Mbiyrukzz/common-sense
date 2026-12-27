@@ -334,10 +334,40 @@ typedef struct {
    the same one, which makes a Map slow. */
 extern uint64_t cns_secret[2];
 
+static inline cns_entry *cns_entry_at(const cns_map *map, int64_t at) {
+    return (cns_entry *)((char *)(map + 1) + at * map->head.kind->item);
+}
+
 static inline uint32_t cns_hash_number(int64_t key) {
     unsigned __int128 all = (unsigned __int128)((uint64_t)key ^ cns_secret[0]) * cns_secret[1];
     return (uint32_t)(all >> 64) ^ (uint32_t)all;
 }
+
+/* The hash of a key that has one more value. */
+static inline uint32_t cns_hash_both(uint32_t before, uint32_t next) {
+    return cns_hash_number((int64_t)((uint64_t)before << 32 | next));
+}
+
+/* Returns the position of the entry with this hash for which `is_same` is true, or -1. That can use
+   `at`, the position to look at. */
+#define CNS_SEARCH(map, wanted, is_same)                                            \
+    do {                                                                            \
+        if (!(map)->index) {                                                        \
+            for (int64_t at = 0; at < (map)->used; at++) {                          \
+                const cns_entry *entry = cns_entry_at(map, at);                     \
+                if (entry->hash == (wanted) && entry->there && (is_same)) return at; \
+            }                                                                       \
+            return -1;                                                              \
+        }                                                                           \
+        uint32_t mask = 2 * (map)->head.room - 1;                                   \
+        for (uint32_t i = (wanted) & mask;; i = (i + 1) & mask) {                   \
+            uint64_t found = (map)->index[i];                                       \
+            if (!found) return -1;                                                  \
+            if (found >> 32 != (wanted)) continue;                                  \
+            int64_t at = (int64_t)(uint32_t)found - 1;                              \
+            if (cns_entry_at(map, at)->there && (is_same)) return at;               \
+        }                                                                           \
+    } while (0)
 
 /* The position of a key with this hash, or -1. */
 int64_t cns_find_number(const cns_map *map, int64_t key, uint32_t hash);
