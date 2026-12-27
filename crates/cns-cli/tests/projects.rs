@@ -406,3 +406,40 @@ fn a_long_chain_of_packages_is_no_problem() {
     let dir = project("chain", &files);
     assert_eq!(cns(&dir.join("p0"), &["run"]), (0, "7\n".to_string()));
 }
+
+/// The compiler writes functions for rows, with types that no other file can see.
+#[test]
+fn rows_that_other_files_use() {
+    let store = r#"import std/sql
+
+pub enum Color: sql.Row { Red, Green as "dark green" }
+
+pub struct Item: sql.Row { name: String, color: Option<Color> }
+
+pub fn new() -> Result<sql.Database, sql.Error> {
+    return sql.memory([
+        sql"create table items (name text not null, color text) strict",
+        sql"insert into items values ('tea', 'dark green'), ('milk', null)",
+    ])
+}
+"#;
+    let main = r#"import std/sql
+import store
+
+fn main() {
+    match show() { Ok(text) => print(text), Err(error) => print(error) }
+}
+
+fn show() -> Result<String, sql.Error> {
+    let db = store.new()?
+    let all: List<store.Item> = db.all(sql"select name, color from items order by name")?
+    let color: Option<store.Color> = db.first(sql"select color from items where color = ${store.Color.Green}")?
+    let is_green = match color { Some(color) => color == store.Color.Green, None => false }
+    return Ok("${all[0].name} ${all[1].name} ${is_green}")
+}
+"#;
+    let files = [MANIFEST, ("src/main.cns", main), ("src/store.cns", store)];
+    let dir = project("rows", &files);
+    assert_eq!(cns(&dir, &["check"]), (0, "no errors\n".to_string()));
+    assert_eq!(cns(&dir, &["run"]), (0, "milk tea true\n".to_string()));
+}

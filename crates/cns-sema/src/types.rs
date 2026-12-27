@@ -824,7 +824,9 @@ impl<'a> Types<'a> {
             self.check_exposed(arg, by, diags);
         }
         let name = &ty.name.name.name;
-        if ty.name.module.is_some() || self.scope.contains_key(name) {
+        // Only functions that the compiler writes have such types, as those for rows. Nobody else can call them.
+        let is_ours = name.starts_with('%');
+        if ty.name.module.is_some() || is_ours || self.scope.contains_key(name) {
             return;
         }
         let Some(found) = self.declared(name) else {
