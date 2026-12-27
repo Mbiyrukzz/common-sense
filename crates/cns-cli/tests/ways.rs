@@ -157,7 +157,7 @@ impl Writer<'_> {
 
     /// A query that can have others in it.
     fn query(&mut self) -> String {
-        match self.random.below(10) {
+        match self.random.below(13) {
             0..6 => self.literal(),
             // In a loop, this would soon be larger than the memory.
             6 if self.loops == 0 => {
@@ -170,6 +170,37 @@ impl Writer<'_> {
                 match self.random.percent(50) {
                     true => format!("match by {{ Name => {a}, Count => {b}, Kind => {c} }}"),
                     false => format!("match by {{ Count => {a}, _ => {b} }}"),
+                }
+            }
+            9 | 10 => {
+                let (first, second) = (self.literal(), self.literal());
+                let condition = self.condition(0);
+                match self.random.below(4) {
+                    0 if self.has("name") => {
+                        format!(
+                            "if let Some(s) = name {{ {first} + sql\" ${{s}}\" }} else {{ {second} }}"
+                        )
+                    }
+                    1 => {
+                        let (other, third) = (self.condition(1), self.literal());
+                        format!(
+                            "if {condition} {{ {first} }} else if {other} {{ {second} }} else {{ {third} }}"
+                        )
+                    }
+                    2 => format!("match {condition} {{ true => {first}, false => {second} }}"),
+                    _ => format!("if {condition} {{ {first} }} else {{ {second} }}"),
+                }
+            }
+            11 => {
+                let [a, b, c] = std::array::from_fn(|_| self.literal());
+                match (self.some_int(), self.some_text()) {
+                    (Some(int), _) if self.random.percent(50) => {
+                        format!("match {int} {{ 0 => {a}, 2 => {b}, _ => {c} }}")
+                    }
+                    (_, Some(text)) => {
+                        format!("match {text} {{ \"x\" => {a}, \"\" => {b}, _ => {c} }}")
+                    }
+                    _ => a,
                 }
             }
             _ if self.random.percent(3) && self.has("n") => "part(n)".to_string(),
@@ -269,7 +300,7 @@ impl Writer<'_> {
 
     fn statement(&mut self, depth: usize) -> String {
         let is_deep = depth >= 4;
-        match self.random.below(24) {
+        match self.random.below(27) {
             0..6 => {
                 let (query, more) = (self.random.pick(&self.queries), self.query());
                 format!("    {query} += {more}\n")
@@ -405,6 +436,38 @@ impl Writer<'_> {
                     "    if {} {{\n{ask}    return Ok(0) }}\n",
                     self.condition(0)
                 )
+            }
+            24 if self.has("name") && !is_deep => {
+                let some = self.name("s");
+                self.texts.push(some.clone());
+                let first = self.block(depth);
+                self.texts.pop();
+                let mut out = format!("    if let Some({some}) = name {first}");
+                if self.random.percent(30) {
+                    write!(out, " else if {} {}", self.condition(0), self.block(depth)).unwrap();
+                }
+                if self.random.percent(50) {
+                    write!(out, " else {}", self.block(depth)).unwrap();
+                }
+                out + "\n"
+            }
+            25 if !is_deep => {
+                let (value, first, second) = match (self.some_int(), self.some_text()) {
+                    (Some(int), _) if self.random.percent(50) => (int, "1", "2"),
+                    (_, Some(text)) => (text, "\"x\"", "\"\""),
+                    _ => (self.condition(0), "true", "false"),
+                };
+                let (a, b) = (self.block(depth), self.block(depth));
+                let mut out = format!("    match {value} {{ {first} => {a}, {second} => {b}");
+                if first != "true" {
+                    write!(out, ", _ => {}", self.block(depth)).unwrap();
+                }
+                out + " }\n"
+            }
+            26 => {
+                let (condition, name) = (self.condition(0), self.name("i"));
+                self.counts.push(name.clone());
+                format!("    var {name} = if {condition} {{ 0 }} else {{ 2 }}\n")
             }
             23 if self.random.percent(4) => {
                 let query = self.random.pick(&self.queries);

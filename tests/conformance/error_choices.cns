@@ -1,0 +1,37 @@
+enum Shape { Circle(Float), Box(Int, Int), Empty }
+
+fn values(shape: Shape, number: Int, text: String, is: Bool, size: Float) {
+    if let Circle(a, b) = shape {}                          // expect-error: E0324
+    if let Square(a) = shape {}                             // expect-error: E0316
+    if let Some(a) = number {}                              // expect-error: E0327
+    if let Circle(a) = shape { print(a) } else { print(a) } // expect-error: E0311
+    if let Circle(size) = shape { size = 2.0 }              // expect-error: E0306
+
+    match number { 1 => {}, 2 => {} }                      // expect-error: E0330
+    match text { "a" => {} }                               // expect-error: E0330
+    match is { true => {} }                                // expect-error: E0330
+    match number { 1 => {}, 2 => {}, 1 => {}, _ => {} }    // expect-error: E0328
+    match text { _ => {}, "a" => {} }                      // expect-error: E0328
+    match is { true => {}, false => {}, _ => {} }          // expect-error: E0328
+    match number { "1" => {}, _ => {} }                    // expect-error: E0310
+    match text { true => {}, _ => {} }                     // expect-error: E0310
+    match shape { 1 => {}, _ => {} }                       // expect-error: E0310
+    match number { other => {}, _ => {} }                  // expect-error: E0358
+    match size { _ => {} }                                 // expect-error: E0327
+}
+
+fn gives(number: Int, shape: Shape) -> Int {
+    let a = if number > 1 { 1 }                            // expect-error: E0329
+    let b = if number > 1 { 1 } else { "one" }             // expect-error: E0310
+    let c = if number > 1 { 1 } else { print("no"); return 2 }
+    let d = if number > 1 { 1 } else { print("no"); print("no") } // expect-error: E0329
+    let e = if number > 1 { 1 } else { if number > 0 { 2 } }      // expect-error: E0329
+    let f = if number { 1 } else { 2 }                            // expect-error: E0310
+    let g = if number > 1 { return 1 } else { return 2 }          // expect-error: E0329
+    let h: String = if let Box(a, _) = shape { a } else { "" }    // expect-error: E0310
+    let i = if number > 1 { None } else { Some(1) }               // expect-error: E0323
+    if number > 1 { 1 } else { 2 }                                // expect-error: E0307 E0307
+    return if number > 1 { a + b + c + d + e + f } else { h.len() }
+}
+
+fn main() {}

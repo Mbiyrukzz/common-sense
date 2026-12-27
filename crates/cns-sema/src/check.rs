@@ -904,13 +904,7 @@ impl<'a> Checker<'a, '_> {
                 }
                 StmtKind::Return(value)
             }
-            ast::StmtKind::If { arms, otherwise } => StmtKind::If {
-                arms: arms
-                    .iter()
-                    .map(|(cond, body)| (self.condition(cond), self.block(body)))
-                    .collect(),
-                otherwise: otherwise.as_ref().map_or(Vec::new(), |b| self.block(b)),
-            },
+            ast::StmtKind::If(found) => self.if_stmt(found, stmt.span),
             ast::StmtKind::While { cond, body } => {
                 let cond = self.condition(cond);
                 let (body, breaks) = self.loop_body(body);
@@ -1079,7 +1073,7 @@ impl<'a> Checker<'a, '_> {
         ty.is_some_and(|ty| self.enum_kind(ty) == Some(EnumKind::Result))
     }
 
-    fn condition(&mut self, cond: &ast::Expr) -> Expr {
+    pub fn condition(&mut self, cond: &ast::Expr) -> Expr {
         let cond = self.value(cond, None);
         self.expect_type(&cond, Type::Bool, |d| d);
         cond
@@ -1324,6 +1318,7 @@ impl<'a> Checker<'a, '_> {
             ast::ExprKind::Match { value, arms } => {
                 return self.match_expr(value, arms, want, false, span);
             }
+            ast::ExprKind::If(found) => return self.if_expr(found, want, span),
             ast::ExprKind::Field { base, name } => {
                 if self.names_channel(base) {
                     return self.on_channel(name, None, want, span);

@@ -37,8 +37,7 @@ fn items_of(items: List<List<markdown.Inline>>) -> String {
 fn rows_of(rows: List<List<List<markdown.Inline>>>) -> String {
     var lines: List<String> = []
     for i, row in rows {
-        var name = "td"
-        if i == 0 { name = "th" }
+        let name = if i == 0 { "th" } else { "td" }
         var cells: List<String> = []
         for cell in row { cells.push(element(name, inlines(cell))) }
         lines.push(element("tr", cells.join("")))

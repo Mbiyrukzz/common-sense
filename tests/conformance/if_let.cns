@@ -1,0 +1,99 @@
+// `if let` looks for one variant, and gives names to what is in it.
+
+struct Page { title: String, tags: List<String> }
+
+enum Shape {
+    Circle(Float)
+    Box(Int, Int)
+    Tagged(List<String>)
+    Empty
+}
+
+fn find(name: String) -> Option<Page> {
+    if name == "tea" { return Some(Page { title: "Tea", tags: ["hot", "green"] }) }
+    return None
+}
+
+fn mistake(count: Int) -> Option<String> {
+    if count < 1 { return Some("nothing to pay") }
+    return None
+}
+
+fn pay(count: Int) -> Result<Int, String> {
+    if let Some(why) = mistake(count) { return Err(why) }
+    return Ok(count * 3)
+}
+
+fn describe(shape: Shape) -> String {
+    if let Box(width, _) = shape {
+        return "box ${width}"
+    } else if let Circle(size) = shape {
+        return "circle ${size}"
+    } else if let Tagged(tags) = shape {
+        return "tagged ${tags.join("+")}"
+    } else {
+        return "empty"
+    }
+}
+
+fn calls(log: mut List<String>, name: String) -> Option<Int> {
+    log.push(name)
+    return name.parse_int()
+}
+
+fn main() {
+    if let Some(page) = find("tea") { print("${page.title}: ${page.tags.join(" ")}") }  // expect: Tea: hot green
+    if let Some(page) = find("salt") { print(page.title) } else { print("not found") }  // expect: not found
+    if let None = find("salt") { print("nothing") }                                     // expect: nothing
+
+    match pay(2) { Ok(sum) => print(sum), Err(why) => print(why) }     // expect: 6
+    match pay(0) { Ok(sum) => print(sum), Err(why) => print(why) }     // expect: nothing to pay
+
+    print(describe(Shape.Box(2, 3)))                                   // expect: box 2
+    print(describe(Shape.Circle(1.5)))                                 // expect: circle 1.5
+    print(describe(Shape.Tagged(["a", "b"])))                          // expect: tagged a+b
+    print(describe(Shape.Empty))                                       // expect: empty
+
+    // Conditions and patterns in turn. What comes later is only asked if nothing before it was true.
+    for text in ["1", "x", "7"] {
+        var log: List<String> = []
+        if text == "x" {
+            print("a cross")
+        } else if let Some(number) = calls(mut log, text) {
+            print("the number ${number}")
+        } else {
+            print("something else")
+        }
+        print(log.len())
+    }
+    // expect: the number 1
+    // expect: 1
+    // expect: a cross
+    // expect: 0
+    // expect: the number 7
+    // expect: 1
+
+    // The value stays where it is, and can be changed there later.
+    var pages: List<Option<Page>> = [find("tea"), None]
+    for i, page in pages { if let Some(found) = page { print("${i}: ${found.tags.len()}") } }  // expect: 0: 2
+    let first = copy(pages[0])
+    if let Some(page) = first {
+        pages[1] = Some(Page { title: "copy of ${page.title}", tags: copy(page.tags) })
+    }
+    if let Some(page) = pages[1] { print(page.title) }                 // expect: copy of Tea
+
+    // Leaving a loop from inside of it.
+    var count = 0
+    while true {
+        if let Some(why) = mistake(3 - count) {
+            print("${why} after ${count}")                             // expect: nothing to pay after 3
+            break
+        }
+        count += 1
+    }
+
+    // A name lives only in its own block.
+    let page = "outside"
+    if let Some(page) = find("tea") { print(page.title) }              // expect: Tea
+    print(page)                                                        // expect: outside
+}

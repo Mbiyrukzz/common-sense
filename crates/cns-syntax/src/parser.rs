@@ -222,6 +222,13 @@ impl<'t> Parser<'t, '_> {
     }
 
     fn nested<T>(&mut self, parse: impl FnOnce(&mut Self) -> Parse<T>) -> Parse<T> {
+        self.deeper()?;
+        let result = parse(self);
+        self.depth -= 1;
+        result
+    }
+
+    fn deeper(&mut self) -> Parse<()> {
         if self.depth == MAX_DEPTH {
             return self.fail(Diagnostic::new(
                 "E0202",
@@ -231,9 +238,7 @@ impl<'t> Parser<'t, '_> {
             ));
         }
         self.depth += 1;
-        let result = parse(self);
-        self.depth -= 1;
-        result
+        Ok(())
     }
 
     // Items
@@ -835,7 +840,7 @@ impl<'t> Parser<'t, '_> {
                 self.end_of_stmt()?;
                 kind
             }
-            Tok::If => self.if_stmt()?,
+            Tok::If => StmtKind::If(self.choice(false)?),
             Tok::Scope => {
                 self.advance();
                 // Anywhere else, `limit` is a name like any other.
@@ -901,23 +906,60 @@ impl<'t> Parser<'t, '_> {
         Ok(Stmt { kind, span })
     }
 
-    fn if_stmt(&mut self) -> Parse<StmtKind> {
+    fn choice(&mut self, gives_value: bool) -> Parse<If> {
+        let depth = self.depth;
         let mut arms = Vec::new();
-        loop {
+        let otherwise = loop {
             self.expect(Tok::If)?;
-            let cond = self.header_expr()?;
+            let cond = self.cond()?;
+            // Later stages put what comes after these inside of them.
+            let is_around = gives_value || matches!(cond, Cond::Let { .. });
             arms.push((cond, self.block()?));
             if !self.eat(&Tok::Else) {
-                return Ok(StmtKind::If {
-                    arms,
-                    otherwise: None,
-                });
+                break None;
             }
             if self.peek() != &Tok::If {
-                let otherwise = Some(self.block()?);
-                return Ok(StmtKind::If { arms, otherwise });
+                break Some(self.block()?);
             }
+            if is_around {
+                self.deeper()?;
+            }
+        };
+        self.depth = depth;
+        Ok(If { arms, otherwise })
+    }
+
+    fn cond(&mut self) -> Parse<Cond> {
+        if !self.eat(&Tok::Let) {
+            return Ok(Cond::Is(self.header_expr()?));
         }
+        let pattern = self.pattern()?;
+        let wrong = match &pattern {
+            Pattern::Value(_) => Some("compare it with `==`, without `let`"),
+            Pattern::Variant { name, .. } if name.name == "_" => {
+                Some("write the name of a variant, as in `if let Some(value) = ...`")
+            }
+            Pattern::Variant { .. } => None,
+        };
+        if let Some(help) = wrong {
+            let message = "`if let` looks for a variant of an enum";
+            let diag = Diagnostic::new("E0208", pattern.span(), message, "this is none");
+            return self.fail(diag.help(help));
+        }
+        self.expect(Tok::Assign)?;
+        let value = self.header_expr()?;
+        Ok(Cond::Let { pattern, value })
+    }
+
+    /// An `if` where a value is needed.
+    fn if_expr(&mut self) -> Parse<Expr> {
+        let start = self.span();
+        let outer_tallest = std::mem::take(&mut self.tallest);
+        let found = self.enclosed(0, |p| p.choice(true))?;
+        let height = 1 + self.tallest;
+        self.tallest = self.tallest.max(outer_tallest);
+        let span = start.to(self.prev_span());
+        self.node(ExprKind::If(found), span, height)
     }
 
     /// `return`, `break` or `continue`.
@@ -1157,6 +1199,7 @@ impl<'t> Parser<'t, '_> {
             Tok::Sql(parts) => return self.query(parts),
             Tok::Ident(_) => return self.name(),
             Tok::Match => return self.match_expr(),
+            Tok::If => return self.if_expr(),
             Tok::LBracket => return self.list_or_map(),
             Tok::LParen => {
                 self.advance();
@@ -1385,7 +1428,25 @@ impl<'t> Parser<'t, '_> {
     }
 
     fn pattern(&mut self) -> Parse<Pattern> {
-        let name = self.ident("a variant name")?;
+        if let Tok::Int(_) | Tok::Minus | Tok::True | Tok::False | Tok::Str(_) = self.peek() {
+            let value = self.unary()?;
+            let is_fixed = match &value.kind {
+                ExprKind::Int(_) | ExprKind::Bool(_) => true,
+                ExprKind::Str(parts) => {
+                    let mut parts = parts.iter();
+                    parts.all(|part| matches!(part, StrPart::Text(_)))
+                }
+                _ => false,
+            };
+            if !is_fixed {
+                let message = "a pattern is a value that is always the same";
+                let label = "this has to be calculated";
+                let diag = Diagnostic::new("E0208", value.span, message, label);
+                return self.fail(diag.help("use `if` to compare with this"));
+            }
+            return Ok(Pattern::Value(value));
+        }
+        let name = self.ident("a variant name, an Int, a String or `_`")?;
         let mut bindings = Vec::new();
         if self.peek() == &Tok::Dot {
             let diag = Diagnostic::new(
@@ -1416,7 +1477,7 @@ impl<'t> Parser<'t, '_> {
             }
             self.expect(Tok::RParen)?;
         }
-        Ok(Pattern { name, bindings })
+        Ok(Pattern::Variant { name, bindings })
     }
 
     fn struct_value(&mut self, name: Path) -> Parse<Expr> {

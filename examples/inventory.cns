@@ -24,10 +24,7 @@ fn find(items: List<Item>, name: String) -> Option<Int> {
 fn value(items: List<Item>, stock: Map<String, Int>) -> Float {
     var total = 0.0
     for item in items {
-        match stock.get(item.name) {
-            Some(amount) => total += item.price * to_float(amount)
-            None => {}
-        }
+        if let Some(amount) = stock.get(item.name) { total += item.price * to_float(amount) }
     }
     return total
 }

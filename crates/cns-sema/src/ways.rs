@@ -121,6 +121,8 @@ pub struct Follower<'a> {
     next: usize,
     work: usize,
     loops: Vec<Loop>,
+    /// All texts that something is compared with. The place of each is its number.
+    texts: Vec<String>,
     /// All queries for each place that asks for one, or nothing if somebody else has made a part of it.
     asked: HashMap<usize, Option<Vec<Text>>>,
 }
@@ -138,6 +140,7 @@ impl<'a> Follower<'a> {
             next: func.locals.len() + 1,
             work: 0,
             loops: Vec::new(),
+            texts: vec![String::new()],
             asked: HashMap::new(),
         }
     }
@@ -995,7 +998,10 @@ impl<'a> Follower<'a> {
                 let mut all = Vec::new();
                 for (way, values) in ways {
                     let value = match (*native, &values[..]) {
-                        (Native::Length, [text]) => self.length(text),
+                        (Native::Length, [text]) => match &**text {
+                            Known::Str(text) if text.is_empty() => Rc::new(Known::Int(0)),
+                            _ => self.made("Letters".to_string(), values),
+                        },
                         _ if gives_the_same(*native) => self.made(format!("{native:?}"), values),
                         _ => self.new_from(&values),
                     };
@@ -1129,17 +1135,21 @@ impl<'a> Follower<'a> {
             }
             before = next;
         }
-        let of = Of::Enum(
-            self.finder
-                .variants(self.finder.type_at(self.func, &found.place)),
-        );
+        let ty = self.finder.type_at(self.func, &found.place);
+        if !matches!(ty, Type::Enum(_)) {
+            return self.one_value_of(found, ty, before);
+        }
+        let of = Of::Enum(self.finder.variants(ty));
         let mut all = Vec::new();
         for before in before {
             let about = self.read(&before, &found.place);
             let mut left = of.all();
             let mut done: Ways = Vec::new();
             for arm in &found.arms {
-                let fits = arm.variant.map_or(of.all(), Numbers::one);
+                let fits = match arm.fits {
+                    Fits::Variant(at) => Numbers::one(at),
+                    _ => of.all(),
+                };
                 let case = Case::new(&about, of, left.and(&fits));
                 left = left.without(&fits);
                 let Some(mut way) = settle(&before, &case) else {
@@ -1148,20 +1158,63 @@ impl<'a> Follower<'a> {
                 for (local, place) in &arm.copies {
                     way.locals[*local] = Some(self.read(&way, place));
                 }
-                match &arm.body {
-                    ArmBody::Value(value) => done.extend(self.value(value, way)?),
-                    ArmBody::Block(body) => {
-                        let unit = Rc::new(Known::Bool(true));
-                        let ways = self.run(body, vec![way])?.into_iter();
-                        done.extend(ways.map(|way| (way, unit.clone())));
-                    }
-                }
+                done.extend(self.arm(&arm.body, way)?);
             }
             let (mut ways, values): (Vec<Way>, Vec<Value>) = done.into_iter().unzip();
             only_forks(&before.decisions, &mut ways);
             all.extend(ways.into_iter().zip(values));
         }
         Ok(all)
+    }
+
+    /// The same for a `match` on an Int, a String or a Bool, or an `if` that gives a value.
+    fn one_value_of(&mut self, found: &'a Match, ty: Type, before: Vec<Way>) -> Tried<Ways> {
+        let mut all = Vec::new();
+        for before in before {
+            let decisions = before.decisions.clone();
+            let mut rest = vec![before];
+            let mut done: Ways = Vec::new();
+            for arm in &found.arms {
+                let known = match &arm.fits {
+                    Fits::Bool(is) => Some(Known::Bool(*is)),
+                    Fits::Int(number) => Some(Known::Int(*number)),
+                    Fits::Text(text) => Some(Known::Str(text.clone())),
+                    Fits::All | Fits::Variant(_) => None,
+                };
+                let known = known.map(Rc::new);
+                let mut others = Vec::new();
+                for way in rest {
+                    let (yes, no) = match &known {
+                        Some(known) => {
+                            let about = self.read(&way, &found.place);
+                            let is_this = self.binary(BinOp::Eq, &about, known, ty);
+                            self.decide(&is_this, way)
+                        }
+                        None => (vec![way], Vec::new()),
+                    };
+                    for way in yes {
+                        done.extend(self.arm(&arm.body, way)?);
+                    }
+                    others.extend(no);
+                }
+                rest = others;
+            }
+            let (mut ways, values): (Vec<Way>, Vec<Value>) = done.into_iter().unzip();
+            only_forks(&decisions, &mut ways);
+            all.extend(ways.into_iter().zip(values));
+        }
+        Ok(all)
+    }
+
+    fn arm(&mut self, body: &'a ArmBody, way: Way) -> Tried<Ways> {
+        match body {
+            ArmBody::Value(value) => self.value(value, way),
+            ArmBody::Block(body) => {
+                let unit = Rc::new(Known::Bool(true));
+                let ways = self.run(body, vec![way])?.into_iter();
+                Ok(ways.map(|way| (way, unit.clone())).collect())
+            }
+        }
     }
 
     fn call(&mut self, func: FuncId, args: &'a [Arg], way: Way) -> Tried<Ways> {
@@ -1266,7 +1319,6 @@ impl<'a> Follower<'a> {
     fn length(&mut self, of: &Value) -> Value {
         match &**of {
             Known::List(all) => Rc::new(Known::Int(all.len() as i64)),
-            Known::Str(text) if text.is_empty() => Rc::new(Known::Int(0)),
             _ => self.made("Len".to_string(), vec![of.clone()]),
         }
     }
@@ -1311,8 +1363,13 @@ impl<'a> Follower<'a> {
             (Eq, _, Known::Variant(at, values)) if values.is_empty() => {
                 Some(self.is_variant(first, *at, ty))
             }
-            (Eq, _, Known::Str(text)) if text.is_empty() => {
-                Some(Known::Is(Case::new(first, Of::Size, Numbers::one(0))))
+            (Eq, _, Known::Str(text)) => {
+                let known = self.texts.iter().position(|own| own == text);
+                let number = known.unwrap_or(self.texts.len());
+                if known.is_none() {
+                    self.texts.push(text.clone());
+                }
+                Some(Known::Is(Case::new(first, Of::Text, Numbers::one(number))))
             }
             (Eq, _, Known::Int(number)) => Some(is_in(first, Numbers::from(*number, *number))),
             (Lt, _, Known::Int(number)) => Some(is_in(first, Numbers::below(*number))),

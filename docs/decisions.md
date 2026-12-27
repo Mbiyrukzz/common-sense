@@ -559,6 +559,13 @@ language itself. So the text form of an error, the ownership check and native co
 all that `?` does, and a new variant somewhere else changes nothing. Two that could be the same type in a generic enum are an error where the enum is declared, and not where somebody
 uses it with such a type.
 
+**`if let` and an `if` with a value are a `match` inside the compiler.** So native code, the ownership check and the check of queries only had to learn that an arm can also be for a
+number or a text. The words are those of Rust, as most people who meet them here will know them from there.
+
+**An `if` has a condition or a pattern, but not both.** `if let Some(a) = b && a > 3` would need rules for which names exist where. A second `if` inside says the same.
+
+**`match` compares only with what is always the same.** A name in a pattern stands for something new. If it could also be a variable to compare with, one could not see which of the two it is.
+
 **Reading input is no effect.** What somebody types is meant for the program, just as what it prints is meant for them. Arguments belong to `env`, as passwords can be in both.
 
 **Simulated runs read no input.** A run that somebody can repeat with its seed cannot depend on what was typed. As it is always at its end, a program that waits for lines
@@ -573,5 +580,5 @@ are fast enough. [Databases](databases.md#steps) with SQLite are done as well, a
 the language. The licence is there, and so are tests for each change and `cns` to download. Both still have to show on GitHub that they work, and macOS is to be tried
 there. The commands for each day are done too: `cns new`, `cns test` and `cns fmt`. So is an extension for VS Code, which is on the
 Marketplace. Queries are checked against the tables when compiling, for PostgreSQL and MySQL with a server for tests. Three programs of 500 to 700 lines
-are in `examples`. They found a bug, and what is missing in the language. Two of five steps for [what they need most](programs.md) are done: arguments, exit codes, input and new
-folders, and errors of another type. Next are the others, and then the tutorial.
+are in `examples`. They found a bug, and what is missing in the language. Three of five steps for [what they need most](programs.md) are done: arguments, exit codes, input and new
+folders, errors of another type, and more ways to choose. Next are Lists and small structs, and then the tutorial.

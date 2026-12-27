@@ -618,10 +618,11 @@ fn a_query_is_stopped_that_has_not_started_yet() {
 }
 
 const BUSY: &str = r#"
-fn asks_outside(db: sql.Database) -> Result<Int, sql.Error> {
+fn asks_outside(db: sql.Database, i: Int) -> Result<Int, sql.Error> {
     let change = db.begin()?
     let _ = change.run(sql"insert into t values (0)")?
-    sleep(Duration.milliseconds(500))
+    // Not all at once, or all of them give up in the same moment.
+    sleep(Duration.milliseconds(500 + i * 100))
     // Every connection has a transaction, so this waits for one of them to end.
     let _: Option<Int> = db.first(sql"select 1")?
     return change.commit()
@@ -643,7 +644,7 @@ fn show(what: String, start: Time, result: Result<Int, sql.Error>) {
     }
 }
 
-fn outside(db: sql.Database) { show("outside", Time.now(), asks_outside(db)) }
+fn outside(db: sql.Database, i: Int) { show("outside", Time.now(), asks_outside(db, i)) }
 fn hold(db: sql.Database) { show("holds", Time.now(), holds(db)) }
 fn update(db: sql.Database) {
     sleep(Duration.milliseconds(500))
@@ -658,7 +659,7 @@ fn main() {
             Err(error) => print("cannot open: ${error}")
             Ok(other) => {
                 scope {
-                    for _ in 0..10 { spawn outside(db) }
+                    for i in 0..10 { spawn outside(db, i) }
                     spawn hold(other)
                     spawn update(other)
                 }

@@ -60,9 +60,8 @@ test "nobody gets what is not there, and an id counts once" {
 // How many are left. Asking again does no harm.
 fn left(item: String) -> Int {
     while true {
-        match http.get("http://localhost:8080/stock/${item}") {
-            Ok(response) => match response.body.parse_int() { Some(count) => return count, None => {} }
-            Err(_) => {}
+        if let Ok(response) = http.get("http://localhost:8080/stock/${item}") {
+            if let Some(count) = response.body.parse_int() { return count }
         }
     }
     return 0

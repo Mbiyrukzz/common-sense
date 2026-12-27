@@ -76,6 +76,8 @@ pub(super) enum Of {
     Int,
     /// How many elements there are in a List or Map, or how long a String is.
     Size,
+    /// Which text it is. Each one in the function has a number, and the empty one is 0.
+    Text,
     /// Several ways are one now, and differ in this. There is only one case.
     Joined,
 }
@@ -86,7 +88,7 @@ impl Of {
             Of::Bool => (0, 1),
             Of::Enum(count) => (0, count as i64 - 1),
             Of::Int => (i64::MIN, i64::MAX),
-            Of::Size => (0, i64::MAX),
+            Of::Size | Of::Text => (0, i64::MAX),
             Of::Joined => (0, 0),
         };
         Numbers::from(first, last)
@@ -309,6 +311,13 @@ pub(super) fn part(value: &Value, step: Step) -> Value {
 pub(super) fn is_in(value: &Value, numbers: Numbers) -> Known {
     Known::Is(match &**value {
         Known::Made(name, of) if name == "Len" => Case::new(&of[0], Of::Size, numbers),
+        // Whether a text is empty is one question, no matter how somebody asks it.
+        Known::Made(name, of) if name == "Letters" => {
+            let sizes = numbers.and(&Of::Size.all());
+            let is_known = sizes == Numbers::one(0) || sizes == Numbers::above(0);
+            let kind = if is_known { Of::Text } else { Of::Size };
+            Case::new(&of[0], kind, numbers)
+        }
         _ => Case::new(value, Of::Int, numbers),
     })
 }
@@ -337,6 +346,15 @@ pub(super) fn settle(way: &Way, case: &Case) -> Option<Way> {
             case: case.clone(),
             is_fork: true,
         }),
+    }
+    // An empty text has no letters.
+    let is = |of: Of, fits: &dyn Fn(&Numbers) -> bool| {
+        let mut all = way.decisions.iter().map(|decision| &decision.case);
+        all.any(|own| own.of == of && own.about == case.about && fits(&own.can))
+    };
+    let is_text = matches!(case.of, Of::Text | Of::Size);
+    if is_text && is(Of::Text, &|can| *can == Numbers::one(0)) && is(Of::Size, &|can| !can.has(0)) {
+        return None;
     }
     Some(way)
 }

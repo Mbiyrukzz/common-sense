@@ -663,19 +663,40 @@ pub struct Match {
     pub place: Place,
     /// If the value was not in a variable yet, it is first stored in `place`.
     pub init: Option<Expr>,
-    /// The first arm that fits is used. Together they cover every variant.
+    /// The first arm that fits is used. Together they cover every value.
     pub arms: Vec<Arm>,
 }
 
 #[derive(Clone, Debug)]
 pub struct Arm {
-    /// `None` fits every variant.
-    pub variant: Option<usize>,
+    pub fits: Fits,
     /// Values copied out of the variant into variables of the arm.
     pub copies: Vec<(LocalId, Place)>,
     /// Names for parts of the matched value itself.
     pub aliases: Vec<AliasId>,
     pub body: ArmBody,
+}
+
+impl Arm {
+    /// One that needs nothing from the matched value.
+    pub fn plain(fits: Fits, body: ArmBody) -> Self {
+        Arm {
+            fits,
+            copies: Vec::new(),
+            aliases: Vec::new(),
+            body,
+        }
+    }
+}
+
+/// Which values an arm is for.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Fits {
+    All,
+    Variant(usize),
+    Bool(bool),
+    Int(i64),
+    Text(String),
 }
 
 #[derive(Clone, Debug)]

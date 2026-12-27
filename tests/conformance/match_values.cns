@@ -1,0 +1,84 @@
+// `match` also takes an Int, a String or a Bool.
+
+struct Counter { key: String, count: Int }
+
+fn day(number: Int) -> String {
+    return match number {
+        1 => "Monday"
+        2 => "Tuesday"
+        -1 => "the day before"
+        0x10 => "sixteen"
+        9223372036854775807 => "the last"
+        -9223372036854775808 => "the first"
+        _ => "another day"
+    }
+}
+
+fn next(name: String) -> String {
+    print("next")
+    return name
+}
+
+fn main() {
+    for number in [1, 2, 3, -1, 16, 9223372036854775807, -9223372036854775807 - 1] { print(day(number)) }
+    // expect: Monday
+    // expect: Tuesday
+    // expect: another day
+    // expect: the day before
+    // expect: sixteen
+    // expect: the last
+    // expect: the first
+
+    var title = ""
+    var tags: List<String> = []
+    for line in ["title: Tea", "tags: hot,green", "", "size: 3"] {
+        let parts = line.split(": ")
+        match parts[0] {
+            "title" => title = parts[1]
+            "tags" => tags = parts[1].split(",")
+            "" => {}
+            _ => print("nobody knows `${parts[0]}`")                   // expect: nobody knows `size`
+        }
+    }
+    print("${title} ${tags.len()}")                                    // expect: Tea 2
+
+    // The value is only asked for once, and `"` and `ü` are texts like others.
+    for name in ["ü", "a\"b", "c"] {
+        print(match next(name) { "ü" => 1, "a\"b" => 2, _ => 3 })
+    }
+    // expect: next
+    // expect: 1
+    // expect: next
+    // expect: 2
+    // expect: next
+    // expect: 3
+
+    for is in [true, false] { print(match is { true => "yes", false => "no" }) }
+    // expect: yes
+    // expect: no
+    match 1 + 1 == 2 { false => print("wrong"), _ => print("right") }  // expect: right
+    match true { _ => print("whatever") }                              // expect: whatever
+
+    // A field or an element stays where it is, also if the arm changes it.
+    var counter = Counter { key: "a", count: 1 }
+    match counter.key {
+        "a" => {
+            counter.key = "b"
+            counter.count += 1
+        }
+        "b" => counter.count = 100
+        _ => {}
+    }
+    print("${counter.key} ${counter.count}")                           // expect: b 2
+    var words = ["x", "y"]
+    match words[1] { "y" => words[1] = "z", _ => {} }
+    print(words.join(" "))                                             // expect: x z
+
+    // One `match` in another, and leaving from one.
+    for pair in ["1a", "1b", "2a"] {
+        let number = match pair.slice(0, 1) { "1" => 1, _ => continue }
+        print(match pair.slice(1, 2) { "a" => number, _ => match number { 1 => 10, _ => 20 } })
+    }
+    // expect: 1
+    // expect: 10
+}

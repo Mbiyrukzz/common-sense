@@ -4,8 +4,9 @@
 use std::collections::HashMap;
 
 use crate::ast::{
-    Arg, Arm, ArmBody, BinOp, Block, Enum, Expr, ExprKind, Field, File, Func, Ident, Mode, Param,
-    Path, Pattern, Receiver, Stmt, StmtKind, StrPart, Struct, TypeExpr, TypeParam, Variant,
+    Arg, Arm, ArmBody, BinOp, Block, Cond, Enum, Expr, ExprKind, Field, File, Func, Ident, If,
+    Mode, Param, Path, Pattern, Receiver, Stmt, StmtKind, StrPart, Struct, TypeExpr, TypeParam,
+    Variant,
 };
 use crate::lexer::{Tok, Token};
 use crate::modules::STD_SQL;
@@ -186,7 +187,7 @@ pub fn start(file: &mut File) {
     let arm = |name: &str, func: &str, value: Expr| {
         let call = code.stmt(StmtKind::Expr(code.method(PROGRAM, func, value)));
         Arm {
-            pattern: Pattern {
+            pattern: Pattern::Variant {
                 name: code.ident(name),
                 bindings: vec![code.ident(VALUE)],
             },
@@ -307,7 +308,7 @@ fn enum_to_json(decl: &Enum, span: Span) -> Func {
 /// `match self { Open => "open", ... }`
 fn name_of_self(decl: &Enum, code: &Code) -> Expr {
     let arm = |variant: &Variant| Arm {
-        pattern: Pattern {
+        pattern: Pattern::Variant {
             name: variant.name.clone(),
             bindings: Vec::new(),
         },
@@ -330,10 +331,10 @@ fn compare_names(decl: &Enum, text: &str, code: &Code) -> Vec<Stmt> {
             stmts: vec![found],
             span: code.0,
         };
-        code.stmt(StmtKind::If {
-            arms: vec![(is_this, body)],
+        code.stmt(StmtKind::If(If {
+            arms: vec![(Cond::Is(is_this), body)],
             otherwise: None,
-        })
+        }))
     };
     decl.variants.iter().map(compare).collect()
 }
@@ -478,7 +479,7 @@ fn enum_from_json(decl: &Enum, span: Span) -> Func {
     const TEXT: &str = "%text";
     let code = Code(span);
     let arm = |name: &str, bindings, stmts| Arm {
-        pattern: Pattern {
+        pattern: Pattern::Variant {
             name: code.ident(name),
             bindings,
         },

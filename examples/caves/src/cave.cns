@@ -104,8 +104,7 @@ pub struct Cave {
 
     // One turn is enough. `is_flat` says which part comes first.
     fn connect(mut self, from: Place, to: Place, is_flat: Bool) {
-        var turn = Place { x: from.x, y: to.y }
-        if is_flat { turn = Place { x: to.x, y: from.y } }
+        let turn = if is_flat { Place { x: to.x, y: from.y } } else { Place { x: from.x, y: to.y } }
         self.dig_line(from, turn)
         self.dig_line(turn, to)
     }

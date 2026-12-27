@@ -7,10 +7,7 @@ pub fn choose(current: game.Game) -> game.Move {
     if current.hero.health < 12 && current.hero.potions > 0 { return game.Move.Drink }
     // Whoever is near does not go away.
     for way in cave.ways() {
-        match current.monster_at(current.hero.at.next(way)) {
-            Some(_) => return game.Move.Go(way)
-            None => {}
-        }
+        if let Some(_) = current.monster_at(current.hero.at.next(way)) { return game.Move.Go(way) }
     }
     let goals = goals(current)
     if goals.len() == 0 { return game.Move.Leave }

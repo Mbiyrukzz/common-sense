@@ -1,0 +1,10 @@
+// These are mistakes in how a pattern is written, so nothing after them is looked at.
+
+fn a(number: Option<Int>) { if let _ = number {} }         // expect-error: E0208
+fn b(number: Int) { if let 1 = number {} }                 // expect-error: E0208
+fn c(text: String, name: String) { match text { "a ${name}" => {}, _ => {} } }  // expect-error: E0208
+fn d(number: Int) { match number { -number => {}, _ => {} } }  // expect-error: E0208
+fn e(number: Float) { match number { 1.5 => {}, _ => {} } }  // expect-error: E0201
+fn f(number: Int) { let a = if number > 1 1 else 2 }       // expect-error: E0201
+
+fn main() {}

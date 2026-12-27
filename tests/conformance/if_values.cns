@@ -1,0 +1,88 @@
+// An `if` gives a value where one is needed.
+
+struct Page { title: String, tags: List<String> }
+
+fn sign(number: Int) -> String {
+    return if number < 0 { "below" } else if number > 0 { "above" } else { "zero" }
+}
+
+fn number(text: String) -> Result<Int, String> {
+    let number = if let Some(number) = text.parse_int() { number } else { return Err("`${text}` is no number") }
+    return Ok(number * 2)
+}
+
+fn show(result: Result<Int, String>) {
+    match result { Ok(number) => print(number), Err(why) => print(why) }
+}
+
+fn is_ready(name: String, answer: Bool) -> Bool {
+    print("asks ${name}")
+    return answer
+}
+
+fn largest(numbers: List<Int>) -> Option<Int> {
+    var best: Option<Int> = None
+    for number in numbers {
+        best = if let Some(old) = best { Some(if number > old { number } else { old }) } else { Some(number) }
+    }
+    return best
+}
+
+fn main() {
+    for i in 0..2 { print("<${if i == 0 { "th" } else { "td" }}>") }
+    // expect: <th>
+    // expect: <td>
+    print(sign(-3) + sign(0) + sign(9))                                // expect: belowzeroabove
+    show(number("21"))                                                 // expect: 42
+    show(number("x"))                                                  // expect: `x` is no number
+
+    // As a part of something larger, and with others inside.
+    let a = 3
+    print(1 + if a > 2 { 10 } else { 20 } * 2)                         // expect: 21
+    print((if a > 2 { 10 } else { 20 }) * 2)                           // expect: 20
+    print([if a == 3 { "three" } else { "?" }, "end"].join(" "))       // expect: three end
+    let deep = if a > 2 {
+        if a > 5 { "large" } else { "middle" }
+    } else {
+        "small"
+    }
+    print(deep)                                                        // expect: middle
+
+    // Only what is needed is asked, and only one side happens.
+    let both = if is_ready("one", false) && is_ready("two", true) { "yes" } else { "no" }  // expect: asks one
+    print(both)                                                                            // expect: no
+    let either = if is_ready("one", true) || is_ready("two", true) { "yes" } else { "no" } // expect: asks one
+    print(either)                                                                          // expect: yes
+
+    // The type is known from where it is used, and values that move do so.
+    let none: Option<Int> = if a == 3 { None } else { Some(a) }
+    if let None = none { print("none") }                               // expect: none
+    let title = if a == 3 { "Tea" } else { "Salt" }
+    let page = if title == "Tea" { Page { title: title, tags: ["hot"] } } else { Page { title: title, tags: [] } }
+    print("${page.title} ${page.tags.len()}")                          // expect: Tea 1
+    let list = ["x", "y"]
+    let chosen = if page.tags.len() > 0 { list } else { page.tags }
+    print(chosen.join("-"))                                            // expect: x-y
+
+    // Leaving from one side, in a loop.
+    var sum = 0
+    for text in ["1", "two", "3", "stop", "5"] {
+        sum += if let Some(number) = text.parse_int() { number } else if text == "stop" { break } else { continue }
+    }
+    print(sum)                                                         // expect: 4
+    if let Some(best) = largest([3, 9, 4]) { print(best) }             // expect: 9
+
+    // In an arm of a `match`, as a value and as a statement.
+    for number in [Some(1), Some(5), None] {
+        print(match number { Some(n) => if n > 3 { "many" } else { "few" }, None => "none" })
+        match number {
+            Some(n) => if n > 3 { print("more than 3") }
+            None => if a > 5 { print("never") } else { print("nothing") }
+        }
+    }
+    // expect: few
+    // expect: many
+    // expect: more than 3
+    // expect: none
+    // expect: nothing
+}

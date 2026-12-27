@@ -3,6 +3,7 @@
 pub mod allow;
 mod channels;
 mod check;
+mod choices;
 mod collections;
 pub mod effects;
 mod enums;

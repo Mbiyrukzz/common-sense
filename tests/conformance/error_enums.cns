@@ -29,7 +29,7 @@ fn values(shape: Shape, color: Color, n: Int) {
     Color.Red                    // expect-error: E0307
 }
 
-fn matches(shape: Shape, color: Color, n: Int) -> Int {
+fn matches(shape: Shape, color: Color, n: Float) -> Int {
     match shape { Circle(r) => {} } // expect-error: E0330
     match n { _ => {} }             // expect-error: E0327
     match color {

@@ -205,18 +205,9 @@ pub fn inline(text: String) -> List<Inline> {
 }
 
 fn special(text: String) -> Option<Step> {
-    match between(text, "`", "`") {
-        Some(code) => return Some(Step { found: Inline.Code(code.inside), rest: code.rest })
-        None => {}
-    }
-    match between(text, "**", "**") {
-        Some(strong) => return Some(Step { found: Inline.Strong(inline(strong.inside)), rest: strong.rest })
-        None => {}
-    }
-    match between(text, "*", "*") {
-        Some(part) => return Some(Step { found: Inline.Emphasis(inline(part.inside)), rest: part.rest })
-        None => {}
-    }
+    if let Some(code) = between(text, "`", "`") { return Some(Step { found: Inline.Code(code.inside), rest: code.rest }) }
+    if let Some(strong) = between(text, "**", "**") { return Some(Step { found: Inline.Strong(inline(strong.inside)), rest: strong.rest }) }
+    if let Some(part) = between(text, "*", "*") { return Some(Step { found: Inline.Emphasis(inline(part.inside)), rest: part.rest }) }
     let name = between(text, "[", "]")?
     let link = between(name.rest, "(", ")")?
     return Some(Step { found: Inline.Link(inline(name.inside), link.inside), rest: link.rest })

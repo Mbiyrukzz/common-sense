@@ -265,12 +265,9 @@ pub struct Game {
             if self.hero.health <= 0 { self.state = State.Dead("a ${name} on level ${self.level}") }
             return
         }
-        match ways.way(at) {
-            Some(way) => {
-                let to = at.next(way)
-                match self.monster_at(to) { Some(_) => {}, None => self.monsters[i].at = to }
-            }
-            None => {}
+        if let Some(way) = ways.way(at) {
+            let to = at.next(way)
+            if let None = self.monster_at(to) { self.monsters[i].at = to }
         }
     }
 
@@ -301,9 +298,8 @@ pub struct Game {
     fn letter(self, place: cave.Place) -> String {
         if self.hero.at.is(place) { return "@" }
         if !self.has_seen(place) { return " " }
-        match self.monster_at(place) {
-            Some(i) => { if self.cave.sees(self.hero.at, place) { return self.monsters[i].kind.letter() } }
-            None => {}
+        if let Some(i) = self.monster_at(place) {
+            if self.cave.sees(self.hero.at, place) { return self.monsters[i].kind.letter() }
         }
         for item in self.items {
             if item.at.is(place) {

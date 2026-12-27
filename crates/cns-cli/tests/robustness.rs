@@ -523,6 +523,20 @@ fn deep_nesting_is_an_error_not_a_crash() {
         wrap(format!("let a = {}1{}", "[1: ".repeat(n), "]".repeat(n))),
         wrap(format!("a{} = 1", "[0]".repeat(n))),
         wrap(format!("print({}0{})", "a[".repeat(n), "]".repeat(n))),
+        wrap(format!(
+            "if let A = a {{ }}{}",
+            " else if let A = a { }".repeat(n)
+        )),
+        wrap(format!(
+            "let a = if b {{ 1 }}{} else {{ 1 }}",
+            " else if b { 1 }".repeat(n)
+        )),
+        wrap(format!(
+            "let a = {}1{}",
+            "if b { 1 } else { ".repeat(n),
+            " }".repeat(n)
+        )),
+        wrap(format!("let a = {}b", "if ".repeat(n))),
     ] {
         let (_, diags) = cns_syntax::parse(&source);
         assert!(!diags.is_empty());
@@ -540,6 +554,14 @@ fn code_at_the_nesting_limits_compiles() {
         format!("let x = match E.A {{ A => {{ {inner}; return }}, B => 1 }}")
     });
     assert!(compile(&format!("enum E {{ A, B }} fn main() {{ {blocks} }}")).is_some());
+    // One behind the other is not deep.
+    let long = " else if a { print(2) }".repeat(20_000);
+    let source = format!("fn main() {{ let a = false; if a {{ print(1) }}{long} }}");
+    assert!(compile(&source).is_some());
+    let values = (0..90).fold("1".to_string(), |inner, _| {
+        format!("if a {{ {inner} }} else {{ 2 }}")
+    });
+    assert!(compile(&format!("fn main() {{ let a = true; print({values}) }}")).is_some());
     let index = (0..90).fold("0".to_string(), |at, _| format!("a[{at}]"));
     let source = format!("fn main() {{ var a = [0]; {index} = 1; a[{index}] += {index} }}");
     assert!(compile(&source).is_some());

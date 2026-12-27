@@ -401,7 +401,8 @@ impl Writer {
                     self.guarded(word);
                 }
             }
-            60..70 => {
+            60..63 => self.match_on_values(depth),
+            63..70 => {
                 let cond = self.value(&Ty::Bool, 2);
                 self.guards.push(format!("({cond})"));
                 let cond = std::mem::take(&mut self.guards).join(" && ");
@@ -569,22 +570,112 @@ impl Writer {
             true => String::new(),
             false => format!("if {} {{ ", guards.join(" && ")),
         };
-        self.line(&format!("{start}match {place} {{"));
-        self.indent += 1;
         let variants = self.enums[id].clone();
-        for (variant, values) in variants.iter().enumerate() {
-            let (pattern, mut vars) = self.pattern(&format!("V{variant}"), values);
+        let names = |writer: &mut Self, variant: usize| {
+            let (pattern, mut vars) = writer.pattern(&format!("V{variant}"), &variants[variant]);
             for var in &mut vars {
                 var.owned = owned;
                 var.loops = loops;
                 var.part_of = part_of.clone();
             }
+            (pattern, vars)
+        };
+        if self.random.percent(35) {
+            let variant = self.random.below(variants.len());
+            let (pattern, vars) = names(self, variant);
+            self.line(&format!("{start}if let {pattern} = {place} {{"));
+            self.block(vars, depth - 1);
+            if self.random.percent(60) {
+                self.line("} else {");
+                self.block(Vec::new(), depth - 1);
+            }
+            self.line(if guards.is_empty() { "}" } else { "} }" });
+            return;
+        }
+        self.line(&format!("{start}match {place} {{"));
+        self.indent += 1;
+        for variant in 0..variants.len() {
+            let (pattern, vars) = names(self, variant);
             self.line(&format!("{pattern} => {{"));
             self.block(vars, depth - 1);
             self.line("}");
         }
         self.indent -= 1;
         self.line(if guards.is_empty() { "}" } else { "} }" });
+    }
+
+    /// A value that is no enum, and patterns for some that it can have.
+    fn matched(&mut self, depth: usize) -> (String, Vec<&'static str>) {
+        let (ty, all) = match self.random.below(5) {
+            0 | 1 => (Ty::Int, &["0", "1", "-1", "3"][..]),
+            2 | 3 => (Ty::Text, &["\"\"", "\"a\"", "\"tea\"", "\"日\""][..]),
+            _ => (Ty::Bool, &["true", "false"][..]),
+        };
+        let start = self.random.below(all.len());
+        let value = self.value(&ty, depth);
+        (format!("({value})"), all[start..].to_vec())
+    }
+
+    fn match_on_values(&mut self, depth: usize) {
+        let (value, patterns) = self.matched(1);
+        let guards = std::mem::take(&mut self.guards);
+        let start = match guards.is_empty() {
+            true => String::new(),
+            false => format!("if {} {{ ", guards.join(" && ")),
+        };
+        self.line(&format!("{start}match {value} {{"));
+        self.indent += 1;
+        // Nothing is left for `_` after these.
+        let is_all = patterns == ["true", "false"];
+        let rest = (!is_all).then_some("_");
+        for pattern in patterns.into_iter().chain(rest) {
+            self.line(&format!("{pattern} => {{"));
+            self.block(Vec::new(), depth - 1);
+            self.line("}");
+        }
+        self.indent -= 1;
+        self.line(if guards.is_empty() { "}" } else { "} }" });
+    }
+
+    /// `if a { b } else { c }`, and what is like it.
+    fn choice(&mut self, ty: &Ty, depth: usize) -> String {
+        let kind = self.random.below(5);
+        let option = Ty::Option(Box::new(ty.clone()));
+        let (head, patterns) = match kind {
+            0..2 => (self.value(&Ty::Bool, depth), Vec::new()),
+            2 => (typed(&option, &self.value(&option, depth)), Vec::new()),
+            _ => self.matched(depth),
+        };
+        let before = std::mem::take(&mut self.guards);
+        let side = |writer: &mut Self| {
+            let value = writer.value(ty, depth);
+            // What a guard asks for could have changed until this is needed.
+            match writer.guards.is_empty() {
+                true => value,
+                false => {
+                    writer.guards.clear();
+                    writer.simple(ty)
+                }
+            }
+        };
+        let (first, second) = (side(self), side(self));
+        let text = match kind {
+            0 => format!("if {head} {{ {first} }} else {{ {second} }}"),
+            1 => {
+                let (other, third) = (self.simple(&Ty::Bool), side(self));
+                format!("if {head} {{ {first} }} else if {other} {{ {second} }} else {{ {third} }}")
+            }
+            2 => format!("if let Some(z) = {head} {{ z }} else {{ {first} }}"),
+            _ if patterns == ["true", "false"] => {
+                format!("match {head} {{ true => {first}, false => {second} }}")
+            }
+            _ => format!(
+                "match {head} {{ {} => {first}, _ => {second} }}",
+                patterns[0]
+            ),
+        };
+        self.guards = before;
+        text
     }
 
     fn pattern(&mut self, variant: &str, values: &[Ty]) -> (String, Vec<Var>) {
@@ -707,6 +798,9 @@ impl Writer {
         let less = depth - 1;
         if self.random.percent(8) {
             return self.taken(ty, less);
+        }
+        if self.random.percent(6) {
+            return self.choice(ty, less);
         }
         match ty {
             Ty::Int => self.int(less),

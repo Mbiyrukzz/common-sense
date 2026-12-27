@@ -1,6 +1,6 @@
 # What larger programs need
 
-*Status: approved, and steps [1](#1-tools) and [2](#2-errors-of-another-type) are done. The [language reference](language.md) says how they work. The other [steps](#proposal) are next.*
+*Status: approved, and steps [1](#1-tools), [2](#2-errors-of-another-type) and [3](#3-choosing) are done. The [language reference](language.md) says how they work. The other [steps](#proposal) are next.*
 
 To find out what is missing in the language, I wrote three programs of 500 to 700 lines, using only what the [language reference](language.md) says:
 
@@ -93,6 +93,8 @@ fn person(db: sql.Database, token: String) -> Result<store.Person, Problem> {
 
 ### 3. Choosing
 
+*Done.* It made the examples shorter in about 20 places. The tests with random programs and random queries use all of it as well.
+
 ```
 if let Some(why) = mistake(wish) { return Err(Problem.Wrong(why)) }
 
@@ -106,7 +108,7 @@ match key {
 ```
 
 - `if let` takes one pattern, and can have an `else`.
-- An `if` with an `else` gives a value where one is needed. Then each side is only that value.
+- An `if` with an `else` gives a value where one is needed. Then each side is only that value, or leaves, as in a `match`.
 - `match` also takes an Int, a String or a Bool. For Int and String, there has to be a `_`.
 
 ### 4. Lists

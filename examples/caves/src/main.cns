@@ -67,14 +67,16 @@ fn play(one: mut game.Game) {
 }
 
 fn move(letter: String) -> Option<game.Move> {
-    if letter == "w" { return Some(game.Move.Go(cave.Way.Up)) }
-    if letter == "a" { return Some(game.Move.Go(cave.Way.Left)) }
-    if letter == "s" { return Some(game.Move.Go(cave.Way.Down)) }
-    if letter == "d" { return Some(game.Move.Go(cave.Way.Right)) }
-    if letter == "p" { return Some(game.Move.Drink) }
-    if letter == ">" { return Some(game.Move.Leave) }
-    if letter == "." { return Some(game.Move.Wait) }
-    return None
+    return match letter {
+        "w" => Some(game.Move.Go(cave.Way.Up))
+        "a" => Some(game.Move.Go(cave.Way.Left))
+        "s" => Some(game.Move.Go(cave.Way.Down))
+        "d" => Some(game.Move.Go(cave.Way.Right))
+        "p" => Some(game.Move.Drink)
+        ">" => Some(game.Move.Leave)
+        "." => Some(game.Move.Wait)
+        _ => None
+    }
 }
 
 fn tell(game: game.Game) {

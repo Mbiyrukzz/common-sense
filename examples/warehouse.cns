@@ -23,8 +23,7 @@ fn keep_stock(requests: Channel<Request>) -> Map<String, Int> {
             }
             Take(item, count, answer) => {
                 let there = in_stock(stock, item)
-                var taken = count
-                if there < count { taken = there }
+                let taken = if there < count { there } else { count }
                 stock[item] = there - taken
                 answer.send(taken)
             }

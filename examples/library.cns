@@ -36,7 +36,7 @@ fn lend(db: sql.Database, id: Int, days: Int) -> Result<Bool, sql.Error> {
 fn search(db: sql.Database, words: List<String>, state: Option<State>) -> Result<List<Book>, sql.Error> {
     var query = sql"select * from books where true"
     for word in words { query += sql" and title like ${"%${word}%"}" }
-    match state { Some(state) => query += sql" and state = ${state}", None => {} }
+    if let Some(state) = state { query += sql" and state = ${state}" }
     return db.all(query + sql" order by title")
 }
 

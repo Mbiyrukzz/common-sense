@@ -244,7 +244,39 @@ let text = match payment {
 - Where a `match` gives a value, each arm gives one of the same type, or is a
   block that leaves with `return`, `break` or `continue`.
 - A pattern names every value of its variant, or uses `_`. Patterns cannot be
-  nested, and `match` works only on enums.
+  nested.
+
+An Int, a String and a Bool can be matched too, with patterns that are always the same:
+
+```
+match key {
+    "title" => title = value
+    "tags" => tags = value.split(",")
+    _ => return wrong(at, "nobody knows `${key}`")
+}
+```
+
+- For an Int or a String, there has to be a `_`. A Bool has `true` and `false`.
+- A pattern cannot be a variable or have `${...}` in it. `if` compares with these, and with a Float, a Decimal or a Date.
+
+### if let
+
+`if let` is for one variant, when there is little to do for the others:
+
+```
+if let Some(why) = mistake(wish) { return Err(Problem.Wrong(why)) }
+
+if let Paid(amount) = payment {
+    total += amount
+} else if let Failed(reason, _) = payment {
+    print(reason)
+} else {
+    print("not paid yet")
+}
+```
+
+It has the patterns of `match`, but not `_` on its own. The names in a pattern only exist in the block behind it. Conditions and `if let` can take turns after `else if`,
+but one `if` has either a condition or a pattern.
 
 ### Option and Result
 
@@ -1215,7 +1247,8 @@ every path. Without one it returns nothing, and a call to it is not a value.
 
 ## Statements
 
-- `if`, `else if`, `else`: conditions are `Bool`, without parentheses.
+- `if`, `else if`, `else`: conditions are `Bool`, without parentheses. [`if let`](#if-let) has a pattern instead. An `if` can also
+  [give a value](#if-that-gives-a-value).
 - `while condition { }`
 - `for i in start..end { }`: Ints, end excluded, end evaluated once.
 - `for item in list { }`, or `for i, item in list { }` for the position as well.
@@ -1233,6 +1266,17 @@ other than `-`, or anywhere inside parentheses or square brackets.
 
 A computed value that is not used is an error, unless it comes from a call to a
 function or to a method that changes something.
+
+### If that gives a value
+
+```
+let name = if i == 0 { "th" } else { "td" }
+
+let number = if let Some(number) = text.parse_int() { number } else { return Err("`${text}` is no number") }
+```
+
+Where a value is needed, an `if` needs an `else`. In each pair of braces is only the value, or a block that leaves with `return`, `break` or `continue`, as in the arms of a
+`match`. All values have the same type, and only the one that is chosen is calculated.
 
 ## Operators
 

@@ -106,10 +106,7 @@ fn bookings_where(condition: Sql) -> Sql {
 
 pub fn bookings(db: sql.Database, day: Date, room: Option<String>) -> Result<List<Booking>, sql.Error> {
     var condition = sql"b.starts < ${day.add_days(1).start()} and b.ends > ${day.start()}"
-    match room {
-        Some(name) => condition += sql" and r.name = ${name}"
-        None => {}
-    }
+    if let Some(name) = room { condition += sql" and r.name = ${name}" }
     return db.all(bookings_where(condition))
 }
 
@@ -120,10 +117,7 @@ pub fn book(db: sql.Database, person: Person, wish: Wish) -> Result<Outcome, sql
     let room = match found { Some(id) => id, None => return Ok(Outcome.NoRoom) }
     let taken: Option<Booking> = change.first(bookings_where(sql"
         b.room = ${room} and b.starts < ${wish.ends} and b.ends > ${wish.starts}"))?
-    match taken {
-        Some(other) => return Ok(Outcome.Taken(other))
-        None => {}
-    }
+    if let Some(other) = taken { return Ok(Outcome.Taken(other)) }
     let id: Option<Int> = change.first(sql"
         insert into bookings (room, person, title, starts, ends)
         values (${room}, ${person.id}, ${wish.title}, ${wish.starts}, ${wish.ends})

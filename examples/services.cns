@@ -9,13 +9,14 @@ enum Problem {
 
 // Stands in for a request over the network.
 fn request(service: String, attempt: Int) -> Result<String, Problem> {
-    if service == "stock" {
-        sleep(Duration.milliseconds(40))
-        if attempt < 3 { return Err(Problem.Busy) }
-    } else if service == "search" {
-        sleep(Duration.seconds(30))
-    } else if service == "mail" {
-        return Err(Problem.Busy)
+    match service {
+        "stock" => {
+            sleep(Duration.milliseconds(40))
+            if attempt < 3 { return Err(Problem.Busy) }
+        }
+        "search" => sleep(Duration.seconds(30))
+        "mail" => return Err(Problem.Busy)
+        _ => {}
     }
     return Ok("${service} is fine after ${attempt}")
 }

@@ -214,11 +214,7 @@ pub enum StmtKind {
     },
     Expr(Expr),
     Return(Option<Expr>),
-    /// `if` / `else if` arms in order, then the optional `else`.
-    If {
-        arms: Vec<(Expr, Block)>,
-        otherwise: Option<Block>,
-    },
+    If(If),
     While {
         cond: Expr,
         body: Block,
@@ -296,6 +292,8 @@ pub enum ExprKind {
         value: Box<Expr>,
         arms: Vec<Arm>,
     },
+    /// `if a { b } else { c }` where a value is needed.
+    If(If),
     /// `base.name`, or a variant without values.
     Field {
         base: Box<Expr>,
@@ -317,17 +315,44 @@ pub enum ExprKind {
     },
 }
 
+/// `if` / `else if` arms in order, then the optional `else`.
+#[derive(Debug)]
+pub struct If {
+    pub arms: Vec<(Cond, Block)>,
+    pub otherwise: Option<Block>,
+}
+
+#[derive(Debug)]
+pub enum Cond {
+    Is(Expr),
+    /// `let pattern = value`
+    Let {
+        pattern: Pattern,
+        value: Expr,
+    },
+}
+
 #[derive(Debug)]
 pub struct Arm {
     pub pattern: Pattern,
     pub body: ArmBody,
 }
 
-/// `Variant`, `Variant(name, ...)` or `_`.
 #[derive(Debug)]
-pub struct Pattern {
-    pub name: Ident,
-    pub bindings: Vec<Ident>,
+pub enum Pattern {
+    /// `Variant`, `Variant(name, ...)` or `_`.
+    Variant { name: Ident, bindings: Vec<Ident> },
+    /// An Int, `true`, `false`, or a String without `${...}`.
+    Value(Expr),
+}
+
+impl Pattern {
+    pub fn span(&self) -> Span {
+        match self {
+            Pattern::Variant { name, .. } => name.span,
+            Pattern::Value(value) => value.span,
+        }
+    }
 }
 
 #[derive(Debug)]

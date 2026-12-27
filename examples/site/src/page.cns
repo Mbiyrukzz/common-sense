@@ -32,18 +32,14 @@ pub fn parse(name: String, text: String) -> Result<Page, markdown.Mistake> {
         }
         let value = line.slice(colon + 1, line.len()).trim()
         let key = line.slice(0, colon).trim()
-        if key == "title" {
-            title = value
-        } else if key == "date" {
-            date = value.parse_date()
-            match date {
-                Some(_) => {}
-                None => return wrong(at, "a date is such as 2026-12-24")
+        match key {
+            "title" => title = value
+            "date" => {
+                date = value.parse_date()
+                if let None = date { return wrong(at, "a date is such as 2026-12-24") }
             }
-        } else if key == "tags" {
-            for tag in value.split(",") { tags.push(tag.trim()) }
-        } else {
-            return wrong(at, "`${key}` is none of `title`, `date` and `tags`")
+            "tags" => { for tag in value.split(",") { tags.push(tag.trim()) } }
+            _ => return wrong(at, "`${key}` is none of `title`, `date` and `tags`")
         }
     }
     if title == "" { return wrong(1, "there is no title") }

@@ -185,6 +185,17 @@ impl Checker<'_, '_> {
                 ast::ArmBody::Value(value) => self.leaves_open(value),
                 ast::ArmBody::Block(_) => false,
             }),
+            ast::ExprKind::If(found) => {
+                let blocks = found.arms.iter().map(|(_, block)| block);
+                let mut blocks = blocks.chain(&found.otherwise);
+                blocks.any(|block| match &block.stmts[..] {
+                    [only] => match &only.kind {
+                        ast::StmtKind::Expr(value) => self.leaves_open(value),
+                        _ => false,
+                    },
+                    _ => false,
+                })
+            }
             _ => false,
         }
     }

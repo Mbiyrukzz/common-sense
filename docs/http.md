@@ -399,6 +399,6 @@ Each is finished with its tests and a part in the language reference before the 
 4. `--faults`. *Test:* a program that pays twice after a lost answer is found, and its seed repeats it. One that does it
    right passes. *Done.*
 
-Left for later: bytes, uploads and streams, WebSockets, `match` on Strings, several VMs, containing errors in other
-tasks, a `main` that sets the exit code, and limiting `net` to addresses. Databases and making JSON from structs get
+Left for later: bytes, uploads and streams, WebSockets, several VMs, containing errors in other
+tasks, and limiting `net` to addresses. Databases and making JSON from structs get
 designs of their own.

@@ -111,7 +111,7 @@ pub struct Api: http.Service {
 
     fn book(self, person: store.Person, request: http.Request) -> Result<http.Response, Problem> {
         let wish: store.Wish = read(request.body)?
-        match mistake(wish) { Some(why) => return Err(Problem.Wrong(why)), None => {} }
+        if let Some(why) = mistake(wish) { return Err(Problem.Wrong(why)) }
         return match store.book(self.db, person, wish)? {
             Booked(id) => Ok(http.json(201, Booked { id: id }))
             NoRoom => Err(Problem.NotFound("room `${wish.room}`"))

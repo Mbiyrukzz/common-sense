@@ -1238,6 +1238,56 @@ fn same(part: take Sql) -> Sql { return part }
             Mistake("E0801", "here, the query is `select * from items order by cuont`"),
         ),
         (
+            "let order = if a { sql\"name\" } else { sql\"«cuont»\" }\n    query += sql\" order by ${order}\""
+                .to_string(),
+            Mistake("E0801", "here, the query is `select * from items order by cuont`"),
+        ),
+        // Different patterns for the same value.
+        (
+            "if let Name = by { query += sql\" where count = 1\" } else if let Count = by { query += sql\" where count = 2\" }\n    \
+             if let Both = by { query += sql\" where count = 3\" }"
+                .to_string(),
+            Nothing,
+        ),
+        (
+            "match n { 1 => { query += sql\" where count = 1\" }, _ => { } }\n    if n != 1 { query += sql\" where count = 2\" }"
+                .to_string(),
+            Nothing,
+        ),
+        (
+            "match n { 1 => { query += sql\" where count = 1\" }, _ => { } }\n    if n == 1 { query += sql\" «where» count = 2\" }"
+                .to_string(),
+            Mistake("E0801", "a mistake in its grammar"),
+        ),
+        // Each arm can happen, also one behind others.
+        (
+            "match name { \"tea\" => { }, \"\" => { query += sql\" where «cuont» = 1\" }, _ => { } }"
+                .to_string(),
+            Mistake("E0801", "here, the query is `select * from items where cuont = 1`"),
+        ),
+        (
+            "match name { \"tea\" => { }, \"\" => { }, _ => { query += sql\" where «cuont» = 1\" } }"
+                .to_string(),
+            Mistake("E0801", "here, the query is `select * from items where cuont = 1`"),
+        ),
+        (
+            "match name { \"tea\" => { query += sql\" where count = 1\" }, _ => { } }\n    \
+             if name.len() == 0 { query += sql\" where count = 2\" }\n    \
+             if name == \"milk\" { query += sql\" where count = 3\" }"
+                .to_string(),
+            Nothing,
+        ),
+        (
+            "if name.len() > 5 { query += sql\" where count = 1\" }\n    if name == \"\" { query += sql\" where count = 2\" }"
+                .to_string(),
+            Nothing,
+        ),
+        (
+            "match name { \"tea\" => { query += sql\" where «cuont» = 1\" }, _ => { } }"
+                .to_string(),
+            Mistake("E0801", "here, the query is `select * from items where cuont = 1`"),
+        ),
+        (
             "let part = Part { text: sql\" where «cuont» = 1\", is_end: a }\n    query += part.text"
                 .to_string(),
             Mistake("E0801", "did you mean `count`?"),

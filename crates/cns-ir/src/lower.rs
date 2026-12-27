@@ -2,8 +2,8 @@ use std::collections::HashSet;
 
 use cns_bytecode::{Decimal, Native, Ty};
 use cns_sema::hir::{
-    self, Action, AliasId, Arg, ArmBody, BinOp, Binding, Expr, ExprKind, LocalId, Method, Mode,
-    Place, Type, UnOp,
+    self, Action, AliasId, Arg, ArmBody, BinOp, Binding, Expr, ExprKind, Fits, LocalId, Method,
+    Mode, Place, Type, UnOp,
 };
 use cns_syntax::Span;
 
@@ -797,28 +797,66 @@ impl Lower<'_> {
         self.end(Terminator::Return(values.collect()), span);
     }
 
+    /// Goes to the first block if the value in `place` is one of those, and to the second one if not.
+    /// If there is a `condition`, that is the value.
+    fn branch_on(
+        &mut self,
+        fits: &Fits,
+        place: &Place,
+        condition: Option<&Expr>,
+        (yes, no): (BlockId, BlockId),
+        span: Span,
+    ) {
+        let (known, ty) = match fits {
+            Fits::Variant(variant) => {
+                let tag = self.place(place).first;
+                return self.branch_on_variant(tag, *variant, yes, no, span);
+            }
+            Fits::Bool(is) => (ExprKind::Bool(*is), Type::Bool),
+            Fits::Int(number) => (ExprKind::Int(*number), Type::Int),
+            Fits::Text(text) => (ExprKind::Str(text.clone()), Type::String),
+            Fits::All => return self.end(Terminator::Goto(yes), span),
+        };
+        let expr = |kind, ty| Expr { kind, ty, span };
+        let value = expr(ExprKind::Place(place.clone()), ty);
+        match known {
+            ExprKind::Bool(true) => self.branch(condition.unwrap_or(&value), yes, no),
+            ExprKind::Bool(false) => self.branch(condition.unwrap_or(&value), no, yes),
+            known => {
+                let known = Box::new(expr(known, ty));
+                let is_this = ExprKind::Binary(BinOp::Eq, Box::new(value), known);
+                self.branch(&expr(is_this, Type::Bool), yes, no);
+            }
+        }
+    }
+
     /// Runs the arm that fits. If the `match` produces a value, it ends up in
     /// the slots starting at `dst`.
     fn match_into(&mut self, found: &hir::Match, dst: LocalId, span: Span) {
-        if let Some(init) = &found.init {
-            let to = self.place(&found.place).first;
-            self.expr_into(init, to);
-            self.event(EventKind::Set, &found.place, init.span);
-        } else {
-            self.event(EventKind::Use, &found.place, span);
+        // What only decides between two arms is not stored first.
+        let condition = match (&found.init, &found.arms[..]) {
+            (Some(init), [first, _]) if matches!(first.fits, Fits::Bool(_)) => Some(init),
+            _ => None,
+        };
+        match &found.init {
+            Some(_) if condition.is_some() => {}
+            Some(init) => {
+                let to = self.place(&found.place).first;
+                self.expr_into(init, to);
+                self.event(EventKind::Set, &found.place, init.span);
+            }
+            None => self.event(EventKind::Use, &found.place, span),
         }
-        let tag = self.place(&found.place).first;
         let done = self.new_block();
         for (i, arm) in found.arms.iter().enumerate() {
-            let next = match arm.variant {
-                // The arms cover everything, so the last one needs no test.
-                Some(variant) if i + 1 < found.arms.len() => {
-                    let (fits, next) = (self.new_block(), self.new_block());
-                    self.branch_on_variant(tag, variant, fits, next, span);
-                    self.current = fits;
-                    Some(next)
-                }
-                _ => None,
+            // The arms cover everything, so the last one needs no test.
+            let next = if i + 1 < found.arms.len() && arm.fits != Fits::All {
+                let (fits, next) = (self.new_block(), self.new_block());
+                self.branch_on(&arm.fits, &found.place, condition, (fits, next), span);
+                self.current = fits;
+                Some(next)
+            } else {
+                None
             };
             for (variable, part) in &arm.copies {
                 let from = self.place(part);
@@ -847,7 +885,7 @@ impl Lower<'_> {
             }
         }
         self.current = done;
-        if found.init.is_some() {
+        if found.init.is_some() && condition.is_none() {
             self.clear(self.place(&found.place), span);
         }
     }
