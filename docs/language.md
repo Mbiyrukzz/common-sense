@@ -1767,8 +1767,8 @@ fn tables() -> List<Sql> {
 
 ### Checked queries
 
-The compiler carries out the steps in a database in memory, and asks SQLite about each query that is written directly in a call. So a wrong name is found
-before the program runs:
+The compiler carries out the steps in a database in memory, and asks SQLite about each query that is written in a call, or that a
+[function puts together](#queries-in-several-parts). So a wrong name is found before the program runs:
 
 ```
 $ cns check shop.cns
@@ -1831,12 +1831,68 @@ not checked: 1 of 2 queries
     they depend on the run: shop.cns:18
 ```
 
-- A query depends on the run if it comes from a variable or parameter, or if another `Sql` is a part of it, as in `order by ${order}`.
+- A query depends on the run if a part of it comes from a parameter or another function, or if there are 100 or more that can come out.
 - For a database on a [server](#databases-on-a-server), only that server can say what is right.
 - `sql.open(path, [])` does not say which tables there are. A new database of `sql.memory([])` has none.
 - It is the same if the steps depend on the run, or need too much time or memory. For real tables and a few thousand rows, there is enough.
 
 If there is a List in a query, a wrong number of values is not found, as the List can have any. The [design](queries.md) says what comes next.
+
+### Queries in several parts
+
+If a function puts a query together, the compiler goes through all ways that lead to the call. Each query that can come out has to be right:
+
+```
+fn find(db: sql.Database, only_tea: Bool, by: By) -> Result<List<Item>, sql.Error> {
+    var query = sql"select * from items"
+    if only_tea { query += sql" where name = 'tea'" }
+    let order = match by { Name => sql"name", Count => sql"cuont desc" }
+    return db.all(sql"${query} order by ${order}")
+}
+```
+
+```
+$ cns check shop.cns
+[E0801] Error: this query does not work: there is no column `cuont`
+    ╭─[ shop.cns:12:60 ]
+    │
+ 12 │     let order = match by { Name => sql"name", Count => sql"cuont desc" }
+    │                                                            ──┬──
+    │                                                              ╰──── did you mean `count`?
+ 13 │     return db.all(sql"${query} order by ${order}")
+    │                   ───────────────┬───────────────
+    │                                  ╰───────────────── here, the query is `select * from items order by cuont desc`
+────╯
+1 error
+```
+
+- The same condition goes the same way each time, and variables such as `has_where` are followed. So this is right, although there are two `where`:
+
+  ```
+  if has_where { query += sql" and" } else { query += sql" where" }
+  ```
+
+- **The function has to work with all arguments.** With an empty List, this gives `insert into items values`, which is an error:
+
+  ```
+  var query = sql"insert into items values "
+  for i, item in items {
+      if i > 0 { query += sql", " }
+      query += sql"(${item.name}, ${item.count})"
+  }
+  db.run(query)
+  ```
+
+  With `if items.len() == 0 { return Ok(0) }` before it, the compiler knows that there is one.
+- **Loops** can go round not at all, once or twice, so a missing comma between two rows is found. What only goes wrong in the third round is not. If the
+  number of rounds is written in the program, it is exactly this one, and from 21 on the query is not checked. As with a List in `${...}`, a wrong number of values does not count.
+- Sometimes a query is wrong, but the compiler cannot say whether it ever comes out, as with `if is_big(count) { ... }` and `if count < 2 { ... }`. This is an error if one of
+  its `sql"..."` is wrong each time. Otherwise, `cns check` lists it as not checked:
+
+  ```
+  not checked: 1 of 2 queries
+      one way to put them together is wrong, if it can happen: shop.cns:18
+  ```
 
 ### Transactions
 

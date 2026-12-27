@@ -1,0 +1,109 @@
+// Mistakes in queries that a function puts together. Each one that can come out has to be right.
+import std/sql
+
+enum By { Name, Count }
+
+struct Item: sql.Row { name: String, count: Int }
+
+fn tables() -> List<Sql> {
+    return [sql"create table items (name text primary key, count int not null) strict"]
+}
+
+// Only with some arguments.
+fn arms(db: sql.Database, least: Int, only_tea: Bool, by: By) -> Result<List<Item>, sql.Error> {
+    var query = sql"select * from items where count > ${least}"
+    if only_tea { query += sql" and nam = 'tea'" }                                       // expect-error: E0801
+    let order = match by { Name => sql"name", Count => sql"cuont desc" }                 // expect-error: E0801
+    return db.all(sql"${query} order by ${order}")
+}
+
+// Without a space, this is one word.
+fn no_space(db: sql.Database, is_empty: Bool) -> Result<List<Item>, sql.Error> {
+    var query = sql"select * from items"
+    if is_empty { query += sql"where count = 0" }                                        // expect-error: E0801
+    return db.all(query)
+}
+
+// Each of them is right, but not both.
+fn twice(db: sql.Database, a: Bool, b: Bool) -> Result<List<Item>, sql.Error> {
+    var query = sql"select * from items"
+    if a { query += sql" where name = 'a'" }
+    if b { query += sql" where count = 1" }                                              // expect-error: E0801
+    return db.all(query)
+}
+
+// The same, but here `kind` cannot be both.
+fn one_of_them(db: sql.Database, kind: Int) -> Result<List<Item>, sql.Error> {
+    var query = sql"select * from items"
+    if kind == 1 { query += sql" where name = 'a'" }
+    if kind == 2 { query += sql" where count = 1" }
+    return db.all(query)
+}
+
+// With an empty List, there is nothing behind `values`.
+fn none(db: sql.Database, items: List<Item>) -> Result<Int, sql.Error> {
+    var query = sql"insert into items values "
+    for i, item in items {
+        if i > 0 { query += sql", " }
+        query += sql"(${item.name}, ${item.count})"
+    }
+    return db.run(query)                                                                 // expect-error: E0801
+}
+
+// With two, there is no comma.
+fn two(db: sql.Database, items: List<Item>) -> Result<Int, sql.Error> {
+    if items.len() == 0 { return Ok(0) }
+    var query = sql"insert into items values "
+    for item in items { query += sql"(${item.name}, ${item.count})" }                    // expect-error: E0801
+    return db.run(query)
+}
+
+// Rows and values.
+fn columns(db: sql.Database, all: Bool) -> Result<List<Item>, sql.Error> {
+    var what = sql"name"
+    if all { what = sql"name, count" }
+    return db.all(sql"select ${what} from items")                                        // expect-error: E0802
+}
+
+fn values(db: sql.Database, name: String, count: Int, is_new: Bool) -> Result<Int, sql.Error> {
+    var value = sql"${count}"
+    if is_new { value = sql"${name}" }                                                   // expect-error: E0805
+    return db.run(sql"insert into items values (${name}, ${value})")
+}
+
+fn call(db: sql.Database, is_first: Bool) -> Result<Int, sql.Error> {
+    var what = sql"name"
+    if !is_first { what = sql"count" }
+    return db.run(sql"select ${what} from items")                                        // expect-error: E0803
+}
+
+// Nobody knows what comes from others, but the rest is still checked.
+fn part(what: Sql) -> Sql { return sql"${what}, count" }
+
+fn others(db: sql.Database, more: Sql) -> Result<List<Item>, sql.Error> {
+    let a: List<Item> = db.all(sql"select ${part(sql"name")} from items")?
+    let b: List<Item> = db.all(sql"select name, count from items ${more}")?
+    let c: List<Item> = db.all(sql"select name from items")?                             // expect-error: E0802
+    return Ok(a)
+}
+
+// In a transaction, and in a task of its own.
+fn elsewhere(db: sql.Database, is_big: Bool) -> Result<Int, sql.Error> {
+    let change = db.begin()?
+    var query = sql"delete from items where"
+    if is_big { query += sql" count > 9" } else { query += sql" count" + sql" < 'x' and" }
+    let gone = change.run(query)?                                                        // expect-error: E0801
+    change.commit()?
+    scope {
+        let task = spawn db.run(sql"delete from itms")                                   // expect-error: E0801
+        let _ = task.wait()
+    }
+    return Ok(gone)
+}
+
+fn main() {
+    match sql.memory(tables()) {
+        Ok(_) => {}
+        Err(error) => print(error)
+    }
+}

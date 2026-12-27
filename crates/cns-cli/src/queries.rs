@@ -22,6 +22,9 @@ use crate::simulation::SEED_TIME;
 /// How many places or names there are in one message.
 const MAX_NAMES: usize = 8;
 
+/// How much of a query, in letters.
+const MAX_QUERY: usize = 200;
+
 /// What the functions for the steps can use. They only put a few texts together, so this is plenty. An
 /// instruction can go through all of the memory, so it takes little of both to be done in a moment.
 const LIMITS: Limits = Limits {
@@ -125,29 +128,47 @@ pub fn check(compiled: &Compiled, whole: bool) -> Result<Checked, Problem> {
     let is_wrong = known.iter().any(|known| matches!(known, Known::Wrong));
     let mut in_run = Vec::new();
     let mut without_tables = Vec::new();
+    let mut in_doubt = Vec::new();
     for query in &found.queries {
-        let Some(text) = &query.text else {
+        let Some(texts) = &query.texts else {
             in_run.push(query.span);
             continue;
         };
-        let results = made
-            .iter()
-            .map(|made| ask(query, text, made, &source.sources));
-        let results: Vec<_> = results.collect();
-        if results.iter().any(Option::is_none) {
+        let (mut right, mut wrong) = (Vec::new(), Vec::new());
+        for text in texts {
+            let results = made
+                .iter()
+                .map(|made| ask(query, text, made, &source.sources));
+            let results: Vec<_> = results.collect();
+            if results.iter().any(Option::is_none) {
+                right.push(text);
+                continue;
+            }
+            // The database for which the least is wrong is the one that was meant.
+            let best = results.into_iter().flatten().min_by_key(|(how, _)| *how);
+            wrong.push((text, best.map(|(_, mistake)| mistake)));
+        }
+        if wrong.is_empty() {
             continue;
         }
-        let wrong = results.into_iter().flatten();
         if unknown.is_some() || made.is_empty() {
             without_tables.push(query.span);
         } else if !is_wrong {
-            // The database for which the least is wrong is the one that was meant.
-            let best = wrong.min_by_key(|(how, _)| *how);
-            mistakes.extend(best.map(|(_, mistake)| mistake));
+            let found = certain(&right, wrong);
+            if found.is_empty() {
+                in_doubt.push(query.span);
+            }
+            mistakes.extend(found);
         }
     }
+    let mut seen = Vec::new();
+    mistakes.retain(|mistake| {
+        let what = (mistake.span, mistake.message.clone());
+        let is_new = !seen.contains(&what);
+        seen.push(what);
+        is_new
+    });
     mistakes.sort_by_key(|mistake| mistake.span.start);
-    mistakes.dedup_by(|a, b| a.span == b.span && a.message == b.message);
 
     let mut all: Vec<Span> = found.queries.iter().map(|query| query.span).collect();
     all.dedup();
@@ -159,6 +180,10 @@ pub fn check(compiled: &Compiled, whole: bool) -> Result<Checked, Problem> {
     let mut unchecked = String::new();
     for (why, mut spans) in [
         ("they depend on the run", in_run),
+        (
+            "one way to put them together is wrong, if it can happen",
+            in_doubt,
+        ),
         (&reason, without_tables),
     ] {
         spans.dedup();
@@ -173,6 +198,26 @@ pub fn check(compiled: &Compiled, whole: bool) -> Result<Checked, Problem> {
         unchecked: (count > 0)
             .then(|| format!("not checked: {count} of {} queries{unchecked}", all.len())),
     })
+}
+
+/// Those mistakes in the texts of a query that really happen. If nobody knows whether a text can be there, its mistake
+/// only counts if it has a part for which no text is right. Then one of them happens, and the simplest one is shown.
+fn certain(right: &[&Text], mut wrong: Vec<(&Text, Option<Diagnostic>)>) -> Vec<Diagnostic> {
+    wrong.sort_by_key(|(text, _)| (!text.is_certain, text.pieces.len()));
+    let mut known: Vec<Span> = right.iter().flat_map(|text| parts(text)).collect();
+    let mut found = Vec::new();
+    for (text, mistake) in wrong {
+        if text.is_certain || parts(text).any(|part| !known.contains(&part)) {
+            known.extend(parts(text));
+            found.extend(mistake);
+        }
+    }
+    found
+}
+
+/// Each `sql"..."` that a query is made of.
+fn parts(text: &Text) -> impl Iterator<Item = Span> {
+    text.pieces.iter().map(|piece| piece.from)
 }
 
 /// The first few of these.
@@ -312,7 +357,7 @@ fn wrong_steps(why: &NoTables, database: &Database, compiled: &Compiled) -> Opti
     let source = &compiled.source;
     let mut diag = match queries::written(&mistake.text, &compiled.checked, source) {
         Some(written) => {
-            let span = locate(mistake, written, &source.sources);
+            let span = locate(mistake, &pieces_at(written, &source.sources)).unwrap_or(written);
             let diag = Diagnostic::new("E0804", span, message, label);
             let steps = database.steps;
             match steps.start <= written.start && written.end <= steps.end {
@@ -347,6 +392,37 @@ enum Wrong {
 
 /// Asks a database about a query, and gives what is wrong with it.
 fn ask(query: &Query, text: &Text, made: &Made, sources: &Sources) -> Option<(Wrong, Diagnostic)> {
+    let (wrong, mut mistake) = wrong_with(query, text, made, sources)?;
+    if text.pieces.iter().any(|piece| piece.from != query.span) {
+        // It is not written in one place, so nobody sees all of it.
+        let whole = format!("here, the query is `{}`", whole(text));
+        if mistake.span == query.span {
+            let help = mistake.help.take().map(|help| help + "\n");
+            mistake.help = Some(help.unwrap_or_default() + &whole);
+        } else {
+            mistake = mistake.note(query.span, whole);
+        }
+    }
+    Some((wrong, mistake))
+}
+
+/// A query in one line.
+fn whole(text: &Text) -> String {
+    let all = text.texts.join("${...}");
+    let words: Vec<&str> = all.split_whitespace().collect();
+    let line = words.join(" ");
+    match line.char_indices().nth(MAX_QUERY) {
+        Some((end, _)) => format!("{}...", &line[..end]),
+        None => line,
+    }
+}
+
+fn wrong_with(
+    query: &Query,
+    text: &Text,
+    made: &Made,
+    sources: &Sources,
+) -> Option<(Wrong, Diagnostic)> {
     let texts: Vec<&str> = text.texts.iter().map(String::as_str).collect();
     let examples = text.values.iter().zip(&text.same);
     let examples: Vec<Example> = examples.map(|(kind, same)| example(kind, *same)).collect();
@@ -354,11 +430,11 @@ fn ask(query: &Query, text: &Text, made: &Made, sources: &Sources) -> Option<(Wr
     let look = match made.tables.look_at(&texts, &values) {
         Ok(look) => look?,
         // How many values there are can be the mistake, and in the run there can be others.
-        Err(mistake) if text.has_list && !mistake.is_about_words() => return None,
+        Err(mistake) if text.can_be_longer && !mistake.is_about_words() => return None,
         Err(mistake) => {
             let tables = made.tables.all();
             let (what, label, help) = describe(&mistake, &tables);
-            let span = locate(&mistake, query.span, sources);
+            let span = locate(&mistake, &pieces(text, sources)).unwrap_or(query.span);
             let message = format!("this query does not work: {what}");
             let mut diag = Diagnostic::new("E0801", span, message, label);
             diag.help = help;
@@ -393,7 +469,9 @@ fn ask(query: &Query, text: &Text, made: &Made, sources: &Sources) -> Option<(Wr
         Tried::Misfit(misfit) => {
             let from = misfit.value.map(|at| (at, &text.values[at]));
             let what = from.map_or("a text".to_string(), |(_, kind)| with_article(kind));
-            let span = from.and_then(|(at, _)| value_at(at, query.span, sources));
+            let pieces = pieces(text, sources);
+            let mut values = pieces.iter().filter(|piece| piece.letter.is_none());
+            let span = from.and_then(|(at, _)| Some(values.nth(at)?.span));
             let (message, label, help) = match &misfit.column {
                 Some((column, declared)) => {
                     let article = if declared == "REAL" { "a" } else { "an" };
@@ -616,14 +694,6 @@ fn example(kind: &Kind, same: usize) -> Example {
     }
 }
 
-/// Where the value with this number is written in a query.
-fn value_at(at: usize, query: Span, sources: &Sources) -> Option<Span> {
-    let source = &sources.files()[sources.index(query)];
-    let pieces = cns_syntax::query_at(source, query).into_iter();
-    let mut values = pieces.filter(|(_, piece)| piece.is_none());
-    Some(values.nth(at)?.0)
-}
-
 /// What is wrong, what to write next to the place, and what can help.
 fn describe(
     mistake: &Mistake,
@@ -738,8 +808,42 @@ fn is_in_name(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
 
-/// Where a mistake is in the `sql"..."` at this place.
-fn locate(mistake: &Mistake, query: Span, sources: &Sources) -> Span {
+/// A letter of a query in the source, or a `${...}`.
+struct Written {
+    /// The `sql"..."` that it is in.
+    from: Span,
+    span: Span,
+    /// Nothing for a value.
+    letter: Option<char>,
+}
+
+/// All of the `sql"..."` at this place.
+fn pieces_at(from: Span, sources: &Sources) -> Vec<Written> {
+    let source = &sources.files()[sources.index(from)];
+    let pieces = cns_syntax::query_at(source, from).into_iter();
+    let pieces = pieces.map(|(span, letter)| Written { from, span, letter });
+    pieces.collect()
+}
+
+/// All of a query, which can be written in several places.
+fn pieces(text: &Text, sources: &Sources) -> Vec<Written> {
+    let mut all = Vec::new();
+    for piece in &text.pieces {
+        // Each value comes after the text with the same number.
+        let mut at = 0;
+        for written in pieces_at(piece.from, sources) {
+            let is_value = written.letter.is_none();
+            if at == piece.at && is_value == piece.is_value {
+                all.push(written);
+            }
+            at += usize::from(is_value);
+        }
+    }
+    all
+}
+
+/// Where a mistake is in a query that is written like this. Nothing if it is in no certain place.
+fn locate(mistake: &Mistake, pieces: &[Written]) -> Option<Span> {
     let text = mistake.text.as_str();
     let name = match &mistake.missing {
         Some(Missing::Table(name) | Missing::Column(name) | Missing::Function(name)) => {
@@ -753,49 +857,39 @@ fn locate(mistake: &Mistake, query: Span, sources: &Sources) -> Span {
             words.find(|(_, word)| Some(word.to_lowercase()) == name.map(str::to_lowercase))?;
         Some(at)
     });
-    let Some(at) = at.filter(|at| text.is_char_boundary(*at)) else {
-        return query;
-    };
+    let at = at.filter(|at| text.is_char_boundary(*at))?;
     let rest = &text[at..];
-    let length = match rest.chars().next() {
-        Some(quote @ ('"' | '`' | '\'')) => rest[1..].find(quote).map_or(rest.len(), |end| end + 2),
-        Some(c) if is_in_name(c) => {
+    let length = match rest.chars().next()? {
+        quote @ ('"' | '`' | '\'') => rest[1..].find(quote).map_or(rest.len(), |end| end + 2),
+        c if is_in_name(c) => {
             let end = rest.find(|c| !is_in_name(c) && c != '.');
             end.unwrap_or(rest.len())
         }
-        Some(c) => c.len_utf8(),
-        None => return query,
+        c => c.len_utf8(),
     };
 
     // SQLite got a name instead of each value, and brackets around some. All else is as in the source.
-    let source = &sources.files()[sources.index(query)];
-    let pieces = cns_syntax::query_at(source, query);
-    let mut found: Option<Span> = None;
+    let mut found: Option<(Span, Span)> = None;
     let (mut next, mut count) = (0, 0);
-    for (span, piece) in pieces {
-        let start = match piece {
+    for piece in pieces {
+        let (start, length_here) = match piece.letter {
             None => {
                 count += 1;
                 let name = format!(":cns{count}");
-                let Some(start) = text[next..].find(&name) else {
-                    return query;
-                };
-                let start = next + start;
-                next = start + name.len();
-                start
+                (text[next..].find(&name)?, name.len())
             }
-            Some(c) => {
-                let Some(start) = text[next..].find(c) else {
-                    return query;
-                };
-                let start = next + start;
-                next = start + c.len_utf8();
-                start
-            }
+            Some(c) => (text[next..].find(c)?, c.len_utf8()),
         };
+        let start = next + start;
+        next = start + length_here;
         if (at..at + length).contains(&start) {
-            found = Some(found.map_or(span, |found| found.to(span)));
+            found = Some(match found {
+                None => (piece.from, piece.span),
+                // It can go on in another `sql"..."`, which is somewhere else.
+                Some((from, span)) if from != piece.from => (from, span),
+                Some((from, span)) => (from, span.to(piece.span)),
+            });
         }
     }
-    found.unwrap_or(query)
+    found.map(|(_, span)| span)
 }

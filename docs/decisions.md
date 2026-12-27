@@ -529,12 +529,16 @@ pause in typing. [The design](editor.md#choices) says more about this.
 
 **A project cannot say which `cns` an editor starts.** Otherwise, opening a folder from somebody else could start any program in it.
 
-**SQLite says whether a query is right, not the compiler.** It gets the tables from the steps of the program, in memory, and prepares each query that is written in a call. So the answer is
+**SQLite says whether a query is right, not the compiler.** It gets the tables from the steps of the program, in memory, and prepares each query that it knows. So the answer is
 that of the real run. [The design](queries.md#choices) says more about this, and about what is not checked.
 
 **`null` only counts if a value was there before.** The compiler makes up rows and runs the query with them. A `null` can then come from what is in these rows, as in `date(day)` if the
 made-up day is no date. So it has to see a value first, and then `null` for the same rows, with one of them gone or `null` in one column. This misses some mistakes, but is never
 wrong about a program that works.
+
+**For a query in several parts, a function has to work with all its arguments.** The compiler follows every way through the function, and does not look at who calls it. So
+`insert into items values` with nothing behind it is an error if the List can be empty, also if nobody calls it like that today. If two conditions have to do with each other in a way that
+the compiler does not understand, it says nothing instead. [The design](queries.md#choices) has the rules for this.
 
 **What only looks for mistakes cannot write files.** To know the tables, `cns lsp` carries out steps from a project that nobody has run yet. In a test, one such step wrote 2 GB of
 temporary files, although its database was in memory. So `cns lsp` and `cns check` give SQLite a limit for its memory that holds for the whole process, and with it no files. The other
@@ -548,4 +552,4 @@ are fast enough. [Databases](databases.md#steps) with SQLite are done as well, a
 0.4. Its first part is done: PostgreSQL and MySQL, simulated runs with both, and `--faults` for all databases. Next is everything around
 the language. The licence is there, and so are tests for each change and `cns` to download. Both still have to show on GitHub that they work, and macOS is to be tried
 there. The commands for each day are done too: `cns new`, `cns test` and `cns fmt`. So is an extension for VS Code. Queries
-for SQLite are checked against the tables when compiling: names, grammar, columns, types and `null`. Next are queries that a function puts together.
+for SQLite are checked against the tables when compiling, also those that a function puts together. Next are those for PostgreSQL and MySQL.

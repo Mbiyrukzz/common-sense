@@ -1,0 +1,171 @@
+// Queries that a function puts together. The compiler checks each one that can come out, and all of these are right.
+import std/sql
+
+enum By { Name, Count, Price }
+
+struct Item: sql.Row { name: String, count: Int, price: Option<Decimal> }
+struct Filter { name: Option<String>, least: Option<Int>, most: Option<Int>, by: By, backwards: Bool }
+
+fn tables() -> List<Sql> {
+    return [sql"create table items (name text primary key, count int not null, price text) strict"]
+}
+
+fn filter(name: Option<String>, least: Option<Int>, most: Option<Int>) -> Filter {
+    return Filter { name: name, least: least, most: most, by: By.Name, backwards: false }
+}
+
+// Whether there is a `where` already is in a variable, so it is never there twice.
+fn find(db: sql.Database, filter: Filter) -> Result<List<Item>, sql.Error> {
+    var query = sql"select * from items"
+    var has_where = false
+    match filter.name { Some(name) => { query += sql" where name = ${name}"; has_where = true }, None => {} }
+    match filter.least {
+        Some(least) => {
+            query += if_first(has_where) + sql" count >= ${least}"
+            has_where = true
+        }
+        None => {}
+    }
+    match filter.most {
+        Some(most) => {
+            if has_where { query += sql" and" } else { query += sql" where" }
+            query += sql" count <= ${most}"
+        }
+        None => {}
+    }
+    let order = match filter.by { Name => sql"name", Count => sql"count", Price => sql"price is null, price" }
+    let direction = if_backwards(filter.backwards)
+    return db.all(sql"${query} order by ${order} ${direction}, name")
+}
+
+// A part from another function is not checked, but works as before.
+fn if_first(has_where: Bool) -> Sql {
+    if has_where { return sql" and" }
+    return sql" where"
+}
+fn if_backwards(backwards: Bool) -> Sql {
+    if backwards { return sql"desc" }
+    return sql"asc"
+}
+
+// The same with everything in one function.
+fn count(db: sql.Database, filter: Filter) -> Result<Option<Int>, sql.Error> {
+    var query = sql"select count(*) from items"
+    var word = sql"where"
+    match filter.name { Some(name) => { query += sql" ${word} name = ${name}"; word = sql"and" }, None => {} }
+    match filter.least { Some(least) => { query += sql" ${word} count >= ${least}"; word = sql"and" }, None => {} }
+    match filter.most { Some(most) => { query += sql" ${word} count <= ${most}"; word = sql"and" }, None => {} }
+    return db.first(query)
+}
+
+// A comma only comes between two. Without this `if`, there could be nothing behind `values`.
+fn add(db: sql.Database, items: List<Item>) -> Result<Int, sql.Error> {
+    if items.len() == 0 { return Ok(0) }
+    var query = sql"insert into items (name, count, price) values "
+    for i, item in items {
+        if i > 0 { query += sql", " }
+        query += sql"(${item.name}, ${item.count}, ${item.price})"
+    }
+    return db.run(query)
+}
+
+// The first round is known by a variable, and the end by what is left.
+fn add_others(db: sql.Database, names: List<String>) -> Result<Int, sql.Error> {
+    var query = sql"insert into items (name, count) values "
+    var is_first = true
+    for name in names {
+        if name == "" { continue }
+        if !is_first { query += sql", " }
+        is_first = false
+        query += sql"(${name}, 0)"
+    }
+    if is_first { return Ok(0) }
+    return db.run(query)
+}
+
+// Parts in a List, with a word between them.
+fn any_of(db: sql.Database, name: Option<String>, least: Option<Int>, is_new: Bool) -> Result<List<String>, sql.Error> {
+    var parts: List<Sql> = []
+    match name { Some(name) => { parts.push(sql"name = ${name}") }, None => {} }
+    match least { Some(least) => { parts.push(sql"count >= ${least}") }, None => {} }
+    if is_new { parts.push(sql"price is null") }
+    if parts.len() == 0 { return db.all(sql"select name from items order by name") }
+    var query = sql"select name from items where"
+    for i, part in parts {
+        if i > 0 { query += sql" or" }
+        query += sql" ${part}"
+    }
+    return db.all(query + sql" order by name")
+}
+
+// How often it goes round is known, so there are always three.
+fn letters(db: sql.Database) -> Result<Option<Int>, sql.Error> {
+    var query = sql"select 0"
+    for i in 1..4 { query += sql" + ${i}" }
+    return db.first(query)
+}
+
+// Different columns, and a change instead of a question.
+fn change(db: sql.Database, name: String, count: Option<Int>, price: Option<Decimal>) -> Result<Int, sql.Error> {
+    var set = sql""
+    match count { Some(count) => { set = sql"count = ${count}" }, None => {} }
+    match price {
+        Some(price) => {
+            match count { Some(_) => { set += sql", " }, None => {} }
+            set += sql"price = ${price}"
+        }
+        None => { match count { Some(_) => {}, None => { return Ok(0) } } }
+    }
+    return db.run(sql"update items set ${set} where name = ${name}")
+}
+
+fn show(items: List<Item>) {
+    var line = ""
+    for i, item in items {
+        if i > 0 { line += ", " }
+        line += "${item.name} ${item.count}"
+    }
+    print(line)
+}
+
+fn number(found: Option<Int>) -> Int { return match found { Some(found) => found, None => -1 } }
+
+fn work() -> Result<Int, sql.Error> {
+    let db = sql.memory(tables())?
+    let items = [
+        Item { name: "tea", count: 5, price: Some(2.50d) },
+        Item { name: "milk", count: 2, price: None },
+        Item { name: "salt", count: 9, price: Some(0.80d) },
+    ]
+    print(add(db, [])?)                                                         // expect: 0
+    print(add(db, items)?)                                                      // expect: 3
+    print(add_others(db, ["", ""])?)                                            // expect: 0
+    print(add_others(db, ["", "oil", "", "rice"])?)                             // expect: 2
+
+    show(find(db, filter(None, None, None))?)
+    // expect: milk 2, oil 0, rice 0, salt 9, tea 5
+    show(find(db, Filter { name: None, least: Some(1), most: None, by: By.Count, backwards: true })?)
+    // expect: salt 9, tea 5, milk 2
+    show(find(db, Filter { name: None, least: None, most: Some(8), by: By.Price, backwards: false })?)
+    // expect: tea 5, milk 2, oil 0, rice 0
+    show(find(db, filter(Some("tea"), Some(1), Some(8)))?)                      // expect: tea 5
+
+    print(number(count(db, filter(None, None, None))?))                         // expect: 5
+    print(number(count(db, filter(None, Some(1), Some(8)))?))                   // expect: 2
+    print(number(count(db, filter(Some("tea"), None, Some(3)))?))               // expect: 0
+
+    print(any_of(db, None, None, false)?.len())                                 // expect: 5
+    print(any_of(db, Some("tea"), None, true)?.len())                           // expect: 4
+    print(any_of(db, None, Some(5), false)?.len())                              // expect: 2
+    print(number(letters(db)?))                                                 // expect: 6
+
+    print(change(db, "tea", None, None)?)                                       // expect: 0
+    print(change(db, "tea", Some(1), None)?)                                    // expect: 1
+    print(change(db, "tea", Some(3), Some(1.00d))?)                             // expect: 1
+    show(find(db, filter(Some("tea"), None, None))?)                            // expect: tea 3
+    return Ok(0)
+}
+
+fn main() {
+    match work() { Ok(_) => {}, Err(error) => print(error) }
+}

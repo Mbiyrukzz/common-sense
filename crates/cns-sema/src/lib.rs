@@ -15,5 +15,6 @@ mod natives;
 pub mod queries;
 mod tasks;
 mod types;
+mod ways;
 
 pub use check::check;

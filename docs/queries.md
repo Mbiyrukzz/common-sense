@@ -92,8 +92,14 @@ let order = match by { Name => sql"name", Count => sql"count desc" }
 db.all(sql"${query} order by ${order}")
 ```
 
-Here, these are four queries, and each has to be right. What happens in a loop counts once and not at all. From 100 on, and if a part comes from another function, the query is not
+Here, these are four queries, and each has to be right. From 100 on, and if a part comes from another function, the query is not
 checked. In this project, about 9 of 10 queries are written directly in the call.
+
+- What happens in a loop counts not at all, once, and twice if that makes another query. So a missing comma between two rows is found. If the number of rounds is written in the program,
+  it is exactly this one.
+- The same condition goes the same way each time, and a variable such as `has_where` or `is_first` has the value that it would really have.
+- If two conditions have to do with each other in another way, such as `is_big(count)` and `count < 2`, the compiler does not know whether both can be true. A mistake that needs both is
+  no error then, but `cns check` lists the query as not checked.
 
 `cns check` says what it could not check:
 
@@ -146,7 +152,7 @@ compiler says nothing about `null` in a query with a condition. PostgreSQL also 
 **The database itself is asked.** Knowing SQL as well as SQLite does would be more work than the whole compiler, and still not be the same. This way, the answer is that of the real
 run, with every function and every rule. The price is that PostgreSQL and MySQL need a server.
 
-**No wrong alarms.** An error stops the whole program, so it has to be certain. If something is only likely, the compiler says nothing. There are three rules for which a program can
+**No wrong alarms.** An error stops the whole program, so it has to be certain. If something is only likely, the compiler says nothing. There are four rules for which a program can
 work today and be rejected then. All of them can be followed with a small change:
 
 | Rule | Why | In this project |
@@ -154,6 +160,7 @@ work today and be rejected then. All of them can be followed with a small change
 | Tables come from the steps | otherwise, nobody but the running program knows them | 1 of 126 queries |
 | A column that allows `null` needs an Option | the table says that it can happen | 2 queries, both in tests |
 | A String does not fit into an `int` column | SQLite takes `"5"`, but not `"five"` | only where a test does it on purpose |
+| A function that puts a query together works with all its arguments | whoever calls it next year does not know that the List cannot be empty | none |
 
 **Trying queries out, and not only asking about them.** For `sum(count)`, SQLite says neither the type nor that it can be `null`. But if the compiler runs the query, both can be
 seen. This also answers what no simple rule could: `select price from items` can give `null`, and with `where price is not null` it cannot.
@@ -186,6 +193,12 @@ programs have one database.
 - An error in such a try only counts if it is about a text for a column with numbers, or a table that is not `strict`. All others, such as `malformed JSON`, come from the values that the
   compiler has made up.
 - Two `${...}` with the same variable always get the same value.
+- **Queries in several parts.** The compiler goes through the function without running it. What comes from outside is unknown, but always the same, and everything else has its value. At each
+  condition that has to do with a query, it goes on with both ways, and remembers what it has decided. Ways that no later statement can tell apart become one again. So a function
+  with sixty conditions that each add 1 to a number has 61 ways at the end, and not 2 to the power of 60.
+- **Only what can happen counts.** A mistake on such a way is an error if every decision on it stands alone, or if the others have left the function. If two of them look at the
+  same value and could be against each other, it only counts if a `sql"..."` in the query has no way on which it is right. Then one of them happens anyway.
+- It stops if there is too much of it: from 100 ways or 1000 parts in a query on, and after 50,000 steps. The worst function that I could think of takes 0.2 seconds and 18 MB.
 - A query without an end is stopped, and counts as fine. All tries of a query together have a limit too. If the steps fill a table with many thousands of rows, this ends the first try, and
   the compiler only knows the types that the table says.
 - **How much it finds.** In the test with random tables, the compiler rejects about 380 of 1920 queries, and each of them goes wrong with some random rows. It misses about 25 that go wrong
@@ -196,7 +209,7 @@ programs have one database.
   None was wrongly an error.
 - **It is fast.** Making four tables with a row in each takes 0.3 ms. Preparing a join takes 7 µs, and preparing and running one 10 µs. So 50 queries should take about 2 ms in all.
   Measured with step 1: `cns check` takes 7 ms instead of 5 for a program with 50 joins, and 26 instead of 21 for 500. Trying them out in step 2 takes longer, as there are several
-  tries for each: about 15 ms and 90 ms. The worst that I could think of takes 16 ms for one query: a join of six tables with 48 columns that allow `null`, and a column that never has a value.
+  tries for each: about 15 ms and 90 ms. Queries in several parts cost as much as others: 50 functions that can make 600 of them take 95 ms. The worst that I could think of takes 16 ms for one query: a join of six tables with 48 columns that allow `null`, and a column that never has a value.
   With a server, the new database takes [9 to 42 ms](databases.md#in-the-compiler-and-the-vm).
 - [`cns lsp`](editor.md) then runs a part of the program, which it never did before. Its document says what that part can do. The steps are the larger risk: a sort in SQLite
   can write gigabytes into a file, although the database is only in memory. So `cns lsp` and `cns check`, which never open a real database, give SQLite a limit for all of its memory, and
@@ -210,5 +223,7 @@ Each is finished with its tests and a part in the language reference before the 
    right and wrong ones. What is rejected is a `Failed` when it runs, and what is a `Failed` because of a name is rejected. All programs in this project still compile.
 2. *Done.* Types, `null`, and values that do not fit. *Test:* random tables and structs, filled with random rows. What is rejected goes wrong with some of these rows. The test also counts what
    goes wrong and was not rejected, which has to be rare.
-3. Queries that a function puts together. *Test:* random functions, which note each query they really make. The compiler knew all of them, or says that it did not check.
+3. *Done.* Queries that a function puts together. *Test:* random functions, which note each query they really make. The compiler knew all of them, or says that it did not check. What it
+   calls certain has really been there too. In 6480 such functions, this was true for all that came out after at most two rounds of a loop. Of these, it was certain about half, although
+   the conditions in there are far more tangled than what somebody would write.
 4. PostgreSQL and MySQL with `--database`. *Test:* as in 1 and 2, with both servers. Nothing is left behind there, also if `cns` is killed.

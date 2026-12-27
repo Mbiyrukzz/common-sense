@@ -2,11 +2,13 @@
 //!
 //! This only says what is written in the program. Whether it is right is for a database to say.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use cns_syntax::{Program as Source, STD_SQL, Span};
 
-use crate::hir::*;
+use crate::hir::{self, *};
+use crate::ways::{self, Bit, Follower, Literal, What};
 
 /// What a program does with databases. Functions of other packages only count if the project uses them.
 #[derive(Debug, Default)]
@@ -43,8 +45,9 @@ pub struct Query {
     /// The query itself.
     pub span: Span,
     pub wants: Wants,
-    /// Nothing if it depends on the run.
-    pub text: Option<Text>,
+    /// All queries that can get there, as the function can put them together in several ways. Nothing if they depend
+    /// on the run, or if there are too many.
+    pub texts: Option<Vec<Text>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -81,8 +84,32 @@ pub struct Text {
     pub values: Vec<Kind>,
     /// For each of them, the first one that is always the same, as it comes from the same variable.
     pub same: Vec<usize>,
-    /// Whether one of them stands for a List, which can have more values.
-    pub has_list: bool,
+    /// Whether there can be more of it, as one of the values is a List, or a part comes from a loop.
+    pub can_be_longer: bool,
+    /// Whether somebody can really ask this. If not, it only goes together as far as one can see.
+    pub is_certain: bool,
+    /// Where it is written, from its start to its end.
+    pub pieces: Vec<Piece>,
+}
+
+/// A text or value in a query. Between two values, there can be several texts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Piece {
+    /// The `sql"..."` that it is in.
+    pub from: Span,
+    /// Which one of the texts or values in there it is.
+    pub at: usize,
+    pub is_value: bool,
+}
+
+impl Text {
+    /// Whether a database gets the same, and it is written in the same places.
+    pub(crate) fn is_same(&self, other: &Text) -> bool {
+        self.texts == other.texts
+            && self.values == other.values
+            && self.same == other.same
+            && self.pieces == other.pieces
+    }
 }
 
 /// What a `${...}` in a query is, or a field.
@@ -106,11 +133,7 @@ pub fn find(program: &Program, source: &Source, whole: bool) -> Queries {
     let Some(sql) = source.std_module(STD_SQL) else {
         return Queries::default();
     };
-    let finder = Finder {
-        program,
-        source,
-        sql,
-    };
+    let finder = Finder::new(program, source, sql);
     let mut found = Queries::default();
     let mut seen = HashSet::new();
     let ids = 0..program.funcs.len();
@@ -124,20 +147,42 @@ pub fn find(program: &Program, source: &Source, whole: bool) -> Queries {
         if !needed[id] || finder.module(id) == sql {
             continue;
         }
+        let mut asked = Vec::new();
         walk(&func.body, &mut |piece| {
-            let Piece::Expr(expr) = piece else { return };
+            let hir::Piece::Expr(expr) = piece else {
+                return;
+            };
             // A generic function is here once for each type.
             if let Some(database) = finder.database(func, expr)
                 && !found.databases.iter().any(|all| all.span == database.span)
             {
                 found.databases.push(database);
             }
-            if let Some(query) = finder.query(expr)
-                && seen.insert((query.span.start, format!("{:?}", query.wants)))
+            if let Some((query, wants)) = finder.query(expr)
+                && seen.insert((query.span.start, format!("{wants:?}")))
             {
-                found.queries.push(query);
+                asked.push((query, wants));
             }
         });
+        let mut follower = Follower::new(&finder, func);
+        let alone = asked.iter().map(|(query, _)| follower.alone(query));
+        let alone: Vec<Option<Text>> = alone.collect();
+        // Most queries are written where somebody asks them.
+        let mut others = HashMap::new();
+        if alone.iter().any(Option::is_none) {
+            let places: Vec<&Expr> = asked.iter().map(|(query, _)| *query).collect();
+            others = follower.follow(&places).unwrap_or_default();
+        }
+        for ((query, wants), alone) in asked.into_iter().zip(alone) {
+            found.queries.push(Query {
+                span: query.span,
+                wants,
+                texts: match alone {
+                    Some(text) => Some(vec![text]),
+                    None => others.remove(&ways::id(query)),
+                },
+            });
+        }
     }
     found.databases.sort_by_key(|database| database.span.start);
     found.queries.sort_by_key(|query| query.span.start);
@@ -146,19 +191,15 @@ pub fn find(program: &Program, source: &Source, whole: bool) -> Queries {
 
 /// Where a query without values is written that has this text.
 pub fn written(text: &str, program: &Program, source: &Source) -> Option<Span> {
-    let finder = Finder {
-        program,
-        source,
-        sql: source.std_module(STD_SQL)?,
-    };
+    let finder = Finder::new(program, source, source.std_module(STD_SQL)?);
     let mut found = None;
     for func in &program.funcs {
         walk(&func.body, &mut |piece| {
-            if let Piece::Expr(expr) = piece
+            if let hir::Piece::Expr(expr) = piece
                 && found.is_none()
-                && let Some(query) = finder.text(expr)
-                && query.values.is_empty()
-                && query.texts[0] == text
+                && let Some(literal) = finder.literal(expr)
+                && literal.parts.is_empty()
+                && *literal.texts[0] == *text
             {
                 found = Some(expr.span);
             }
@@ -167,14 +208,191 @@ pub fn written(text: &str, program: &Program, source: &Source) -> Option<Span> {
     found
 }
 
-struct Finder<'a> {
+pub(crate) struct Finder<'a> {
     program: &'a Program,
     source: &'a Source,
     /// The module `std/sql`.
     sql: usize,
+    /// The type `Sql`, if the program has a query.
+    query: Option<Type>,
 }
 
-impl Finder<'_> {
+impl<'a> Finder<'a> {
+    fn new(program: &'a Program, source: &'a Source, sql: usize) -> Self {
+        let mut finder = Finder {
+            program,
+            source,
+            sql,
+            query: None,
+        };
+        let mut ids = 0..program.funcs.len();
+        let new = ids.find(|&id| finder.name_in_sql(id) == Some("new"));
+        finder.query = new.map(|id| program.funcs[id].ret);
+        finder
+    }
+
+    // For whoever follows the ways through a function.
+
+    pub fn name_in_sql(&self, id: FuncId) -> Option<&'a str> {
+        self.in_sql(id).map(|(name, _)| name)
+    }
+
+    pub fn query_type(&self) -> Option<Type> {
+        self.query
+    }
+
+    /// Whether there can be an `Sql` in a value of this type.
+    pub fn has_query(&self, ty: Type) -> bool {
+        let mut left = vec![ty];
+        let mut seen = HashSet::new();
+        while let Some(ty) = left.pop() {
+            if Some(ty) == self.query {
+                return true;
+            }
+            if !seen.insert(ty) {
+                continue;
+            }
+            match ty {
+                Type::Struct(id) => {
+                    left.extend(self.program.structs[id].fields.iter().map(|field| field.ty));
+                }
+                Type::Enum(id) => {
+                    let variants = self.program.enums[id].variants.iter();
+                    left.extend(variants.flat_map(|variant| &variant.payload));
+                }
+                Type::List(id) => left.push(self.program.lists[id].item),
+                Type::Map(id) => left.push(self.program.maps[id].value),
+                Type::Task(id) => left.push(self.program.tasks[id].result),
+                Type::Channel(id) => left.push(self.program.channels[id].item),
+                _ => {}
+            }
+        }
+        false
+    }
+
+    /// How many variants there are, if this is an enum.
+    pub fn variants(&self, ty: Type) -> usize {
+        match ty {
+            Type::Enum(id) => self.program.enums[id].variants.len(),
+            _ => 1,
+        }
+    }
+
+    pub fn type_at(&self, func: &Func, place: &Place) -> Type {
+        let own = func.locals[place.local].ty;
+        place.path.iter().fold(own, |ty, step| match (ty, step) {
+            (Type::Struct(id), Step::Field(field)) => self.program.structs[id].fields[*field].ty,
+            (Type::Enum(id), Step::Payload { variant, index }) => {
+                self.program.enums[id].variants[*variant].payload[*index]
+            }
+            _ => Type::Error,
+        })
+    }
+
+    /// Whether a function always gives the same for the same arguments.
+    pub fn gives_the_same(&self, func: FuncId) -> bool {
+        let needed = self.program.needed([func]);
+        let mut is_same = true;
+        for (func, _) in self.program.funcs.iter().zip(needed).filter(|(_, is)| *is) {
+            walk(&func.body, &mut |piece| {
+                if let hir::Piece::Expr(expr) = piece
+                    && let ExprKind::Native(native, _) = &expr.kind
+                {
+                    is_same &= ways::gives_the_same(*native);
+                }
+            });
+        }
+        is_same
+    }
+
+    /// If this is an `sql"..."`: its texts, and what is in `${...}`.
+    pub fn literal<'e>(&self, expr: &'e Expr) -> Option<Literal<'e>> {
+        let ("new", _, [Arg::Value(texts), Arg::Value(parts)]) = self.call(expr)? else {
+            return None;
+        };
+        let (ExprKind::List(texts), ExprKind::List(parts)) = (&texts.kind, &parts.kind) else {
+            return None;
+        };
+        let texts = texts.iter().map(|text| match &text.kind {
+            ExprKind::Str(text) => Some(Rc::from(text.as_str())),
+            _ => None,
+        });
+        let parts = parts.iter().map(|part| {
+            let ExprKind::Call(to_sql, args) = &part.kind else {
+                return None;
+            };
+            let Some(Arg::Value(value)) = args.first() else {
+                return None;
+            };
+            if Some(value.ty) == self.query {
+                return Some((value, None));
+            }
+            let (ty, is_list) = match value.ty {
+                Type::List(id) => (self.program.lists[id].item, true),
+                ty => (ty, false),
+            };
+            let kind = match self.field(ty)?.kind {
+                Kind::Enum(_) => Kind::Enum(self.names(*to_sql)),
+                kind => kind,
+            };
+            Some((value, Some((Rc::new(kind), is_list))))
+        });
+        Some(Literal {
+            texts: texts.collect::<Option<_>>()?,
+            parts: parts.collect::<Option<_>>()?,
+        })
+    }
+
+    /// What a database gets for these.
+    pub fn text(&self, bits: &[Bit]) -> Text {
+        let mut texts = vec![String::new()];
+        let mut values = Vec::new();
+        let mut from = Vec::new();
+        let mut lists = Vec::new();
+        let mut pieces = Vec::new();
+        for bit in bits {
+            pieces.push(Piece {
+                from: bit.from,
+                at: bit.at,
+                is_value: matches!(bit.what, What::Value { .. }),
+            });
+            match &bit.what {
+                What::Text(text) => texts.last_mut().unwrap().push_str(text),
+                What::Value {
+                    kind,
+                    is_list,
+                    value,
+                } => {
+                    if *is_list {
+                        lists.push(values.len());
+                    }
+                    values.push(Kind::clone(kind));
+                    from.push(value);
+                    texts.push(String::new());
+                }
+            }
+        }
+        for &i in &lists {
+            // As in `finished` of `std/sql`, a List has brackets around it.
+            let is_open = texts[i].trim().ends_with('(');
+            if !is_open || !texts[i + 1].trim().starts_with(')') {
+                texts[i].push('(');
+                texts[i + 1].insert(0, ')');
+            }
+        }
+        let first = |i: usize| from.iter().position(|other| *other == from[i]);
+        Text {
+            texts,
+            same: (0..values.len()).map(|i| first(i).unwrap_or(i)).collect(),
+            values,
+            can_be_longer: !lists.is_empty(),
+            is_certain: true,
+            pieces,
+        }
+    }
+
+    // The rest is for the search itself.
+
     /// The module that a function is in. There is one for each file.
     fn module(&self, id: FuncId) -> usize {
         let span = self.program.funcs[id].name_span;
@@ -182,7 +400,7 @@ impl Finder<'_> {
     }
 
     /// The name of a function in `std/sql`, and the types that it was made for.
-    fn in_sql(&self, id: FuncId) -> Option<(&str, &str)> {
+    fn in_sql(&self, id: FuncId) -> Option<(&'a str, &'a str)> {
         if self.module(id) != self.sql {
             return None;
         }
@@ -194,7 +412,7 @@ impl Finder<'_> {
     }
 
     /// If this calls a function in `std/sql`: its name, the types it was made for, and the arguments.
-    fn call<'e>(&self, expr: &'e Expr) -> Option<(&str, &str, &'e [Arg])> {
+    fn call<'e>(&self, expr: &'e Expr) -> Option<(&'a str, &'a str, &'e [Arg])> {
         let ExprKind::Call(func, args) = &expr.kind else {
             return None;
         };
@@ -273,7 +491,7 @@ impl Finder<'_> {
         let mut found = false;
         for (func, _) in self.program.funcs.iter().zip(needed).filter(|(_, is)| *is) {
             walk(&func.body, &mut |piece| {
-                if let Piece::Expr(expr) = piece
+                if let hir::Piece::Expr(expr) = piece
                     && let ExprKind::Native(native, _) = &expr.kind
                 {
                     found |= !native.effects().is_empty();
@@ -283,24 +501,32 @@ impl Finder<'_> {
         found
     }
 
-    fn query(&self, expr: &Expr) -> Option<Query> {
-        let (name, types, args) = self.call(expr)?;
-        let (of, name) = name.split_once('.')?;
-        let is_asked = matches!(of, "Database" | "Transaction");
-        let [_, Arg::Value(query)] = args else {
-            return None;
-        };
-        let wants = match name {
-            "run" => Wants::Nothing,
-            "all" => Wants::Rows("all", self.row(expr.ty, types)?),
-            "first" => Wants::Rows("first", self.row(expr.ty, types)?),
+    /// If this asks a database something, also in a new task: the query, and what it is for.
+    fn query<'e>(&self, expr: &'e Expr) -> Option<(&'e Expr, Wants)> {
+        let (func, query) = match &expr.kind {
+            ExprKind::Call(func, args) => match &args[..] {
+                [_, Arg::Value(query)] => (*func, query),
+                _ => return None,
+            },
+            ExprKind::Spawn(func, args) => match &args[..] {
+                [_, query] => (*func, query),
+                _ => return None,
+            },
             _ => return None,
         };
-        is_asked.then(|| Query {
-            span: query.span,
-            wants,
-            text: self.text(query),
-        })
+        let (name, types) = self.in_sql(func)?;
+        let (of, name) = name.split_once('.')?;
+        if !matches!(of, "Database" | "Transaction") {
+            return None;
+        }
+        let gives = self.program.funcs[func].ret;
+        let wants = match name {
+            "run" => Wants::Nothing,
+            "all" => Wants::Rows("all", self.row(gives, types)?),
+            "first" => Wants::Rows("first", self.row(gives, types)?),
+            _ => return None,
+        };
+        Some((query, wants))
     }
 
     /// What `all` and `first` make of a row, by what they give: a Result with a List or an Option.
@@ -323,67 +549,6 @@ impl Finder<'_> {
                 }
             }
             ty => Row::Value(self.field(ty)?),
-        })
-    }
-
-    /// The query, if this is an `sql"..."` of which all is known.
-    fn text(&self, expr: &Expr) -> Option<Text> {
-        let ("new", _, [Arg::Value(texts), Arg::Value(parts)]) = self.call(expr)? else {
-            return None;
-        };
-        let (ExprKind::List(texts), ExprKind::List(parts)) = (&texts.kind, &parts.kind) else {
-            return None;
-        };
-        let texts = texts.iter().map(|text| match &text.kind {
-            ExprKind::Str(text) => Some(text.clone()),
-            _ => None,
-        });
-        let mut texts: Vec<String> = texts.collect::<Option<_>>()?;
-        let mut values = Vec::new();
-        let mut places: Vec<Option<&Place>> = Vec::new();
-        let mut has_list = false;
-        for (i, part) in parts.iter().enumerate() {
-            let ExprKind::Call(to_sql, args) = &part.kind else {
-                return None;
-            };
-            let Some(Arg::Value(value)) = args.first() else {
-                return None;
-            };
-            let ty = match value.ty {
-                Type::List(id) => {
-                    has_list = true;
-                    // As in `finished` of `std/sql`, a List has brackets around it.
-                    let is_open = texts[i].trim().ends_with('(');
-                    if !is_open || !texts[i + 1].trim().starts_with(')') {
-                        texts[i].push('(');
-                        texts[i + 1].insert(0, ')');
-                    }
-                    self.program.lists[id].item
-                }
-                ty => ty,
-            };
-            places.push(match &value.kind {
-                ExprKind::Place(place) => Some(place),
-                _ => None,
-            });
-            values.push(match self.field(ty)?.kind {
-                Kind::Enum(_) => Kind::Enum(self.names(*to_sql)),
-                kind => kind,
-            });
-        }
-        let is_same = |a: &Place, b: &Place| a.local == b.local && a.path == b.path;
-        let same = places.iter().enumerate().map(|(i, place)| {
-            let mut before = places[..i].iter();
-            let first =
-                before.position(|other| other.zip(*place).is_some_and(|(a, b)| is_same(a, b)));
-            first.unwrap_or(i)
-        });
-        let same = same.collect();
-        Some(Text {
-            texts,
-            values,
-            same,
-            has_list,
         })
     }
 
@@ -428,7 +593,7 @@ impl Finder<'_> {
                 continue;
             }
             walk(&self.program.funcs[id].body, &mut |piece| {
-                if let Piece::Expr(expr) = piece
+                if let hir::Piece::Expr(expr) = piece
                     && let ExprKind::Str(name) = &expr.kind
                     && !names.contains(name)
                 {
@@ -488,7 +653,7 @@ fn is_fixed_variable<'f>(
     }
     let mut given = Vec::new();
     walk(&func.body, &mut |piece| {
-        if let Piece::Stmt(stmt) = piece
+        if let hir::Piece::Stmt(stmt) = piece
             && let StmtKind::Set(place, value) = &stmt.kind
             && place.local == id
         {

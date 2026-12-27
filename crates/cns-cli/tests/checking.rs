@@ -1142,3 +1142,203 @@ fn main() {{\n    match sql.memory([\n        {steps}\n    ]) {{ Ok(db) => ask(d
         assert!(one.text.contains(helps), "{call}: {err}");
     }
 }
+
+/// What the compiler says about a function with queries that it puts together.
+enum Says {
+    Nothing,
+    /// The code, and a part of the message. The mark says where.
+    Mistake(&'static str, &'static str),
+    /// Why the last query is not checked.
+    NotChecked(&'static str),
+}
+
+#[test]
+fn queries_that_a_function_puts_together() {
+    use Says::*;
+    const RUN: &str = "they depend on the run";
+    const DOUBT: &str = "one way to put them together is wrong, if it can happen";
+    let start = "import std/sql
+
+struct Item: sql.Row { name: String, count: Int }
+struct Part { text: Sql, is_end: Bool }
+enum By { Name, Count, Both }
+fn is_big(n: Int) -> Bool { return n > 5 }
+fn same(part: take Sql) -> Sql { return part }
+";
+    let many: String = (0..7)
+        .map(|i| {
+            format!(
+                "    if n % {} == 1 {{ query += sql\" or count = {i}\" }}\n",
+                i + 2
+            )
+        })
+        .collect();
+    let doubled = "    query += query\n".repeat(40);
+    let tests = [
+        // A mistake in one part. The whole query is in the message.
+        (
+            "if a { query += sql\" where «cuont» = 1\" }".to_string(),
+            Mistake("E0801", "did you mean `count`?"),
+        ),
+        (
+            "if a { query += sql\" where «cuont» = 1\" }".to_string(),
+            Mistake("E0801", "here, the query is `select * from items where cuont = 1`"),
+        ),
+        // Before and behind it, there are others with values.
+        (
+            "query += sql\" where count = ${n}\" + sql\" and name = ${name} or «cuont» = ${n}\"\n    query += sql\" or false\""
+                .to_string(),
+            Mistake("E0801", "count = ${...} and name = ${...} or cuont = ${...} or false`"),
+        ),
+        // Two that do not go together.
+        (
+            "if a { query += sql\" where count = 1\" }\n    if b { query += sql\" «where» count = 2\" }"
+                .to_string(),
+            Mistake("E0801", "a mistake in its grammar"),
+        ),
+        (
+            "if a { query += sql\" where count = 1\" }\n    if !a { query += sql\" where count = 2\" }"
+                .to_string(),
+            Nothing,
+        ),
+        (
+            "if n > 5 { query += sql\" where count = 1\" }\n    if n <= 5 { query += sql\" where count = 2\" }"
+                .to_string(),
+            Nothing,
+        ),
+        (
+            "if n > 5 { query += sql\" where count = 1\" }\n    if n >= 5 { query += sql\" «where» count = 2\" }"
+                .to_string(),
+            Mistake("E0801", "a mistake in its grammar"),
+        ),
+        // Nobody sees here that both cannot be true.
+        (
+            "if is_big(n) { query += sql\" where count = 1\" }\n    if n < 2 { query += sql\" where count = 2\" }"
+                .to_string(),
+            NotChecked(DOUBT),
+        ),
+        // But this is wrong with and without the other one.
+        (
+            "if is_big(n) { query += sql\" where «cuont» = 1\" }\n    if n < 2 { query += sql\" order by name\" }"
+                .to_string(),
+            Mistake("E0801", "here, the query is `select * from items where cuont = 1`"),
+        ),
+        // One of the ways leaves the function.
+        (
+            "if a { query += sql\" where count = 1\" }\n    if a && b { return Ok([]) }\n    \
+             if b { query += sql\" where count = 2\" }"
+                .to_string(),
+            Nothing,
+        ),
+        // In a variable of its own, a struct, and a List.
+        (
+            "let order = match by { Name => sql\"name\", Count => sql\"«cuont»\", Both => sql\"name, count\" }\n    \
+             query += sql\" order by ${order}\""
+                .to_string(),
+            Mistake("E0801", "here, the query is `select * from items order by cuont`"),
+        ),
+        (
+            "let part = Part { text: sql\" where «cuont» = 1\", is_end: a }\n    query += part.text"
+                .to_string(),
+            Mistake("E0801", "did you mean `count`?"),
+        ),
+        (
+            "var parts: List<Sql> = [sql\"count = 1\"]\n    if a { parts.push(sql\"«cuont» = 2\") }\n    \
+             query += sql\" where false\"\n    for part in parts { query += sql\" or ${part}\" }"
+                .to_string(),
+            Mistake("E0801", "where false or count = 1 or cuont = 2`"),
+        ),
+        // Loops: with nothing in the List, with one, and with two.
+        (
+            "query = sql\"insert into items values \"\n    \
+             for i, one in names { if i > 0 { query += sql\", \" }\n query += sql\"(${one}, 1)\" }\n    \
+             query += sql\" «returning» *\""
+                .to_string(),
+            Mistake("E0801", "here, the query is `insert into items values returning *`"),
+        ),
+        (
+            "if names.len() == 0 { return Ok([]) }\n    query = sql\"insert into items values \"\n    \
+             for i, one in names { if i > 0 { query += sql\", \" }\n query += sql\"(${one}, 1)\" }\n    \
+             query += sql\" returning *\""
+                .to_string(),
+            Nothing,
+        ),
+        (
+            "if names.len() == 0 { return Ok([]) }\n    query = sql\"insert into items values \"\n    \
+             for one in names { query += sql\"«(»${one}, 1)\" }\n    query += sql\" returning *\""
+                .to_string(),
+            Mistake("E0801", "values (${...}, 1)(${...}, 1) returning *`"),
+        ),
+        // Too many of them, too long, and a part from somebody else.
+        (many.trim().to_string(), NotChecked(RUN)),
+        (doubled.trim().to_string(), NotChecked(RUN)),
+        ("query += more".to_string(), NotChecked(RUN)),
+        ("query += same(sql\" where cuont = 1\")".to_string(), NotChecked(RUN)),
+        ("if a { query += same(sql\"\") }".to_string(), NotChecked(RUN)),
+    ];
+    for (body, says) in tests {
+        let end = "    return db.all(query)";
+        let written = format!("    {body}\n{end}").replace(['«', '»'], "");
+        let source = format!(
+            "{start}
+fn ask(db: sql.Database, a: Bool, b: Bool, n: Int, name: String, by: By, names: List<String>, more: Sql) -> Result<List<Item>, sql.Error> {{
+    var query = sql\"select * from items\"
+{written}
+}}
+
+fn main() {{
+    match sql.memory([sql\"create table items (name text primary key, count int not null) strict\"]) {{
+        Ok(_) => print(\"ok\")
+        Err(error) => print(error)
+    }}
+}}
+"
+        );
+        let dir = folder("parts", &[("main.cns", &source)]);
+        let started = Instant::now();
+        let (exit, out, err) = cns(&dir, &["check", "main.cns"]);
+        assert!(started.elapsed() < Duration::from_secs(5), "{body}");
+        let first = source
+            .lines()
+            .position(|line| line.starts_with("    var query"))
+            .unwrap()
+            + 2;
+        let (code, what) = match says {
+            Nothing => {
+                assert_eq!((exit, out.as_str()), (0, "no errors\n"), "{body}\n{err}");
+                continue;
+            }
+            NotChecked(why) => {
+                let line = first + body.lines().count();
+                let expected =
+                    format!("no errors\nnot checked: 1 of 1 queries\n    {why}: main.cns:{line}\n");
+                assert_eq!((exit, out), (0, expected), "{body}\n{err}");
+                continue;
+            }
+            Mistake(code, what) => (code, what),
+        };
+        let all = shown(&err);
+        let [one] = &all[..] else {
+            panic!("{body}: {err}")
+        };
+        assert!(one.text.contains(what), "{body}: {err}");
+        assert_eq!(one.code, code, "{body}");
+        // Without a mark, it is about the query as a whole.
+        let marked = format!("    {body}");
+        let place = marked.lines().enumerate().find_map(|(at, line)| {
+            let start = line.chars().position(|c| c == '«')?;
+            let end = line.chars().position(|c| c == '»')?;
+            (end > start + 1).then_some((first + at, start + 1, end - start - 1))
+        });
+        let query = (
+            first + body.lines().count(),
+            end.find("query").unwrap() + 1,
+            5,
+        );
+        assert_eq!(
+            (one.line, one.column, one.length),
+            place.unwrap_or(query),
+            "{body}: {err}"
+        );
+    }
+}
