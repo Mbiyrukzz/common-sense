@@ -56,8 +56,9 @@ fn every_program_does_the_same() {
             .lines()
             .find_map(|line| line.strip_prefix("// options: "));
         let mut options: Vec<&str> = options.unwrap_or_default().split_whitespace().collect();
-        if program.ends_with("stock/src/main.cns") {
-            // A real run of this server would only end when somebody stops it.
+        let servers = ["stock/src/main.cns", "signup/src/main.cns"];
+        if servers.iter().any(|server| program.ends_with(server)) {
+            // A real run of these would only end when somebody stops it.
             options.extend(["--now", "2026-12-24T09:30:00Z"]);
         }
         let folder = dir.join(i.to_string());
