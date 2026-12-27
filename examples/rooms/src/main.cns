@@ -1,0 +1,43 @@
+// Books rooms. `ADMIN` says which token the admin has:
+//
+//     ADMIN=secret cns run
+//     curl localhost:8080/rooms -H 'authorization: Bearer secret' -d '{"name": "attic", "seats": 4}'
+//     curl localhost:8080/rooms?seats=2 -H 'authorization: Bearer secret'
+
+import std/http
+import std/sql
+import api
+import store
+
+fn main() {
+    match start() {
+        Ok(count) => print("answered ${count} requests")
+        Err(why) => print("cannot start: ${why}")
+    }
+}
+
+fn start() -> Result<Int, String> {
+    let port = match env("PORT", "8080").parse_int() {
+        Some(port) => port
+        None => return Err("PORT is not a number")
+    }
+    let token = match Env.get("ADMIN") { Some(token) => token, None => return Err("ADMIN has to be the token of the admin") }
+    return match open(env("DATABASE", "rooms.db"), token) {
+        Ok(db) => http.serve(port, api.Api { db: db })
+        Err(error) => Err("${error}")
+    }
+}
+
+fn open(path: String, token: String) -> Result<sql.Database, sql.Error> {
+    let db = sql.open(path, store.tables())?
+    match store.add_person(db, "admin", token, true) {
+        Ok(_) => {}
+        // The one from last time.
+        Err(error) => match error { Exists(_) => {}, _ => return Err(error) }
+    }
+    return Ok(db)
+}
+
+fn env(name: String, otherwise: String) -> String {
+    return match Env.get(name) { Some(value) => value, None => otherwise }
+}

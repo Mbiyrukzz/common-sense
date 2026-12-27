@@ -1,0 +1,73 @@
+// Tries out what is read and what comes of it:
+//
+//     cns test
+
+import html
+import markdown
+import page
+
+fn show(text: String) -> Result<String, String> {
+    return match markdown.parse(text, 1) {
+        Ok(blocks) => Ok(html.blocks(blocks))
+        Err(mistake) => Err("${mistake.line}: ${mistake.why}")
+    }
+}
+
+fn mistake(text: String) -> String {
+    return match show(text) { Ok(_) => "none", Err(why) => why }
+}
+
+test "what can be in a line" {
+    assert(show("a **b *c* d** e")? == "<p>a <strong>b <em>c</em> d</strong> e</p>")
+    assert(show("[a `b`](c.html)")? == "<p><a href=\"c.html\">a <code>b</code></a></p>")
+    // What is in code is only a text.
+    assert(show("`**a** <b>`")? == "<p><code>**a** &lt;b&gt;</code></p>")
+}
+
+test "marks without an end are a text" {
+    for text in ["2 * 3 * 4", "a ** b", "[a](b", "[a] (b)", "`a", "*"] { assert(show(text)? == "<p>${text}</p>") }
+}
+
+test "nothing from a page can become HTML" {
+    assert(show("<script>&")? == "<p>&lt;script&gt;&amp;</p>")
+    assert(show("[a](\"onclick=\"b)")? == "<p><a href=\"&quot;onclick=&quot;b\">a</a></p>")
+}
+
+test "blocks" {
+    assert(show("# A\n\nb\nc\n\n- d\n- e")? == "<h1>A</h1>\n<p>b c</p>\n<ul><li>d</li>\n<li>e</li></ul>")
+    assert(show("> a\n>\n> - b")? == "<blockquote><p>a</p>\n<ul><li>b</li></ul></blockquote>")
+    assert(show("```\n  a\n\n# b\n```")? == "<pre><code>  a\n\n# b</code></pre>")
+    assert(show("1. a\n2. b\n2. c")? == "<ol><li>a</li>\n<li>b</li></ol>\n<p>2. c</p>")
+    assert(show("|a|b|\n|-|-|\n|c|d|")? == "<table><tr><th>a</th><th>b</th></tr>\n<tr><td>c</td><td>d</td></tr></table>")
+}
+
+test "a mistake says where it is" {
+    assert(mistake("a\n\n####### b") == "3: a heading has one to six `#`, and a space after them")
+    assert(mistake("a\n\n```\nb") == "3: this code has no end")
+    assert(mistake("> a\n>\n> ```") == "3: this code has no end")
+    assert(mistake("|a|b|\n|-|-|\n|c|") == "3: this row has 1 cells, but the first one has 2")
+}
+
+test "what the first lines say" {
+    match page.parse("tea", "title: Tea: all of it\ndate: 2026-12-24\ntags: a, b\n\n# Tea") {
+        Ok(tea) => {
+            assert(tea.title == "Tea: all of it" && tea.date == Date.new(2026, 12, 24))
+            assert(tea.tags.join("+") == "a+b" && tea.minutes() == 1)
+        }
+        Err(_) => assert(false)
+    }
+    for wrong in ["", "title: a", "title: a\ndate: today", "title: a\ncolor: red", "title a"] {
+        match page.parse("tea", wrong) { Ok(_) => assert(false), Err(_) => {} }
+    }
+}
+
+test "the newest page comes first" {
+    var pages: List<page.Page> = []
+    for i, day in ["2026-12-01", "2026-12-24", "2026-12-24", "2025-01-01"] {
+        match page.parse("p${i}", "title: a\ndate: ${day}") { Ok(one) => pages.push(copy(one)), Err(_) => assert(false) }
+    }
+    page.sort(mut pages)
+    var names: List<String> = []
+    for one in pages { names.push(one.name) }
+    assert(names.join(" ") == "p1 p2 p0 p3")
+}

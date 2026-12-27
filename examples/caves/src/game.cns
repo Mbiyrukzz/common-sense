@@ -1,0 +1,319 @@
+// The rules: who is where, and what happens in each turn.
+
+import cave
+import random
+
+pub enum Kind {
+    Rat
+    Goblin
+    Troll
+
+    fn name(self) -> String {
+        return match self { Rat => "rat", Goblin => "goblin", Troll => "troll" }
+    }
+
+    fn letter(self) -> String {
+        return match self { Rat => "r", Goblin => "g", Troll => "T" }
+    }
+
+    fn health(self) -> Int {
+        return match self { Rat => 3, Goblin => 7, Troll => 16 }
+    }
+
+    fn strength(self) -> Int {
+        return match self { Rat => 1, Goblin => 3, Troll => 6 }
+    }
+}
+
+pub struct Monster {
+    kind: Kind
+    at: cave.Place
+    health: Int
+    // It sleeps until it sees somebody.
+    is_awake: Bool
+}
+
+pub enum Thing {
+    Gold(Int)
+    Potion
+    Sword
+}
+
+pub struct Item {
+    thing: Thing
+    at: cave.Place
+}
+
+pub enum Move {
+    // Also hits whoever stands there.
+    Go(cave.Way)
+    Drink
+    // Down the stairs.
+    Leave
+    Wait
+}
+
+pub enum State {
+    Playing
+    // By what.
+    Dead(String)
+    Won
+}
+
+pub struct Hero {
+    at: cave.Place
+    health: Int
+    strength: Int
+    gold: Int
+    potions: Int
+}
+
+pub struct Game {
+    cave: cave.Cave
+    hero: Hero
+    monsters: List<Monster>
+    items: List<Item>
+    level: Int
+    turns: Int
+    state: State
+    // What has happened, for whoever plays.
+    news: List<String>
+    private seen: List<Bool>
+    private random: random.Random
+
+    pub fn new(seed: Int) -> Game {
+        var numbers = random.Random.new(seed)
+        let first = cave.Cave.new(60, 18, mut numbers)
+        let start = copy(first.rooms[0])
+        var game = Game {
+            cave: first
+            hero: Hero { at: start, health: most_health(), strength: 3, gold: 0, potions: 1 }
+            monsters: []
+            items: []
+            level: 1
+            turns: 0
+            state: State.Playing
+            news: []
+            seen: []
+            random: numbers
+        }
+        game.fill()
+        game.look()
+        return game
+    }
+
+    // Puts monsters and things into the rooms of a new cave.
+    fn fill(mut self) {
+        self.monsters = []
+        self.items = []
+        self.seen = []
+        for _ in 0..self.cave.width * self.cave.height { self.seen.push(false) }
+        for i, room in self.cave.rooms {
+            // Nobody waits where the hero comes in.
+            if i == 0 { continue }
+            if self.random.chance(40 + 10 * self.level) {
+                let kind = self.any_kind()
+                self.monsters.push(Monster { kind: kind, at: copy(room), health: kind.health(), is_awake: false })
+            }
+            let place = cave.Place { x: room.x + 1, y: room.y }
+            let roll = self.random.below(100)
+            if roll < 45 {
+                self.items.push(Item { thing: Thing.Gold(self.random.between(5, 20 * self.level)), at: place })
+            } else if roll < 65 {
+                self.items.push(Item { thing: Thing.Potion, at: place })
+            } else if roll < 73 {
+                self.items.push(Item { thing: Thing.Sword, at: place })
+            }
+        }
+    }
+
+    fn any_kind(mut self) -> Kind {
+        let roll = self.random.below(100) + 12 * self.level
+        if roll < 60 { return Kind.Rat }
+        if roll < 105 { return Kind.Goblin }
+        return Kind.Troll
+    }
+
+    // One turn: first the hero, then everybody else.
+    pub fn play(mut self, move: Move) {
+        self.news = []
+        match self.state { Playing => {}, _ => return }
+        self.turns += 1
+        match move {
+            Go(way) => self.go(way)
+            Drink => self.drink()
+            Leave => self.leave()
+            Wait => {}
+        }
+        self.wake()
+        // The hero does not move any more in this turn, so the way there is the same for all.
+        var goals: List<cave.Place> = []
+        for monster in self.monsters {
+            if monster.is_awake && goals.len() == 0 { goals.push(copy(self.hero.at)) }
+        }
+        if goals.len() > 0 {
+            let ways = self.cave.distances(goals)
+            for i in 0..self.monsters.len() { self.monster_turn(i, ways) }
+        }
+        self.look()
+    }
+
+    fn go(mut self, way: cave.Way) {
+        let to = self.hero.at.next(way)
+        match self.monster_at(to) {
+            Some(i) => self.hit(i)
+            None => {
+                if self.cave.at(to) == cave.Tile.Rock { return }
+                self.hero.at = to
+                self.collect()
+            }
+        }
+    }
+
+    pub fn monster_at(self, place: cave.Place) -> Option<Int> {
+        for i, monster in self.monsters {
+            if monster.at.is(place) { return Some(i) }
+        }
+        return None
+    }
+
+    fn hit(mut self, i: Int) {
+        let name = self.monsters[i].kind.name()
+        let damage = self.random.between(1, self.hero.strength)
+        self.monsters[i].health -= damage
+        self.monsters[i].is_awake = true
+        if self.monsters[i].health > 0 {
+            self.news.push("you hit the ${name}")
+            return
+        }
+        self.news.push("you kill the ${name}")
+        let _ = self.monsters.remove(i)
+    }
+
+    // What lies here now belongs to the hero.
+    fn collect(mut self) {
+        var found = -1
+        for i, item in self.items {
+            if item.at.is(self.hero.at) { found = i }
+        }
+        if found == -1 { return }
+        let item = self.items.remove(found)
+        match item.thing {
+            Gold(count) => {
+                self.hero.gold += count
+                self.news.push("you find ${count} gold")
+            }
+            Potion => {
+                self.hero.potions += 1
+                self.news.push("you find a potion")
+            }
+            Sword => {
+                self.hero.strength += 2
+                self.news.push("you find a better sword")
+            }
+        }
+    }
+
+    fn drink(mut self) {
+        if self.hero.potions == 0 {
+            self.news.push("there is no potion left")
+            return
+        }
+        self.hero.potions -= 1
+        self.hero.health += 12
+        if self.hero.health > most_health() { self.hero.health = most_health() }
+        self.news.push("you feel better")
+    }
+
+    fn leave(mut self) {
+        if self.cave.at(self.hero.at) != cave.Tile.Stairs {
+            self.news.push("there are no stairs here")
+            return
+        }
+        if self.level == last_level() {
+            self.state = State.Won
+            return
+        }
+        self.level += 1
+        self.cave = cave.Cave.new(self.cave.width, self.cave.height, mut self.random)
+        self.hero.at = copy(self.cave.rooms[0])
+        self.fill()
+        self.news.push("you go down to level ${self.level}")
+    }
+
+    // Those that see the hero go there from now on.
+    fn wake(mut self) {
+        for i, monster in self.monsters {
+            if monster.is_awake || monster.at.steps_to(self.hero.at) > 8 { continue }
+            if !self.cave.sees(monster.at, self.hero.at) { continue }
+            self.monsters[i].is_awake = true
+            self.news.push("a ${monster.kind.name()} sees you")
+        }
+    }
+
+    fn monster_turn(mut self, i: Int, ways: cave.Distances) {
+        match self.state { Playing => {}, _ => return }
+        let hero = copy(self.hero.at)
+        let at = copy(self.monsters[i].at)
+        if !self.monsters[i].is_awake { return }
+        if at.steps_to(hero) == 1 {
+            let damage = self.random.between(0, self.monsters[i].kind.strength())
+            let name = self.monsters[i].kind.name()
+            if damage == 0 { return }
+            self.hero.health -= damage
+            self.news.push("the ${name} hits you")
+            if self.hero.health <= 0 { self.state = State.Dead("a ${name} on level ${self.level}") }
+            return
+        }
+        match ways.way(at) {
+            Some(way) => {
+                let to = at.next(way)
+                match self.monster_at(to) { Some(_) => {}, None => self.monsters[i].at = to }
+            }
+            None => {}
+        }
+    }
+
+    // Remembers what can be seen from here.
+    fn look(mut self) {
+        for y in self.hero.at.y - 7..self.hero.at.y + 8 {
+            for x in self.hero.at.x - 12..self.hero.at.x + 13 {
+                if x < 0 || y < 0 || x >= self.cave.width || y >= self.cave.height { continue }
+                if self.cave.sees(self.hero.at, cave.Place { x: x, y: y }) { self.seen[y * self.cave.width + x] = true }
+            }
+        }
+    }
+
+    pub fn has_seen(self, place: cave.Place) -> Bool { return self.seen[place.y * self.cave.width + place.x] }
+
+    pub fn view(self) -> String {
+        var lines: List<String> = []
+        for y in 0..self.cave.height {
+            var line: List<String> = []
+            for x in 0..self.cave.width { line.push(self.letter(cave.Place { x: x, y: y })) }
+            lines.push(line.join(""))
+        }
+        let hero = copy(self.hero)
+        lines.push("level ${self.level}  health ${hero.health}  strength ${hero.strength}  gold ${hero.gold}  potions ${hero.potions}")
+        return lines.join("\n")
+    }
+
+    fn letter(self, place: cave.Place) -> String {
+        if self.hero.at.is(place) { return "@" }
+        if !self.has_seen(place) { return " " }
+        match self.monster_at(place) {
+            Some(i) => { if self.cave.sees(self.hero.at, place) { return self.monsters[i].kind.letter() } }
+            None => {}
+        }
+        for item in self.items {
+            if item.at.is(place) {
+                return match item.thing { Gold(_) => "$", Potion => "!", Sword => "/" }
+            }
+        }
+        return match self.cave.at(place) { Rock => "#", Floor => ".", Stairs => ">" }
+    }
+}
+
+pub fn most_health() -> Int { return 30 }
+
+pub fn last_level() -> Int { return 4 }

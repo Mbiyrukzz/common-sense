@@ -1,0 +1,46 @@
+// Plays the game. It only knows what the hero has seen.
+
+import cave
+import game
+
+pub fn choose(current: game.Game) -> game.Move {
+    if current.hero.health < 12 && current.hero.potions > 0 { return game.Move.Drink }
+    // Whoever is near does not go away.
+    for way in cave.ways() {
+        match current.monster_at(current.hero.at.next(way)) {
+            Some(_) => return game.Move.Go(way)
+            None => {}
+        }
+    }
+    let goals = goals(current)
+    if goals.len() == 0 { return game.Move.Leave }
+    return match current.cave.distances(goals).way(current.hero.at) {
+        Some(way) => game.Move.Go(way)
+        None => game.Move.Leave
+    }
+}
+
+// Things first, then places from where there is something new to see, and then the stairs.
+fn goals(current: game.Game) -> List<cave.Place> {
+    var found: List<cave.Place> = []
+    for item in current.items {
+        if current.has_seen(item.at) { found.push(copy(item.at)) }
+    }
+    if found.len() > 0 { return found }
+
+    var stairs: List<cave.Place> = []
+    for y in 1..current.cave.height - 1 {
+        for x in 1..current.cave.width - 1 {
+            let place = cave.Place { x: x, y: y }
+            if !current.has_seen(place) || current.cave.at(place) == cave.Tile.Rock { continue }
+            if current.cave.at(place) == cave.Tile.Stairs { stairs.push(copy(place)) }
+            var is_edge = false
+            for way in cave.ways() {
+                if !current.has_seen(place.next(way)) { is_edge = true }
+            }
+            if is_edge { found.push(place) }
+        }
+    }
+    if found.len() > 0 { return found }
+    return stairs
+}

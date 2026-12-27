@@ -1,0 +1,148 @@
+// What is in the database, and all queries. Nothing here knows about HTTP.
+
+import std/sql
+
+pub struct Person: sql.Row {
+    id: Int
+    name: String
+    is_admin: Bool
+}
+
+pub struct Room: sql.Row + ToJson {
+    id: Int
+    name: String
+    seats: Int
+}
+
+pub struct Booking: sql.Row + ToJson {
+    id: Int
+    room: String
+    person: String
+    title: String
+    starts: Time
+    ends: Time
+}
+
+// How much a room is used.
+pub struct Use: sql.Row + ToJson {
+    room: String
+    bookings: Int
+    minutes: Int
+}
+
+// What somebody wants to book.
+pub struct Wish: FromJson + ToJson {
+    room: String
+    title: String
+    starts: Time
+    ends: Time
+}
+
+// What came of it.
+pub enum Outcome {
+    Booked(Int)
+    NoRoom
+    // The booking that is there already.
+    Taken(Booking)
+}
+
+pub fn tables() -> List<Sql> {
+    return [
+        sql"
+            create table people (
+                id integer primary key,
+                name text not null unique,
+                token text not null unique,
+                is_admin int not null
+            ) strict",
+        sql"create table rooms (id integer primary key, name text not null unique, seats int not null check (seats > 0)) strict",
+        sql"
+            create table bookings (
+                id integer primary key,
+                room int not null references rooms,
+                person int not null references people,
+                title text not null,
+                starts text not null,
+                ends text not null,
+                check (starts < ends)
+            ) strict",
+        sql"create index bookings_of_a_room on bookings (room, starts)",
+    ]
+}
+
+pub fn person(db: sql.Database, token: String) -> Result<Option<Person>, sql.Error> {
+    return db.first(sql"select id, name, is_admin from people where token = ${token}")
+}
+
+pub fn add_person(db: sql.Database, name: String, token: String, is_admin: Bool) -> Result<Int, sql.Error> {
+    return db.run(sql"insert into people (name, token, is_admin) values (${name}, ${token}, ${is_admin})")
+}
+
+pub fn add_room(db: sql.Database, name: String, seats: Int) -> Result<Int, sql.Error> {
+    return db.run(sql"insert into rooms (name, seats) values (${name}, ${seats})")
+}
+
+pub fn rooms(db: sql.Database, seats: Int) -> Result<List<Room>, sql.Error> {
+    return db.all(sql"select id, name, seats from rooms where seats >= ${seats} order by seats, name")
+}
+
+// Those that nobody has booked at any moment from `starts` to `ends`.
+pub fn free_rooms(db: sql.Database, seats: Int, starts: Time, ends: Time) -> Result<List<Room>, sql.Error> {
+    return db.all(sql"
+        select id, name, seats from rooms
+        where seats >= ${seats} and not exists (
+            select 1 from bookings where room = rooms.id and starts < ${ends} and ends > ${starts}
+        )
+        order by seats, name")
+}
+
+// All columns of a booking, with names instead of numbers.
+fn bookings_where(condition: Sql) -> Sql {
+    return sql"
+        select b.id, r.name as room, p.name as person, b.title, b.starts, b.ends
+        from bookings b join rooms r on r.id = b.room join people p on p.id = b.person
+        where ${condition} order by b.starts, r.name"
+}
+
+pub fn bookings(db: sql.Database, day: Date, room: Option<String>) -> Result<List<Booking>, sql.Error> {
+    var condition = sql"b.starts < ${day.add_days(1).start()} and b.ends > ${day.start()}"
+    match room {
+        Some(name) => condition += sql" and r.name = ${name}"
+        None => {}
+    }
+    return db.all(bookings_where(condition))
+}
+
+// Two requests for the same hour can arrive at the same moment. So looking and booking are one transaction.
+pub fn book(db: sql.Database, person: Person, wish: Wish) -> Result<Outcome, sql.Error> {
+    let change = db.begin()?
+    let found: Option<Int> = change.first(sql"select id from rooms where name = ${wish.room}")?
+    let room = match found { Some(id) => id, None => return Ok(Outcome.NoRoom) }
+    let taken: Option<Booking> = change.first(bookings_where(sql"
+        b.room = ${room} and b.starts < ${wish.ends} and b.ends > ${wish.starts}"))?
+    match taken {
+        Some(other) => return Ok(Outcome.Taken(other))
+        None => {}
+    }
+    let id: Option<Int> = change.first(sql"
+        insert into bookings (room, person, title, starts, ends)
+        values (${room}, ${person.id}, ${wish.title}, ${wish.starts}, ${wish.ends})
+        returning id")?
+    change.commit()?
+    return Ok(match id { Some(id) => Outcome.Booked(id), None => Outcome.NoRoom })
+}
+
+// Only one's own, unless one is an admin. Tells whether there was such a booking.
+pub fn cancel(db: sql.Database, person: Person, id: Int) -> Result<Bool, sql.Error> {
+    let count = db.run(sql"delete from bookings where id = ${id} and (person = ${person.id} or ${person.is_admin})")?
+    return Ok(count == 1)
+}
+
+// From the first day on, and up to the last one, which is left out.
+pub fn use_of_rooms(db: sql.Database, first: Date, last: Date) -> Result<List<Use>, sql.Error> {
+    return db.all(sql"
+        select r.name as room, count(b.id) as bookings,
+            coalesce(sum((unixepoch(b.ends) - unixepoch(b.starts)) / 60), 0) as minutes
+        from rooms r left join bookings b on b.room = r.id and b.starts >= ${first.start()} and b.starts < ${last.start()}
+        group by r.id order by minutes desc, r.name")
+}

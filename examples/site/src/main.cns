@@ -1,0 +1,146 @@
+// Makes a website: each file in `pages` becomes one in `out`, and `out/all.html` lists them.
+//
+//     cns run
+
+import html
+import markdown
+import page
+
+enum Problem {
+    // The name of the file, and why it cannot be used.
+    File(String, FileError)
+    Mistake(String, markdown.Mistake)
+    // The page, and where its link leads.
+    Link(String, String)
+
+    fn to_string(self) -> String {
+        return match self {
+            File(name, error) => "${name}: ${error}"
+            Mistake(name, mistake) => "${name}:${mistake.line}: ${mistake.why}"
+            Link(name, address) => "${name}: there is no page `${address}`"
+        }
+    }
+}
+
+fn main() {
+    match make("pages", "out") {
+        Ok(count) => print("made ${count} pages")
+        Err(problem) => print(problem)
+    }
+}
+
+fn make(from: String, to: String) -> Result<Int, Problem> {
+    let pages = read(from)?
+    check_links(pages)?
+    for page in pages { write("${to}/${page.address()}", show(page))? }
+    write("${to}/all.html", show_all(pages))?
+    return Ok(pages.len() + 1)
+}
+
+fn read(folder: String) -> Result<List<page.Page>, Problem> {
+    let names = match File.list(folder) {
+        Ok(names) => names
+        Err(error) => return Err(Problem.File(folder, error))
+    }
+    var pages: List<page.Page> = []
+    for file in names {
+        if !file.ends_with(".md") { continue }
+        let path = "${folder}/${file}"
+        let text = match File.read(path) {
+            Ok(text) => text
+            Err(error) => return Err(Problem.File(path, error))
+        }
+        match page.parse(file.slice(0, file.len() - 3), text) {
+            Ok(page) => pages.push(page)
+            Err(mistake) => return Err(Problem.Mistake(path, mistake))
+        }
+    }
+    page.sort(mut pages)
+    return Ok(pages)
+}
+
+fn write(path: String, text: String) -> Result<Int, Problem> {
+    return match File.write(path, text) {
+        Ok(size) => Ok(size)
+        Err(error) => Err(Problem.File(path, error))
+    }
+}
+
+// A link that leads nowhere is only noticed by those who click on it.
+fn check_links(pages: List<page.Page>) -> Result<Int, Problem> {
+    var known: Map<String, Bool> = ["all.html": true]
+    for page in pages { known[page.address()] = true }
+    var count = 0
+    for page in pages {
+        for address in links(page.blocks) {
+            if address.contains("://") { continue }
+            if !known.has(address) { return Err(Problem.Link(page.name, address)) }
+            count += 1
+        }
+    }
+    return Ok(count)
+}
+
+fn links(blocks: List<markdown.Block>) -> List<String> {
+    var found: List<String> = []
+    for block in blocks {
+        match block {
+            Heading(_, text) => add_links(mut found, text)
+            Paragraph(text) => add_links(mut found, text)
+            Bullets(items) => { for item in items { add_links(mut found, item) } }
+            Numbers(items) => { for item in items { add_links(mut found, item) } }
+            Table(rows) => {
+                for row in rows { for cell in row { add_links(mut found, cell) } }
+            }
+            Quote(inside) => { for address in links(inside) { found.push(address) } }
+            Code(_) => {}
+            Rule => {}
+        }
+    }
+    return found
+}
+
+fn add_links(found: mut List<String>, text: List<markdown.Inline>) {
+    for part in text {
+        match part {
+            Link(inside, address) => {
+                found.push(address)
+                add_links(mut found, inside)
+            }
+            Strong(inside) => add_links(mut found, inside)
+            Emphasis(inside) => add_links(mut found, inside)
+            Text(_) => {}
+            Code(_) => {}
+        }
+    }
+}
+
+fn show(page: page.Page) -> String {
+    var about = ["${page.date}", "${page.minutes()} min"]
+    for tag in page.tags { about.push("#${html.escape(tag)}") }
+    return frame(page.title, "<p class=\"about\">${about.join(" · ")}</p>\n${html.blocks(page.blocks)}")
+}
+
+fn show_all(pages: List<page.Page>) -> String {
+    var lines = ["<h1>All pages</h1>", "<ul>"]
+    for page in pages {
+        lines.push("<li>${page.date} <a href=\"${html.escape(page.address())}\">${html.escape(page.title)}</a></li>")
+    }
+    lines.push("</ul>")
+
+    var tags: Map<String, List<String>> = [:]
+    for page in pages {
+        for tag in page.tags {
+            if !tags.has(tag) { tags[tag] = [] }
+            tags[tag].push(page.title)
+        }
+    }
+    var names = tags.keys()
+    names.sort()
+    for name in names { lines.push("<p>#${html.escape(name)}: ${html.escape(tags[name].join(", "))}</p>") }
+    return frame("All pages", lines.join("\n"))
+}
+
+fn frame(title: String, inside: String) -> String {
+    return "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<title>${html.escape(title)}</title>\n</head>\n<body>\n${inside}\n<p><a href=\"all.html\">All pages</a></p>\n</body>\n</html>\n"
+}

@@ -1,0 +1,134 @@
+// Tries the service out, without a port:
+//
+//     cns test
+
+import std/http
+import std/sql
+import api
+import store
+
+fn new_api() -> Result<api.Api, sql.Error> {
+    let db = sql.memory(store.tables())?
+    store.add_person(db, "admin", "secret", true)?
+    store.add_person(db, "Ann", "ann-1", false)?
+    store.add_person(db, "Bo", "bo-1", false)?
+    store.add_room(db, "attic", 4)?
+    store.add_room(db, "hall", 80)?
+    return Ok(api.Api { db: db })
+}
+
+fn request(who: String, method: String, url: String) -> http.Request {
+    return http.Request.new(method, url).with_header("authorization", "Bearer ${who}")
+}
+
+// The status and the body, such as `200 []`.
+fn ask(service: api.Api, request: http.Request) -> String {
+    let response = service.answer(request)
+    return "${response.status} ${response.body}".trim()
+}
+
+// At this hour, in ten days.
+fn at(hour: Int) -> Time { return Time.now().date().add_days(10).start() + Duration.hours(hour) }
+
+fn wish(room: String, first: Int, last: Int) -> store.Wish {
+    return store.Wish { room: room, title: "tea", starts: at(first), ends: at(last) }
+}
+
+fn book(service: api.Api, who: String, wish: store.Wish) -> String {
+    return ask(service, request(who, "POST", "/bookings").with_json(wish))
+}
+
+test "nobody gets in without a token" {
+    let service = new_api()?
+    for who in ["", "nobody", "ann", "' or 1 = 1 --"] {
+        assert(ask(service, request(who, "GET", "/rooms")).starts_with("401"))
+    }
+    assert(ask(service, http.Request.new("GET", "/rooms")).starts_with("401"))
+    assert(ask(service, request("ann-1", "GET", "/nothing")) == "404 {\"error\":\"there is no such page\"}")
+}
+
+test "rooms" {
+    let service = new_api()?
+    let garden = ["name": Json.String("garden"), "seats": Json.Number(12d)]
+    assert(ask(service, request("ann-1", "POST", "/rooms").with_json(garden)).starts_with("403"))
+    assert(ask(service, request("secret", "POST", "/rooms").with_json(garden)) == "201")
+    assert(ask(service, request("secret", "POST", "/rooms").with_json(garden)).starts_with("409"))
+    assert(
+        ask(service, request("ann-1", "GET", "/rooms?seats=10"))
+            == "200 [{\"id\":3,\"name\":\"garden\",\"seats\":12},{\"id\":2,\"name\":\"hall\",\"seats\":80}]"
+    )
+    assert(ask(service, request("ann-1", "GET", "/rooms?seats=many")).starts_with("400"))
+}
+
+test "an hour belongs to one person" {
+    let service = new_api()?
+    assert(book(service, "ann-1", wish("attic", 9, 11)) == "201 {\"id\":1}")
+    for hours in [[9, 11], [8, 10], [10, 12], [8, 12]] {
+        assert(book(service, "bo-1", wish("attic", hours[0], hours[1])) == "409 {\"error\":\"Ann has it until ${at(11)}\"}")
+    }
+    // One can start when the other ends, and there are other rooms.
+    assert(book(service, "bo-1", wish("attic", 11, 12)) == "201 {\"id\":2}")
+    assert(book(service, "bo-1", wish("hall", 9, 11)) == "201 {\"id\":3}")
+
+    let free = "/rooms?starts=${at(9)}&ends="
+    assert(ask(service, request("bo-1", "GET", "${free}${at(12)}")) == "200 []")
+    assert(ask(service, request("bo-1", "GET", "/rooms?starts=${at(12)}&ends=${at(13)}")).contains("attic"))
+}
+
+test "what nobody can book" {
+    let service = new_api()?
+    assert(book(service, "ann-1", wish("cellar", 9, 10)) == "404 {\"error\":\"there is no room `cellar`\"}")
+    assert(book(service, "ann-1", wish("attic", 10, 9)) == "400 {\"error\":\"ends: has to be after `starts`\"}")
+    assert(book(service, "ann-1", wish("attic", 1, 14)).contains("at most 12 hours"))
+    assert(book(service, "ann-1", wish("attic", -300, -299)).contains("in the future"))
+    let no_title = store.Wish { room: "attic", title: " ", starts: at(9), ends: at(10) }
+    assert(book(service, "ann-1", no_title) == "400 {\"error\":\"title: must not be empty\"}")
+    assert(ask(service, request("ann-1", "POST", "/bookings").with_json(["room": "attic"])) == "400 {\"error\":\"title: missing\"}")
+}
+
+test "only one's own bookings can be cancelled" {
+    let service = new_api()?
+    assert(book(service, "ann-1", wish("attic", 9, 10)) == "201 {\"id\":1}")
+    assert(ask(service, request("bo-1", "DELETE", "/bookings/1")).starts_with("404"))
+    assert(ask(service, request("ann-1", "DELETE", "/bookings/1")) == "204")
+    assert(ask(service, request("ann-1", "DELETE", "/bookings/1")).starts_with("404"))
+    assert(book(service, "ann-1", wish("attic", 9, 10)) == "201 {\"id\":1}")
+    assert(ask(service, request("secret", "DELETE", "/bookings/1")) == "204")
+}
+
+test "a day, and how much rooms are used" {
+    let service = new_api()?
+    let _ = book(service, "ann-1", wish("attic", 9, 11))
+    let _ = book(service, "bo-1", wish("hall", 8, 9))
+    let _ = book(service, "bo-1", wish("hall", 33, 34))
+    let day = at(0).date()
+    let all: List<store.Booking> = store.bookings(service.db, day, None)?
+    assert(all.len() == 2 && all[0].person == "Bo" && all[1].title == "tea")
+    let in_hall = ask(service, request("ann-1", "GET", "/rooms/hall/bookings?day=${day}"))
+    assert(in_hall.contains("Bo") && !in_hall.contains("Ann"))
+    assert(ask(service, request("ann-1", "GET", "/use")).starts_with("403"))
+    assert(
+        ask(service, request("secret", "GET", "/use?from=${day}&to=${day.add_days(1)}"))
+            == "200 [{\"room\":\"attic\",\"bookings\":1,\"minutes\":120},{\"room\":\"hall\",\"bookings\":1,\"minutes\":60}]"
+    )
+}
+
+fn post(who: String, wish: store.Wish) -> Result<Int, http.Error> {
+    let url = "http://localhost:8080/bookings"
+    return Ok(http.send(request(who, "POST", url).with_json(wish), Duration.seconds(30))?.status)
+}
+
+test "of three who want it at the same moment, one gets it" {
+    scope {
+        let service = new_api()?
+        let server = spawn http.serve(8080, copy(service))
+        let hours = wish("attic", 9, 10)
+        let answers = [spawn post("ann-1", hours), spawn post("bo-1", hours), spawn post("secret", hours)].wait_all()
+        var statuses: List<Int> = []
+        for answer in answers { statuses.push(answer?) }
+        statuses.sort()
+        assert(statuses[0] == 201 && statuses[1] == 409 && statuses[2] == 409)
+        assert(store.bookings(service.db, at(0).date(), None)?.len() == 1)
+        server.cancel()
+    }
+}

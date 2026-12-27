@@ -1,0 +1,113 @@
+// A page: what its first lines say about it, and the rest.
+
+import html
+import markdown
+
+pub struct Page {
+    // Without the ending, such as `buying`.
+    name: String
+    title: String
+    date: Date
+    tags: List<String>
+    blocks: List<markdown.Block>
+
+    pub fn address(self) -> String { return "${self.name}.html" }
+
+    // How many minutes it takes to read, at 200 words in each.
+    pub fn minutes(self) -> Int { return words(self.blocks) / 200 + 1 }
+}
+
+pub fn parse(name: String, text: String) -> Result<Page, markdown.Mistake> {
+    let lines = text.split("\n")
+    var title = ""
+    var date: Option<Date> = None
+    var tags: List<String> = []
+    var at = 0
+    while at < lines.len() && lines[at].trim() != "" {
+        let line = lines[at]
+        at += 1
+        let colon = match line.find(":") {
+            Some(colon) => colon
+            None => return wrong(at, "the first lines are such as `title: Tea`, and an empty one comes after them")
+        }
+        let value = line.slice(colon + 1, line.len()).trim()
+        let key = line.slice(0, colon).trim()
+        if key == "title" {
+            title = value
+        } else if key == "date" {
+            date = value.parse_date()
+            match date {
+                Some(_) => {}
+                None => return wrong(at, "a date is such as 2026-12-24")
+            }
+        } else if key == "tags" {
+            for tag in value.split(",") { tags.push(tag.trim()) }
+        } else {
+            return wrong(at, "`${key}` is none of `title`, `date` and `tags`")
+        }
+    }
+    if title == "" { return wrong(1, "there is no title") }
+    let day = match date { Some(day) => day, None => return wrong(1, "there is no date") }
+    let rest = Lines.after(lines, at)
+    return Ok(Page { name: name, title: title, date: day, tags: tags, blocks: markdown.parse(rest, at + 1)? })
+}
+
+struct Lines {
+    all: List<String>
+
+    fn after(all: List<String>, at: Int) -> String {
+        var rest: List<String> = []
+        for i in at..all.len() { rest.push(all[i]) }
+        return rest.join("\n")
+    }
+}
+
+fn wrong(line: Int, why: String) -> Result<Page, markdown.Mistake> {
+    return Err(markdown.Mistake { line: line, why: why })
+}
+
+fn words(blocks: List<markdown.Block>) -> Int {
+    var count = 0
+    for block in blocks {
+        match block {
+            Heading(_, text) => count += words_in(html.plain(text))
+            Paragraph(text) => count += words_in(html.plain(text))
+            Code(text) => count += words_in(text)
+            Bullets(items) => { for item in items { count += words_in(html.plain(item)) } }
+            Numbers(items) => { for item in items { count += words_in(html.plain(item)) } }
+            Table(rows) => {
+                for row in rows { for cell in row { count += words_in(html.plain(cell)) } }
+            }
+            Quote(inside) => count += words(inside)
+            Rule => {}
+        }
+    }
+    return count
+}
+
+fn words_in(text: String) -> Int {
+    var count = 0
+    for word in text.replace("\n", " ").split(" ") {
+        if word != "" { count += 1 }
+    }
+    return count
+}
+
+// Puts the newest one first. The names decide between two from the same day.
+pub fn sort(pages: mut List<Page>) {
+    var i = 1
+    while i < pages.len() {
+        var at = i
+        while at > 0 && is_newer(pages[at], pages[at - 1]) {
+            let page = pages.remove(at)
+            pages.insert(at - 1, page)
+            at -= 1
+        }
+        i += 1
+    }
+}
+
+fn is_newer(a: Page, b: Page) -> Bool {
+    if a.date == b.date { return a.name < b.name }
+    return a.date > b.date
+}

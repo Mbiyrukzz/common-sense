@@ -1,0 +1,179 @@
+// What the service understands, and what it answers.
+//
+// Everybody sends a token, as in `authorization: Bearer ann-1234`.
+
+import std/http
+import std/sql
+import store
+
+// Why there is no answer that somebody would like.
+enum Problem {
+    // The request makes no sense.
+    Wrong(String)
+    // Nobody knows this token.
+    Unknown
+    NotAllowed
+    NotFound(String)
+    Taken(String)
+    Database(sql.Error)
+
+    fn response(self) -> http.Response {
+        return match self {
+            Wrong(why) => problem(400, why)
+            Unknown => problem(401, "send a token, as in `authorization: Bearer ann-1234`")
+            NotAllowed => problem(403, "only an admin can do this")
+            NotFound(what) => problem(404, "there is no ${what}")
+            Taken(why) => problem(409, why)
+            Database(error) => broken(error)
+        }
+    }
+}
+
+struct Trouble: ToJson { error: String }
+
+fn problem(status: Int, why: String) -> http.Response { return http.json(status, Trouble { error: why }) }
+
+// Whoever asks only learns that it did not work. The rest is for the log.
+fn broken(error: sql.Error) -> http.Response {
+    print(error)
+    return problem(503, "try again later")
+}
+
+struct NewRoom: FromJson { name: String, seats: Int }
+
+struct Booked: ToJson { id: Int }
+
+pub struct Api: http.Service {
+    db: sql.Database
+
+    fn answer(self, request: http.Request) -> http.Response {
+        return match self.route(request) {
+            Ok(response) => response
+            Err(problem) => problem.response()
+        }
+    }
+
+    fn route(self, request: http.Request) -> Result<http.Response, Problem> {
+        let person = self.person(request)?
+        if request.is("GET", "/rooms") { return self.rooms(request) }
+        if request.is("POST", "/rooms") { return self.add_room(person, request) }
+        if request.is("GET", "/rooms/_/bookings") { return self.bookings(request, Some(request.part(1))) }
+        if request.is("GET", "/bookings") { return self.bookings(request, None) }
+        if request.is("POST", "/bookings") { return self.book(person, request) }
+        if request.is("DELETE", "/bookings/_") { return self.cancel(person, request.part(1)) }
+        if request.is("GET", "/use") { return self.use_of_rooms(person, request) }
+        return Err(Problem.NotFound("such page"))
+    }
+
+    fn person(self, request: http.Request) -> Result<store.Person, Problem> {
+        let header = match request.header("authorization") { Some(header) => header, None => return Err(Problem.Unknown) }
+        if !header.starts_with("Bearer ") { return Err(Problem.Unknown) }
+        return match store.person(self.db, header.slice(7, header.len())) {
+            Ok(found) => match found { Some(person) => Ok(person), None => Err(Problem.Unknown) }
+            Err(error) => Err(Problem.Database(error))
+        }
+    }
+
+    // With `starts` and `ends`, only those that are free all the time.
+    fn rooms(self, request: http.Request) -> Result<http.Response, Problem> {
+        let seats = match request.query("seats") { Some(text) => number("seats", text)?, None => 1 }
+        let found = match request.query("starts") {
+            Some(text) => {
+                let starts = time("starts", text)?
+                let ends = match request.query("ends") {
+                    Some(text) => time("ends", text)?
+                    None => return Err(Problem.Wrong("ends: missing"))
+                }
+                if starts >= ends { return Err(Problem.Wrong("ends: has to be after `starts`")) }
+                return answer_with(store.free_rooms(self.db, seats, starts, ends))
+            }
+            None => store.rooms(self.db, seats)
+        }
+        return answer_with(found)
+    }
+
+    fn add_room(self, person: store.Person, request: http.Request) -> Result<http.Response, Problem> {
+        if !person.is_admin { return Err(Problem.NotAllowed) }
+        let found: Result<NewRoom, String> = read(request.body)
+        let room = match found { Ok(room) => room, Err(why) => return Err(Problem.Wrong(why)) }
+        if room.name.trim() == "" { return Err(Problem.Wrong("name: must not be empty")) }
+        if room.seats < 1 || room.seats > 1000 { return Err(Problem.Wrong("seats: from 1 to 1000")) }
+        return match store.add_room(self.db, room.name, room.seats) {
+            Ok(_) => Ok(http.Response.new(201))
+            Err(error) => match error {
+                Exists(_) => Err(Problem.Taken("there is already a room with this name"))
+                _ => Err(Problem.Database(error))
+            }
+        }
+    }
+
+    fn bookings(self, request: http.Request, room: Option<String>) -> Result<http.Response, Problem> {
+        let day = match request.query("day") { Some(text) => date("day", text)?, None => Time.now().date() }
+        return answer_with(store.bookings(self.db, day, room))
+    }
+
+    fn book(self, person: store.Person, request: http.Request) -> Result<http.Response, Problem> {
+        let found: Result<store.Wish, String> = read(request.body)
+        let wish = match found { Ok(wish) => wish, Err(why) => return Err(Problem.Wrong(why)) }
+        match mistake(wish) { Some(why) => return Err(Problem.Wrong(why)), None => {} }
+        let outcome = match store.book(self.db, person, wish) {
+            Ok(outcome) => outcome
+            Err(error) => return Err(Problem.Database(error))
+        }
+        return match outcome {
+            Booked(id) => Ok(http.json(201, Booked { id: id }))
+            NoRoom => Err(Problem.NotFound("room `${wish.room}`"))
+            Taken(other) => Err(Problem.Taken("${other.person} has it until ${other.ends}"))
+        }
+    }
+
+    fn cancel(self, person: store.Person, id: String) -> Result<http.Response, Problem> {
+        let was_there = match store.cancel(self.db, person, number("id", id)?) {
+            Ok(was_there) => was_there
+            Err(error) => return Err(Problem.Database(error))
+        }
+        // Whether it belongs to somebody else is nobody's business.
+        if !was_there { return Err(Problem.NotFound("booking ${id} of yours")) }
+        return Ok(http.Response.new(204))
+    }
+
+    fn use_of_rooms(self, person: store.Person, request: http.Request) -> Result<http.Response, Problem> {
+        if !person.is_admin { return Err(Problem.NotAllowed) }
+        let first = match request.query("from") { Some(text) => date("from", text)?, None => Time.now().date().add_days(-30) }
+        let last = match request.query("to") { Some(text) => date("to", text)?, None => Time.now().date().add_days(1) }
+        return answer_with(store.use_of_rooms(self.db, first, last))
+    }
+}
+
+fn answer_with<T: ToJson>(found: Result<List<T>, sql.Error>) -> Result<http.Response, Problem> {
+    return match found {
+        Ok(all) => Ok(http.json(200, all))
+        Err(error) => Err(Problem.Database(error))
+    }
+}
+
+fn read<T: FromJson>(body: String) -> Result<T, String> { return from_json(body.parse_json()?) }
+
+// Why nobody can book this, if there is a reason.
+fn mistake(wish: store.Wish) -> Option<String> {
+    if wish.title.trim() == "" { return Some("title: must not be empty") }
+    if wish.starts >= wish.ends { return Some("ends: has to be after `starts`") }
+    if wish.ends - wish.starts > Duration.hours(12) { return Some("ends: at most 12 hours after `starts`") }
+    if wish.starts < Time.now() { return Some("starts: has to be in the future") }
+    return None
+}
+
+fn number(name: String, text: String) -> Result<Int, Problem> {
+    return match text.parse_int() { Some(number) => Ok(number), None => Err(Problem.Wrong("${name}: has to be a whole number")) }
+}
+
+fn date(name: String, text: String) -> Result<Date, Problem> {
+    return match text.parse_date() { Some(date) => Ok(date), None => Err(Problem.Wrong("${name}: has to be like 2026-12-24")) }
+}
+
+fn time(name: String, text: String) -> Result<Time, Problem> {
+    return match text.parse_time() {
+        Some(time) => Ok(time)
+        None => Err(Problem.Wrong("${name}: has to be like 2026-12-24T09:30:00Z"))
+    }
+}

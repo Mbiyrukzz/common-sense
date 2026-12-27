@@ -1,0 +1,236 @@
+// Reads a part of Markdown: headings, paragraphs, lists, tables, quotes, code, and what can be in a line.
+
+pub enum Inline {
+    Text(String)
+    Strong(List<Inline>)
+    Emphasis(List<Inline>)
+    Code(String)
+    // What it says, and where it leads.
+    Link(List<Inline>, String)
+}
+
+pub enum Block {
+    Heading(Int, List<Inline>)
+    Paragraph(List<Inline>)
+    Code(String)
+    Bullets(List<List<Inline>>)
+    Numbers(List<List<Inline>>)
+    // The first row has the names of the columns.
+    Table(List<List<List<Inline>>>)
+    Quote(List<Block>)
+    Rule
+}
+
+// The line in the file, and what is wrong there.
+pub struct Mistake {
+    line: Int
+    why: String
+}
+
+// Lines that are read from the top to the bottom.
+struct Lines {
+    all: List<String>
+    at: Int
+    // The number of the first one in the file.
+    first: Int
+
+    fn is_over(self) -> Bool { return self.at >= self.all.len() }
+
+    fn next(self) -> String {
+        return match self.all.get(self.at) { Some(line) => line.trim(), None => "" }
+    }
+
+    fn number(self) -> Int { return self.first + self.at }
+
+    // Takes all lines from here on that start like this, without this start.
+    fn starting_with(mut self, start: String) -> List<String> {
+        var found: List<String> = []
+        while !self.is_over() {
+            match after(self.next(), start) {
+                Some(rest) => found.push(rest)
+                None => break
+            }
+            self.at += 1
+        }
+        return found
+    }
+}
+
+// What comes after this start, if the text has it.
+fn after(text: String, start: String) -> Option<String> {
+    if !text.starts_with(start) { return None }
+    return Some(text.slice(start.len(), text.len()))
+}
+
+// `first` is the number of the first line in the file.
+pub fn parse(text: String, first: Int) -> Result<List<Block>, Mistake> {
+    return blocks(text.split("\n"), first)
+}
+
+fn blocks(all: take List<String>, first: Int) -> Result<List<Block>, Mistake> {
+    var lines = Lines { all: all, at: 0, first: first }
+    var found: List<Block> = []
+    while !lines.is_over() {
+        if lines.next() == "" {
+            lines.at += 1
+        } else {
+            found.push(block(mut lines)?)
+        }
+    }
+    return Ok(found)
+}
+
+fn block(lines: mut Lines) -> Result<Block, Mistake> {
+    let line = lines.next()
+    if line.starts_with("#") { return heading(mut lines) }
+    if line == "```" { return code(mut lines) }
+    if line == "---" {
+        lines.at += 1
+        return Ok(Block.Rule)
+    }
+    if line.starts_with("- ") {
+        return Ok(Block.Bullets(each_inline(lines.starting_with("- "))))
+    }
+    if line.starts_with("|") { return table(mut lines) }
+    if line.starts_with(">") {
+        let first = lines.number()
+        return Ok(Block.Quote(blocks(lines.starting_with(">"), first)?))
+    }
+    if numbered(line, 1) != "" {
+        var items: List<List<Inline>> = []
+        while numbered(lines.next(), items.len() + 1) != "" {
+            items.push(inline(numbered(lines.next(), items.len() + 1)))
+            lines.at += 1
+        }
+        return Ok(Block.Numbers(items))
+    }
+    return Ok(paragraph(mut lines))
+}
+
+fn heading(lines: mut Lines) -> Result<Block, Mistake> {
+    var text = lines.next()
+    var level = 0
+    while text.starts_with("#") {
+        text = text.slice(1, text.len())
+        level += 1
+    }
+    if level > 6 || !text.starts_with(" ") {
+        return Err(Mistake { line: lines.number(), why: "a heading has one to six `#`, and a space after them" })
+    }
+    lines.at += 1
+    return Ok(Block.Heading(level, inline(text.trim())))
+}
+
+fn code(lines: mut Lines) -> Result<Block, Mistake> {
+    let start = lines.number()
+    lines.at += 1
+    var text: List<String> = []
+    while !lines.is_over() {
+        // Here, the spaces in front count.
+        let line = lines.all[lines.at]
+        lines.at += 1
+        if line.trim() == "```" { return Ok(Block.Code(text.join("\n"))) }
+        text.push(line)
+    }
+    return Err(Mistake { line: start, why: "this code has no end" })
+}
+
+fn table(lines: mut Lines) -> Result<Block, Mistake> {
+    let start = lines.number()
+    var rows: List<List<List<Inline>>> = []
+    for i, line in lines.starting_with("|") {
+        // The second line only separates the names from the rest.
+        if i == 1 { continue }
+        var cells = line
+        if line.ends_with("|") { cells = line.slice(0, line.len() - 1) }
+        var row: List<List<Inline>> = []
+        for cell in cells.split("|") { row.push(inline(cell.trim())) }
+        if rows.len() > 0 && row.len() != rows[0].len() {
+            return Err(Mistake {
+                line: start + i
+                why: "this row has ${row.len()} cells, but the first one has ${rows[0].len()}"
+            })
+        }
+        rows.push(row)
+    }
+    return Ok(Block.Table(rows))
+}
+
+// What comes after `1. `, or nothing if the line does not start with this number.
+fn numbered(line: String, number: Int) -> String {
+    return match after(line, "${number}. ") { Some(rest) => rest, None => "" }
+}
+
+fn paragraph(lines: mut Lines) -> Block {
+    var text: List<String> = []
+    while lines.next() != "" {
+        text.push(lines.next())
+        lines.at += 1
+    }
+    return Block.Paragraph(inline(text.join(" ")))
+}
+
+fn each_inline(lines: List<String>) -> List<List<Inline>> {
+    var all: List<List<Inline>> = []
+    for line in lines { all.push(inline(line)) }
+    return all
+}
+
+// Something special at the start of a text, and what comes after it.
+struct Step {
+    found: Inline
+    rest: String
+}
+
+pub fn inline(text: String) -> List<Inline> {
+    var found: List<Inline> = []
+    var plain: List<String> = []
+    var rest = text
+    while rest != "" {
+        match special(rest) {
+            Some(step) => {
+                if plain.len() > 0 { found.push(Inline.Text(plain.join(""))) }
+                plain = []
+                rest = step.rest
+                found.push(step.found)
+            }
+            None => {
+                plain.push(rest.slice(0, 1))
+                rest = rest.slice(1, rest.len())
+            }
+        }
+    }
+    if plain.len() > 0 { found.push(Inline.Text(plain.join(""))) }
+    return found
+}
+
+fn special(text: String) -> Option<Step> {
+    match between(text, "`", "`") {
+        Some(code) => return Some(Step { found: Inline.Code(code.inside), rest: code.rest })
+        None => {}
+    }
+    match between(text, "**", "**") {
+        Some(strong) => return Some(Step { found: Inline.Strong(inline(strong.inside)), rest: strong.rest })
+        None => {}
+    }
+    match between(text, "*", "*") {
+        Some(part) => return Some(Step { found: Inline.Emphasis(inline(part.inside)), rest: part.rest })
+        None => {}
+    }
+    let name = between(text, "[", "]")?
+    let link = between(name.rest, "(", ")")?
+    return Some(Step { found: Inline.Link(inline(name.inside), link.inside), rest: link.rest })
+}
+
+struct Between {
+    inside: String
+    rest: String
+}
+
+fn between(text: String, start: String, end: String) -> Option<Between> {
+    let rest = after(text, start)?
+    let at = rest.find(end)?
+    // With a space behind the first mark, it is only a text.
+    if at == 0 || rest.starts_with(" ") { return None }
+    return Some(Between { inside: rest.slice(0, at), rest: rest.slice(at + end.len(), rest.len()) })
+}

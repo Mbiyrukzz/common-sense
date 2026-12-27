@@ -1,0 +1,37 @@
+// A game in a cave: find gold, stay alive, and leave by the stairs on the last level.
+//
+//     cns run
+//     SEED=5 cns run
+//
+// A program cannot read keys yet, so the hero plays alone.
+
+import game
+import player
+
+fn main() {
+    let seed = match Env.get("SEED") {
+        Some(text) => match text.parse_int() { Some(seed) => seed, None => 1 }
+        None => 1
+    }
+    var one = game.Game.new(seed)
+    var level = 0
+    while is_playing(one) {
+        if one.level != level {
+            level = one.level
+            print(one.view())
+        }
+        let move = player.choose(one)
+        one.play(move)
+        for line in one.news { print("${one.turns}: ${line}") }
+    }
+    print(one.view())
+    match one.state {
+        Won => print("you are out after ${one.turns} turns, with ${one.hero.gold} gold")
+        Dead(why) => print("killed by ${why} after ${one.turns} turns")
+        Playing => print("you are lost")
+    }
+}
+
+fn is_playing(game: game.Game) -> Bool {
+    return match game.state { Playing => game.turns < 5000, _ => false }
+}

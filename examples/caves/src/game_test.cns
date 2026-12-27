@@ -1,0 +1,102 @@
+// What has to be true in every game, whatever the seed is:
+//
+//     cns test
+
+import cave
+import game
+import player
+import random
+
+test "random numbers stay where they should" {
+    var numbers = random.Random.new(0)
+    var counts = [0, 0, 0]
+    for _ in 0..3000 { counts[numbers.between(5, 7) - 5] += 1 }
+    for count in counts { assert(count > 900 && count < 1100) }
+}
+
+test "there is a way to every place in a cave" {
+    for seed in 1..20 {
+        var numbers = random.Random.new(seed)
+        let one = cave.Cave.new(50, 16, mut numbers)
+        let distances = one.distances([copy(one.rooms[0])])
+        var stairs = 0
+        for y in 0..one.height {
+            for x in 0..one.width {
+                let place = cave.Place { x: x, y: y }
+                let tile = one.at(place)
+                if tile == cave.Tile.Stairs { stairs += 1 }
+                assert(tile == cave.Tile.Rock || distances.at(place) >= 0)
+                // Nobody can walk out of it.
+                assert(tile == cave.Tile.Rock || x > 0 && y > 0 && x < one.width - 1 && y < one.height - 1)
+            }
+        }
+        assert(stairs == 1)
+    }
+}
+
+test "nobody sees through rock" {
+    var numbers = random.Random.new(3)
+    let one = cave.Cave.new(50, 16, mut numbers)
+    let here = copy(one.rooms[0])
+    assert(one.sees(here, here) && one.sees(here, here.next(cave.Way.Up)))
+    // All around the cave is rock, so what is behind it cannot be seen.
+    for x in 0..one.width { assert(!one.sees(here, cave.Place { x: x, y: -2 })) }
+}
+
+// Plays to the end, or for this many turns, and looks at the rules after each one.
+fn play(seed: Int, turns: Int) -> game.Game {
+    var one = game.Game.new(seed)
+    while one.turns < turns {
+        match one.state { Playing => {}, _ => break }
+        let move = player.choose(one)
+        one.play(move)
+        assert(one.cave.at(one.hero.at) != cave.Tile.Rock)
+        assert(one.hero.health <= game.most_health() && one.hero.potions >= 0)
+        for i, monster in one.monsters {
+            assert(monster.health > 0 && !monster.at.is(one.hero.at))
+            assert(one.cave.at(monster.at) != cave.Tile.Rock)
+            match one.monster_at(monster.at) { Some(other) => assert(other == i), None => assert(false) }
+        }
+    }
+    return one
+}
+
+test "each game has an end, and the rules hold until then" {
+    var won = 0
+    var lost = 0
+    for seed in [1, 3, 7] {
+        let one = play(seed, 5000)
+        match one.state {
+            Won => { won += 1; assert(one.level == game.last_level()) }
+            Dead(_) => { lost += 1; assert(one.hero.health <= 0) }
+            Playing => assert(false)
+        }
+    }
+    // It is neither too easy nor too hard.
+    assert(won > 0 && lost > 0)
+}
+
+test "the same seed is the same game" {
+    let first = play(4, 80)
+    let again = play(4, 80)
+    assert(first.view() == again.view() && first.turns == again.turns)
+    assert(first.view() != play(5, 80).view())
+}
+
+test "a potion helps, but only as long as there is one" {
+    var one = game.Game.new(1)
+    one.hero.health = 10
+    one.play(game.Move.Drink)
+    assert(one.hero.health >= 16 && one.hero.potions == 0)
+    let before = one.hero.health
+    one.play(game.Move.Drink)
+    assert(one.hero.health <= before && one.news[0] == "there is no potion left")
+}
+
+test "nothing happens after the end" {
+    var one = game.Game.new(1)
+    one.state = game.State.Won
+    let turns = one.turns
+    one.play(game.Move.Wait)
+    assert(one.turns == turns && one.news.len() == 0)
+}

@@ -1,0 +1,76 @@
+// Turns what `markdown` has read into HTML.
+
+import markdown
+
+// A text is never a part of the HTML by accident.
+pub fn escape(text: String) -> String {
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+}
+
+fn element(name: String, inside: String) -> String { return "<${name}>${inside}</${name}>" }
+
+pub fn blocks(all: List<markdown.Block>) -> String {
+    var lines: List<String> = []
+    for one in all { lines.push(block(one)) }
+    return lines.join("\n")
+}
+
+fn block(block: markdown.Block) -> String {
+    return match block {
+        Heading(level, text) => element("h${level}", inlines(text))
+        Paragraph(text) => element("p", inlines(text))
+        Code(text) => element("pre", element("code", escape(text)))
+        Bullets(items) => element("ul", items_of(items))
+        Numbers(items) => element("ol", items_of(items))
+        Table(rows) => element("table", rows_of(rows))
+        Quote(inside) => element("blockquote", blocks(inside))
+        Rule => "<hr>"
+    }
+}
+
+fn items_of(items: List<List<markdown.Inline>>) -> String {
+    var lines: List<String> = []
+    for item in items { lines.push(element("li", inlines(item))) }
+    return lines.join("\n")
+}
+
+fn rows_of(rows: List<List<List<markdown.Inline>>>) -> String {
+    var lines: List<String> = []
+    for i, row in rows {
+        var name = "td"
+        if i == 0 { name = "th" }
+        var cells: List<String> = []
+        for cell in row { cells.push(element(name, inlines(cell))) }
+        lines.push(element("tr", cells.join("")))
+    }
+    return lines.join("\n")
+}
+
+fn inlines(all: List<markdown.Inline>) -> String {
+    var parts: List<String> = []
+    for one in all {
+        parts.push(match one {
+            Text(text) => escape(text)
+            Strong(inside) => element("strong", inlines(inside))
+            Emphasis(inside) => element("em", inlines(inside))
+            Code(text) => element("code", escape(text))
+            Link(inside, url) => "<a href=\"${escape(url)}\">${inlines(inside)}</a>"
+        })
+    }
+    return parts.join("")
+}
+
+// Only the text, for places that cannot have more.
+pub fn plain(all: List<markdown.Inline>) -> String {
+    var parts: List<String> = []
+    for one in all {
+        parts.push(match one {
+            Text(text) => text
+            Strong(inside) => plain(inside)
+            Emphasis(inside) => plain(inside)
+            Code(text) => text
+            Link(inside, _) => plain(inside)
+        })
+    }
+    return parts.join("")
+}

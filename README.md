@@ -48,6 +48,10 @@ Without a file, these work on the project in the current folder: the one with a
 requests and keeps its data in a database. `examples/shop` uses the packages in `examples/money` and
 `examples/receipts`, and allows the second one to use files.
 
+Three of the projects in `examples` have more than 500 lines: `site` makes a website out of Markdown
+files, `caves` is a game, and `rooms` is a service that books rooms. All have tests, and the first
+lines of `src/main.cns` say how to start them.
+
 Exit codes: 0 success, 1 the code has errors, 2 `cns` was misused or could not
 read a file, 3 the program was stopped while running.
 

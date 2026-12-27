@@ -558,5 +558,5 @@ are fast enough. [Databases](databases.md#steps) with SQLite are done as well, a
 0.4. Its first part is done: PostgreSQL and MySQL, simulated runs with both, and `--faults` for all databases. Next is everything around
 the language. The licence is there, and so are tests for each change and `cns` to download. Both still have to show on GitHub that they work, and macOS is to be tried
 there. The commands for each day are done too: `cns new`, `cns test` and `cns fmt`. So is an extension for VS Code, which is on the
-Marketplace. Queries are checked against the tables when compiling, for PostgreSQL and MySQL with a server for tests. Next are two or three programs of several hundred
-lines, to find what is missing or annoying in the language, and then the tutorial.
+Marketplace. Queries are checked against the tables when compiling, for PostgreSQL and MySQL with a server for tests. Three programs of 500 to 700 lines
+are in `examples`. They found a bug, and what is missing in the language. Next is what they need most, and then the tutorial.

@@ -1,0 +1,21 @@
+// Numbers that look random. The same seed always gives the same ones, so a game can be played again.
+
+pub struct Random {
+    private state: Int
+
+    pub fn new(seed: Int) -> Random {
+        // It must not be 0, or all numbers are.
+        return Random { state: seed % 2147483646 + 1 }
+    }
+
+    // From 0 up to `end`, which is left out.
+    pub fn below(mut self, end: Int) -> Int {
+        self.state = self.state * 48271 % 2147483647
+        return self.state % end
+    }
+
+    pub fn between(mut self, first: Int, last: Int) -> Int { return first + self.below(last - first + 1) }
+
+    // True this many times out of 100.
+    pub fn chance(mut self, percent: Int) -> Bool { return self.below(100) < percent }
+}

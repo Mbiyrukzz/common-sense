@@ -1,0 +1,188 @@
+// A cave: rooms in the rock, with ways between them.
+
+import random
+
+pub struct Place {
+    x: Int
+    y: Int
+
+    pub fn is(self, other: Place) -> Bool { return self.x == other.x && self.y == other.y }
+
+    // How many steps it is, if nothing is in the way.
+    pub fn steps_to(self, other: Place) -> Int { return size(self.x - other.x) + size(self.y - other.y) }
+
+    pub fn next(self, way: Way) -> Place {
+        return match way {
+            Up => Place { x: self.x, y: self.y - 1 }
+            Down => Place { x: self.x, y: self.y + 1 }
+            Left => Place { x: self.x - 1, y: self.y }
+            Right => Place { x: self.x + 1, y: self.y }
+        }
+    }
+}
+
+pub enum Way { Up, Down, Left, Right }
+
+pub fn ways() -> List<Way> { return [Way.Up, Way.Right, Way.Down, Way.Left] }
+
+pub fn size(n: Int) -> Int {
+    if n < 0 { return -n }
+    return n
+}
+
+pub enum Tile { Rock, Floor, Stairs }
+
+struct Room {
+    x: Int
+    y: Int
+    width: Int
+    height: Int
+
+    fn middle(self) -> Place { return Place { x: self.x + self.width / 2, y: self.y + self.height / 2 } }
+
+    // Also if there is only one wall between them.
+    fn touches(self, other: Room) -> Bool {
+        return self.x <= other.x + other.width && other.x <= self.x + self.width
+            && self.y <= other.y + other.height && other.y <= self.y + self.height
+    }
+}
+
+pub struct Cave {
+    width: Int
+    height: Int
+    private tiles: List<Tile>
+    // The middle of each room. The first one is where somebody comes in, and the last one has the stairs.
+    rooms: List<Place>
+
+    pub fn new(width: Int, height: Int, random: mut random.Random) -> Cave {
+        var tiles: List<Tile> = []
+        for _ in 0..width * height { tiles.push(Tile.Rock) }
+        var cave = Cave { width: width, height: height, tiles: tiles, rooms: [] }
+
+        var rooms: List<Room> = []
+        for _ in 0..60 {
+            let room_width = random.between(4, 11)
+            let room_height = random.between(3, 6)
+            let room = Room {
+                x: random.between(1, width - room_width - 1)
+                y: random.between(1, height - room_height - 1)
+                width: room_width
+                height: room_height
+            }
+            var is_free = true
+            for other in rooms {
+                if room.touches(other) { is_free = false }
+            }
+            if is_free {
+                cave.dig(room)
+                rooms.push(room)
+            }
+        }
+        for i, room in rooms {
+            cave.rooms.push(room.middle())
+            if i > 0 { cave.connect(rooms[i - 1].middle(), room.middle(), random.chance(50)) }
+        }
+        let last = rooms[rooms.len() - 1].middle()
+        cave.set(last, Tile.Stairs)
+        return cave
+    }
+
+    fn position(self, place: Place) -> Int { return place.y * self.width + place.x }
+
+    fn set(mut self, place: Place, tile: Tile) { self.tiles[self.position(place)] = tile }
+
+    pub fn at(self, place: Place) -> Tile {
+        if place.x < 0 || place.y < 0 || place.x >= self.width || place.y >= self.height { return Tile.Rock }
+        return self.tiles[self.position(place)]
+    }
+
+    fn dig(mut self, room: Room) {
+        for y in room.y..room.y + room.height {
+            for x in room.x..room.x + room.width { self.set(Place { x: x, y: y }, Tile.Floor) }
+        }
+    }
+
+    // One turn is enough. `is_flat` says which part comes first.
+    fn connect(mut self, from: Place, to: Place, is_flat: Bool) {
+        var turn = Place { x: from.x, y: to.y }
+        if is_flat { turn = Place { x: to.x, y: from.y } }
+        self.dig_line(from, turn)
+        self.dig_line(turn, to)
+    }
+
+    fn dig_line(mut self, from: Place, to: Place) {
+        var at = copy(from)
+        self.set(at, Tile.Floor)
+        while !at.is(to) {
+            at.x += sign(to.x - at.x)
+            at.y += sign(to.y - at.y)
+            self.set(at, Tile.Floor)
+        }
+    }
+
+    // How far each place is from the nearest of these, or -1 if nobody gets there.
+    pub fn distances(self, from: List<Place>) -> Distances {
+        var all: List<Int> = []
+        for _ in 0..self.width * self.height { all.push(-1) }
+        var next: List<Place> = []
+        for place in from {
+            all[self.position(place)] = 0
+            next.push(copy(place))
+        }
+        var i = 0
+        while i < next.len() {
+            let place = copy(next[i])
+            i += 1
+            for way in ways() {
+                let other = place.next(way)
+                if self.at(other) == Tile.Rock || all[self.position(other)] != -1 { continue }
+                all[self.position(other)] = all[self.position(place)] + 1
+                next.push(other)
+            }
+        }
+        return Distances { width: self.width, all: all }
+    }
+
+    // Whether nothing is in between. The line goes through the places that are nearest to it.
+    pub fn sees(self, from: Place, to: Place) -> Bool {
+        let steps = largest(size(to.x - from.x), size(to.y - from.y))
+        for i in 1..steps {
+            let place = Place { x: part(from.x, to.x, i, steps), y: part(from.y, to.y, i, steps) }
+            if self.at(place) == Tile.Rock { return false }
+        }
+        return true
+    }
+}
+
+pub struct Distances {
+    private width: Int
+    private all: List<Int>
+
+    pub fn at(self, place: Place) -> Int { return self.all[place.y * self.width + place.x] }
+
+    // The way that leads nearer from here, if there is one.
+    pub fn way(self, from: Place) -> Option<Way> {
+        for way in ways() {
+            let distance = self.at(from.next(way))
+            if distance >= 0 && distance < self.at(from) { return Some(way) }
+        }
+        return None
+    }
+}
+
+fn sign(n: Int) -> Int {
+    if n < 0 { return -1 }
+    if n > 0 { return 1 }
+    return 0
+}
+
+fn largest(a: Int, b: Int) -> Int {
+    if a > b { return a }
+    return b
+}
+
+// The nearest whole number to where the line is after `i` of all steps.
+fn part(from: Int, to: Int, i: Int, steps: Int) -> Int {
+    let twice = 2 * (to - from) * i + steps * sign(to - from)
+    return from + twice / (2 * steps)
+}
