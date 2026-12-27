@@ -493,7 +493,7 @@ fn sell(db: sql.Database, request: http.Request) -> Result<Int, sql.Error> {
     if request.is("GET", "/sleep") { sleep(Duration.microseconds(200)) }
     if request.is("GET", "/end") { return Ok(0) }
     if request.is("GET", "/fail") { assert(change.run(sql"insert into sales values (2)")? == 0) }
-    if request.is("GET", "/wrong") { change.run(sql"insert into sales values ('x')")? }
+    if request.is("GET", "/wrong") { change.run(unseen(sql"insert into sales values ('x')"))? }
     if request.is("GET", "/tasks") {
         scope {
             let more = spawn add(db)
@@ -507,6 +507,9 @@ fn sell(db: sql.Database, request: http.Request) -> Result<Int, sql.Error> {
 fn add(db: sql.Database) -> Int {
     return match db.run(sql"insert into others values (1)") { Ok(count) => count, Err(_) => 1 }
 }
+
+// The compiler would reject a query that it knows.
+fn unseen(query: take Sql) -> Sql { return query }
 
 // Is stopped before that ends.
 fn hold(db: sql.Database, begun: Channel<Bool>) -> Result<Int, sql.Error> {

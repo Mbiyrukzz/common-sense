@@ -300,9 +300,14 @@ fn main() {
     editor.open("src/tables.cns", tables);
     editor.change(
         "src/tables.cns",
-        &tables.replace("text)", "text, count int)"),
+        &tables.replace("text)", "text, count int not null)"),
     );
     editor.shows_all(&[]);
+    editor.change(
+        "src/tables.cns",
+        &tables.replace("text)", "text, count int)"),
+    );
+    editor.shows_all(&["src/main.cns:5:21 [E0802] this can be null, but it has to be an Int"]);
     // While typing, a step is often wrong or without an end.
     editor.change("src/tables.cns", &tables.replace("text)", "text, count"));
     editor.shows_all(&["src/tables.cns:4:13 [E0804] step 1 does not work: it is not complete"]);

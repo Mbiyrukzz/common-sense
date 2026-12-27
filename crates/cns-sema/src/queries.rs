@@ -58,9 +58,20 @@ pub enum Wants {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Row {
     /// Only a value, from the only column.
-    Value,
+    Value(Field),
     /// The name of a struct, and its fields. Each has the name of a column.
-    Struct { name: String, fields: Vec<String> },
+    Struct {
+        name: String,
+        fields: Vec<(String, Field)>,
+    },
+}
+
+/// What a column has to fit into.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Field {
+    pub kind: Kind,
+    /// Whether it can be `null`.
+    pub is_option: bool,
 }
 
 /// A query as the database gets it. There is one more text than values.
@@ -68,12 +79,14 @@ pub enum Row {
 pub struct Text {
     pub texts: Vec<String>,
     pub values: Vec<Kind>,
+    /// For each of them, the first one that is always the same, as it comes from the same variable.
+    pub same: Vec<usize>,
     /// Whether one of them stands for a List, which can have more values.
     pub has_list: bool,
 }
 
-/// What a `${...}` in a query is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// What a `${...}` in a query is, or a field.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Kind {
     Int,
     Float,
@@ -83,6 +96,8 @@ pub enum Kind {
     Date,
     Time,
     Json,
+    /// With the names that its variants have in a database. They are only known for what is sent.
+    Enum(Vec<String>),
 }
 
 /// Looks at all functions in the file that the program starts with, and at those that they need. With `whole`,
@@ -301,12 +316,13 @@ impl Finder<'_> {
                 // What is in front of it is the module.
                 let end = name.find('<').unwrap_or(name.len());
                 let start = name[..end].rfind('.').map_or(0, |at| at + 1);
+                let fields = fields.map(|field| Some((field.name.clone(), self.field(field.ty)?)));
                 Row::Struct {
                     name: name[start..].to_string(),
-                    fields: fields.map(|field| field.name.clone()).collect(),
+                    fields: fields.collect::<Option<_>>()?,
                 }
             }
-            _ => Row::Value,
+            ty => Row::Value(self.field(ty)?),
         })
     }
 
@@ -324,9 +340,10 @@ impl Finder<'_> {
         });
         let mut texts: Vec<String> = texts.collect::<Option<_>>()?;
         let mut values = Vec::new();
+        let mut places: Vec<Option<&Place>> = Vec::new();
         let mut has_list = false;
         for (i, part) in parts.iter().enumerate() {
-            let ExprKind::Call(_, args) = &part.kind else {
+            let ExprKind::Call(to_sql, args) = &part.kind else {
                 return None;
             };
             let Some(Arg::Value(value)) = args.first() else {
@@ -345,18 +362,34 @@ impl Finder<'_> {
                 }
                 ty => ty,
             };
-            values.push(self.kind(ty)?);
+            places.push(match &value.kind {
+                ExprKind::Place(place) => Some(place),
+                _ => None,
+            });
+            values.push(match self.field(ty)?.kind {
+                Kind::Enum(_) => Kind::Enum(self.names(*to_sql)),
+                kind => kind,
+            });
         }
+        let is_same = |a: &Place, b: &Place| a.local == b.local && a.path == b.path;
+        let same = places.iter().enumerate().map(|(i, place)| {
+            let mut before = places[..i].iter();
+            let first =
+                before.position(|other| other.zip(*place).is_some_and(|(a, b)| is_same(a, b)));
+            first.unwrap_or(i)
+        });
+        let same = same.collect();
         Some(Text {
             texts,
             values,
+            same,
             has_list,
         })
     }
 
     /// Nothing for a part of the query that is an `Sql` itself.
-    fn kind(&self, ty: Type) -> Option<Kind> {
-        Some(match ty {
+    fn field(&self, ty: Type) -> Option<Field> {
+        let kind = match ty {
             Type::Int => Kind::Int,
             Type::Float => Kind::Float,
             Type::Bool => Kind::Bool,
@@ -367,13 +400,43 @@ impl Finder<'_> {
             Type::Enum(id) => {
                 let found = &self.program.enums[id];
                 match found.kind {
-                    EnumKind::Option => return self.kind(*found.variants[0].payload.first()?),
+                    EnumKind::Option => {
+                        let inner = self.field(*found.variants[0].payload.first()?)?;
+                        return Some(Field {
+                            is_option: true,
+                            ..inner
+                        });
+                    }
                     EnumKind::Json => Kind::Json,
-                    _ => Kind::Text,
+                    _ => Kind::Enum(Vec::new()),
                 }
             }
             _ => return None,
+        };
+        Some(Field {
+            kind,
+            is_option: false,
         })
+    }
+
+    /// The names that the variants of an enum have in a database, from the function that sends one. The compiler
+    /// has written that, so there are no other texts in it.
+    fn names(&self, to_sql: FuncId) -> Vec<String> {
+        let mut names = Vec::new();
+        for (id, is_needed) in self.program.needed([to_sql]).into_iter().enumerate() {
+            if !is_needed || self.module(id) == self.sql {
+                continue;
+            }
+            walk(&self.program.funcs[id].body, &mut |piece| {
+                if let Piece::Expr(expr) = piece
+                    && let ExprKind::Str(name) = &expr.kind
+                    && !names.contains(name)
+                {
+                    names.push(name.clone());
+                }
+            });
+        }
+        names
     }
 }
 

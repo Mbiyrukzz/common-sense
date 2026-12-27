@@ -114,6 +114,8 @@ pub struct Program {
     tables: Vec<Vec<Type>>,
     /// The declarations of the program so far.
     source: String,
+    /// Whether the next query has a value that does not fit into its column.
+    is_wrong: bool,
     /// How many functions there are that ask the database something.
     pub count: usize,
     /// What Python has to do.
@@ -299,12 +301,13 @@ impl Program {
                     let mut row = vec![vec![Piece::Value(id)]];
                     for &ty in &columns {
                         // Sometimes it does not fit.
-                        let ty = if self.random.percent(3) {
+                        let given = if self.random.percent(3) {
                             Type::Text
                         } else {
                             ty
                         };
-                        row.push(vec![Piece::Value(self.value(ty))]);
+                        self.is_wrong |= given != ty;
+                        row.push(vec![Piece::Value(self.value(given))]);
                     }
                     fill("($)", [joined(row, ", ")])
                 });
@@ -366,7 +369,10 @@ impl Program {
     pub fn add(&mut self, query: &Query, row: Option<&[Type]>) {
         let n = self.count;
         self.count += 1;
-        let source = self.source_of(query);
+        let source = match std::mem::take(&mut self.is_wrong) {
+            true => format!("unseen({})", self.source_of(query)),
+            false => self.source_of(query),
+        };
         let (sql, params) = for_python(query);
         let only_first = row.is_some() && self.random.percent(25);
         let (func, call, names) = match row {
@@ -425,10 +431,13 @@ impl Program {
             random,
             tables: Vec::new(),
             source: String::new(),
+            is_wrong: false,
             count: 0,
             script: Vec::new(),
         };
         program.source += "import std/sql\n\n";
+        // The compiler does not know the queries that come from here.
+        program.source += "fn unseen(query: take Sql) -> Sql { return query }\n";
         for ty in ["Int", "Float", "String"] {
             writeln!(
                 program.source,

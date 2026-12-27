@@ -1738,7 +1738,7 @@ A struct with `sql.Row` takes each field from the column with the same name. The
 | `Option<T>` | `null`, or the value | the same | the same | |
 
 - Columns for which there is no field are ignored. A field for which there is no column is an error, even if there are no rows.
-- `null` is an error if the field is not an Option.
+- `null` is an error if the field is not an Option. For SQLite, the compiler finds [most of these](#checked-queries).
 - For SQLite, a Decimal is a text, so it cannot add or compare them. For that, use whole cents in an `int`.
 - The names behind `as` in a struct are only for JSON.
 - A struct with `private` fields cannot be a row, and an enum with values cannot be in a column.
@@ -1785,9 +1785,10 @@ $ cns check shop.cns
 | Code | Mistake |
 |---|---|
 | `E0801` | the query does not work, for example because of a wrong table, column or function, its grammar, or two values for three columns |
-| `E0802` | the rows do not fit: there is no column for a field, or two of them, or a row with several columns should be a value |
+| `E0802` | the rows do not fit: there is no column for a field, or two of them, or it has the wrong [type](#rows), or it can be `null` and the field is not an Option. Or a row with several columns should be a value |
 | `E0803` | `run` for a query that gives rows, or `all` or `first` for one that gives none |
 | `E0804` | a step does not work |
+| `E0805` | a value does not fit into its column, such as a String into an `int` |
 
 All commands that use a program do this, and an editor while typing. The database in memory is gone afterwards, and the one of the program is never opened.
 
@@ -1796,6 +1797,30 @@ All commands that use a program do this, and an editor while typing. The databas
 - The steps have to be the same in every run: a List, or what a function gives that has no [effects](#effects), such as `tables()`. They can also be in a `let`.
 - If the program opens several databases, a query has to work with one of them. The compiler does not follow which one a function gets.
 - In a project, `cns check` looks at the queries in all its files. Otherwise, those in the file of the program count, and in other files and packages the functions that it uses.
+
+To find out about types and `null`, it also carries out each query, with a few rows that it makes up and that keep all rules of the tables. Some mistakes only show with
+rows that are rare:
+
+```
+$ cns check shop.cns
+[E0802] Error: `price` can be null here, but it is a Decimal
+    ╭─[ shop.cns:10:19 ]
+    │
+ 10 │     return db.all(sql"select * from items order by name")
+    │                   ───────────────────┬──────────────────
+    │                                      ╰──────────────────── the column `items.price` allows null
+    │
+    │ Help: make the field an `Option<Decimal>`, or the column `not null`
+────╯
+1 error
+```
+
+- **A column that allows `null` needs an Option**, also if it never is `null` so far. In a query that leaves these rows out, it does not: `where price is not null`.
+- `sum(price)` is `null` if there are no rows. So is the other side of a `left join` if there is nothing for a row. `coalesce(sum(count), 0)` never is.
+- **A String does not fit into an `int` column.** SQLite would take `"5"`, but not `"five"`. In `where count = ${name}`, it just finds nothing.
+- An error is always something that the tables allow. If it depends on what is in them, the compiler says nothing: `case kind when 'a' then 1 end` is `null` for other
+  kinds, but the program may know that there are none. It is the same for texts that should be a Date, a Time, JSON or the name of an enum.
+- It does not find everything, as it only tries a few rows. What it misses is an error when the query runs, as before.
 
 Some queries cannot be checked. This is no error, but `cns check` says so:
 
@@ -1811,8 +1836,7 @@ not checked: 1 of 2 queries
 - `sql.open(path, [])` does not say which tables there are. A new database of `sql.memory([])` has none.
 - It is the same if the steps depend on the run, or need too much time or memory. For real tables and a few thousand rows, there is enough.
 
-Other mistakes are still only found when the query runs: a column with another type than the field, `null` without an Option, and a value that does not fit into its
-column. The [design](queries.md) says what comes next. If there is a List in a query, a wrong number of values is not found either, as the List can have any.
+If there is a List in a query, a wrong number of values is not found, as the List can have any. The [design](queries.md) says what comes next.
 
 ### Transactions
 

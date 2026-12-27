@@ -532,6 +532,10 @@ pause in typing. [The design](editor.md#choices) says more about this.
 **SQLite says whether a query is right, not the compiler.** It gets the tables from the steps of the program, in memory, and prepares each query that is written in a call. So the answer is
 that of the real run. [The design](queries.md#choices) says more about this, and about what is not checked.
 
+**`null` only counts if a value was there before.** The compiler makes up rows and runs the query with them. A `null` can then come from what is in these rows, as in `date(day)` if the
+made-up day is no date. So it has to see a value first, and then `null` for the same rows, with one of them gone or `null` in one column. This misses some mistakes, but is never
+wrong about a program that works.
+
 **What only looks for mistakes cannot write files.** To know the tables, `cns lsp` carries out steps from a project that nobody has run yet. In a test, one such step wrote 2 GB of
 temporary files, although its database was in memory. So `cns lsp` and `cns check` give SQLite a limit for its memory that holds for the whole process, and with it no files. The other
 commands cannot have this limit, as it would also be there for the databases of the program.
@@ -544,4 +548,4 @@ are fast enough. [Databases](databases.md#steps) with SQLite are done as well, a
 0.4. Its first part is done: PostgreSQL and MySQL, simulated runs with both, and `--faults` for all databases. Next is everything around
 the language. The licence is there, and so are tests for each change and `cns` to download. Both still have to show on GitHub that they work, and macOS is to be tried
 there. The commands for each day are done too: `cns new`, `cns test` and `cns fmt`. So is an extension for VS Code. Queries
-for SQLite are checked against the tables when compiling: names, grammar and columns. Next are types and `null`.
+for SQLite are checked against the tables when compiling: names, grammar, columns, types and `null`. Next are queries that a function puts together.

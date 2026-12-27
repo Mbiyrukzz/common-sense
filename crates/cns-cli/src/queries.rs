@@ -6,9 +6,11 @@ use std::rc::Rc;
 
 use cns_bytecode::FuncIdx;
 use cns_sema::names::closest;
-use cns_sema::queries::{self, Database, From, Kind, Query, Row, Text, Wants};
+use cns_sema::queries::{self, Database, Field, From, Kind, Query, Row, Text, Wants};
 use cns_syntax::{Diagnostic, Sources, Span};
-use cns_system::checking::{Missing, Mistake, NoTables, Tables};
+use cns_system::checking::{
+    Example, INT, Missing, Mistake, NoTables, Null, Seen, Stored, TEXT, Tables, Tried, Wanted,
+};
 use cns_vm::{
     Answer, Databases, Host, Limits, NoDisk, NoNetwork, Refused, SimulatedClock, SqlError, Value,
 };
@@ -135,13 +137,13 @@ pub fn check(compiled: &Compiled, whole: bool) -> Result<Checked, Problem> {
         if results.iter().any(Option::is_none) {
             continue;
         }
-        let mut wrong: Vec<(bool, Diagnostic)> = results.into_iter().flatten().collect();
+        let wrong = results.into_iter().flatten();
         if unknown.is_some() || made.is_empty() {
             without_tables.push(query.span);
         } else if !is_wrong {
-            // The database that has the table is the one that was meant.
-            let best = wrong.iter().position(|(has_tables, _)| *has_tables);
-            mistakes.push(wrong.swap_remove(best.unwrap_or(0)).1);
+            // The database for which the least is wrong is the one that was meant.
+            let best = wrong.min_by_key(|(how, _)| *how);
+            mistakes.extend(best.map(|(_, mistake)| mistake));
         }
     }
     mistakes.sort_by_key(|mistake| mistake.span.start);
@@ -333,14 +335,24 @@ struct Made<'a> {
     steps: Span,
 }
 
-/// Asks a database about a query, and gives what is wrong with it. This also says whether its tables are
-/// there.
-fn ask(query: &Query, text: &Text, made: &Made, sources: &Sources) -> Option<(bool, Diagnostic)> {
+/// How much of a query is wrong. The least comes first.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Wrong {
+    /// It works, but not with what the program makes of it.
+    Use,
+    Query,
+    /// Not even its tables are there.
+    Tables,
+}
+
+/// Asks a database about a query, and gives what is wrong with it.
+fn ask(query: &Query, text: &Text, made: &Made, sources: &Sources) -> Option<(Wrong, Diagnostic)> {
     let texts: Vec<&str> = text.texts.iter().map(String::as_str).collect();
-    let values: Vec<Value> = text.values.iter().map(|kind| example(*kind)).collect();
-    let columns = match made.tables.columns(&texts, &values) {
-        Ok(Some(columns)) => columns,
-        Ok(None) => return None,
+    let examples = text.values.iter().zip(&text.same);
+    let examples: Vec<Example> = examples.map(|(kind, same)| example(kind, *same)).collect();
+    let values: Vec<Value> = examples.iter().map(|all| all.equal.clone()).collect();
+    let look = match made.tables.look_at(&texts, &values) {
+        Ok(look) => look?,
         // How many values there are can be the mistake, and in the run there can be others.
         Err(mistake) if text.has_list && !mistake.is_about_words() => return None,
         Err(mistake) => {
@@ -350,75 +362,266 @@ fn ask(query: &Query, text: &Text, made: &Made, sources: &Sources) -> Option<(bo
             let message = format!("this query does not work: {what}");
             let mut diag = Diagnostic::new("E0801", span, message, label);
             diag.help = help;
-            let no_table = matches!(mistake.missing, Some(Missing::Table(_)));
-            if no_table {
-                let there = match tables.is_empty() {
-                    true => "this database has no tables".to_string(),
-                    false => format!("this makes {}", names(tables.iter().map(|(name, _)| name))),
-                };
-                diag = diag.note(made.steps, there);
+            if !matches!(mistake.missing, Some(Missing::Table(_))) {
+                return Some((Wrong::Query, diag));
             }
-            return Some((!no_table, diag));
+            let there = match tables.is_empty() {
+                true => "this database has no tables".to_string(),
+                false => format!("this makes {}", names(tables.iter().map(|(name, _)| name))),
+            };
+            return Some((Wrong::Tables, diag.note(made.steps, there)));
         }
     };
-    let gives = |columns: &[String]| format!("this gives {}", names(columns));
+    let columns: Vec<String> = look.columns.iter().map(|(name, _)| name.clone()).collect();
+    let fields = match fields(query, &columns) {
+        Ok(fields) => fields,
+        Err(diag) => return Some((Wrong::Use, diag)),
+    };
+    let mut wanted = vec![None; columns.len()];
+    for Used { at, field, .. } in &fields {
+        wanted[*at] = Some(Wanted {
+            types: fitting(&field.kind).to_vec(),
+            can_be_null: field.is_option,
+        });
+    }
+    let mistake = match made.tables.try_out(&look, &texts, &examples, &wanted)? {
+        Tried::Fails(why) => {
+            let message = format!("this query does not work: {why}");
+            let diag = Diagnostic::new("E0801", query.span, message, "here");
+            return Some((Wrong::Query, diag));
+        }
+        Tried::Misfit(misfit) => {
+            let from = misfit.value.map(|at| (at, &text.values[at]));
+            let what = from.map_or("a text".to_string(), |(_, kind)| with_article(kind));
+            let span = from.and_then(|(at, _)| value_at(at, query.span, sources));
+            let (message, label, help) = match &misfit.column {
+                Some((column, declared)) => {
+                    let article = if declared == "REAL" { "a" } else { "an" };
+                    (
+                        format!("{what} does not fit into the column `{column}`"),
+                        format!("the column is {article} `{}`", declared.to_lowercase()),
+                        "use a number here, or `text` for the column",
+                    )
+                }
+                None => (
+                    format!("{what} does not fit here"),
+                    "this has to be a whole number".to_string(),
+                    "use an Int here",
+                ),
+            };
+            Diagnostic::new("E0805", span.unwrap_or(query.span), message, label).help(help)
+        }
+        Tried::Seen(seen) => {
+            let mut fields = fields.iter();
+            fields.find_map(|used| does_not_fit(query, used, &seen[used.at]))?
+        }
+    };
+    Some((Wrong::Use, mistake))
+}
+
+/// A column that the program looks at.
+struct Used<'q> {
+    at: usize,
+    /// The name of the field that it goes into, if there is one.
+    name: Option<&'q str>,
+    field: &'q Field,
+}
+
+/// Which column goes where. Fails if they are not those that are needed.
+fn fields<'q>(query: &'q Query, columns: &[String]) -> Result<Vec<Used<'q>>, Diagnostic> {
+    let gives = || format!("this gives {}", names(columns));
     let wrong = |code, message: String, label: String, help: &str| {
-        Some((
-            true,
-            Diagnostic::new(code, query.span, message, label).help(help),
-        ))
+        Err(Diagnostic::new(code, query.span, message, label).help(help))
     };
     match &query.wants {
-        Wants::Nothing if columns.is_empty() => None,
+        Wants::Nothing if columns.is_empty() => Ok(Vec::new()),
         Wants::Nothing => {
             let message = "`run` is for queries that give no rows".to_string();
-            wrong("E0803", message, gives(&columns), "use `all` or `first`")
+            wrong("E0803", message, gives(), "use `all` or `first`")
         }
         Wants::Rows(name, _) if columns.is_empty() => {
             let message = format!("`{name}` is for queries that give rows");
             let help = "use `run`, which tells how many rows have changed";
             wrong("E0803", message, "this gives none".to_string(), help)
         }
-        Wants::Rows(_, Row::Value) if columns.len() > 1 => {
+        Wants::Rows(_, Row::Value(_)) if columns.len() > 1 => {
             let message = format!("a row with {} columns has to be a struct", columns.len());
             let help = "make one with `sql.Row` that has a field for each column";
-            wrong("E0802", message, gives(&columns), help)
+            wrong("E0802", message, gives(), help)
         }
-        Wants::Rows(_, Row::Value) => None,
+        Wants::Rows(_, Row::Value(field)) => Ok(vec![Used {
+            at: 0,
+            name: None,
+            field,
+        }]),
         Wants::Rows(_, Row::Struct { name, fields }) => {
-            for field in fields {
-                let count = columns.iter().filter(|column| *column == field).count();
-                if count == 0 {
-                    let message = format!("`{name}` needs a column `{field}`");
-                    let help = format!(
-                        "add it to what is selected, or call one of the others like this: \
-                         `... as {field}`"
-                    );
-                    return wrong("E0802", message, gives(&columns), &help);
-                }
-                if count > 1 {
-                    let message = format!("there are {count} columns called `{field}`");
-                    let help = "give the others another name with `as`";
-                    return wrong("E0802", message, gives(&columns), help);
+            let mut found = Vec::new();
+            for (field, what) in fields {
+                let same = columns.iter().enumerate();
+                let same = same.filter(|(_, column)| *column == field);
+                let same: Vec<usize> = same.map(|(at, _)| at).collect();
+                match same[..] {
+                    [at] => found.push(Used {
+                        at,
+                        name: Some(field),
+                        field: what,
+                    }),
+                    [] => {
+                        let message = format!("`{name}` needs a column `{field}`");
+                        let help = format!(
+                            "add it to what is selected, or call one of the others like this: \
+                             `... as {field}`"
+                        );
+                        return wrong("E0802", message, gives(), &help);
+                    }
+                    _ => {
+                        let message = format!("there are {} columns called `{field}`", same.len());
+                        let help = "give the others another name with `as`";
+                        return wrong("E0802", message, gives(), help);
+                    }
                 }
             }
-            None
+            Ok(found)
         }
     }
 }
 
-/// Some value of this kind.
-fn example(kind: Kind) -> Value {
-    match kind {
-        Kind::Int => Value::Int(1),
-        Kind::Float => Value::Float(1.0),
-        Kind::Bool => Value::Bool(true),
-        Kind::Decimal => Value::Decimal("1".to_string()),
-        Kind::Text => Value::Text("a".to_string()),
-        Kind::Date => Value::Date("2000-01-01".to_string()),
-        Kind::Time => Value::Time(SEED_TIME),
-        Kind::Json => Value::Json("{}".to_string()),
+/// Says so if a column is something that a field cannot be.
+fn does_not_fit(query: &Query, used: &Used, seen: &Seen) -> Option<Diagnostic> {
+    let Used { name, field, .. } = used;
+    let is = with_article(&field.kind);
+    let wrong = |message: String, label: String, help: String| {
+        Some(Diagnostic::new("E0802", query.span, message, label).help(help))
+    };
+    // If only some do not, the program can know that these never come.
+    let fitting = fitting(&field.kind);
+    if !seen.types.is_empty() && !seen.types.iter().any(|ty| fitting.contains(ty)) {
+        let other = match seen.types[0] {
+            Stored::Int => "a whole number",
+            Stored::Float => "a number with a point",
+            Stored::Text => "a text",
+        };
+        let (message, label) = match name {
+            Some(name) => (
+                format!("the column `{name}` is {other} here, but the field is {is}"),
+                format!("this gives {other} for `{name}`"),
+            ),
+            None => (
+                format!("this column is {other}, but it has to be {is}"),
+                format!("this gives {other}"),
+            ),
+        };
+        let stored = match field.kind {
+            Kind::Int | Kind::Bool => "`int`",
+            Kind::Float => "`real`",
+            _ => "`text`",
+        };
+        let help = format!("in SQLite, {is} comes from a column with the type {stored}");
+        return wrong(message, label, help);
     }
+    if field.is_option {
+        return None;
+    }
+    let null = seen.null.as_ref()?;
+    let it = if name.is_some() { "it" } else { "this" };
+    let label = match null {
+        Null::Column(table, column) => format!("the column `{table}.{column}` allows null"),
+        Null::Missing(table) => format!("{it} is null if there is nothing for it in `{table}`"),
+        Null::Nothing => format!("{it} is null if there are no rows"),
+        Null::Other => format!("this gives null for {it}").replace("null for this", "null"),
+    };
+    let option = match &field.kind {
+        Kind::Enum(_) => "an Option".to_string(),
+        kind => format!("an `Option<{}>`", type_name(kind)),
+    };
+    let (message, mut help) = match name {
+        Some(name) => (
+            format!("`{name}` can be null here, but it is {is}"),
+            format!("make the field {option}"),
+        ),
+        None => (
+            format!("this can be null, but it has to be {is}"),
+            format!("make each row {option}"),
+        ),
+    };
+    help += match null {
+        Null::Column(..) => ", or the column `not null`",
+        _ => ", or use `coalesce` to give something else instead",
+    };
+    wrong(message, label, help)
+}
+
+/// What can become a field, as in `std/sql`. Some values still cannot: a text can be a date or not.
+fn fitting(kind: &Kind) -> &'static [Stored] {
+    match kind {
+        Kind::Int | Kind::Bool => &[Stored::Int],
+        Kind::Float => &[Stored::Float, Stored::Int],
+        Kind::Decimal => &[Stored::Text, Stored::Int],
+        Kind::Text | Kind::Date | Kind::Time | Kind::Json | Kind::Enum(_) => &[Stored::Text],
+    }
+}
+
+fn type_name(kind: &Kind) -> &'static str {
+    match kind {
+        Kind::Int => "Int",
+        Kind::Float => "Float",
+        Kind::Bool => "Bool",
+        Kind::Decimal => "Decimal",
+        Kind::Text => "String",
+        Kind::Date => "Date",
+        Kind::Time => "Time",
+        Kind::Json => "Json",
+        Kind::Enum(_) => "enum",
+    }
+}
+
+fn with_article(kind: &Kind) -> String {
+    let name = type_name(kind);
+    let article = if name.starts_with(['I', 'e']) {
+        "an"
+    } else {
+        "a"
+    };
+    format!("{article} {name}")
+}
+
+/// Values of this kind. The first one is what is in the columns of the rows that are made up. `same` is the first
+/// `${...}` with the same value.
+fn example(kind: &Kind, same: usize) -> Example {
+    const DAY: i64 = 86_400_000_000;
+    let text = |text: &str| Value::Text(text.to_string());
+    let date = |text: &str| Value::Date(text.to_string());
+    let decimal = |int: i64| Value::Decimal(int.to_string());
+    let [equal, less, more] = match kind {
+        Kind::Int => [INT, INT - 1, INT + 1].map(Value::Int),
+        Kind::Float => [INT, INT - 1, INT + 1].map(|int| Value::Float(int as f64)),
+        Kind::Bool => [true, false, false].map(Value::Bool),
+        Kind::Decimal => [INT, INT - 1, INT + 1].map(decimal),
+        // The last letter is the one before, and the one after.
+        Kind::Text => [TEXT, "cnr", "cnt"].map(text),
+        Kind::Date => ["2000-01-01", "1999-12-31", "2000-01-02"].map(date),
+        Kind::Time => [0, -DAY, DAY].map(|by| Value::Time(SEED_TIME + by)),
+        Kind::Json => [(); 3].map(|()| Value::Json("{}".to_string())),
+        Kind::Enum(names) => {
+            let first = names.first().map_or("", String::as_str);
+            let last = names.last().map_or("", String::as_str);
+            [first, last, last].map(text)
+        }
+    };
+    Example {
+        equal,
+        less,
+        more,
+        same,
+    }
+}
+
+/// Where the value with this number is written in a query.
+fn value_at(at: usize, query: Span, sources: &Sources) -> Option<Span> {
+    let source = &sources.files()[sources.index(query)];
+    let pieces = cns_syntax::query_at(source, query).into_iter();
+    let mut values = pieces.filter(|(_, piece)| piece.is_none());
+    Some(values.nth(at)?.0)
 }
 
 /// What is wrong, what to write next to the place, and what can help.

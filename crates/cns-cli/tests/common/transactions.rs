@@ -164,7 +164,7 @@ fn below_zero(change: sql.Transaction) -> Result<String, sql.Error> {
 }
 
 fn no_number(change: sql.Transaction) -> Result<String, sql.Error> {
-    let wrong: Result<Option<Int>, sql.Error> = change.first(sql"{no_number}")
+    let wrong: Result<Option<Int>, sql.Error> = change.first(unseen(sql"{no_number}"))
     return same(change, match wrong { Ok(_) => Ok(""), Err(error) => Err(error) })
 }
 
@@ -300,7 +300,7 @@ fn single(random: &mut Random, who: usize, is_for: For) -> String {
         ),
         // It does not stay, as the program cannot read the row.
         _ => format!(
-            "    let first: Option<Bool> = db.first(sql\"{query} returning 'text'\")?\n    return Ok(-1)\n"
+            "    let first: Option<Bool> = db.first(unseen(sql\"{query} returning 'text'\"))?\n    return Ok(-1)\n"
         ),
     };
     format!("fn work{who}(db: sql.Database) -> Result<Int, sql.Error> {{\n{body}}}\n")
@@ -316,7 +316,8 @@ pub fn program(seed: u64, is_for: For) -> (String, usize) {
     };
     // SQLite never lets two change something at the same time.
     let is_late = is_for != For::Sqlite && random.below(2) == 0;
-    let mut text = words.start(is_late) + "\nfn who() -> Int { return 1 }\n\n";
+    let mut text = words.start(is_late)
+        + "\nfn who() -> Int { return 1 }\nfn unseen(query: take Sql) -> Sql { return query }\n\n";
     let mut calls = String::new();
     for who in 0..tasks {
         text += &match random.below(4) {

@@ -50,6 +50,17 @@ pub enum Kind<'a> {
     File,
 }
 
+/// What can be seen of a query without carrying it out.
+pub struct Look {
+    /// The names of the columns that it gives. One that comes from a table as it is also has the type that it
+    /// has there, in capital letters.
+    pub columns: Vec<(String, Option<String>)>,
+    /// All columns that it needs, with their tables in front. See `State::uses`.
+    pub uses: Vec<(String, String)>,
+    /// The table that it writes to.
+    pub changes: Option<String>,
+}
+
 /// A connection to a database.
 pub struct Sqlite {
     connection: Connection,
@@ -80,6 +91,11 @@ struct State {
     wrong_at: Option<usize>,
     /// The tables that the query makes.
     new_tables: Vec<String>,
+    /// Which columns the query looks at or changes, with their tables. Only if somebody wants to know. If it
+    /// is only about the table, the column has no name.
+    uses: Option<Vec<(String, String)>>,
+    /// The first table that the query writes to.
+    changes: Option<String>,
 }
 
 fn lock<T>(of: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -136,6 +152,8 @@ impl Sqlite {
             denied: None,
             wrong_at: None,
             new_tables: Vec::new(),
+            uses: None,
+            changes: None,
         };
         let state = Arc::new(Mutex::new(state));
         let open = || {
@@ -459,6 +477,8 @@ impl Sqlite {
             denied: None,
             wrong_at: None,
             new_tables: Vec::new(),
+            uses: state.uses.take(),
+            changes: None,
         };
         drop(state);
         // With less, not even a table could be made.
@@ -568,13 +588,30 @@ impl Sqlite {
         Ours(&self.state, before)
     }
 
-    /// Tells what the columns of a query are called, without doing what it says. It does not matter
-    /// what the query `wants`.
-    pub fn columns(&self, query: &Query, now: i64) -> Result<Vec<String>, Refused> {
+    /// Looks at a query without doing what it says. It does not matter what the query `wants`.
+    pub fn look_at(&self, query: &Query, now: i64) -> Result<Look, Refused> {
         let (text, values) = render(Dialect::Sqlite, &query.texts, query.values)?;
-        let statement = self.prepare(query, &text, values.len(), now)?;
-        let names = statement.column_names();
-        Ok(names.map(str::to_string).collect())
+        lock(&self.state).uses = Some(Vec::new());
+        let statement = self.prepare(query, &text, values.len(), now);
+        let uses = lock(&self.state).uses.take().unwrap_or_default();
+        let statement = statement?;
+        let columns = statement.columns().map(|column| {
+            let declared = column.decl_type().map(str::to_ascii_uppercase);
+            (column.name().to_string(), declared)
+        });
+        let columns = columns.collect();
+        let changes = lock(&self.state).changes.take();
+        Ok(Look {
+            columns,
+            uses,
+            changes,
+        })
+    }
+
+    /// Lets somebody else use the connection, who can do everything.
+    pub fn with<T>(&self, then: impl FnOnce(&Connection) -> T) -> T {
+        let _ours = self.as_ours();
+        then(&self.connection)
     }
 
     /// Where the last mistake was in the text of its query, if SQLite has said so.
@@ -632,7 +669,7 @@ fn pragma(connection: &Connection, name: &str) -> rusqlite::Result<i64> {
     connection.query_row(&format!("pragma {name}"), (), |row| row.get(0))
 }
 
-fn bind(statement: &mut Statement, i: usize, value: &Value) -> rusqlite::Result<()> {
+pub fn bind(statement: &mut Statement, i: usize, value: &Value) -> rusqlite::Result<()> {
     match value {
         Value::Null | Value::Empty(_) => statement.raw_bind_parameter(i, Stored::Null),
         Value::Int(int) => statement.raw_bind_parameter(i, int),
@@ -698,6 +735,30 @@ fn allowed(about: &AuthContext, state: &Shared) -> Authorization {
     let mut state = lock(state);
     if state.is_ours {
         return Authorization::Allow;
+    }
+    if let AuthAction::Insert { table_name } | AuthAction::Update { table_name, .. } = about.action
+    {
+        state.changes.get_or_insert_with(|| table_name.to_string());
+    }
+    if let Some(uses) = &mut state.uses {
+        let (table, column) = match about.action {
+            AuthAction::Read {
+                table_name,
+                column_name,
+            }
+            | AuthAction::Update {
+                table_name,
+                column_name,
+            } => (table_name, column_name),
+            AuthAction::Insert { table_name } | AuthAction::Delete { table_name } => {
+                (table_name, "")
+            }
+            _ => ("", ""),
+        };
+        let is_known = |(known, name): &(String, String)| known == table && name == column;
+        if !table.is_empty() && !uses.iter().any(is_known) {
+            uses.push((table.to_string(), column.to_string()));
+        }
     }
     let why = match about.action {
         AuthAction::CreateTable { table_name } => {

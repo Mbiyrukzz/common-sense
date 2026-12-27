@@ -4,8 +4,13 @@ use std::path::Path;
 
 use cns_vm::{Query, Refused, SqlError, Value, Wants};
 
+use crate::rows::{self, Schema};
+pub use crate::rows::{INT, TEXT};
 use crate::sql::{Dialect, render};
+pub use crate::sqlite::Look;
 use crate::sqlite::{Kind, Simulated, Sqlite};
+use crate::trying;
+pub use crate::trying::{Example, Misfit, Null, Seen, Stored, Tried, Wanted};
 
 /// How much a step can do, in instructions of SQLite. This takes less than a second.
 const WORK: u64 = 5_000_000;
@@ -33,7 +38,11 @@ pub fn only_check() -> Result<(), String> {
 }
 
 /// The tables of a program, as they are after its steps.
-pub struct Tables(Sqlite);
+pub struct Tables {
+    database: Sqlite,
+    /// Those that can get rows to try something out.
+    schema: Schema,
+}
 
 /// Why there are no tables.
 pub enum NoTables {
@@ -72,7 +81,10 @@ impl Tables {
             .and_then(|simulated| Sqlite::open(Path::new(":memory:"), Kind::Check(&simulated)));
         let database = database.map_err(|_| NoTables::Unknown)?;
         match database.carry_out_steps(steps, NOW, WORK) {
-            Ok(_) => Ok(Tables(database)),
+            Ok(_) => Ok(Tables {
+                schema: rows::schema(&database).unwrap_or_default(),
+                database,
+            }),
             Err((position, Refused::Error(error))) => {
                 let (_, why) = error.parts();
                 Err(match (position, error.clone()) {
@@ -93,13 +105,9 @@ impl Tables {
         }
     }
 
-    /// The names of the columns that a query gives, without carrying it out. There are none if it gives no
-    /// rows. Nothing comes back if this only depends on what other queries have done before.
-    pub fn columns(
-        &self,
-        texts: &[&str],
-        values: &[Value],
-    ) -> Result<Option<Vec<String>>, Mistake> {
+    /// Looks at a query without carrying it out. Without columns, it gives no rows. Nothing comes back if this
+    /// only depends on what other queries have done before.
+    pub fn look_at(&self, texts: &[&str], values: &[Value]) -> Result<Option<Look>, Mistake> {
         let query = Query {
             wants: Wants::AllRows,
             texts: texts.to_vec(),
@@ -108,8 +116,8 @@ impl Tables {
             max_text: 0,
             steps: WORK,
         };
-        let error = match self.0.columns(&query, NOW) {
-            Ok(columns) => return Ok(Some(columns)),
+        let error = match self.database.look_at(&query, NOW) {
+            Ok(look) => return Ok(Some(look)),
             Err(Refused::Error(error)) => error,
             Err(_) => return Ok(None),
         };
@@ -123,12 +131,36 @@ impl Tables {
         }
         let text = render(Dialect::Sqlite, texts, values);
         let text = text.map_or(String::new(), |(text, _)| text);
-        Err(Mistake::new(why.to_string(), &text, self.0.wrong_at()))
+        Err(Mistake::new(
+            why.to_string(),
+            &text,
+            self.database.wrong_at(),
+        ))
+    }
+
+    /// Carries out a query on rows that are made up, and undoes everything. `wanted` says for each column what the
+    /// program needs. Nothing comes back if nobody can say what happens.
+    pub fn try_out(
+        &self,
+        look: &Look,
+        texts: &[&str],
+        examples: &[Example],
+        wanted: &[Option<Wanted>],
+    ) -> Option<Tried> {
+        trying::try_out(
+            &self.database,
+            &self.schema,
+            look,
+            texts,
+            examples,
+            wanted,
+            NOW,
+        )
     }
 
     /// All tables and views, each with the names of its columns.
     pub fn all(&self) -> Vec<(String, Vec<String>)> {
-        self.0.tables().unwrap_or_default()
+        self.database.tables().unwrap_or_default()
     }
 }
 
@@ -192,7 +224,7 @@ mod tests {
         let Ok(tables) = Tables::make(&STEPS) else {
             panic!("the steps are right")
         };
-        let mistake = tables.columns(&[query], &[]).unwrap_err();
+        let mistake = tables.look_at(&[query], &[]).err().unwrap();
         (mistake.missing, mistake.at)
     }
 
@@ -243,7 +275,15 @@ mod tests {
             ("many".to_string(), names(&["name"])),
         ];
         assert_eq!(tables.all(), expected);
-        let columns = |query| tables.columns(&[query], &[]).unwrap();
+        let columns = |query| {
+            let look = tables.look_at(&[query], &[]).unwrap()?;
+            Some(
+                look.columns
+                    .into_iter()
+                    .map(|(name, _)| name)
+                    .collect::<Vec<_>>(),
+            )
+        };
         assert_eq!(
             columns("select *, 1 as one from items"),
             Some(names(&["name", "count", "one"]))
@@ -280,5 +320,185 @@ mod tests {
             at == 0 && why.contains("would refer to one in `a`"),
             "{why}"
         );
+    }
+
+    /// Tries a query out with the steps, for a program that wants each column to be a value. `${...}` stands for
+    /// one of these texts.
+    fn tried(steps: &[&str], query: &str, values: &[&str]) -> Option<Tried> {
+        let Ok(tables) = Tables::make(steps) else {
+            panic!("the steps are right")
+        };
+        let texts: Vec<&str> = query.split("${}").collect();
+        let examples = values.iter().enumerate().map(|(i, value)| {
+            let [equal, less, more] =
+                [value, "cnr", "cnt"].map(|text| Value::Text(text.to_string()));
+            Example {
+                equal,
+                less,
+                more,
+                same: values[..i]
+                    .iter()
+                    .position(|other| other == value)
+                    .unwrap_or(i),
+            }
+        });
+        let examples: Vec<Example> = examples.collect();
+        let values: Vec<Value> = examples.iter().map(|all| all.equal.clone()).collect();
+        let look = tables.look_at(&texts, &values).unwrap()?;
+        let before = tables.all();
+        let any = Wanted {
+            types: vec![Stored::Int, Stored::Float, Stored::Text],
+            can_be_null: false,
+        };
+        let wanted = vec![Some(any); look.columns.len()];
+        let tried = tables.try_out(&look, &texts, &examples, &wanted);
+        // Nothing of it stays.
+        assert_eq!(tables.all(), before);
+        for (table, _) in before {
+            let count = format!("select 'x' from {table}");
+            let count = tables.database.with(|connection| {
+                let mut count = connection.prepare(&count)?;
+                let rows = count.query_map((), |_| Ok(()))?;
+                Ok::<_, rusqlite::Error>(rows.count())
+            });
+            assert_eq!(count.unwrap(), 0, "{query}");
+        }
+        tried
+    }
+
+    const SHOP: [&str; 4] = [
+        "create table items (name text primary key, count int not null check (count > 2000), price text) strict",
+        "create table orders (id integer primary key, item text not null references items, day text, \
+         state text not null check (state in ('open', 'paid')), check ((state = 'paid') = (day is not null))) strict",
+        "create view paid as select * from orders where state = 'paid'",
+        // To make a row for this takes some tries.
+        "create table all_rules (id integer primary key, a int not null check (a >= 0 and a <> 1007), \
+         b text not null check (length(b) = 1), c int not null check (c <> a and c in (4, 5)), \
+         d text unique check (d like 'x%y'), check (c = 4 or b = 'A' or d is null)) strict",
+    ];
+
+    #[test]
+    fn what_can_be_null() {
+        let column =
+            |table: &str, column: &str| Some(Null::Column(table.to_string(), column.to_string()));
+        let missing = |table: &str| Some(Null::Missing(table.to_string()));
+        for (query, values, expected) in [
+            ("select name from items", &[] as &[&str], None),
+            ("select price from items", &[], column("items", "price")),
+            ("select price from items where price is not null", &[], None),
+            ("select price from items where price > '2'", &[], None),
+            ("select coalesce(price, '0') from items", &[], None),
+            (
+                "select price || 'x' from items where count > 2500",
+                &[],
+                column("items", "price"),
+            ),
+            ("select sum(count) from items", &[], missing("items")),
+            ("select sum(count) from items group by name", &[], None),
+            ("select count(*) from items", &[], None),
+            (
+                "select o.id from items i left join orders o on o.item = i.name",
+                &[],
+                missing("orders"),
+            ),
+            (
+                "select count from orders left join items on item = name",
+                &[],
+                None,
+            ),
+            ("select day from orders", &[], column("orders", "day")),
+            ("select day from orders where state = 'paid'", &[], None),
+            ("select day from orders where state = ${}", &["paid"], None),
+            ("select day from paid", &[], None),
+            (
+                "select id from orders where item = ${} and day is null",
+                &["tea"],
+                None,
+            ),
+            // This depends on what is in the columns, so nobody says anything.
+            (
+                "select date(day) from orders where state = 'paid'",
+                &[],
+                None,
+            ),
+            ("select date(${})", &["tea"], None),
+            (
+                "select case item when 'tea' then 1 end from orders",
+                &[],
+                None,
+            ),
+            ("select 1 / (count - 5000) from items", &[], None),
+            // The same variable cannot be two values.
+            (
+                "select price from items where name < ${} and name = ${}",
+                &["a", "a"],
+                None,
+            ),
+            ("select c from all_rules", &[], None),
+            ("select max(a) from all_rules", &[], missing("all_rules")),
+            (
+                "select d from all_rules where c = 5 and b <> 'A'",
+                &[],
+                column("all_rules", "d"),
+            ),
+        ] {
+            let Some(Tried::Seen(seen)) = tried(&SHOP, query, values) else {
+                panic!("{query}")
+            };
+            assert_eq!(seen[0].null, expected, "{query}");
+        }
+    }
+
+    #[test]
+    fn values_that_do_not_fit() {
+        let misfit = |column: Option<(&str, &str)>, value| {
+            let column = column.map(|(name, ty)| (name.to_string(), ty.to_string()));
+            Some(Tried::Misfit(Misfit { column, value }))
+        };
+        let count = Some(("items.count", "INT"));
+        let id = Some(("orders.id", "INTEGER"));
+        for (query, values, expected) in [
+            (
+                "insert into items (name, count) values (${}, ${})",
+                &["a", "b"] as &[&str],
+                misfit(count, Some(1)),
+            ),
+            (
+                "insert into items (name, count) values ('a', 'b')",
+                &[],
+                misfit(count, None),
+            ),
+            (
+                "update items set count = ${} where name = ${}",
+                &["a", "a"],
+                misfit(count, Some(0)),
+            ),
+            ("update items set count = name", &[], misfit(count, None)),
+            (
+                "insert into orders (id, item, state) values (${}, 'a', 'open')",
+                &["a"],
+                misfit(id, Some(0)),
+            ),
+            (
+                "delete from items where name in (select name from items limit ${})",
+                &["a"],
+                misfit(None, Some(0)),
+            ),
+            (
+                "insert into items (name, count) values (${}, 5000)",
+                &["a"],
+                Some(Tried::Seen(vec![])),
+            ),
+            // It can be a number, and then this finds something.
+            (
+                "delete from items where count = ${}",
+                &["a"],
+                Some(Tried::Seen(vec![])),
+            ),
+        ] {
+            assert_eq!(tried(&SHOP, query, values), expected, "{query}");
+        }
+        let loose = tried(&SHOP, "create table more (a int)", &[]);
+        assert!(matches!(loose, Some(Tried::Fails(why)) if why.contains("has to be strict")));
     }
 }

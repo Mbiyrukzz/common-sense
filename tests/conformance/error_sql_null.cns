@@ -1,0 +1,91 @@
+// What comes out of a query, and what goes in: types, `null`, and values that do not fit into their column.
+import std/sql
+
+enum State: sql.Row { Open as "open", Paid as "paid" }
+
+struct Item: sql.Row { name: String, price: Decimal }
+struct Order: sql.Row { id: Int, item: String, paid_at: Time }
+struct Sold: sql.Row { name: String, id: Int }
+
+fn tables() -> List<Sql> {
+    return [
+        sql"create table items (
+            name text primary key,
+            count int not null check (count >= 0 and count < 100),
+            price text) strict",
+        sql"create table orders (
+            id integer primary key,
+            item text not null references items,
+            state text not null check (state in ('open', 'paid')),
+            paid_at text,
+            check ((state = 'paid') = (paid_at is not null))) strict",
+        sql"create view paid as select id, item, paid_at from orders where state = 'paid'",
+    ]
+}
+
+// A column that allows `null`, unless the query leaves these rows out.
+fn columns(db: sql.Database, name: String) -> Result<Option<Item>, sql.Error> {
+    let a: List<Item> = db.all(sql"select * from items order by name")?                  // expect-error: E0802
+    let b: List<Item> = db.all(sql"select * from items where price is not null")?
+    let c: List<Item> = db.all(sql"select name, coalesce(price, '0') as price from items")?
+    let d: List<Order> = db.all(sql"select * from orders")?                              // expect-error: E0802
+    let e: List<Order> = db.all(sql"select * from orders where state = ${State.Paid}")?
+    let f: List<Order> = db.all(sql"select * from orders where state = 'open'")?         // expect-error: E0802
+    let g: List<Order> = db.all(sql"select * from paid order by paid_at")?
+    let h: List<Option<Decimal>> = db.all(sql"select price from items")?
+    return db.first(sql"select * from items where name = ${name}")                       // expect-error: E0802
+}
+
+// The same if there are no rows to count, or none for the other side of a join.
+fn sums(db: sql.Database, name: String) -> Result<Int, sql.Error> {
+    let a: Option<Int> = db.first(sql"select sum(count) from items")?                    // expect-error: E0802
+    let b: Option<Int> = db.first(sql"select coalesce(sum(count), 0) from items")?
+    let c: Option<Int> = db.first(sql"select count(*) from items where name = ${name}")?
+    let d: List<Int> = db.all(sql"select sum(count) from items group by price")?
+    let e: List<Sold> = db.all(sql"select name, id from items left join orders on item = name")?   // expect-error: E0802
+    let f: List<Sold> = db.all(sql"select name, id from items join orders on item = name")?
+    // Each order has an item.
+    let g: List<Sold> = db.all(sql"select name, id from orders left join items on item = name")?
+    let h: List<Int> = db.all(sql"select (select id from orders where item = name) from items")?   // expect-error: E0802
+    return Ok(0)
+}
+
+// Types that never fit. What is in a text is only known when running.
+fn types(db: sql.Database, name: String) -> Result<Int, sql.Error> {
+    let a: List<Int> = db.all(sql"select name from items")?                              // expect-error: E0802
+    let b: List<String> = db.all(sql"select count from items where name = ${name}")?     // expect-error: E0802
+    let c: List<Float> = db.all(sql"select count from items")?
+    let d: List<Int> = db.all(sql"select count * 0.5 from items")?                       // expect-error: E0802
+    let e: List<Decimal> = db.all(sql"select count from items")?
+    let f: List<State> = db.all(sql"select item from orders")?
+    let g: List<Date> = db.all(sql"select date(item) from orders")?
+    let h: List<Bool> = db.all(sql"select count > 0 from items")?
+    let i: List<Bool> = db.all(sql"select 'yes' from items")?                            // expect-error: E0802
+    return Ok(0)
+}
+
+// Texts where a number has to be.
+fn change(db: sql.Database, name: String, count: Int, state: State) -> Result<Int, sql.Error> {
+    db.run(sql"insert into items (name, count) values (${name}, ${name})")?              // expect-error: E0805
+    db.run(sql"insert into items (name, count) values (${count}, ${count})")?
+    db.run(sql"update items set count = ${state} where name = ${name}")?                 // expect-error: E0805
+    db.run(sql"update items set count = name")?                                          // expect-error: E0805
+    db.run(sql"insert into orders values (${name}, ${name}, ${state}, null)")?           // expect-error: E0805
+    let names: List<String> = db.all(sql"select name from items limit ${name}")?         // expect-error: E0805
+    let id: Option<Int> = db.first(sql"insert into orders (item, state) values (${name}, 'open') returning id")?
+    // The text can be a number, and SQLite says nothing.
+    let same: List<String> = db.all(sql"select name from items where count = ${name}")?
+    return db.run(sql"create table more (name text)")                                    // expect-error: E0801
+}
+
+fn main() {
+    match sql.open("shop.db", tables()) {
+        Ok(db) => {
+            let _ = columns(db, "tea")
+            let _ = sums(db, "tea")
+            let _ = types(db, "tea")
+            let _ = change(db, "tea", 1, State.Open)
+        }
+        Err(error) => print(error)
+    }
+}

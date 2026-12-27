@@ -5,6 +5,8 @@
 
 #[allow(dead_code)]
 mod common;
+#[path = "common/mistakes.rs"]
+mod mistakes;
 
 use std::collections::BTreeMap;
 use std::fmt::Write;
@@ -13,57 +15,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use common::{Random, cns, folder};
-
-/// A mistake as `cns` shows it.
-#[derive(Debug)]
-struct Shown {
-    code: String,
-    line: usize,
-    column: usize,
-    /// How much of the line is marked.
-    length: usize,
-    text: String,
-}
-
-fn shown(err: &str) -> Vec<Shown> {
-    let mut all = Vec::new();
-    let starts: Vec<usize> = err.match_indices("[E").map(|(at, _)| at).collect();
-    let starts = starts
-        .into_iter()
-        .filter(|&at| at == 0 || err[..at].ends_with('\n'));
-    let starts: Vec<usize> = starts.collect();
-    for (i, &start) in starts.iter().enumerate() {
-        let text = &err[start..starts.get(i + 1).map_or(err.len(), |next| *next)];
-        let place = text
-            .split_once("─[ ")
-            .unwrap()
-            .1
-            .split_once(" ]")
-            .unwrap()
-            .0;
-        let mut numbers = place.rsplitn(3, ':').map(|number| number.parse::<usize>());
-        let column = numbers.next().unwrap().unwrap();
-        let line = numbers.next().unwrap().unwrap();
-        let mut lines = text.lines();
-        let number = line.to_string();
-        lines
-            .find(|line| {
-                line.trim_start()
-                    .split_once(" │")
-                    .is_some_and(|(n, _)| n == number)
-            })
-            .unwrap_or_else(|| panic!("{text}"));
-        let marks = lines.next().unwrap();
-        all.push(Shown {
-            code: text[1..6].to_string(),
-            line,
-            column,
-            length: marks.chars().filter(|c| "─┬".contains(*c)).count(),
-            text: text.to_string(),
-        });
-    }
-    all
-}
+use mistakes::{Shown, shown};
 
 // Random queries.
 
@@ -365,7 +317,7 @@ fn asked(random: &mut Random, columns: &[(String, char)], types: &mut String) ->
     };
     let (row, is_right) = match columns {
         [(_, ty)] if random.percent(50) => (option(*ty).to_string(), true),
-        _ if random.percent(5) => ("Int".to_string(), columns.len() == 1),
+        _ if random.percent(5) => ("Int".to_string(), matches!(columns, [(_, 'i')])),
         _ => {
             let mut fields = columns.to_vec();
             let mut is_right = !columns.is_empty();
@@ -639,7 +591,7 @@ fn said(dir: &Path, args: &[&str]) -> String {
     all.collect()
 }
 
-const ITEMS: &str = r#"sql"create table items (name text, count int) strict""#;
+const ITEMS: &str = r#"sql"create table items (name text, count int not null) strict""#;
 
 #[test]
 fn which_tables_there_are() {

@@ -450,7 +450,7 @@ fn add(db: sql.Database) -> Result<Int, sql.Error> {
 fn once(db: sql.Database) { match add(db) { Ok(_) => {}, Err(error) => print(error) } }
 
 fn work() -> Result<Int, sql.Error> {
-    let db = sql.memory([sql"create table t (n int) strict", sql"insert into t values (0)"])?
+    let db = sql.memory([sql"create table t (n int not null) strict", sql"insert into t values (0)"])?
     scope { for i in 0..1000 { spawn once(db) } }
     let n: Option<Int> = db.first(sql"select n from t")?
     return Ok(match n { Some(n) => n, None => 0 })

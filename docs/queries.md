@@ -152,8 +152,8 @@ work today and be rejected then. All of them can be followed with a small change
 | Rule | Why | In this project |
 |---|---|---|
 | Tables come from the steps | otherwise, nobody but the running program knows them | 1 of 126 queries |
-| A column that allows `null` needs an Option | the table says that it can happen | 3 of 126 queries |
-| A String does not fit into an `int` column | SQLite takes `"5"`, but not `"five"` | not counted yet |
+| A column that allows `null` needs an Option | the table says that it can happen | 2 queries, both in tests |
+| A String does not fit into an `int` column | SQLite takes `"5"`, but not `"five"` | only where a test does it on purpose |
 
 **Trying queries out, and not only asking about them.** For `sum(count)`, SQLite says neither the type nor that it can be `null`. But if the compiler runs the query, both can be
 seen. This also answers what no simple rule could: `select price from items` can give `null`, and with `where price is not null` it cannot.
@@ -175,23 +175,32 @@ programs have one database.
   a known type.
 - **The first look.** SQLite prepares the query. That finds wrong names, and gives the type of each column that comes from a table. For many mistakes it also says where they are, down to the word.
   For `no such table`, it does not, so the compiler looks for the name in the query.
-- **Trying it out.** Each query runs three times, and everything is undone after each: with the tables as they are after the steps, with one more row in each table, and with a
-  row that is `null` wherever the table allows it. For a `${...}`, there is a value of its type, which is the same as in the rows, so that `where name = ${name}` finds something.
-- A column can be `null` if it is that in the first or third try, and is a value in the second. `date(${text})` is `null` in all three, because the text is no date, so this says nothing.
-- If the rows with `null` break a `check` of the table, they are left out, as they could never be there.
-- An error in such a try only counts if a value had the wrong type for its column. All others, such as `malformed JSON`, come from the values that the compiler has made up.
-- A query without an end is stopped, and counts as fine.
+- **Trying it out.** The compiler makes up a row for each table that the query needs, and for those that these refer to. It runs the query with all of them, then without one of the
+  tables, and with `null` in one column, for each that allows it. Everything is undone after each try. For a `${...}`, there is a value of its type that is also in the rows, so
+  that `where name = ${name}` finds something.
+- **The rows keep all rules of the tables.** If one breaks a `check`, other values are tried in it, such as those that are written in the `create table`. The compiler looks for conditions such
+  as `state = 'paid'` in the query, and in its views, and puts that into the row. This only decides how much it finds. As each state is one that the tables allow, whatever it sees can happen.
+- **`null` only counts if the same rows gave a value before.** `date(${text})` can be `null` because the made-up text is no date, so this says nothing. If there is no value at first, there are up
+  to seven more rounds, with two rows for each table or with other values. Only for a column that comes from a table as it is, any `null` counts.
+- **A type only counts if none that was seen fits.** For a column that comes from a table as it is, the table says it, also if there are no rows.
+- An error in such a try only counts if it is about a text for a column with numbers, or a table that is not `strict`. All others, such as `malformed JSON`, come from the values that the
+  compiler has made up.
+- Two `${...}` with the same variable always get the same value.
+- A query without an end is stopped, and counts as fine. All tries of a query together have a limit too. If the steps fill a table with many thousands of rows, this ends the first try, and
+  the compiler only knows the types that the table says.
+- **How much it finds.** In the test with random tables, the compiler rejects about 380 of 1920 queries, and each of them goes wrong with some random rows. It misses about 25 that go wrong
+  as well, nearly all with conditions that nobody would write. For 60 more, `null` depends on what is in the columns, and there it says nothing on purpose.
 - **I tried this** with a prototype outside of the compiler, with the SQLite that `cns` has, and 126 queries from this project that a script could find. SQLite did not take 14 of them: 8 are for
   PostgreSQL or MySQL, 4 were misread by the script, one is wrong on purpose, and one uses a table that a query had made.
 - Of 16 queries that I wrote to try out `null`, 14 were judged right. Two were missed: in one, the made-up row broke a `check`, and in the other, a new row had the same key as the made-up one.
   None was wrongly an error.
 - **It is fast.** Making four tables with a row in each takes 0.3 ms. Preparing a join takes 7 µs, and preparing and running one 10 µs. So 50 queries should take about 2 ms in all.
-  Measured with step 1: `cns check` takes 7 ms instead of 5 for a program with 50 joins, and 26 instead of 21 for 500.
+  Measured with step 1: `cns check` takes 7 ms instead of 5 for a program with 50 joins, and 26 instead of 21 for 500. Trying them out in step 2 takes longer, as there are several
+  tries for each: about 15 ms and 90 ms. The worst that I could think of takes 16 ms for one query: a join of six tables with 48 columns that allow `null`, and a column that never has a value.
   With a server, the new database takes [9 to 42 ms](databases.md#in-the-compiler-and-the-vm).
 - [`cns lsp`](editor.md) then runs a part of the program, which it never did before. Its document says what that part can do. The steps are the larger risk: a sort in SQLite
   can write gigabytes into a file, although the database is only in memory. So `cns lsp` and `cns check`, which never open a real database, give SQLite a limit for all of its memory, and
   no files. In the VM, the budget counts instructions and not how long each one takes, so there is little memory for them to go through.
-- What a query does when it runs is not seen in step 1. So `create table` without `strict` is only noticed in the run, if it is a query and not a step.
 
 ## Steps
 
@@ -199,7 +208,7 @@ Each is finished with its tests and a part in the language reference before the 
 
 1. *Done.* SQLite, for queries written directly in the call: the steps, wrong queries, the wrong call, and fields without a column. In all commands and in editors. *Test:* random queries,
    right and wrong ones. What is rejected is a `Failed` when it runs, and what is a `Failed` because of a name is rejected. All programs in this project still compile.
-2. Types, `null`, and values that do not fit. *Test:* random tables and structs, filled with random rows. What is rejected goes wrong with some of these rows. The test also counts what
+2. *Done.* Types, `null`, and values that do not fit. *Test:* random tables and structs, filled with random rows. What is rejected goes wrong with some of these rows. The test also counts what
    goes wrong and was not rejected, which has to be rare.
 3. Queries that a function puts together. *Test:* random functions, which note each query they really make. The compiler knew all of them, or says that it did not check.
 4. PostgreSQL and MySQL with `--database`. *Test:* as in 1 and 2, with both servers. Nothing is left behind there, also if `cns` is killed.

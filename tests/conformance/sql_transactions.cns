@@ -60,17 +60,20 @@ fn goes_on_after_an_error(db: sql.Database) -> Result<Int, sql.Error> {
     return change.commit()
 }
 
+// The compiler does not know a query that comes from here.
+fn unseen(query: take Sql) -> Sql { return query }
+
 fn wrong_rows(db: sql.Database) -> Result<Int, sql.Error> {
     let change = db.begin()?
     add(change, "coffee", 1)?
-    let names: Result<List<Int>, sql.Error> = change.all(sql"select name from items order by name")
+    let names: Result<List<Int>, sql.Error> = change.all(unseen(sql"select name from items order by name"))
     match names { Ok(_) => print("?"), Err(error) => print(error) }
     return change.commit()
 }
 
 // The first query of these has already changed something when the program sees the rows.
 fn wrong_rows_outside(db: sql.Database) -> Result<Int, sql.Error> {
-    let all: Result<List<Int>, sql.Error> = db.all(sql"delete from items returning name")
+    let all: Result<List<Int>, sql.Error> = db.all(unseen(sql"delete from items returning name"))
     match all { Ok(_) => print("?"), Err(error) => print(error) }
     let first: Result<Option<Bool>, sql.Error> = db.first(sql"insert into items values ('a', 7), ('b', 8) returning count")
     match first { Ok(_) => print("?"), Err(error) => print(error) }
