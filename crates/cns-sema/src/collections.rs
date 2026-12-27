@@ -10,25 +10,35 @@ use crate::hir::*;
 use crate::names::closest;
 use crate::types::twice;
 
-const LIST_METHODS: &[(&str, Method)] = &[
-    ("len", Method::Len),
-    ("get", Method::Get),
-    ("push", Method::Push),
-    ("insert", Method::Insert),
-    ("pop", Method::Pop),
-    ("remove", Method::RemoveAt),
-    ("sort", Method::Sort),
-    ("join", Method::Join),
-    ("wait_all", Method::WaitAll),
-    ("wait_all_ok", Method::WaitAllOk),
+/// Those without a `Method` are functions in `std/lists`.
+const LIST_METHODS: &[(&str, Option<Method>)] = &[
+    ("len", Some(Method::Len)),
+    ("get", Some(Method::Get)),
+    ("push", Some(Method::Push)),
+    ("insert", Some(Method::Insert)),
+    ("pop", Some(Method::Pop)),
+    ("remove", Some(Method::RemoveAt)),
+    ("contains", None),
+    ("slice", None),
+    ("add", None),
+    ("sort", Some(Method::Sort)),
+    ("join", Some(Method::Join)),
+    ("wait_all", Some(Method::WaitAll)),
+    ("wait_all_ok", Some(Method::WaitAllOk)),
 ];
-const MAP_METHODS: &[(&str, Method)] = &[
-    ("len", Method::Len),
-    ("get", Method::Get),
-    ("has", Method::Has),
-    ("remove", Method::RemoveKey),
-    ("keys", Method::Keys),
-    ("values", Method::Values),
+const MAP_METHODS: &[(&str, Option<Method>)] = &[
+    ("len", Some(Method::Len)),
+    ("get", Some(Method::Get)),
+    ("has", Some(Method::Has)),
+    ("remove", Some(Method::RemoveKey)),
+    ("keys", Some(Method::Keys)),
+    ("values", Some(Method::Values)),
+];
+/// Only for `std/lists` itself.
+const HIDDEN_METHODS: &[(&str, Option<Method>)] = &[
+    ("len", Some(Method::Len)),
+    ("push", Some(Method::Push)),
+    ("take_out", Some(Method::TakeOut)),
 ];
 
 impl Checker<'_, '_> {
@@ -216,6 +226,7 @@ impl Checker<'_, '_> {
             Err(base) => base,
         };
         let methods = match base.ty {
+            Type::List(_) if self.forms.lists == Some(self.types.module) => HIDDEN_METHODS,
             Type::List(_) => LIST_METHODS,
             Type::Map(_) => MAP_METHODS,
             Type::Task(id) => {
@@ -251,12 +262,19 @@ impl Checker<'_, '_> {
         let Some((key, item)) = self.element_types(base.ty) else {
             return error(span);
         };
+        // A type with an order of its own is sorted by a function too.
+        let on = on.filter(|on| *on != Method::Sort || !self.types.is_ordered(item));
+        let Some(on) = on else {
+            return self.list_function(base, item, name, args, want, span);
+        };
         if let Method::WaitAll | Method::WaitAllOk = on {
             return self.wait_for_all(base, on, item, name, args, span);
         }
         let params: &[Type] = match on {
             Method::Len | Method::Pop | Method::Sort | Method::Keys | Method::Values => &[],
-            Method::Get | Method::Has | Method::RemoveAt | Method::RemoveKey => &[key],
+            Method::Get | Method::Has | Method::RemoveAt | Method::RemoveKey | Method::TakeOut => {
+                &[key]
+            }
             Method::Push => &[item],
             Method::Insert => &[key, item],
             Method::Join => &[Type::String],
@@ -281,7 +299,7 @@ impl Checker<'_, '_> {
             Method::Has => Type::Bool,
             Method::Push | Method::Insert | Method::Sort => Type::Unit,
             Method::Join => Type::String,
-            Method::RemoveAt => item,
+            Method::RemoveAt | Method::TakeOut => item,
             Method::Get | Method::Pop | Method::RemoveKey => {
                 self.types.option(item, span, self.diags)
             }
@@ -300,13 +318,62 @@ impl Checker<'_, '_> {
         }
     }
 
+    /// Calls the function in `std/lists` that does what this method says.
+    fn list_function(
+        &mut self,
+        base: Expr,
+        item: Type,
+        name: &Ident,
+        args: &[ast::Arg],
+        want: Option<Type>,
+        span: Span,
+    ) -> Expr {
+        let fits = match name.name.as_str() {
+            "contains" if !self.types.allows(item, Constraint::Equal) => {
+                let message = format!("a List of {} cannot be searched", self.types.name(item));
+                let help = self.types.constraint_help(item, Constraint::Equal);
+                let help = help.unwrap_or_else(|| {
+                    "`contains` compares with `==`, which this type does not have; compare what \
+                     matters in a loop"
+                        .to_string()
+                });
+                let label = "not for these elements";
+                self.diags
+                    .push(Diagnostic::new("E0345", name.span, message, label).help(help));
+                false
+            }
+            "slice" => self.check_copied(item, name.span),
+            _ => true,
+        };
+        let index = self.forms.in_lists(&name.name).filter(|_| fits);
+        let Some(index) = index else {
+            for arg in args {
+                self.value(&arg.expr, None);
+            }
+            return error(span);
+        };
+        let before = self.diags.len();
+        let func = (index, &self.signatures[index]);
+        let ty = base.ty;
+        let called = self.call_declared(func, name, Some((base, ty)), args, want, span);
+        let is_one = format!("found {}", self.types.name(item));
+        for diag in &mut self.diags[before..] {
+            // Nobody has to know that there is such a function.
+            diag.notes.retain(|(at, _)| *at != func.1.span);
+            if name.name == "add" && diag.code == "E0310" && diag.message.ends_with(&is_one) {
+                diag.help = Some("`push` adds one element".to_string());
+            }
+        }
+        called
+    }
+
     /// Checks that the elements of a List can do what one of its methods needs.
     pub fn check_items(&mut self, on: Method, item: Type, name: &Ident) -> bool {
         let (fits, message, help) = match on {
             Method::Sort => (
                 self.types.allows(item, Constraint::Sortable),
                 format!("a List of {} has no order", self.types.name(item)),
-                "`sort` works on numbers, String, Date, Time and Duration",
+                &*self.types.order_help(item),
             ),
             Method::Join => (
                 matches!(item, Type::String | Type::Error),

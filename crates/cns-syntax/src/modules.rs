@@ -19,9 +19,13 @@ const STD_MODULES: &[(&str, &str)] = &[
 /// an import.
 pub const STD_SQL: &str = "std/sql";
 
-/// The path of a module that no program can import. It is there if something needs it.
+/// The paths of modules that no program can import. They are there if something needs them.
 pub const STD_JSON: &str = "std/json";
-const JSON: &str = include_str!("../std/json.cns");
+pub const STD_LISTS: &str = "std/lists";
+const HIDDEN_MODULES: &[(&str, &str)] = &[
+    ("json", include_str!("../std/json.cns")),
+    ("lists", include_str!("../std/lists.cns")),
+];
 
 /// Whether a source with this name is a part of the standard library.
 pub fn is_std(source: &str) -> bool {
@@ -136,6 +140,7 @@ pub fn load_with(
         known: HashMap::new(),
         needs_sql: false,
         needs_json: false,
+        needs_lists: false,
         diags: Vec::new(),
     };
     if loader.add((0, path), name, text).is_none() {
@@ -148,9 +153,11 @@ pub fn load_with(
     loop {
         if next == loader.program.modules.len() {
             let Some((path, (name, text))) = others.next() else {
-                // The second one can be for the first.
-                let has_sql = !loader.needs_sql || loader.add_std(STD_SQL);
-                if !has_sql || loader.needs_json && !loader.add_std(STD_JSON) {
+                // Each one can be for those before it.
+                let has_all = (!loader.needs_sql || loader.add_std(STD_SQL))
+                    && (!loader.needs_json || loader.add_std(STD_JSON))
+                    && (!loader.needs_lists || loader.add_std(STD_LISTS));
+                if !has_all {
                     loader.diags.push(too_large(Span::default()));
                 }
                 break;
@@ -187,6 +194,8 @@ struct Loader<'a> {
     needs_sql: bool,
     /// Whether one has something to do with `ToJson` or `FromJson`.
     needs_json: bool,
+    /// Whether one may use a method of Lists that is written in Common Sense.
+    needs_lists: bool,
     diags: Vec<Diagnostic>,
 }
 
@@ -205,6 +214,7 @@ impl Loader<'_> {
         }
         self.needs_sql |= derive::needs_sql(&tokens);
         self.needs_json |= derive::needs_json(&tokens);
+        self.needs_lists |= derive::needs_lists(&tokens);
         // After other mistakes, a part of the file can be missing.
         if self.diags.len() == before {
             derive::derive(&mut file, &mut self.diags);
@@ -236,8 +246,9 @@ impl Loader<'_> {
         if self.known.contains_key(&(STD, name.to_string())) {
             return true;
         }
-        let known = STD_MODULES.iter().find(|(known, _)| *known == name);
-        let text = known.map_or(JSON, |(_, text)| text);
+        let mut all = STD_MODULES.iter().chain(HIDDEN_MODULES);
+        let known = all.find(|(known, _)| *known == name);
+        let (_, text) = known.expect("a path of these");
         self.add((STD, name), format!("<{path}>"), text.to_string())
             .is_some()
     }

@@ -1,6 +1,6 @@
 # What larger programs need
 
-*Status: approved, and steps [1](#1-tools), [2](#2-errors-of-another-type) and [3](#3-choosing) are done. The [language reference](language.md) says how they work. The other [steps](#proposal) are next.*
+*Status: approved, and steps [1](#1-tools) to [4](#4-lists) are done. The [language reference](language.md) says how they work. The last [step](#5-small-structs) is next.*
 
 To find out what is missing in the language, I wrote three programs of 500 to 700 lines, using only what the [language reference](language.md) says:
 
@@ -112,6 +112,8 @@ match key {
 - `match` also takes an Int, a String or a Bool. For Int and String, there has to be a `_`.
 
 ### 4. Lists
+
+*Done.* `examples/site` sorts its pages with it, and is 23 lines shorter.
 
 | Method | Does |
 |---|---|

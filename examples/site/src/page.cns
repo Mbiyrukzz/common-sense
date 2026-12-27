@@ -3,7 +3,7 @@
 import html
 import markdown
 
-pub struct Page {
+pub struct Page: Sortable {
     // Without the ending, such as `buying`.
     name: String
     title: String
@@ -15,6 +15,12 @@ pub struct Page {
 
     // How many minutes it takes to read, at 200 words in each.
     pub fn minutes(self) -> Int { return words(self.blocks) / 200 + 1 }
+
+    // The newest one comes first. The names decide between two from the same day.
+    fn is_before(self, other: Page) -> Bool {
+        if self.date == other.date { return self.name < other.name }
+        return self.date > other.date
+    }
 }
 
 pub fn parse(name: String, text: String) -> Result<Page, markdown.Mistake> {
@@ -44,18 +50,8 @@ pub fn parse(name: String, text: String) -> Result<Page, markdown.Mistake> {
     }
     if title == "" { return wrong(1, "there is no title") }
     let day = match date { Some(day) => day, None => return wrong(1, "there is no date") }
-    let rest = Lines.after(lines, at)
+    let rest = lines.slice(at, lines.len()).join("\n")
     return Ok(Page { name: name, title: title, date: day, tags: tags, blocks: markdown.parse(rest, at + 1)? })
-}
-
-struct Lines {
-    all: List<String>
-
-    fn after(all: List<String>, at: Int) -> String {
-        var rest: List<String> = []
-        for i in at..all.len() { rest.push(all[i]) }
-        return rest.join("\n")
-    }
 }
 
 fn wrong(line: Int, why: String) -> Result<Page, markdown.Mistake> {
@@ -87,23 +83,4 @@ fn words_in(text: String) -> Int {
         if word != "" { count += 1 }
     }
     return count
-}
-
-// Puts the newest one first. The names decide between two from the same day.
-pub fn sort(pages: mut List<Page>) {
-    var i = 1
-    while i < pages.len() {
-        var at = i
-        while at > 0 && is_newer(pages[at], pages[at - 1]) {
-            let page = pages.remove(at)
-            pages.insert(at - 1, page)
-            at -= 1
-        }
-        i += 1
-    }
-}
-
-fn is_newer(a: Page, b: Page) -> Bool {
-    if a.date == b.date { return a.name < b.name }
-    return a.date > b.date
 }

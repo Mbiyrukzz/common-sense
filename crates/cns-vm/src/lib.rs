@@ -47,8 +47,8 @@ use databases::Link;
 pub use databases::{Answer, Databases, Done, NoDatabases, Query, Refused, SqlError, Value, Wants};
 pub use disk::{Disk, FileError, NoDisk, read_text};
 pub use faults::Line;
-pub use heap::float_order;
 use heap::{Given, Handle, Key, List, Map, Meter, Object, Slot, Text, give, object};
+pub use heap::{float_order, part_of_list};
 pub use http::{
     Address, Headers, MAX_ANSWER_HEAD, MAX_HEAD, Request, Response, SendError,
     is_about_the_message, is_header_name, is_method, wrong_in_header,
@@ -140,6 +140,12 @@ pub enum TrapKind {
         end: i64,
         len: usize,
     },
+    /// The same for a List.
+    NoSuchPart {
+        start: i64,
+        end: i64,
+        len: i64,
+    },
     EmptyPattern,
     DecimalOverflow,
     NoSuchPlaces {
@@ -188,7 +194,7 @@ impl TrapKind {
             TrapKind::NoSuchPosition { .. } => "R0008",
             TrapKind::NoSuchKey => "R0009",
             TrapKind::OutOfMemory => "R0010",
-            TrapKind::NoSuchSlice { .. } => "R0011",
+            TrapKind::NoSuchSlice { .. } | TrapKind::NoSuchPart { .. } => "R0011",
             TrapKind::EmptyPattern => "R0012",
             TrapKind::DecimalOverflow => "R0013",
             TrapKind::NoSuchPlaces { .. } => "R0014",
@@ -228,6 +234,13 @@ impl fmt::Display for TrapKind {
                 return write!(
                     f,
                     "cannot take {start} to {end} out of a String of {len} character{plural}"
+                );
+            }
+            TrapKind::NoSuchPart { start, end, len } => {
+                let plural = if *len == 1 { "" } else { "s" };
+                return write!(
+                    f,
+                    "cannot take {start} to {end} out of a List of {len} element{plural}"
                 );
             }
             TrapKind::EmptyPattern => "the String to look for is empty",

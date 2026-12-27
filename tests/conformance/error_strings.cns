@@ -1,5 +1,5 @@
 struct Point { x: Int }
-struct Name: Sortable { text: String }          // expect-error: E0344
+struct Name: Sortable { text: String }          // expect-error: E0342
 trait Ranked: Sortable { fn rank(self) -> Int } // expect-error: E0344
 trait Sortable { fn rank(self) -> Int }         // expect-error: E0301
 enum Size { Small, Large }

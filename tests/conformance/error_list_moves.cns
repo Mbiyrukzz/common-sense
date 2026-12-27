@@ -1,0 +1,15 @@
+struct Page: Sortable {
+    title: String
+    fn is_before(self, other: Page) -> Bool { return self.title < other.title }
+}
+
+fn main() {
+    var pages = [Page { title: "a" }]
+    let more = [Page { title: "b" }]
+    pages.add(more)
+    print(more.len())                                  // expect-error: E0501
+    let part = pages.slice(0, 1)
+    pages.add(part)
+    pages.add(part)                                    // expect-error: E0501
+    pages.add(pages)                                   // expect-error: E0501
+}

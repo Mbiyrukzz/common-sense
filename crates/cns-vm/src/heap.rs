@@ -405,6 +405,14 @@ impl List {
     }
 }
 
+/// How many elements are from `start` up to `end`, if a List with this many has these positions.
+pub fn part_of_list(len: i64, start: i64, end: i64) -> Result<i64> {
+    match 0 <= start && start <= end && end <= len {
+        true => Ok(end - start),
+        false => Err(TrapKind::NoSuchPart { start, end, len }),
+    }
+}
+
 /// How `sort` puts Floats in order. NaN goes last.
 pub fn float_order(a: f64, b: f64) -> Ordering {
     a.is_nan().cmp(&b.is_nan()).then(a.total_cmp(&b))

@@ -1,0 +1,5 @@
+fn main() {
+    let all = ["a", "b", "c"]
+    print(all.slice(1, 3).len()) // expect: 2
+    print(all.slice(2, 1).len()) // expect-trap: R0011
+}

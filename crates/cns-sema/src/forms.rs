@@ -6,8 +6,8 @@ use std::collections::HashMap;
 
 use cns_syntax::ast::{self, Ident, Mode};
 use cns_syntax::{
-    Diagnostic, FROM_CELL, FROM_JSON, HIDDEN, Program as Source, ROWS, STD_JSON, STD_SQL, Span,
-    TO_JSON, TO_SQL,
+    Diagnostic, FROM_CELL, FROM_JSON, HIDDEN, Program as Source, ROWS, STD_JSON, STD_LISTS,
+    STD_SQL, Span, TO_JSON, TO_SQL,
 };
 
 use crate::check::{Checker, Signature, error};
@@ -99,6 +99,8 @@ pub struct Forms<'a, 'p> {
     /// The modules `std/json` and `std/sql`, if the program needs them.
     json: Option<usize>,
     sql: Option<usize>,
+    /// The module `std/lists`.
+    pub lists: Option<usize>,
     ids: &'a HashMap<(usize, &'p str), usize>,
     pub members: &'a HashMap<(Type, &'p str), usize>,
 }
@@ -112,9 +114,15 @@ impl<'a, 'p> Forms<'a, 'p> {
         Forms {
             json: program.std_module(STD_JSON),
             sql: program.std_module(STD_SQL),
+            lists: program.std_module(STD_LISTS),
             ids,
             members,
         }
+    }
+
+    /// The function that does what a method of a List with this name does.
+    pub fn in_lists(self, name: &str) -> Option<usize> {
+        self.ids.get(&(self.lists?, name)).copied()
     }
 
     /// The function that does this for `ty`, with what its parameters stand for. For a type

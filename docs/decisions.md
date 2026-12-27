@@ -86,7 +86,7 @@ when a missing element is a bug, the second for when it is expected. The same go
 for maps.
 
 **Methods that change a List or Map are not marked at the call.** Their names say
-so, and there are only five: `push`, `insert`, `pop`, `remove` and `sort`. Methods written in
+so, and there are only six: `push`, `insert`, `add`, `pop`, `remove` and `sort`. Methods written in
 Common Sense work the same way, so that `stack.push(1)` looks the same for every
 type. The value before the dot is what the call is about, while a change to
 one of the arguments is easy to miss.
@@ -566,6 +566,12 @@ number or a text. The words are those of Rust, as most people who meet them here
 
 **`match` compares only with what is always the same.** A name in a pattern stands for something new. If it could also be a variable to compare with, one could not see which of the two it is.
 
+**New methods of Lists are written in Common Sense.** `contains`, `slice`, `add` and `sort` for one's own types are in `std/lists`, which no program can import. So they are right for
+native programs, simulated runs and all types from the start. A List of numbers still uses the sorting of the VM, which is 100 times as fast there.
+
+**`Sortable` on a struct is only for `sort`.** In a function with `T: Sortable`, values are copied and compared with `<`. If a struct could be a `T` there, both would need a second meaning. Whoever
+reads `a < b` can still be sure that these are numbers, texts or times.
+
 **Reading input is no effect.** What somebody types is meant for the program, just as what it prints is meant for them. Arguments belong to `env`, as passwords can be in both.
 
 **Simulated runs read no input.** A run that somebody can repeat with its seed cannot depend on what was typed. As it is always at its end, a program that waits for lines
@@ -580,5 +586,5 @@ are fast enough. [Databases](databases.md#steps) with SQLite are done as well, a
 the language. The licence is there, and so are tests for each change and `cns` to download. Both still have to show on GitHub that they work, and macOS is to be tried
 there. The commands for each day are done too: `cns new`, `cns test` and `cns fmt`. So is an extension for VS Code, which is on the
 Marketplace. Queries are checked against the tables when compiling, for PostgreSQL and MySQL with a server for tests. Three programs of 500 to 700 lines
-are in `examples`. They found a bug, and what is missing in the language. Three of five steps for [what they need most](programs.md) are done: arguments, exit codes, input and new
-folders, errors of another type, and more ways to choose. Next are Lists and small structs, and then the tutorial.
+are in `examples`. They found a bug, and what is missing in the language. Four of five steps for [what they need most](programs.md) are done: arguments, exit codes, input and new
+folders, errors of another type, more ways to choose, and more for Lists. Next are small structs, and then the tutorial.

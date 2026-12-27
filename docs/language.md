@@ -349,11 +349,35 @@ Positions count from 0. `list[i]` stops the program if there is no such element;
 | `insert(i, value)` | adds before position `i` |
 | `pop()` | takes out the last element, as an Option |
 | `remove(i)` | takes out the element at `i`, which must exist |
+| `add(other)` | puts all elements of another List at the end, and takes that List |
+| `contains(value)` | a Bool: whether one of them is `==` to this value |
+| `slice(start, end)` | a new List with copies of the elements from `start` up to `end`, which is left out |
 | `sort()` | puts the elements in order, lowest first |
 | `join(separator)` | one String with all elements, and the separator between them |
 | `wait_all()` `wait_all_ok()` | wait for [many tasks](#many-tasks) |
 
-`sort` works on everything that is [`Sortable`](#generic-functions-and-types). NaN goes last. `join` works on String.
+`contains` works on everything that is [`Equal`](#generic-functions-and-types), and `join` on String. `slice` stops the program
+if there are no such positions, or if `end` comes before `start`. The other List of `add` is gone afterwards; to keep it, write `all.add(copy(more))`.
+
+### Sorting
+
+`sort` works on numbers, String, dates and times. For Floats, NaN goes last. A struct or enum can have an order of its own:
+
+```
+struct Page: Sortable {
+    title: String
+    date: Date
+
+    // The newest one comes first.
+    fn is_before(self, other: Page) -> Bool { return self.date > other.date }
+}
+
+pages.sort()
+```
+
+- If none of two is before the other, they stay in their order.
+- This order is only for `sort`. To compare two of them elsewhere, call `is_before`, as `<` does not work on them. So a function with
+  [`T: Sortable`](#generic-functions-and-types) does not take them either.
 
 ## Maps
 
@@ -774,7 +798,7 @@ has to be able to do:
 |---|---|---|
 | `T: Equal` | `==` `!=` | numbers, Bool, String, dates and times, enums without values |
 | `T: Key` | keys of a Map, `==` `!=` | Int, Bool, String, dates and times, enums without values |
-| `T: Sortable` | `<` `<=` `>` `>=`, `sort` on a List, `==` `!=` | numbers, String, dates and times |
+| `T: Sortable` | `<` `<=` `>` `>=`, `sort` on a List, `==` `!=` | numbers, String, dates and times. For others, it is only for [`sort`](#sorting) |
 | `T: Number` | arithmetic, all of `Sortable`, text | Int, Float, Decimal |
 | `T: Text` | `print`, `to_string`, `"${...}"` | numbers, Bool, String, dates and times, Json, types with a [text form](#text-forms) |
 | `T: ToJson` | `to_json` | what has a [form in JSON](#json-from-structs-and-back) |
@@ -834,7 +858,8 @@ print(save(mut note))
   [require others](#traits-that-require-others).
 - Functions in a trait have `self`, and no type parameters.
 - Built-in types have no traits, and only the declaration of a type can give it one.
-- For `ToJson` and `FromJson`, the [compiler writes the functions](#json-from-structs-and-back).
+- For `ToJson` and `FromJson`, the [compiler writes the functions](#json-from-structs-and-back). `Sortable` asks for
+  [`is_before`](#sorting).
 - A trait is not a type. There is no `List<Storable>` with different types in it; use an
   enum for that.
 
@@ -2423,7 +2448,7 @@ These stop the program and show the active calls:
 | R0008 | No element at this position of a List |
 | R0009 | Key missing from a Map |
 | R0010 | Strings, lists, maps, channels, rows of a database and requests on their way need more memory than allowed: 1 GiB, or what `--memory` says |
-| R0011 | No such positions in a String for `slice` |
+| R0011 | No such positions in a String or List for `slice` |
 | R0012 | `split` or `replace` looking for an empty String |
 | R0013 | Decimal result with too many digits |
 | R0014 | Rounding to a number of digits that a Decimal cannot have |

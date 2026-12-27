@@ -1,0 +1,75 @@
+// What Lists can do that is written in Common Sense itself. The compiler calls these functions
+// for the methods with the same names, and a program cannot import this file.
+
+// What a type has that is `Sortable`.
+pub trait Ordered<T> {
+    fn is_before(self, other: T) -> Bool
+}
+
+fn contains<T: Equal>(list: List<T>, value: T) -> Bool {
+    for one in list {
+        if one == value { return true }
+    }
+    return false
+}
+
+// How many elements there are from `start` up to `end`. Stops the program if there are no such
+// positions. This is part of the VM.
+fn count(len: Int, start: Int, end: Int) -> Int
+
+fn slice<T>(list: List<T>, start: Int, end: Int) -> List<T> {
+    let count = count(list.len(), start, end)
+    var part: List<T> = []
+    for i in 0..count { part.push(copy(list[start + i])) }
+    return part
+}
+
+// Only this file has `take_out`. It leaves nothing behind that could still be used.
+
+fn add<T>(list: mut List<T>, other: take List<T>) {
+    var rest = other
+    for i in 0..rest.len() { list.push(rest.take_out(i)) }
+}
+
+// Sorts the positions first, so that each element only moves once. Where none of two is before
+// the other, they stay in their order. Whatever `is_before` says, this has an end, and nothing
+// gets lost.
+fn sort<T: Ordered<T>>(list: mut List<T>) {
+    let count = list.len()
+    var order: List<Int> = []
+    var next: List<Int> = []
+    for i in 0..count {
+        order.push(i)
+        next.push(i)
+    }
+    // Parts with this many are in order.
+    var size = 1
+    while size < count {
+        var start = 0
+        while start < count {
+            let middle = if count - start > size { start + size } else { count }
+            let end = if count - middle > size { middle + size } else { count }
+            var left = start
+            var right = middle
+            for i in start..end {
+                let is_right = right < end
+                    && (left == middle || list[order[right]].is_before(list[order[left]]))
+                if is_right {
+                    next[i] = order[right]
+                    right += 1
+                } else {
+                    next[i] = order[left]
+                    left += 1
+                }
+            }
+            start = end
+        }
+        let done = next
+        next = order
+        order = done
+        size *= 2
+    }
+    var sorted: List<T> = []
+    for i in order { sorted.push(list.take_out(i)) }
+    list = sorted
+}

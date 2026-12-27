@@ -66,7 +66,7 @@ test "the newest page comes first" {
     for i, day in ["2026-12-01", "2026-12-24", "2026-12-24", "2025-01-01"] {
         match page.parse("p${i}", "title: a\ndate: ${day}") { Ok(one) => pages.push(copy(one)), Err(_) => assert(false) }
     }
-    page.sort(mut pages)
+    pages.sort()
     var names: List<String> = []
     for one in pages { names.push(one.name) }
     assert(names.join(" ") == "p1 p2 p0 p3")

@@ -43,6 +43,13 @@ pub fn needs_json(tokens: &[Token]) -> bool {
     tokens.iter().any(|token| token.any(&needs))
 }
 
+/// The same for `std/lists`. Other types can have methods with these names too.
+pub fn needs_lists(tokens: &[Token]) -> bool {
+    let known = ["Sortable", "contains", "slice", "add"];
+    let needs = |tok: &Tok| matches!(tok, Tok::Ident(name) if known.contains(&name.as_str()));
+    tokens.iter().any(|token| token.any(&needs))
+}
+
 /// The same for `std/sql`, if nothing imports that.
 pub fn needs_sql(tokens: &[Token]) -> bool {
     let needs = |tok: &Tok| match tok {

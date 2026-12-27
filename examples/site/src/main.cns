@@ -59,7 +59,7 @@ fn read(folder: String) -> Result<List<page.Page>, Problem> {
             Err(mistake) => return Err(Problem.Mistake(path, mistake))
         }
     }
-    page.sort(mut pages)
+    pages.sort()
     return Ok(pages)
 }
 
@@ -72,13 +72,13 @@ fn write(path: String, text: String) -> Result<Int, Problem> {
 
 // A link that leads nowhere is only noticed by those who click on it.
 fn check_links(pages: List<page.Page>) -> Result<Int, Problem> {
-    var known: Map<String, Bool> = ["all.html": true]
-    for page in pages { known[page.address()] = true }
+    var known = ["all.html"]
+    for page in pages { known.push(page.address()) }
     var count = 0
     for page in pages {
         for address in links(page.blocks) {
             if address.contains("://") { continue }
-            if !known.has(address) { return Err(Problem.Link(page.name, address)) }
+            if !known.contains(address) { return Err(Problem.Link(page.name, address)) }
             count += 1
         }
     }
@@ -96,7 +96,7 @@ fn links(blocks: List<markdown.Block>) -> List<String> {
             Table(rows) => {
                 for row in rows { for cell in row { add_links(mut found, cell) } }
             }
-            Quote(inside) => { for address in links(inside) { found.push(address) } }
+            Quote(inside) => found.add(links(inside))
             Code(_) => {}
             Rule => {}
         }

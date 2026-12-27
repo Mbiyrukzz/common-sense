@@ -373,13 +373,16 @@ impl Lower<'_> {
                 self.emit(kind, span);
             }
             Method::Sort => self.emit(StmtKind::Sort(from), span),
-            Method::RemoveAt => {
+            Method::RemoveAt | Method::TakeOut => {
                 let at = args[0].first;
                 let slots = Slots {
                     first: dst,
                     ..self.layouts_slots(result)
                 };
-                self.remove(from, at, slots, span);
+                self.take(from, at, slots, span);
+                if on == Method::RemoveAt {
+                    self.emit(StmtKind::Remove { from, at }, span);
+                }
             }
             Method::Pop => {
                 // The last position; -1 if there is none, which is not found.

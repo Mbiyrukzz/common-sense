@@ -195,6 +195,10 @@ natives! {
     /// is none.
     0x5a FloatDigits(Float) -> (Int, Int)
 
+    /// How many elements of a List with so many are from one position up to another, which is
+    /// left out. Stops the program if there are no such positions.
+    0x5b PartOfList(Int, Int, Int) -> (Int)
+
     // Files, by their path. These give a Result: 0 and the value, or 1 and what went
     // wrong. That is an enum with the variants not found, not allowed, not text, and
     // failed, which has a String.

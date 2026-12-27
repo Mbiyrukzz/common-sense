@@ -1,0 +1,53 @@
+struct Page { title: String }
+struct Wrong: Sortable { day: Int }                    // expect-error: E0342
+struct Other: Sortable {
+    day: Int
+    fn is_before(self, day: Int) -> Bool { return self.day < day }   // expect-error: E0342
+}
+struct Twice: Sortable + Sortable {                    // expect-error: E0317
+    day: Int
+    fn is_before(self, other: Twice) -> Bool { return self.day < other.day }
+}
+struct Good: Sortable {
+    day: Int
+    fn is_before(self, other: Good) -> Bool { return self.day < other.day }
+}
+trait Ranked: Sortable { fn rank(self) -> Int }        // expect-error: E0344
+trait Before<T: Sortable<T>> { fn a(self, b: T) }      // expect-error: E0304
+
+fn sorted<T>(list: take List<T>) -> List<T> {
+    var all = list
+    all.sort()                                         // expect-error: E0345
+    return all
+}
+fn has<T>(list: List<T>, value: T) -> Bool {
+    return list.contains(value)                        // expect-error: E0345
+}
+fn largest<T: Sortable>(list: List<T>) -> Bool { return list[0] > list[1] }
+
+fn main() {
+    var pages = [Page { title: "a" }]
+    let numbers = [1, 2]
+    var goods = [Good { day: 1 }]
+    pages.sort()                                       // expect-error: E0345
+    print(pages.contains(Page { title: "a" }))         // expect-error: E0345
+    print(numbers.contains("a"))                       // expect-error: E0310
+    print(numbers.contains())                          // expect-error: E0315
+    let _ = numbers.slice(1)                           // expect-error: E0315
+    print(numbers.slice(0, "a").len())                 // expect-error: E0310
+    numbers.add([3])                                   // expect-error: E0306
+    [1].add([3])                                       // expect-error: E0319
+    goods.sort(1)                                      // expect-error: E0315
+    pages.add(Page { title: "c" })                     // expect-error: E0310
+    pages.add(numbers)                                 // expect-error: E0310
+    numbers.contains(1)                                // expect-error: E0307
+    numbers.slice(0, 1)                                // expect-error: E0307
+    print(largest(goods))                              // expect-error: E0334
+    print(goods[0] < goods[0])                         // expect-error: E0313
+    print(numbers.take_out(0))                         // expect-error: E0316
+    scope {
+        let tasks = [spawn has([1], 1)]
+        let some = tasks.slice(0, 1)                   // expect-error: E0350
+        print(some.len() + tasks.len())
+    }
+}

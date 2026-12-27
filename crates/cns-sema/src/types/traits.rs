@@ -8,7 +8,7 @@ use cns_syntax::{Diagnostic, Span};
 
 use std::collections::HashMap;
 
-use super::{Found, Instance, PRIMITIVES, SELF, Types, twice};
+use super::{Found, Generic, Instance, PRIMITIVES, SELF, Types, twice};
 use crate::hir::{Constraint, Param, ParamId, TraitId, Type};
 use crate::methods::TO_STRING;
 use crate::names::closest;
@@ -114,6 +114,14 @@ impl Types<'_> {
         let mut seen = Vec::new();
         for wanted in traits {
             if let Some(constraint) = self.constraint(wanted) {
+                if let (Constraint::Sortable, Some(Type::Trait(id))) = (constraint, self.ordered) {
+                    let of = Generic::Trait(id);
+                    let found = self.apply(of, vec![ty], wanted.span, diags);
+                    if found != Type::Error {
+                        self.add_trait(&mut seen, found, wanted, diags);
+                    }
+                    continue;
+                }
                 if !constraint.is_for_types() {
                     diags.push(cannot_add(wanted, constraint));
                 } else if let Some(first) = self.asked.insert((ty, constraint), wanted.span) {
@@ -360,6 +368,29 @@ impl Types<'_> {
         }
     }
 
+    /// Whether a List of these is sorted by what the type says itself.
+    pub fn is_ordered(&self, ty: Type) -> bool {
+        let declared = self.declared_type(ty);
+        let traits = declared.and_then(|ty| self.implemented.get(&ty));
+        let mut traits = traits.into_iter().flatten();
+        self.ordered.is_some() && traits.any(|has| self.declared_type(has.ty) == self.ordered)
+    }
+
+    /// How a List of these could be sorted, if that is not possible yet.
+    pub fn order_help(&self, ty: Type) -> String {
+        match self.declared_type(ty) {
+            Some(declared) if self.is_declared_here(ty) => {
+                let (keyword, name) = (super::keyword(declared), self.base_name(ty));
+                format!(
+                    "give this type an order: `{keyword} {name}: Sortable`, with \
+                     `fn is_before(self, other: {}) -> Bool`",
+                    self.name(ty)
+                )
+            }
+            _ => "`sort` works on numbers, String, Date, Time and Duration".to_string(),
+        }
+    }
+
     fn same_trait(&self, a: Type, b: Type) -> bool {
         self.declared_type(a) == self.declared_type(b)
     }
@@ -560,7 +591,7 @@ fn constraints_of(
     let mut all = Vec::new();
     for ty in traits {
         let declared = match generics.get(ty).map(|instance| instance.generic) {
-            Some(super::Generic::Trait(id)) => Type::Trait(id),
+            Some(Generic::Trait(id)) => Type::Trait(id),
             _ => *ty,
         };
         let constraints = requires
@@ -583,7 +614,11 @@ fn cannot_add(wanted: &TypeExpr, constraint: Constraint) -> Diagnostic {
             format!("leave this out, and write a method `fn {TO_STRING}(self) -> String`")
         }
         Constraint::Number => "only Int, Float and Decimal are numbers".to_string(),
-        Constraint::Sortable => "only numbers and String have it".to_string(),
+        Constraint::Sortable => {
+            "a struct or enum says for itself that it is `Sortable`; a trait can only ask for a \
+             method"
+                .to_string()
+        }
         Constraint::Equal | Constraint::Key => {
             "leave this out: enums without values have it, and no other declared type".to_string()
         }

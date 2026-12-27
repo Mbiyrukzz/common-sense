@@ -45,7 +45,7 @@ fn elements(xs: List<Int>, users: List<User>, ages: Map<String, Int>) {
 
 fn methods() {
     var xs = [1, 2]
-    xs.add(3)                        // expect-error: E0316
+    xs.append(3)                     // expect-error: E0316
     xs.pus(3)                        // expect-error: E0316
     xs.push()                        // expect-error: E0315
     xs.push("a")                     // expect-error: E0310

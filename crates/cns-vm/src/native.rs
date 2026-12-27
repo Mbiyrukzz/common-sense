@@ -11,7 +11,7 @@ use cns_bytecode::{ArgsIdx, Decimal, Files, Function, Native, Reg};
 use crate::calendar::{self, Day};
 use crate::decimal::{self, Rounding};
 use crate::disk::read_text;
-use crate::heap::{List, Meter, Object, Slot, Text, object};
+use crate::heap::{List, Meter, Object, Slot, Text, object, part_of_list};
 use crate::json;
 use crate::text::{Counted, MakeList, MakeText};
 use crate::values::{self, Json};
@@ -446,6 +446,7 @@ pub fn call(
             let digits = decimal::digits(regs.float(0))?;
             regs.give_decimal(Some(digits))
         }
+        Native::PartOfList => regs.give(part_of_list(regs.int(0), regs.int(1), regs.int(2))?),
 
         Native::ReadFile => {
             let found = read_text(room.disk, regs.str(0), room)?;

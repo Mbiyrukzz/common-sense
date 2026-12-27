@@ -1,0 +1,127 @@
+// `contains`, `slice` and `add`, and Lists of types with an order of their own.
+
+enum Color { Red, Green }
+
+struct Page: Sortable {
+    title: String
+    day: Int
+
+    fn is_before(self, other: Page) -> Bool { return self.day > other.day }
+}
+
+enum Level: Sortable {
+    Low
+    High
+    Special(String)
+
+    fn weight(self) -> Int {
+        return match self { Low => 0, Special(_) => 1, High => 2 }
+    }
+    fn is_before(self, other: Level) -> Bool { return self.weight() < other.weight() }
+}
+
+struct Pair<T>: Sortable {
+    key: Int
+    value: T
+
+    fn is_before(self, other: Pair<T>) -> Bool { return self.key < other.key }
+}
+
+struct Shelf { pages: List<Page>, numbers: List<Int> }
+
+fn titles(pages: List<Page>) -> String {
+    var all: List<String> = []
+    for page in pages { all.push("${page.title}${page.day}") }
+    return all.join(" ")
+}
+
+fn has<T: Equal>(list: List<T>, value: T) -> Bool { return list.contains(value) }
+fn middle<T>(list: List<T>) -> List<T> { return list.slice(1, list.len() - 1) }
+fn both<T>(first: take List<T>, second: take List<T>) -> List<T> {
+    var all = first
+    all.add(second)
+    return all
+}
+
+fn newest(pages: mut List<Page>) -> String {
+    pages.sort()
+    return copy(pages[0].title)
+}
+
+fn show(numbers: List<Int>) {
+    var all: List<String> = []
+    for number in numbers { all.push("${number}") }
+    print("[${all.join(", ")}]")
+}
+
+fn main() {
+    // contains
+    print([1, 2, 3].contains(2))                // expect: true
+    print([1, 2, 3].contains(4))                // expect: false
+    print(["a", "b"].contains("b"))             // expect: true
+    print([1.5, 2.5].contains(2.5))             // expect: true
+    print([0.0 / 0.0].contains(0.0 / 0.0))      // expect: false
+    print([1.50d].contains(1.5d))               // expect: true
+    print([Color.Red].contains(Color.Green))    // expect: false
+    print([true].contains(true))                // expect: true
+    let empty: List<String> = []
+    print(empty.contains(""))                                    // expect: false
+    print(has(["x"], "x"))                                       // expect: true
+    if !["GET", "POST"].contains("PUT") { print("not allowed") } // expect: not allowed
+
+    // slice
+    let numbers = [0, 1, 2, 3, 4]
+    show(numbers.slice(1, 3))                   // expect: [1, 2]
+    show(numbers.slice(0, numbers.len()))       // expect: [0, 1, 2, 3, 4]
+    show(numbers.slice(5, 5))                   // expect: []
+    show(middle(numbers))                       // expect: [1, 2, 3]
+    let lists = [[1], [2, 3]]
+    var part = lists.slice(1, 2)
+    part[0].push(4)
+    show(part[0])                               // expect: [2, 3, 4]
+    show(lists[1])                              // expect: [2, 3]
+
+    // add
+    var all = [1]
+    all.add([2, 3])
+    all.add([])
+    all.add(numbers.slice(3, 5))
+    show(all)                                   // expect: [1, 2, 3, 3, 4]
+    let names = both(["a"], ["b", "c"])
+    print(names.join("-"))                      // expect: a-b-c
+    var shelf = Shelf { pages: [], numbers: [7] }
+    shelf.pages.add([Page { title: "a", day: 1 }, Page { title: "b", day: 3 }])
+    shelf.pages.add([Page { title: "c", day: 2 }])
+    shelf.numbers.add([8])
+    show(shelf.numbers)                         // expect: [7, 8]
+    var groups: Map<String, List<Int>> = ["x": [1]]
+    groups["x"].add([2, 3])
+    show(groups["x"])                           // expect: [1, 2, 3]
+    all.add(copy(all))
+    print(all.len())                            // expect: 10
+
+    // sort
+    shelf.pages.sort()
+    print(titles(shelf.pages))                  // expect: b3 c2 a1
+    print(newest(mut shelf.pages))              // expect: b
+    var none: List<Page> = []
+    none.sort()
+    print(none.len())                           // expect: 0
+    // Where none is before the other, they stay as they are.
+    var pages: List<Page> = []
+    for i in 0..11 { pages.push(Page { title: "p${i}.", day: i % 3 }) }
+    pages.sort()
+    print(titles(pages))    // expect: p2.2 p5.2 p8.2 p1.1 p4.1 p7.1 p10.1 p0.0 p3.0 p6.0 p9.0
+    var levels = [Level.High, Level.Special("x"), Level.Low, Level.Special("y")]
+    levels.sort()
+    for level in levels {
+        // expect: 0
+        // expect: 1 x
+        // expect: 1 y
+        // expect: 2
+        if let Special(why) = level { print("${level.weight()} ${why}") } else { print(level.weight()) }
+    }
+    var pairs = [Pair { key: 2, value: "two" }, Pair { key: 1, value: "one" }]
+    pairs.sort()
+    print(pairs[0].value)                       // expect: one
+}

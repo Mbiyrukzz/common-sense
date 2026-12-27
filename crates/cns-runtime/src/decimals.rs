@@ -92,6 +92,10 @@ for_c! {
         [*high, *low] = or_stop(decimal::digits(value)).words();
     }
 
+    fn cns_part_of_list(len: i64, start: i64, end: i64) -> i64 {
+        or_stop(cns_vm::part_of_list(len, start, end))
+    }
+
     fn cns_decimal_round(a: i64, b: i64, places: i64, high: &mut i64, low: &mut i64) {
         round([a, b], places, Rounding::Nearest, high, low);
     }

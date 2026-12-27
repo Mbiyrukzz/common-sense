@@ -621,9 +621,11 @@ pub enum Method {
     RemoveAt,
     /// On a Map: gives an Option.
     RemoveKey,
+    /// On a List: gives the element, and leaves an empty one there. Only `std/lists` has this.
+    TakeOut,
     Keys,
     Values,
-    /// On a List of something `Sortable`.
+    /// On a List of something that has `<`.
     Sort,
     /// On a List of String.
     Join,
@@ -644,7 +646,7 @@ impl Method {
     pub fn changes(self) -> bool {
         use Method::*;
         match self {
-            Push | Insert | Pop | RemoveAt | RemoveKey | Sort => true,
+            Push | Insert | Pop | RemoveAt | RemoveKey | TakeOut | Sort => true,
             Len | Get | Has | Keys | Values | Join => false,
             WaitAll | WaitAllOk | Send | Receive | Close => false,
         }

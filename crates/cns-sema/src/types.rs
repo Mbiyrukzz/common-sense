@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 
 use cns_syntax::ast::{self, Ident, Path, TypeExpr};
-use cns_syntax::{Diagnostic, HIDDEN, Program, SQL, STD_SQL, Span};
+use cns_syntax::{Diagnostic, HIDDEN, Program, SQL, STD_LISTS, STD_SQL, Span};
 
 use crate::hir::{
     Channel, Compound, Constraint, Enum, EnumId, EnumKind, Field, List, Map, OnlyOne, Param,
@@ -125,6 +125,8 @@ pub struct Types<'a> {
     sql: Option<usize>,
     row: Option<Type>,
     column: Option<Type>,
+    /// The trait that a declared type has if it says that it is `Sortable`. This is in `std/lists`.
+    ordered: Option<Type>,
     /// What the type parameters around the current code stand for.
     pub scope: HashMap<String, Type>,
     /// The type `Json`, if it was used before.
@@ -279,6 +281,8 @@ impl<'a> Types<'a> {
 
         let in_sql = |name| ids.get(&(sql?, name)).copied();
         let (row, column) = (in_sql("Row"), in_sql("Column"));
+        let lists = program.std_module(STD_LISTS);
+        let ordered = lists.and_then(|lists| ids.get(&(lists, "Ordered")).copied());
         let mut types = Types {
             ids,
             homes,
@@ -302,6 +306,7 @@ impl<'a> Types<'a> {
             sql,
             row,
             column,
+            ordered,
             scope: HashMap::new(),
             json: None,
             file_error: None,
@@ -1762,6 +1767,10 @@ impl<'a> Types<'a> {
         let (name, param) = (self.name(ty), &self.params[param].name);
         let help = match self.obstacle(ty, constraint) {
             Some(obstacle) if help_for_known.is_empty() => self.form_help(obstacle, constraint),
+            _ if constraint == Constraint::Sortable && self.is_ordered(ty) => {
+                "here, it has to work with `<`; what the type itself says is only for `sort`"
+                    .to_string()
+            }
             _ => {
                 let help = self.constraint_help(ty, constraint);
                 help.unwrap_or(help_for_known.to_string())
@@ -1779,7 +1788,9 @@ impl<'a> Types<'a> {
     /// A type as the current module would write it.
     pub fn name(&self, ty: Type) -> String {
         if let Some(instance) = self.generics.get(&ty) {
-            if instance.args == [Type::Unit] {
+            // The compiler has given it the only type that it can have.
+            let is_ordered = self.ordered.is_some() && self.declared_type(ty) == self.ordered;
+            if instance.args == [Type::Unit] || is_ordered {
                 return self.base(instance.generic);
             }
             let args = instance.args.iter().map(|&arg| self.name(arg));
@@ -1833,6 +1844,9 @@ impl<'a> Types<'a> {
     fn home_name(&self, declared: Type) -> String {
         let home = &self.homes[&declared];
         let name = &home.name.name;
+        if Some(declared) == self.ordered {
+            return "Sortable".to_string();
+        }
         if home.module == self.module || Some(declared) == self.query() {
             return name.clone();
         }

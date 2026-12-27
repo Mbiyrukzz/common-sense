@@ -2,7 +2,8 @@ use std::collections::{HashMap, HashSet};
 
 use cns_syntax::ast::{self, BinOp, Ident, Path, UnOp};
 use cns_syntax::{
-    Diagnostic, FROM_JSON, HIDDEN, Program as Source, START, STD, STD_JSON, Span, TO_JSON, Tests,
+    Diagnostic, FROM_JSON, HIDDEN, Program as Source, START, STD, STD_JSON, STD_LISTS, Span,
+    TO_JSON, Tests,
 };
 
 use crate::channels::is_channel_method;
@@ -340,11 +341,12 @@ pub fn check(program: &Source) -> Result<Program, Vec<Diagnostic>> {
             name: name.clone(),
             module: item.module,
             span: signature.span,
-            in_std: in_std.map(|_| match module.path == STD_JSON {
+            in_std: in_std.map(|std| match module.path.as_str() {
                 // Programs only know these two.
-                true if name.ends_with("_to") => TO_JSON.to_string(),
-                true => FROM_JSON.to_string(),
-                false => format!("{}.{name}", module.path.trim_start_matches("std/")),
+                STD_JSON if name.ends_with("_to") => TO_JSON.to_string(),
+                STD_JSON => FROM_JSON.to_string(),
+                STD_LISTS => name.clone(),
+                _ => format!("{std}.{name}"),
             }),
         });
         if signature.native.is_some() || skips_derived && signature.is_derived {
@@ -984,6 +986,16 @@ impl<'a> Checker<'a, '_> {
         })
     }
 
+    /// Whether this call was written as a method of a List.
+    fn is_of_list(&self, written: &ast::Expr, args: &[Arg]) -> bool {
+        let (ast::ExprKind::MethodCall { base, .. }, Some(Arg::Value(first) | Arg::Mut(first))) =
+            (&written.kind, args.first())
+        else {
+            return false;
+        };
+        first.span == base.span && matches!(first.ty, Type::List(_))
+    }
+
     /// Checks an expression that stands as a statement of its own.
     pub fn statement_expr(&mut self, expr: &ast::Expr) -> Expr {
         if let ast::ExprKind::Match { value, arms } = &expr.kind {
@@ -994,6 +1006,7 @@ impl<'a> Checker<'a, '_> {
             expr.kind,
             ast::ExprKind::Call { .. } | ast::ExprKind::Try(_) | ast::ExprKind::Spawn(_)
         ) || match checked.kind {
+            ExprKind::Call(_, ref args) if self.is_of_list(expr, args) => checked.ty == Type::Unit,
             // Written like a method if the function is in another module.
             ExprKind::Call(..)
             | ExprKind::Wait(_)

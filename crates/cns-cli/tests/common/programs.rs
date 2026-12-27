@@ -52,6 +52,8 @@ struct Writer {
     structs: Vec<Vec<Ty>>,
     /// For each variant, what is in it.
     enums: Vec<Vec<Vec<Ty>>>,
+    /// The structs with an order of their own.
+    ordered: Vec<usize>,
     funcs: Vec<Func>,
     vars: Vec<Var>,
     loops: usize,
@@ -73,6 +75,7 @@ pub fn random_program(seed: u64) -> String {
         random,
         structs: Vec::new(),
         enums: Vec::new(),
+        ordered: Vec::new(),
         funcs: Vec::new(),
         vars: Vec::new(),
         loops: 0,
@@ -99,6 +102,9 @@ const TEXTS: [&str; 9] = [
     "\\\"x\\\"",
 ];
 
+/// What has `<`.
+const ORDERED: [Ty; 4] = [Ty::Int, Ty::Float, Ty::Decimal, Ty::Text];
+
 impl Writer {
     fn line(&mut self, text: &str) {
         self.out += &"    ".repeat(self.indent);
@@ -115,10 +121,21 @@ impl Writer {
         for i in 0..1 + self.random.below(3) {
             let count = 1 + self.random.below(4);
             let fields: Vec<Ty> = (0..count).map(|_| self.ty(2)).collect();
-            self.line(&format!("struct S{i} {{"));
+            // What it is sorted by can be the same for many of them.
+            let order = fields.iter().position(|ty| ORDERED.contains(ty));
+            let has_order = order.is_some() && self.random.percent(70);
+            let is_sortable = if has_order { ": Sortable" } else { "" };
+            self.line(&format!("struct S{i}{is_sortable} {{"));
             for (field, ty) in fields.iter().enumerate() {
                 let text = format!("    f{field}: {}", show(ty));
                 self.line(&text);
+            }
+            if let Some(field) = order.filter(|_| has_order) {
+                let sign = self.random.pick(&["<", ">", ">="]);
+                self.line(&format!(
+                    "    fn is_before(self, other: S{i}) -> Bool {{ return self.f{field} {sign} other.f{field} }}"
+                ));
+                self.ordered.push(i);
             }
             self.line("}");
             self.structs.push(fields);
@@ -484,10 +501,14 @@ impl Writer {
             return;
         };
         let unsafely = self.random.percent(3);
-        match self.random.below(10) {
+        match self.random.below(13) {
             0..5 => {
                 let value = self.value(&item, 2);
                 self.guarded(&format!("{place}.push({value})"));
+            }
+            10 | 11 => {
+                let more = self.value(&list, 2);
+                self.guarded(&format!("{place}.add({more})"));
             }
             5 | 6 => {
                 let value = self.value(&item, 1);
@@ -509,10 +530,13 @@ impl Writer {
                 let form = self.form(&item, &format!("{place}.remove({at})"));
                 self.guarded(&format!("print({form})"));
             }
-            _ if matches!(item, Ty::Int | Ty::Float | Ty::Decimal | Ty::Text) => {
-                self.guarded(&format!("{place}.sort()"));
-            }
-            _ => self.guards.clear(),
+            _ if ORDERED.contains(&item) => self.guarded(&format!("{place}.sort()")),
+            _ => match item {
+                Ty::Struct(id) if self.ordered.contains(&id) => {
+                    self.guarded(&format!("{place}.sort()"));
+                }
+                _ => self.guards.clear(),
+            },
         }
     }
 
@@ -849,6 +873,23 @@ impl Writer {
                     None => typed(&map, &self.value(&map, less)) + "." + method + "()",
                 }
             }
+            Ty::List(_) if self.random.percent(20) => {
+                let end = self.random.below(4);
+                let start = self.random.below(end + 1);
+                match self.place(ty, false) {
+                    // Without this, too many programs would stop here.
+                    Some(place) if !self.random.percent(5) => {
+                        let some = format!("{place}.slice({start}, {end})");
+                        let rest = format!("{place}.slice({place}.len(), {place}.len())");
+                        format!("if {place}.len() >= {end} {{ {some} }} else {{ {rest} }}")
+                    }
+                    Some(place) => format!("{place}.slice({start}, {end})"),
+                    None => {
+                        let all = typed(ty, &self.value(ty, less));
+                        format!("{all}.slice(0, 0)")
+                    }
+                }
+            }
             Ty::List(item) => {
                 let count = self.random.below(4);
                 let items: Vec<String> = (0..count).map(|_| self.value(item, less)).collect();
@@ -1137,8 +1178,18 @@ impl Writer {
     }
 
     fn bool(&mut self, depth: usize) -> String {
-        match self.random.below(10) {
+        match self.random.below(11) {
             0 => self.simple(&Ty::Bool),
+            10 => {
+                let item = self
+                    .random
+                    .pick(&[Ty::Int, Ty::Text, Ty::Bool, Ty::Decimal]);
+                let (list, value) = (Ty::List(Box::new(item.clone())), self.value(&item, 0));
+                match self.place(&list, false) {
+                    Some(place) => format!("{place}.contains({value})"),
+                    None => format!("{}.contains({value})", typed(&list, &self.value(&list, 0))),
+                }
+            }
             9 => {
                 let map = self.map(1);
                 let Ty::Map(key, _) = &map else {
