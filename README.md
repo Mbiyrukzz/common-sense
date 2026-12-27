@@ -146,6 +146,7 @@ needs a higher version in `Cargo.toml`.
 - [Design for JSON from structs](docs/json.md)
 - [Design for databases](docs/databases.md)
 - [Design for native programs](docs/native.md)
+- [Design for the low-level part](docs/low-level.md)
 - [Design for tests and formatting](docs/tools.md)
 - [Design for editors](docs/editor.md)
 
