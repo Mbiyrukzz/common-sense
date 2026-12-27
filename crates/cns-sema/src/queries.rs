@@ -45,6 +45,8 @@ pub struct Query {
     /// The query itself.
     pub span: Span,
     pub wants: Wants,
+    /// MySQL can do some things only there, as each other query can go to another connection.
+    pub in_transaction: bool,
     /// All queries that can get there, as the function can put them together in several ways. Nothing if they depend
     /// on the run, or if there are too many.
     pub texts: Option<Vec<Text>>,
@@ -158,25 +160,26 @@ pub fn find(program: &Program, source: &Source, whole: bool) -> Queries {
             {
                 found.databases.push(database);
             }
-            if let Some((query, wants)) = finder.query(expr)
+            if let Some((query, wants, in_transaction)) = finder.query(expr)
                 && seen.insert((query.span.start, format!("{wants:?}")))
             {
-                asked.push((query, wants));
+                asked.push((query, wants, in_transaction));
             }
         });
         let mut follower = Follower::new(&finder, func);
-        let alone = asked.iter().map(|(query, _)| follower.alone(query));
+        let alone = asked.iter().map(|(query, ..)| follower.alone(query));
         let alone: Vec<Option<Text>> = alone.collect();
         // Most queries are written where somebody asks them.
         let mut others = HashMap::new();
         if alone.iter().any(Option::is_none) {
-            let places: Vec<&Expr> = asked.iter().map(|(query, _)| *query).collect();
+            let places: Vec<&Expr> = asked.iter().map(|(query, ..)| *query).collect();
             others = follower.follow(&places).unwrap_or_default();
         }
-        for ((query, wants), alone) in asked.into_iter().zip(alone) {
+        for ((query, wants, in_transaction), alone) in asked.into_iter().zip(alone) {
             found.queries.push(Query {
                 span: query.span,
                 wants,
+                in_transaction,
                 texts: match alone {
                     Some(text) => Some(vec![text]),
                     None => others.remove(&ways::id(query)),
@@ -501,8 +504,9 @@ impl<'a> Finder<'a> {
         found
     }
 
-    /// If this asks a database something, also in a new task: the query, and what it is for.
-    fn query<'e>(&self, expr: &'e Expr) -> Option<(&'e Expr, Wants)> {
+    /// If this asks a database something, also in a new task: the query, what it is for, and whether this is in a
+    /// transaction.
+    fn query<'e>(&self, expr: &'e Expr) -> Option<(&'e Expr, Wants, bool)> {
         let (func, query) = match &expr.kind {
             ExprKind::Call(func, args) => match &args[..] {
                 [_, Arg::Value(query)] => (*func, query),
@@ -526,7 +530,7 @@ impl<'a> Finder<'a> {
             "first" => Wants::Rows("first", self.row(gives, types)?),
             _ => return None,
         };
-        Some((query, wants))
+        Some((query, wants, of == "Transaction"))
     }
 
     /// What `all` and `first` make of a row, by what they give: a Result with a List or an Option.

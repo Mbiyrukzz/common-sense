@@ -16,7 +16,10 @@ use aws_lc_rs::constant_time::verify_slices_are_equal;
 use aws_lc_rs::{digest, hmac, pbkdf2, rand};
 use cns_vm::{Answer, Query, Refused, SqlError, Value, Wants};
 
-use crate::servers::{Connection, Prepared, Target, check_wants, dial, not_sent, our_query, why};
+use crate::servers::{
+    Connection, Described, Description, Gives, Place, Prepared, Target, Wrong, WrongKind,
+    check_wants, dial, not_sent, our_query, why,
+};
 use crate::sql::{Dialect, failed, in_step, new_steps};
 use crate::wire::{Broken, PIECE, Parts, Watch, Wire};
 
@@ -84,6 +87,7 @@ pub struct Postgres {
     will_begin: bool,
     is_broken: bool,
     idle_since: Instant,
+    last_wrong: Option<Wrong>,
 }
 
 /// Which queries gave rows when they ran in a transaction. That never changes, and all connections to
@@ -145,8 +149,8 @@ impl Batch {
         add_sized(&mut self.bytes, true, fill);
     }
 
-    /// Adds a query that gives at most this many rows, or all of them with 0.
-    fn query(&mut self, text: &str, values: &[Cow<Value>], most: i32) {
+    /// Lets the server read a query.
+    fn parse(&mut self, text: &str, values: &[Cow<Value>]) {
         self.add(b'P', |bytes| {
             add_text(bytes, "");
             add_text(bytes, text);
@@ -155,6 +159,11 @@ impl Batch {
                 bytes.extend(type_of(value).to_be_bytes());
             }
         });
+    }
+
+    /// Adds a query that gives at most this many rows, or all of them with 0.
+    fn query(&mut self, text: &str, values: &[Cow<Value>], most: i32) {
+        self.parse(text, values);
         self.add(b'B', |bytes| {
             // No names, and everything as text.
             bytes.extend([0, 0, 0, 0]);
@@ -246,6 +255,38 @@ fn read_value(kind: u32, bytes: &[u8]) -> Result<Value, &'static str> {
     Ok(found.unwrap_or_else(|| Value::Text(owned())))
 }
 
+/// The same for all values of a type.
+fn gives(kind: u32) -> Gives {
+    match kind {
+        16 => Gives::Bool,
+        17 => Gives::Bytes,
+        20 | 21 | 23 | 26 => Gives::Int,
+        700 | 701 => Gives::Float,
+        1082 => Gives::Date,
+        1184 => Gives::Time,
+        1700 => Gives::Decimal,
+        114 | 3802 => Gives::Json,
+        // `time`, `timestamp`, `interval`, `time with time zone` and `uuid`.
+        1083 | 1114 | 1186 | 1266 | 2950 => Gives::OtherText,
+        _ => Gives::Text,
+    }
+}
+
+/// The name of a type for numbers or booleans. A text does not fit for these, unless it is written like one.
+pub fn number_type(kind: u32) -> Option<&'static str> {
+    Some(match kind {
+        16 => "boolean",
+        20 => "bigint",
+        21 => "smallint",
+        23 => "integer",
+        26 => "oid",
+        700 => "real",
+        701 => "double precision",
+        1700 => "numeric",
+        _ => return None,
+    })
+}
+
 /// Reads a time such as `2026-12-24 09:30:00.5+00`.
 fn read_time(text: &str) -> Option<i64> {
     let (date, time) = text.strip_suffix("+00")?.split_once(' ')?;
@@ -262,6 +303,8 @@ struct ServerError {
     detail: String,
     table: String,
     constraint: String,
+    /// Which character of the query it is about, from 1.
+    position: String,
 }
 
 impl ServerError {
@@ -283,11 +326,32 @@ impl ServerError {
                 b'D' => &mut error.detail,
                 b't' => &mut error.table,
                 b'n' => &mut error.constraint,
+                b'P' => &mut error.position,
                 _ => continue,
             };
             *place = text.into_owned();
         }
         error
+    }
+
+    /// The message can be in another language, so only the code says what it is about.
+    fn wrong(&self) -> Wrong {
+        Wrong {
+            kind: match self.code.as_str() {
+                "42P01" => WrongKind::NoTable,
+                "42703" => WrongKind::NoColumn,
+                "42883" => WrongKind::NoFunction,
+                // It is the same if there are too many or too few values.
+                "42601" if self.message.starts_with("syntax error") => WrongKind::Grammar,
+                "42702" | "42803" => WrongKind::Words,
+                _ => WrongKind::Other,
+            },
+            name: None,
+            place: match self.position.parse() {
+                Ok(position) => Place::Character(position),
+                Err(_) => Place::Unknown,
+            },
+        }
     }
 
     /// The columns that have to be different, such as `users.email`. The message can be in another
@@ -370,6 +434,10 @@ struct Outcome {
     columns: Option<Vec<String>>,
     /// The numbers of their types.
     kinds: Vec<u32>,
+    /// The numbers of their tables, and of the columns in there. 0 if it is something else.
+    origins: Vec<(u32, u16)>,
+    /// The numbers of the types for the values.
+    places: Vec<u32>,
     values: Vec<Value>,
     /// How many bytes these take up.
     size: usize,
@@ -384,8 +452,7 @@ impl Outcome {
         let mut columns = Vec::new();
         for _ in 0..parts.short()? {
             columns.push(parts.text()?.into_owned());
-            // The table and the column in it.
-            parts.take(6)?;
+            self.origins.push((parts.long()?, parts.short()?));
             self.kinds.push(parts.long()?);
             // Its size, more about the type, and that it is a text.
             parts.take(8)?;
@@ -472,6 +539,7 @@ impl Postgres {
             will_begin: false,
             is_broken: false,
             idle_since: Instant::now(),
+            last_wrong: None,
         };
         match postgres.sign_in(watch) {
             Ok(()) => Ok(postgres),
@@ -692,7 +760,12 @@ impl Postgres {
         }
         self.idle_since = Instant::now();
         match outcome.error.take() {
-            Some(error) => Err(error),
+            Some(error) => {
+                if let Trouble::Server(error) = &error {
+                    self.last_wrong = Some(error.wrong());
+                }
+                Err(error)
+            }
             None => Ok(outcome),
         }
     }
@@ -736,6 +809,11 @@ impl Postgres {
         let mut parts = Parts(self.body(size, watch)?);
         match kind {
             b'T' => outcome.read_columns(parts).ok_or_else(not_postgres)?,
+            b't' => {
+                let count = parts.short().ok_or_else(not_postgres)?;
+                let places = (0..count).map(|_| parts.long());
+                outcome.places = places.collect::<Option<_>>().ok_or_else(not_postgres)?;
+            }
             b'C' => outcome.read_tag(&parts.text().ok_or_else(not_postgres)?),
             b'I' => {
                 let why = failed("there is no query in it");
@@ -834,6 +912,7 @@ impl Postgres {
             will_begin: false,
             is_broken: false,
             idle_since: self.idle_since,
+            last_wrong: None,
         };
         if self.wire.is_secure() {
             other.secure(watch)?;
@@ -1042,6 +1121,32 @@ impl Connection for Postgres {
         watch: Watch,
     ) -> Result<Vec<Value>, Refused> {
         self.ours(texts, values, watch)
+    }
+
+    fn look_at(&mut self, query: &Prepared, watch: Watch) -> Result<Description, Refused> {
+        let mut batch = Batch::default();
+        batch.parse(&query.text, &query.values);
+        batch.add(b'D', |bytes| bytes.extend(b"S\0"));
+        let outcome = self.run(batch.sync(), None, watch)?;
+        let (kinds, origins) = (outcome.kinds, outcome.origins);
+        let columns = outcome.columns.map(|names| {
+            let columns = names.into_iter().zip(kinds).zip(origins);
+            let columns = columns.map(|((name, kind), (table, column))| Described {
+                name,
+                gives: Some(gives(kind)),
+                from: (table != 0).then(|| (table.to_string(), column.to_string())),
+                can_be_null: true,
+            });
+            columns.collect()
+        });
+        Ok(Description {
+            columns,
+            places: outcome.places,
+        })
+    }
+
+    fn last_wrong(&mut self) -> Option<Wrong> {
+        self.last_wrong.take()
     }
 
     fn close(self: Box<Self>) {

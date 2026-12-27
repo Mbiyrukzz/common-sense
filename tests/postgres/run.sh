@@ -26,4 +26,4 @@ done
 
 export CNS_POSTGRES="postgres://me:secret@$(podman port "$name" 5432/tcp)"
 export CNS_PSQL="podman exec -i $name psql -U me"
-cargo test -p cns-cli --test postgres --test native_postgres --test simulated_servers -- "$@"
+cargo test -p cns-cli --test postgres --test native_postgres --test checked_servers --test simulated_servers -- "$@"

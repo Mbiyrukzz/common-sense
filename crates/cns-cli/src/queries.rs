@@ -9,8 +9,12 @@ use cns_sema::names::closest;
 use cns_sema::queries::{self, Database, Field, From, Kind, Query, Row, Text, Wants};
 use cns_syntax::{Diagnostic, Sources, Span};
 use cns_system::checking::{
-    Example, INT, Missing, Mistake, NoTables, Null, Seen, Stored, TEXT, Tables, Tried, Wanted,
+    self, Example, Grammar, INT, Missing, Mistake, NoTables, Null, Seen, Stored, TEXT, Tried,
+    Wanted,
 };
+use cns_system::server_tables::{self, ServerTables};
+use cns_system::servers::Gives;
+use cns_system::test_servers::TestServer;
 use cns_vm::{
     Answer, Databases, Host, Limits, NoDisk, NoNetwork, Refused, SimulatedClock, SqlError, Value,
 };
@@ -53,8 +57,45 @@ enum Known {
     Unknown(&'static str),
 }
 
-/// `whole` is true if this is about all files of a project.
-pub fn check(compiled: &Compiled, whole: bool) -> Result<Checked, Problem> {
+/// The tables of a program, in the memory of this computer or on a server for tests.
+enum Tables {
+    Here(checking::Tables),
+    There(ServerTables),
+}
+
+impl Tables {
+    fn all(&self) -> Vec<(String, Vec<String>)> {
+        match self {
+            Tables::Here(tables) => tables.all(),
+            Tables::There(tables) => tables.all().to_vec(),
+        }
+    }
+
+    fn database(&self) -> &'static str {
+        match self {
+            Tables::Here(_) => "SQLite",
+            Tables::There(tables) => tables.name(),
+        }
+    }
+}
+
+/// The steps for a database, and what became of them.
+struct CarriedOut {
+    /// Whether this was on the server.
+    is_there: bool,
+    steps: Vec<String>,
+    /// Where they are in the program.
+    span: Span,
+    made: Result<Tables, NoTables>,
+}
+
+/// `whole` is true if this is about all files of a project. Without a server, nobody can say what is right for
+/// PostgreSQL and MySQL.
+pub fn check(
+    compiled: &Compiled,
+    whole: bool,
+    server: Option<&Rc<TestServer>>,
+) -> Result<Checked, Problem> {
     let (program, source) = (&compiled.checked, &compiled.source);
     let found = queries::find(program, source, whole);
     if found.queries.is_empty() && found.databases.is_empty() {
@@ -63,7 +104,7 @@ pub fn check(compiled: &Compiled, whole: bool) -> Result<Checked, Problem> {
     let all_steps = all_steps(compiled, &found.databases)?;
     let mut mistakes = Vec::new();
     // Tests often open the same one again and again.
-    let mut tables: Vec<(Vec<String>, Span, Result<Tables, NoTables>)> = Vec::new();
+    let mut tables: Vec<CarriedOut> = Vec::new();
     let mut known = Vec::new();
     for (database, steps) in found.databases.iter().zip(all_steps) {
         known.push(match steps {
@@ -85,21 +126,33 @@ pub fn check(compiled: &Compiled, whole: bool) -> Result<Checked, Problem> {
                 ));
                 Known::Wrong
             }
-            Steps::Are(_) if database.from == From::Server => {
-                Known::Unknown("only a server can say what is right for the database in")
+            Steps::Are(_) if database.from == From::Server && server.is_none() => {
+                Known::Unknown("without `--database`, no server was asked about the database in")
             }
             Steps::Are(steps) => {
-                let same = tables.iter().position(|(all, ..)| *all == steps);
+                let server = server.filter(|_| database.from == From::Server);
+                let is_there = server.is_some();
+                let mut known = tables.iter();
+                let same = known.position(|all| all.is_there == is_there && all.steps == steps);
                 let at = same.unwrap_or_else(|| {
                     let texts: Vec<&str> = steps.iter().map(String::as_str).collect();
-                    let made = Tables::make(&texts);
+                    let made = match server {
+                        Some(server) => ServerTables::make(server, &texts).map(Tables::There),
+                        None => checking::Tables::make(&texts).map(Tables::Here),
+                    };
                     if let Err(why) = &made {
-                        mistakes.extend(wrong_steps(why, database, compiled));
+                        let name = server.map_or("SQLite", |server| server.name());
+                        mistakes.extend(wrong_steps(why, name, database, compiled));
                     }
-                    tables.push((steps, database.steps, made));
+                    tables.push(CarriedOut {
+                        is_there,
+                        steps,
+                        span: database.steps,
+                        made,
+                    });
                     tables.len() - 1
                 });
-                match &tables[at].2 {
+                match &tables[at].made {
                     Ok(_) => Known::Tables,
                     Err(NoTables::Unknown) => {
                         Known::Unknown("the steps need too much time or memory for the database in")
@@ -112,10 +165,10 @@ pub fn check(compiled: &Compiled, whole: bool) -> Result<Checked, Problem> {
 
     let made: Vec<Made> = tables
         .iter()
-        .filter_map(|(_, steps, made)| {
+        .filter_map(|all| {
             Some(Made {
-                tables: made.as_ref().ok()?,
-                steps: *steps,
+                tables: all.made.as_ref().ok()?,
+                steps: all.span,
             })
         })
         .collect();
@@ -160,6 +213,9 @@ pub fn check(compiled: &Compiled, whole: bool) -> Result<Checked, Problem> {
             }
             mistakes.extend(found);
         }
+    }
+    if let Some(problem) = server.and_then(|server| server.problem()) {
+        return Err(Problem::Other(problem));
     }
     let mut seen = Vec::new();
     mistakes.retain(|mistake| {
@@ -343,7 +399,12 @@ impl Databases for Asked {
     fn close(&self, _: u64) {}
 }
 
-fn wrong_steps(why: &NoTables, database: &Database, compiled: &Compiled) -> Option<Diagnostic> {
+fn wrong_steps(
+    why: &NoTables,
+    name: &str,
+    database: &Database,
+    compiled: &Compiled,
+) -> Option<Diagnostic> {
     let (step, mistake) = match why {
         NoTables::Unknown => return None,
         NoTables::Together(why) => {
@@ -352,7 +413,7 @@ fn wrong_steps(why: &NoTables, database: &Database, compiled: &Compiled) -> Opti
         }
         NoTables::Step(step, mistake) => (step, mistake),
     };
-    let (what, label, help) = describe(mistake, &[]);
+    let (what, label, help) = describe(mistake, name, &[]);
     let message = format!("step {step} does not work: {what}");
     let source = &compiled.source;
     let mut diag = match queries::written(&mistake.text, &compiled.checked, source) {
@@ -427,13 +488,21 @@ fn wrong_with(
     let examples = text.values.iter().zip(&text.same);
     let examples: Vec<Example> = examples.map(|(kind, same)| example(kind, *same)).collect();
     let values: Vec<Value> = examples.iter().map(|all| all.equal.clone()).collect();
-    let look = match made.tables.look_at(&texts, &values) {
+    let look = match made.tables {
+        Tables::Here(tables) => tables
+            .look_at(&texts, &values)
+            .map(|look| look.map(Look::Here)),
+        Tables::There(tables) => tables
+            .look_at(&texts, &values, query.in_transaction)
+            .map(|look| look.map(Look::There)),
+    };
+    let look = match look {
         Ok(look) => look?,
         // How many values there are can be the mistake, and in the run there can be others.
-        Err(mistake) if text.can_be_longer && !mistake.is_about_words() => return None,
+        Err(mistake) if text.can_be_longer && !mistake.is_about_words => return None,
         Err(mistake) => {
             let tables = made.tables.all();
-            let (what, label, help) = describe(&mistake, &tables);
+            let (what, label, help) = describe(&mistake, made.tables.database(), &tables);
             let span = locate(&mistake, &pieces(text, sources)).unwrap_or(query.span);
             let message = format!("this query does not work: {what}");
             let mut diag = Diagnostic::new("E0801", span, message, label);
@@ -448,10 +517,25 @@ fn wrong_with(
             return Some((Wrong::Tables, diag.note(made.steps, there)));
         }
     };
-    let columns: Vec<String> = look.columns.iter().map(|(name, _)| name.clone()).collect();
+    let columns: Vec<String> = match &look {
+        Look::Here(look) => look.columns.iter().map(|(name, _)| name.clone()).collect(),
+        Look::There(look) => look
+            .columns
+            .iter()
+            .map(|given| given.name.clone())
+            .collect(),
+    };
     let fields = match fields(query, &columns) {
         Ok(fields) => fields,
         Err(diag) => return Some((Wrong::Use, diag)),
+    };
+    let (look, tables) = match (look, made.tables) {
+        (Look::Here(look), Tables::Here(tables)) => (look, tables),
+        (Look::There(look), Tables::There(tables)) => {
+            let mistake = wrong_on_server(query, text, &fields, &look, tables, sources)?;
+            return Some((Wrong::Use, mistake));
+        }
+        _ => return None,
     };
     let mut wanted = vec![None; columns.len()];
     for Used { at, field, .. } in &fields {
@@ -460,18 +544,18 @@ fn wrong_with(
             can_be_null: field.is_option,
         });
     }
-    let mistake = match made.tables.try_out(&look, &texts, &examples, &wanted)? {
+    let mistake = match tables.try_out(&look, &texts, &examples, &wanted)? {
         Tried::Fails(why) => {
             let message = format!("this query does not work: {why}");
             let diag = Diagnostic::new("E0801", query.span, message, "here");
             return Some((Wrong::Query, diag));
         }
         Tried::Misfit(misfit) => {
-            let from = misfit.value.map(|at| (at, &text.values[at]));
-            let what = from.map_or("a text".to_string(), |(_, kind)| with_article(kind));
-            let pieces = pieces(text, sources);
-            let mut values = pieces.iter().filter(|piece| piece.letter.is_none());
-            let span = from.and_then(|(at, _)| Some(values.nth(at)?.span));
+            let kind = misfit.value.map(|at| &text.values[at]);
+            let what = kind.map_or("a text".to_string(), with_article);
+            let span = misfit
+                .value
+                .and_then(|at| place_of_value(text, at, sources));
             let (message, label, help) = match &misfit.column {
                 Some((column, declared)) => {
                     let article = if declared == "REAL" { "a" } else { "an" };
@@ -495,6 +579,108 @@ fn wrong_with(
         }
     };
     Some((Wrong::Use, mistake))
+}
+
+/// Where a `${...}` is, by its number.
+fn place_of_value(text: &Text, at: usize, sources: &Sources) -> Option<Span> {
+    let pieces = pieces(text, sources).into_iter();
+    let mut values = pieces.filter(|piece| piece.letter.is_none());
+    Some(values.nth(at)?.span)
+}
+
+/// What a database says about a query that it takes.
+enum Look {
+    Here(checking::Look),
+    There(server_tables::Look),
+}
+
+/// A value that does not fit, or a column that is not what a field needs.
+fn wrong_on_server(
+    query: &Query,
+    text: &Text,
+    fields: &[Used],
+    look: &server_tables::Look,
+    tables: &ServerTables,
+    sources: &Sources,
+) -> Option<Diagnostic> {
+    if let Some((at, wanted)) = look.misfit {
+        let what = with_article(&text.values[at]);
+        let span = place_of_value(text, at, sources).unwrap_or(query.span);
+        let article = if wanted.starts_with(['i', 'o']) {
+            "an"
+        } else {
+            "a"
+        };
+        let label = format!("{} needs {article} `{wanted}` here", tables.name());
+        let message = format!("{what} does not fit here");
+        let help = format!(
+            "use a value of another type; if there is always a number in it, `${{...}}::{wanted}` says so"
+        );
+        return Some(Diagnostic::new("E0805", span, message, label).help(help));
+    }
+    fields.iter().find_map(|used| {
+        let given = &look.columns[used.at];
+        let Field { kind, is_option } = used.field;
+        // What is always `null` is a text for PostgreSQL.
+        let is_known = given.is_own || !is_option || given.gives != Some(Gives::Text);
+        if let Some(gives) = given.gives.filter(|gives| is_known && !fits(kind, *gives)) {
+            let help = help_for_server(kind, gives, tables);
+            return Some(wrong_type(query, used, described(gives), help));
+        }
+        let null = given.null.as_ref().filter(|_| !is_option)?;
+        Some(is_null(query, used, null))
+    })
+}
+
+/// Whether a value of a server can become a field, as in `std/sql`. A text can be a date or not.
+fn fits(kind: &Kind, gives: Gives) -> bool {
+    match kind {
+        // A sum of whole numbers can be a Decimal.
+        Kind::Int => matches!(gives, Gives::Int | Gives::Decimal),
+        Kind::Float => matches!(gives, Gives::Float | Gives::Int | Gives::Decimal),
+        Kind::Bool => matches!(gives, Gives::Bool | Gives::Int),
+        Kind::Decimal => matches!(gives, Gives::Decimal | Gives::Int | Gives::Text),
+        Kind::Text | Kind::Enum(_) => matches!(gives, Gives::Text | Gives::OtherText),
+        Kind::Date => matches!(gives, Gives::Date | Gives::Text),
+        Kind::Time => matches!(gives, Gives::Time | Gives::Text),
+        Kind::Json => matches!(gives, Gives::Json | Gives::Text),
+    }
+}
+
+fn described(gives: Gives) -> &'static str {
+    match gives {
+        Gives::Int => "a whole number",
+        Gives::Float => "a number with a point",
+        Gives::Bool => "a boolean",
+        Gives::Decimal => "an exact number",
+        Gives::Text | Gives::OtherText => "a text",
+        Gives::Date => "a date",
+        Gives::Time => "a time",
+        Gives::Json => "JSON",
+        Gives::Bytes => "made of bytes",
+    }
+}
+
+fn help_for_server(kind: &Kind, gives: Gives, tables: &ServerTables) -> String {
+    let (name, is_mysql) = (tables.name(), tables.is_mysql());
+    let pick = |postgres, mysql| if is_mysql { mysql } else { postgres };
+    if gives == Gives::Bytes {
+        return "bytes cannot be read yet".to_string();
+    }
+    let ty = match kind {
+        Kind::Int => "`int` or `bigint`",
+        Kind::Float => pick("`real` or `double precision`", "`float` or `double`"),
+        Kind::Bool => "`boolean`",
+        Kind::Decimal => pick("`numeric`", "`decimal`"),
+        Kind::Text | Kind::Enum(_) => pick("`text`", "`varchar` or `text`"),
+        Kind::Date => "`date`",
+        Kind::Time => pick("`timestamptz`", "`datetime(6)`"),
+        Kind::Json => pick("`jsonb`", "`json`"),
+    };
+    format!(
+        "in {name}, {} comes from a column with the type {ty}",
+        with_article(kind)
+    )
 }
 
 /// A column that the program looks at.
@@ -566,11 +752,7 @@ fn fields<'q>(query: &'q Query, columns: &[String]) -> Result<Vec<Used<'q>>, Dia
 
 /// Says so if a column is something that a field cannot be.
 fn does_not_fit(query: &Query, used: &Used, seen: &Seen) -> Option<Diagnostic> {
-    let Used { name, field, .. } = used;
-    let is = with_article(&field.kind);
-    let wrong = |message: String, label: String, help: String| {
-        Some(Diagnostic::new("E0802", query.span, message, label).help(help))
-    };
+    let field = used.field;
     // If only some do not, the program can know that these never come.
     let fitting = fitting(&field.kind);
     if !seen.types.is_empty() && !seen.types.iter().any(|ty| fitting.contains(ty)) {
@@ -579,28 +761,38 @@ fn does_not_fit(query: &Query, used: &Used, seen: &Seen) -> Option<Diagnostic> {
             Stored::Float => "a number with a point",
             Stored::Text => "a text",
         };
-        let (message, label) = match name {
-            Some(name) => (
-                format!("the column `{name}` is {other} here, but the field is {is}"),
-                format!("this gives {other} for `{name}`"),
-            ),
-            None => (
-                format!("this column is {other}, but it has to be {is}"),
-                format!("this gives {other}"),
-            ),
-        };
         let stored = match field.kind {
             Kind::Int | Kind::Bool => "`int`",
             Kind::Float => "`real`",
             _ => "`text`",
         };
+        let is = with_article(&field.kind);
         let help = format!("in SQLite, {is} comes from a column with the type {stored}");
-        return wrong(message, label, help);
+        return Some(wrong_type(query, used, other, help));
     }
-    if field.is_option {
-        return None;
-    }
-    let null = seen.null.as_ref()?;
+    let null = seen.null.as_ref().filter(|_| !field.is_option)?;
+    Some(is_null(query, used, null))
+}
+
+/// `other` is what the column has instead.
+fn wrong_type(query: &Query, used: &Used, other: &str, help: String) -> Diagnostic {
+    let is = with_article(&used.field.kind);
+    let (message, label) = match used.name {
+        Some(name) => (
+            format!("the column `{name}` is {other} here, but the field is {is}"),
+            format!("this gives {other} for `{name}`"),
+        ),
+        None => (
+            format!("this column is {other}, but it has to be {is}"),
+            format!("this gives {other}"),
+        ),
+    };
+    Diagnostic::new("E0802", query.span, message, label).help(help)
+}
+
+fn is_null(query: &Query, used: &Used, null: &Null) -> Diagnostic {
+    let Used { name, field, .. } = used;
+    let is = with_article(&field.kind);
     let it = if name.is_some() { "it" } else { "this" };
     let label = match null {
         Null::Column(table, column) => format!("the column `{table}.{column}` allows null"),
@@ -626,7 +818,7 @@ fn does_not_fit(query: &Query, used: &Used, seen: &Seen) -> Option<Diagnostic> {
         Null::Column(..) => ", or the column `not null`",
         _ => ", or use `coalesce` to give something else instead",
     };
-    wrong(message, label, help)
+    Diagnostic::new("E0802", query.span, message, label).help(help)
 }
 
 /// What can become a field, as in `std/sql`. Some values still cannot: a text can be a date or not.
@@ -694,9 +886,10 @@ fn example(kind: &Kind, same: usize) -> Example {
     }
 }
 
-/// What is wrong, what to write next to the place, and what can help.
+/// What is wrong, what to write next to the place, and what can help. `database` is what kind it is.
 fn describe(
     mistake: &Mistake,
+    database: &str,
     tables: &[(String, Vec<String>)],
 ) -> (String, String, Option<String>) {
     let meant = |name: &str, all: &mut dyn Iterator<Item = &str>| {
@@ -749,15 +942,19 @@ fn describe(
         }
         Some(Missing::Function(name)) => (
             format!("there is no function `{name}`"),
-            "SQLite does not know this one".to_string(),
+            match database {
+                // It can have one with the same name for other types.
+                "PostgreSQL" => "there is none with this name for these values".to_string(),
+                _ => format!("{database} does not know this one"),
+            },
             None,
         ),
-        None if mistake.why.ends_with(": syntax error") => (
+        None if mistake.grammar == Some(Grammar::Wrong) => (
             "there is a mistake in its grammar".to_string(),
-            "SQLite does not understand this".to_string(),
+            format!("{database} does not understand this"),
             None,
         ),
-        None if mistake.why == "incomplete input" => (
+        None if mistake.grammar == Some(Grammar::NotComplete) => (
             "it is not complete".to_string(),
             "something is missing at the end".to_string(),
             None,
@@ -842,20 +1039,52 @@ fn pieces(text: &Text, sources: &Sources) -> Vec<Written> {
     all
 }
 
+/// Where the place for the value with this number is, and how long it is: `:cns1`, `$1`, `?` or `cast(? as signed)`.
+fn place_in(text: &str, count: usize) -> Option<(usize, usize)> {
+    for name in [format!(":cns{count}"), format!("${count}")] {
+        if let Some(at) = text.find(&name) {
+            return Some((at, name.len()));
+        }
+    }
+    let at = text.find('?')?;
+    let is_cast = text[..at].ends_with("cast(") && text[at..].starts_with("? as ");
+    if !is_cast {
+        return Some((at, 1));
+    }
+    let mut depth = 0;
+    let end = text[at..].find(|c| {
+        depth += match c {
+            '(' => 1,
+            ')' => -1,
+            _ => 0,
+        };
+        depth < 0
+    });
+    Some((at, end.map_or(1, |end| end + 1)))
+}
+
 /// Where a mistake is in a query that is written like this. Nothing if it is in no certain place.
 fn locate(mistake: &Mistake, pieces: &[Written]) -> Option<Span> {
     let text = mistake.text.as_str();
-    let name = match &mistake.missing {
-        Some(Missing::Table(name) | Missing::Column(name) | Missing::Function(name)) => {
-            Some(last_part(name))
-        }
-        None => None,
-    };
     let at = mistake.at.or_else(|| {
-        let mut words = words(text).into_iter();
-        let (at, _) =
-            words.find(|(_, word)| Some(word.to_lowercase()) == name.map(str::to_lowercase))?;
-        Some(at)
+        let (Missing::Table(name) | Missing::Column(name) | Missing::Function(name)) =
+            mistake.missing.as_ref()?;
+        let last = last_part(name);
+        // What is in front of the last part, such as `items.`.
+        let front = name.strip_suffix(last).unwrap_or_default();
+        let all = words(text).into_iter();
+        let all = all.filter(|(_, word)| word.eq_ignore_ascii_case(last));
+        let all: Vec<usize> = all.map(|(at, _)| at).collect();
+        // Another table can have one with the same name.
+        let is_this = |at: &&usize| match front {
+            "" => !text[..**at].ends_with('.'),
+            _ => text[..**at].ends_with(front),
+        };
+        let Some(at) = all.iter().find(is_this) else {
+            return all.first().copied();
+        };
+        let is_column = matches!(mistake.missing, Some(Missing::Column(_)));
+        Some(if is_column { at - front.len() } else { *at })
     });
     let at = at.filter(|at| text.is_char_boundary(*at))?;
     let rest = &text[at..];
@@ -868,15 +1097,14 @@ fn locate(mistake: &Mistake, pieces: &[Written]) -> Option<Span> {
         c => c.len_utf8(),
     };
 
-    // SQLite got a name instead of each value, and brackets around some. All else is as in the source.
+    // The database got a place instead of each value, and brackets around some. All else is as in the source.
     let mut found: Option<(Span, Span)> = None;
     let (mut next, mut count) = (0, 0);
     for piece in pieces {
         let (start, length_here) = match piece.letter {
             None => {
                 count += 1;
-                let name = format!(":cns{count}");
-                (text[next..].find(&name)?, name.len())
+                place_in(&text[next..], count)?
             }
             Some(c) => (text[next..].find(c)?, c.len_utf8()),
         };

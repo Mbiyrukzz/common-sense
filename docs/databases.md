@@ -315,7 +315,7 @@ for effects](effects.md) says, where databases are a part of `net`.
 ## What this does not do
 
 - It does not make objects out of tables, and writes no queries. SQL is a good language for that already.
-- Queries for a server are not checked when compiling, only those for [SQLite](queries.md). A wrong name in one is a `Failed` when it runs.
+- Queries for a server are only [checked when compiling](queries.md#postgresql-and-mysql) if `--database` names one for tests. Otherwise, a wrong name in one is a `Failed` when it runs.
 - Images and other bytes need a type that does not exist yet.
 - Rows arrive all at once, not as a stream.
 - `current_timestamp` in SQLite is a text that a Time does not read, `2026-12-24 09:30:00`. The program can give the Time.

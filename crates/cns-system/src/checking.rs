@@ -57,13 +57,23 @@ pub enum NoTables {
 /// What is wrong with a query.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Mistake {
-    /// In the words of SQLite.
+    /// In the words of the database.
     pub why: String,
     /// The name of something that is not there.
     pub missing: Option<Missing>,
+    pub grammar: Option<Grammar>,
+    /// Whether it is in what is written, and not in how many values or columns there are.
+    pub is_about_words: bool,
     /// The text of the query as SQLite got it, and where it is wrong in there.
     pub text: String,
     pub at: Option<usize>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Grammar {
+    Wrong,
+    /// Something is missing at the end.
+    NotComplete,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -165,14 +175,16 @@ impl Tables {
 }
 
 impl Mistake {
-    /// Whether it is in what is written, and not in how many values or columns there are.
-    pub fn is_about_words(&self) -> bool {
-        let why = self.why.as_str();
-        let starts = ["ambiguous column name: ", "misuse of aggregate"];
-        self.missing.is_some()
-            || why.ends_with(": syntax error")
-            || why == "incomplete input"
-            || starts.iter().any(|start| why.starts_with(start))
+    /// One of which only the words of the database are known.
+    pub(crate) fn other(why: String, text: String) -> Self {
+        Mistake {
+            why,
+            missing: None,
+            grammar: None,
+            is_about_words: false,
+            text,
+            at: None,
+        }
     }
 
     fn new(why: String, text: &str, at: Option<usize>) -> Self {
@@ -192,9 +204,19 @@ impl Mistake {
             let (_, name) = why.split_once(" has no column named ").unwrap_or_default();
             (!name.is_empty()).then(|| Missing::Column(name.to_string()))
         };
+        let grammar = match why.as_str() {
+            "incomplete input" => Some(Grammar::NotComplete),
+            _ if why.ends_with(": syntax error") => Some(Grammar::Wrong),
+            _ => None,
+        };
+        let mut starts = ["ambiguous column name: ", "misuse of aggregate"].iter();
         Mistake {
+            is_about_words: missing.is_some()
+                || grammar.is_some()
+                || starts.any(|start| why.starts_with(start)),
             why,
             missing,
+            grammar,
             text: text.to_string(),
             at,
         }

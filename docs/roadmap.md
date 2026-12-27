@@ -101,10 +101,10 @@ This is the first launch, as a preview that says so.
    download for Linux and macOS, with the licences of the libraries that are in it. Tests and downloads are there, but have not run on GitHub yet. For
    macOS, both only start by hand until somebody has seen them work.
 3. For each day: `cns new`, [`cns test`](tools.md), which finds the tests and runs them with many seeds, and `cns fmt`. *Done.*
-4. An [extension for VS Code](editor.md), with colours and the errors of `cns check` while typing. *Done.* It comes with each release as a file. For the
-   Marketplace, the same file is uploaded by hand.
-5. [Queries are checked](queries.md) against the tables when compiling. For SQLite, this is done, also for queries that a function
-   puts together. PostgreSQL and MySQL come next.
+4. An [extension for VS Code](editor.md), with colours and the errors of `cns check` while typing. *Done.* It is on the
+   Marketplace, and comes with each release as a file.
+5. [Queries are checked](queries.md) against the tables when compiling, also those that a function puts together. For PostgreSQL and MySQL, this
+   needs a server for tests. *Done.*
 6. Two or three programs of several hundred lines, to find what is missing or annoying in the language. What they need most is
    built before the launch, and the rest is written down.
 7. A tutorial that builds one service from nothing, with a mistake that `--seeds` finds.

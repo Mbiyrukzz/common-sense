@@ -18,7 +18,10 @@ use cns_vm::{Answer, Query, Refused, SqlError, Value, Wants};
 use rustls::pki_types::SubjectPublicKeyInfoDer;
 use rustls::pki_types::pem::PemObject;
 
-use crate::servers::{Connection, Prepared, Target, check_wants, dial, not_sent, our_query, why};
+use crate::servers::{
+    Connection, Described, Description, Gives, Place, Prepared, Target, Wrong, WrongKind,
+    check_wants, dial, not_sent, our_query, why,
+};
 use crate::sql::{Dialect, failed, in_step, new_steps, time_text};
 use crate::wire::{Broken, PIECE, Parts, Watch, Wire};
 
@@ -152,6 +155,9 @@ pub struct Mysql {
     is_ready: bool,
     is_broken: bool,
     idle_since: Instant,
+    /// The columns of the next query that the server reads, if somebody wants to know them.
+    described: Option<Vec<Described>>,
+    last_wrong: Option<Wrong>,
 }
 
 /// A query that the server has read already.
@@ -392,6 +398,29 @@ impl Column {
         Some((name, column))
     }
 
+    /// What the program gets for its values.
+    fn gives(self) -> Option<Gives> {
+        Some(match self.kind {
+            kind::NULL => return None,
+            kind::TINY
+            | kind::SHORT
+            | kind::LONG
+            | kind::LONGLONG
+            | kind::INT24
+            | kind::YEAR
+            | kind::BIT => Gives::Int,
+            kind::FLOAT | kind::DOUBLE => Gives::Float,
+            kind::DATE => Gives::Date,
+            kind::DATETIME | kind::TIMESTAMP => Gives::Time,
+            kind::TIME => Gives::OtherText,
+            kind::JSON => Gives::Json,
+            kind::DECIMAL => Gives::Decimal,
+            kind::GEOMETRY | kind::VECTOR => Gives::Bytes,
+            _ if self.is_binary => Gives::Bytes,
+            _ => Gives::Text,
+        })
+    }
+
     /// Reads a value that is not null. Gives nothing if the server has written something else than
     /// it says.
     fn value(self, parts: &mut Parts, max_text: usize) -> Option<Result<Value, &'static str>> {
@@ -470,6 +499,28 @@ impl Column {
             _ => Value::Text(text),
         }))
     }
+}
+
+/// Reads all that a server says about a column.
+fn describe(packet: &[u8]) -> Option<Described> {
+    let (name, column) = Column::read(Parts(packet))?;
+    let mut parts = Parts(packet);
+    let mut names = Vec::new();
+    // The catalog, the database, the table, its real name, the column, and its real name.
+    for _ in 0..6 {
+        names.push(String::from_utf8_lossy(read_sized(&mut parts)?).into_owned());
+    }
+    // How long the rest is, the characters, how long the values can be, and the type.
+    read_size(&mut parts)?;
+    parts.take(7)?;
+    let flags = u16::from_le_bytes(parts.number()?);
+    let (real, table) = (names.pop()?, names.swap_remove(3));
+    Some(Described {
+        name,
+        gives: column.gives(),
+        from: (!table.is_empty() && !real.is_empty()).then_some((table, real)),
+        can_be_null: flags & 1 == 0,
+    })
 }
 
 /// In a column, all numbers have the same count of digits after the point. If a number only has too
@@ -590,6 +641,37 @@ impl ServerError {
     fn is_end(&self) -> bool {
         matches!(self.number, 1053 | 1152..=1161 | 1184 | 3169 | 4031)
             || self.state.starts_with("08")
+    }
+
+    fn wrong(&self) -> Wrong {
+        let kind = match self.number {
+            1146 => WrongKind::NoTable,
+            1054 => WrongKind::NoColumn,
+            1305 => WrongKind::NoFunction,
+            1064 => WrongKind::Grammar,
+            // It could be one of two columns, or belongs to no group.
+            1052 | 1055 | 1056 | 1111 | 1140 => WrongKind::Words,
+            1295 => WrongKind::CannotRead,
+            _ => WrongKind::Other,
+        };
+        // The messages are always in English, see `SETTINGS`.
+        let between = |start: &str, end: &str| {
+            let (_, rest) = self.message.split_once(start)?;
+            Some(rest.rsplit_once(end)?.0.to_string())
+        };
+        Wrong {
+            kind,
+            name: match kind {
+                WrongKind::NoTable => between("Table '", "' doesn't exist"),
+                WrongKind::NoColumn => between("Unknown column '", "' in '"),
+                WrongKind::NoFunction => between("FUNCTION ", " does not exist"),
+                _ => None,
+            },
+            place: match (kind, between("to use near '", "' at line ")) {
+                (WrongKind::Grammar, Some(rest)) => Place::Rest(rest),
+                _ => Place::Unknown,
+            },
+        }
     }
 
     /// The table and the index of which each row has to be different.
@@ -836,6 +918,8 @@ impl Mysql {
             is_ready: false,
             is_broken: false,
             idle_since: Instant::now(),
+            described: None,
+            last_wrong: None,
         };
         let wrong = |why: &str| failed(target.cannot_connect(why));
         let later = |why: &str| SqlError::NotSent(target.cannot_connect(why));
@@ -1351,8 +1435,13 @@ impl Mysql {
         let statement = read().ok_or_else(not_mysql)?;
         let columns = u16::from_le_bytes([self.packet[5], self.packet[6]]);
         // It describes all of them, but the answer does that again.
-        for _ in 0..usize::from(statement.places) + usize::from(columns) {
+        for i in 0..usize::from(statement.places) + usize::from(columns) {
             self.next(FULL, false, watch)?;
+            if let Some(all) = &mut self.described
+                && i >= usize::from(statement.places)
+            {
+                all.push(describe(&self.packet).ok_or_else(not_mysql)?);
+            }
         }
         Ok(Ok(statement))
     }
@@ -1373,6 +1462,7 @@ impl Mysql {
         match trouble {
             Trouble::Other(refused) => refused,
             Trouble::Server(error) => {
+                self.last_wrong = Some(error.wrong());
                 let columns = error.index().map(str::to_string);
                 let columns = columns.and_then(|index| self.columns(&index, watch));
                 match columns {
@@ -1743,6 +1833,25 @@ impl Connection for Mysql {
         watch: Watch,
     ) -> Result<Vec<Value>, Refused> {
         self.ours(texts, values, watch)
+    }
+
+    fn look_at(&mut self, query: &Prepared, watch: Watch) -> Result<Description, Refused> {
+        // If the server knows it already, it would not describe it again.
+        if let Some(statement) = self.statements.remove(&query.text) {
+            self.unused.push(statement.id);
+        }
+        self.described = Some(Vec::new());
+        let statement = self.prepare(query, watch);
+        let columns = self.described.take();
+        let statement = statement.map_err(|trouble| self.explain(trouble, watch))?;
+        Ok(Description {
+            columns: columns.filter(|_| statement.gives_rows),
+            places: Vec::new(),
+        })
+    }
+
+    fn last_wrong(&mut self) -> Option<Wrong> {
+        self.last_wrong.take()
     }
 
     fn close(self: Box<Self>) {

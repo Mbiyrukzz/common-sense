@@ -1,11 +1,12 @@
 //! What the tests with a real database server share.
 
+use std::collections::BTreeSet;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream, UdpSocket};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, OnceLock};
+use std::sync::{Arc, LazyLock, Mutex, Once, OnceLock, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
 use super::certificates;
@@ -561,4 +562,108 @@ pub fn address_for_others() -> Option<std::net::IpAddr> {
     socket.connect("192.0.2.1:9").ok()?;
     let address = socket.local_addr().ok()?.ip();
     (!address.is_loopback() && !address.is_unspecified()).then_some(address)
+}
+
+/// The user for simulated runs, and the password.
+pub const ME: &str = "cns_tests:secret";
+
+/// Some tests look at which databases there are, so no other one can make some at the same time.
+pub static OTHERS: RwLock<()> = RwLock::new(());
+
+/// Does the same for each server that there is.
+pub fn with_each(test: impl Fn(&'static Server) + Sync) {
+    let _others = OTHERS.read().unwrap_or_else(PoisonError::into_inner);
+    with_all(test);
+}
+
+/// The same, but nothing else in this file runs in the meantime.
+pub fn alone_with_each(test: impl Fn(&'static Server) + Sync) {
+    let _alone = OTHERS.write().unwrap_or_else(PoisonError::into_inner);
+    with_all(test);
+}
+
+fn with_all(test: impl Fn(&'static Server) + Sync) {
+    std::thread::scope(|scope| {
+        let threads = [Kind::Postgres, Kind::Mysql].map(|kind| {
+            let test = &test;
+            scope.spawn(move || server(kind).map(test))
+        });
+        for thread in threads {
+            thread
+                .join()
+                .expect("one of the servers did something else");
+        }
+    });
+}
+
+impl Server {
+    /// The URL that `--database` gets. This user can do what the language reference says, and no more.
+    pub fn url(&self) -> String {
+        static MADE: [Once; 2] = [const { Once::new() }; 2];
+        MADE[self.kind as usize].call_once(|| {
+            if self.is_mysql() {
+                self.ask_anywhere(
+                    "create user if not exists cns_tests identified by 'secret';
+                     grant all on `cns\\_run\\_%`.* to cns_tests;
+                     grant select on performance_schema.* to cns_tests",
+                );
+            } else if self
+                .ask_anywhere("select 1 from pg_roles where rolname = 'cns_tests'")
+                .is_empty()
+            {
+                self.ask_anywhere("create role cns_tests login createdb password 'secret'");
+            }
+        });
+        self.url_for(ME, &self.at)
+    }
+
+    pub fn url_for(&self, who: &str, at: &str) -> String {
+        format!("{}://{who}@{at}", self.kind.scheme())
+    }
+
+    pub fn is_mysql(&self) -> bool {
+        self.kind == Kind::Mysql
+    }
+
+    /// For what is different in the two.
+    pub fn pick<T>(&self, postgres: T, mysql: T) -> T {
+        if self.is_mysql() { mysql } else { postgres }
+    }
+
+    /// The databases whose names start like this.
+    pub fn databases(&self, start: &str) -> BTreeSet<String> {
+        let all = self.ask_anywhere(self.pick(
+            "select datname from pg_database",
+            "select schema_name from information_schema.schemata",
+        ));
+        let found = all.lines().filter(|name| name.starts_with(start));
+        found.map(str::to_string).collect()
+    }
+}
+
+/// A program that is stopped if it is still there.
+pub struct Running(pub Child);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// The names of the databases of programs. The last part is only a number.
+pub fn programs_with_databases(server: &Server) -> BTreeSet<String> {
+    let all = server.databases("cns_run_");
+    let names = all
+        .iter()
+        .filter_map(|name| Some(name.rsplit_once('_')?.0.to_string()));
+    names.collect()
+}
+
+pub fn wait_for(what: &str, is_there: impl Fn() -> bool) {
+    let start = Instant::now();
+    while !is_there() {
+        assert!(start.elapsed() < Duration::from_secs(60), "{what}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }

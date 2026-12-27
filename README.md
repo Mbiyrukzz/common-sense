@@ -29,7 +29,7 @@ cargo build --release
 | `cns new <folder>` | Makes a project |
 | `cns run [file]` | Runs a `.cns` source or `.csbc` bytecode file |
 | `cns test [file] [name]` | Runs the [tests](docs/language.md#tests), each one with many orders of its tasks |
-| `cns check [file]` | Reports errors without running |
+| `cns check [file]` | Reports errors without running. With `--database <url>`, also in queries for PostgreSQL and MySQL |
 | `cns fmt [file]` | Writes the code in [the usual form](docs/language.md#formatting) |
 | `cns build [file] [-o out]` | Compiles to bytecode |
 | `cns build --native [file] [-o out]` | Makes a program that needs no `cns` and is [much faster](docs/language.md#native-programs) |
@@ -101,7 +101,8 @@ run a second time with native programs. `tests/arm/run.sh` does all of this for 
 `tests/postgres/run.sh` starts a server with PostgreSQL and runs the tests that need one, and `tests/mysql/run.sh` does this with MySQL.
 Without them, `cargo test` leaves these tests out. Both also run the tests of simulated runs with a server: random programs give
 the same twice for each seed, also with `--faults` and on a busy computer, and nothing is left behind there.
-Random programs do the same there as with SQLite. When a connection breaks, after any byte in either direction, the program knows what
+Random programs do the same there as with SQLite. The compiler asks the server about random queries, and each one that it rejects also fails when it runs.
+When a connection breaks, after any byte in either direction, the program knows what
 has happened. False servers on another computer learn nothing, as the connection has to be secure. On this computer, one with
 PostgreSQL does not get the password either. With MySQL it could, see the [language reference](docs/language.md#mysql). If a program
 ends in the middle of changing the tables in MySQL, the next one notices.

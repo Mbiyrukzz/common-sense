@@ -55,6 +55,7 @@ To repeat it, use: cns test --seed 27 "an order that arrives twice"
   servers in the test itself.
 - A test in which the seed decides nothing, as it has no tasks and nothing random, only runs once. So hundreds of small tests take no time.
 - `--seeds <n>` tries more, `--seed <n>` repeats one, and `--database`, `--memory` and `--budget` are as for `cns run`.
+  With `--database`, the [queries for a server](queries.md#postgresql-and-mysql) are also checked before the first test starts.
 - A test stops at its first seed that fails. The others still run, on all cores. The order of the output is always the same.
 - The exit code is 0 if all have passed, 1 if the code has errors, and 3 if a test was stopped.
 

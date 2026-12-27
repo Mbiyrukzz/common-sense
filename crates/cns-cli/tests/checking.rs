@@ -629,7 +629,7 @@ fn which_tables_there_are() {
         ),
         (
             "fn main() { use(sql.connect(\"postgres://a@b/c\", [ITEMS])) }",
-            unchecked("only a server can say what is right for the database in", 3),
+            unchecked("without `--database`, no server was asked about the database in", 3),
         ),
         (
             "",
@@ -648,7 +648,7 @@ fn which_tables_there_are() {
         ),
         (
             "fn main() { use(sql.connect(\"mysql://a@b/c\", [ITEMS])); use(sql.memory([])) }",
-            unchecked("only a server can say what is right for the database in", 3),
+            unchecked("without `--database`, no server was asked about the database in", 3),
         ),
         ("fn main() { }\ntest \"t\" { use(sql.memory([ITEMS])) }", fine.clone()),
         ("fn main() { }\ntest \"t\" { use(sql.memory([])) }", no_items.to_string()),

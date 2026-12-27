@@ -25,7 +25,7 @@ enum Inside {
 
 /// A word, a name in quotes or a sign. Everything else is not of interest.
 #[derive(Debug, PartialEq, Eq)]
-enum Token {
+pub enum Token {
     /// In small letters.
     Word(String),
     Name(String),
@@ -280,6 +280,13 @@ pub fn with_our_time(dialect: Dialect, text: &str) -> Cow<'_, str> {
         0 => Cow::Borrowed(text),
         _ => Cow::Owned(new + &text[done..]),
     }
+}
+
+/// All words, names and signs of a query. Numbers and texts are left out.
+pub fn tokens(dialect: Dialect, text: &str) -> Vec<Token> {
+    let mut tokens = Vec::new();
+    read(dialect, text, false, &mut |token, _| tokens.push(token));
+    tokens
 }
 
 const NOT_A_VALUE: &str = "a value in a query is written as `${...}`";

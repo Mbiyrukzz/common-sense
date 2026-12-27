@@ -16,6 +16,7 @@ mod postgres;
 pub mod real_databases;
 mod rows;
 mod server;
+pub mod server_tables;
 pub mod servers;
 mod signals;
 mod simulated_servers;

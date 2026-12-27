@@ -131,12 +131,16 @@ no errors
 | Wrong names, grammar, fields without a column, types of columns | yes | yes | yes |
 | A column that allows `null`, in a query without a condition | yes | yes | yes |
 | The same with `where`, `having` or a view | yes | no | no |
-| `null` from `sum`, or from a `left join` | yes | no | yes, without a condition |
+| `null` from `sum` and others like it, as there may be no rows | yes | yes | yes |
+| `null` from a `left join` | yes | no | yes, without a condition |
 | A value that does not fit into its column | yes | yes | no |
 | `where count = ${name}` with a String | no | yes | no |
 
 Both servers only know what the table allows. For `select price from items where price is not null`, MySQL still says that `price` can be `null`. An error there would be a wrong alarm, so the
 compiler says nothing about `null` in a query with a condition. PostgreSQL also says which type each `${...}` should have, and MySQL does not.
+
+Neither of them says anything about `sum(price)`. But without a `group by`, it is always one row, and `null` if nothing is left to add. So this is certain with a condition too, and the
+compiler reads it from the query itself.
 
 ## What this does not do
 
@@ -210,7 +214,15 @@ programs have one database.
 - **It is fast.** Making four tables with a row in each takes 0.3 ms. Preparing a join takes 7 µs, and preparing and running one 10 µs. So 50 queries should take about 2 ms in all.
   Measured with step 1: `cns check` takes 7 ms instead of 5 for a program with 50 joins, and 26 instead of 21 for 500. Trying them out in step 2 takes longer, as there are several
   tries for each: about 15 ms and 90 ms. Queries in several parts cost as much as others: 50 functions that can make 600 of them take 95 ms. The worst that I could think of takes 16 ms for one query: a join of six tables with 48 columns that allow `null`, and a column that never has a value.
-  With a server, the new database takes [9 to 42 ms](databases.md#in-the-compiler-and-the-vm).
+  With a server, `cns check` takes 80 to 130 ms, nearly all of it for the new database, and up to 180 ms with 500 joins.
+- **Servers.** PostgreSQL gets each query with `Parse` and `Describe`, and MySQL with `COM_STMT_PREPARE`, as in a run. Both answer with the columns and where they come from, and never carry
+  anything out. PostgreSQL also says at which character a mistake is. MySQL gives the rest of the query from there, or only a name. PostgreSQL can translate its messages, so the compiler
+  only looks at the codes. MySQL sends them in English, so names can be taken from them.
+- **What the compiler leaves out there.** Nothing is said about `null` if there could be a reason why it never happens: a condition, a `check` that has to do with the column, a trigger, or for
+  a `left join` a foreign key from the other table. MySQL only chooses a type for some expressions with a `${...}` when they run. Then the type is left out too.
+- `${name}::int` in PostgreSQL says that there is a number in the text, so it is no error. Without it, a String is always one there, although `"5"` would work.
+- **If a server stops answering,** the check ends with that as its error. Whatever it did not hear is never shown as right.
+- The new database gets the same name as in a simulated run. If `cns` is killed, the next one that uses the server sees that nobody is there any more, and removes it.
 - [`cns lsp`](editor.md) then runs a part of the program, which it never did before. Its document says what that part can do. The steps are the larger risk: a sort in SQLite
   can write gigabytes into a file, although the database is only in memory. So `cns lsp` and `cns check`, which never open a real database, give SQLite a limit for all of its memory, and
   no files. In the VM, the budget counts instructions and not how long each one takes, so there is little memory for them to go through.
@@ -226,4 +238,6 @@ Each is finished with its tests and a part in the language reference before the 
 3. *Done.* Queries that a function puts together. *Test:* random functions, which note each query they really make. The compiler knew all of them, or says that it did not check. What it
    calls certain has really been there too. In 6480 such functions, this was true for all that came out after at most two rounds of a loop. Of these, it was certain about half, although
    the conditions in there are far more tangled than what somebody would write.
-4. PostgreSQL and MySQL with `--database`. *Test:* as in 1 and 2, with both servers. Nothing is left behind there, also if `cns` is killed.
+4. *Done.* PostgreSQL and MySQL with `--database`. *Test:* as in 1 and 2, with both servers. The same program is checked and then really runs, once with full tables and once with empty ones.
+   In 19,200 random queries, each one that was rejected goes wrong, unless no row shows it, and each wrong name was found. What was missed is what the
+   table [above](#postgresql-and-mysql) leaves out. Nothing is left behind there, also if `cns` is killed.

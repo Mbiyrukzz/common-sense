@@ -52,6 +52,11 @@ Commands:
   effects [file]          Show which packages use files, the network, databases or
                           environment variables, and how
 
+Options for check:
+  --database <url>        Also check the queries for PostgreSQL and MySQL, by asking
+                          this server about them. It makes new databases there for
+                          this, which are gone afterwards. No query runs
+
 Options for build:
   --native                Make a program that runs without cns, and is much
                           faster. This needs a C compiler
@@ -92,7 +97,8 @@ Options for test:
   --seed <n>              Only try this seed, and show what the tests print
   --seeds <n>             Try the seeds 1 to n for each test, and not 1 to 100, or
                           to 1000 for one with faults
-  --budget <n>, --database <url>, --memory <mb>
+  --database <url>        As for run. This also checks the queries, as for check
+  --budget <n>, --memory <mb>
                           As for run
 
 Without a file, this is about the project in the current folder: the one with a
@@ -272,15 +278,17 @@ fn command(args: &[String]) -> Result<(), Failure> {
             lsp::run(io::BufReader::new(io::stdin()), io::stdout().lock())
         }
         "check" => {
-            let options = Options::parse(rest, &[], &[])?;
+            let options = Options::parse(rest, &["--database"], &[])?;
             cns_system::checking::only_check().map_err(Failure::Other)?;
+            let server = options.value("--database").map(TestServer::connect);
+            let server = server.transpose()?;
             let target = options.target()?;
             let whole = target.project.is_some();
             let (module, unchecked) = match read(&target)? {
                 Input::Bytecode(module) => (module, None),
                 Input::Source(text) => {
                     let compiled = compile_anyway(&target, text, whole, Tests::Included)?;
-                    let compiled = accepted(compiled, whole)?;
+                    let compiled = accepted(compiled, whole, server.as_ref())?;
                     (compiled.module, compiled.unchecked)
                 }
             };
@@ -544,7 +552,7 @@ fn test(mut options: Options, mut names: Vec<String>) -> Result<(), Failure> {
         return Err(Failure::Other(message));
     };
     let compiled = compile_anyway(&target, text, whole, Tests::Wanted)?;
-    let compiled = accepted(compiled, whole)?;
+    let compiled = accepted(compiled, whole, server.as_ref())?;
     let all = compiled.checked.tests.iter();
     let all = all.filter(|test| whole || test.module == 0);
     let mut tests: Vec<Test> = all
@@ -655,7 +663,7 @@ struct Compiled {
 /// Compiles the program that starts with this text, to run it.
 fn compile(target: &Target, text: Text) -> Result<Compiled, Failure> {
     let compiled = compile_anyway(target, text, false, Tests::LeftOut)?;
-    Ok(accepted(compiled, false)?)
+    Ok(accepted(compiled, false, None)?)
 }
 
 /// Looks for mistakes like `cns check`, with what is open in an editor. Gives all files of the program.
@@ -673,7 +681,7 @@ fn check(target: &Target, open: &Rc<Open>) -> Result<Sources, Problem> {
     };
     let whole = target.project.is_some();
     let compiled = compile_with(target, text, whole, Tests::Included, open)?;
-    Ok(accepted(compiled, whole)?.source.sources)
+    Ok(accepted(compiled, whole, None)?.source.sources)
 }
 
 /// Rejects a program if one of its packages does what it may not.
@@ -687,9 +695,14 @@ fn only_allowed(compiled: Compiled) -> Result<Compiled, Problem> {
 
 /// Rejects a program that cannot be used: one of its packages does what it may not, or a query is wrong.
 /// `whole` is true if this is about all files of a project.
-fn accepted(compiled: Compiled, whole: bool) -> Result<Compiled, Problem> {
+/// With a server, this also counts for queries for PostgreSQL and MySQL.
+fn accepted(
+    compiled: Compiled,
+    whole: bool,
+    server: Option<&Rc<TestServer>>,
+) -> Result<Compiled, Problem> {
     let mut diags = effects::not_allowed(&compiled);
-    let queries = queries::check(&compiled, whole)?;
+    let queries = queries::check(&compiled, whole, server)?;
     diags.extend(queries.mistakes);
     match diags.is_empty() {
         true => Ok(Compiled {

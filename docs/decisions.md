@@ -540,6 +540,12 @@ wrong about a program that works.
 `insert into items values` with nothing behind it is an error if the List can be empty, also if nobody calls it like that today. If two conditions have to do with each other in a way that
 the compiler does not understand, it says nothing instead. [The design](queries.md#choices) has the rules for this.
 
+**On a server, no query runs only to be checked.** SQLite can try out each query, as its database is in memory and nobody else sees it. On a server, a query could read files or end the work of
+others. So PostgreSQL and MySQL are only asked what they think of it, and know less about `null`. Where they do not know, the compiler says nothing.
+
+**A server only checks queries if somebody names it.** With the URL from the program, `cns check` would make databases on whatever it finds there, and that can be the one of the customers. And
+without a server, it should still work. So it then lists these queries as not checked, instead of failing.
+
 **What only looks for mistakes cannot write files.** To know the tables, `cns lsp` carries out steps from a project that nobody has run yet. In a test, one such step wrote 2 GB of
 temporary files, although its database was in memory. So `cns lsp` and `cns check` give SQLite a limit for its memory that holds for the whole process, and with it no files. The other
 commands cannot have this limit, as it would also be there for the databases of the program.
@@ -551,5 +557,6 @@ are fast enough. [Databases](databases.md#steps) with SQLite are done as well, a
 0.2 is done. So is 0.3, the other steps for native programs, on Linux with processors by Intel, AMD and ARM. macOS is still to be tried. Next is
 0.4. Its first part is done: PostgreSQL and MySQL, simulated runs with both, and `--faults` for all databases. Next is everything around
 the language. The licence is there, and so are tests for each change and `cns` to download. Both still have to show on GitHub that they work, and macOS is to be tried
-there. The commands for each day are done too: `cns new`, `cns test` and `cns fmt`. So is an extension for VS Code. Queries
-for SQLite are checked against the tables when compiling, also those that a function puts together. Next are those for PostgreSQL and MySQL.
+there. The commands for each day are done too: `cns new`, `cns test` and `cns fmt`. So is an extension for VS Code, which is on the
+Marketplace. Queries are checked against the tables when compiling, for PostgreSQL and MySQL with a server for tests. Next are two or three programs of several hundred
+lines, to find what is missing or annoying in the language, and then the tutorial.

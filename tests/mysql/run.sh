@@ -26,4 +26,4 @@ done
 
 export CNS_MYSQL="mysql://me:secret@$(podman port "$name" 3306/tcp)"
 export CNS_MYSQL_CLIENT="podman exec -i -e MYSQL_PWD=secret $name mysql -u root"
-cargo test -p cns-cli --test mysql --test native_mysql --test simulated_servers -- "$@"
+cargo test -p cns-cli --test mysql --test native_mysql --test checked_servers --test simulated_servers -- "$@"

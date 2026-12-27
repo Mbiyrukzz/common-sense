@@ -82,8 +82,83 @@ pub trait Connection {
         watch: Watch,
     ) -> Result<Vec<Value>, Refused>;
 
+    /// Lets the server read a query without carrying it out.
+    fn look_at(&mut self, query: &Prepared, watch: Watch) -> Result<Description, Refused>;
+
+    /// What was wrong with the last query that the server did not take, if one has failed since the last time.
+    fn last_wrong(&mut self) -> Option<Wrong>;
+
     /// Ends the connection. What was not committed is undone.
     fn close(self: Box<Self>);
+}
+
+/// What a server says about a query that it has only read.
+#[derive(Debug, Default)]
+pub struct Description {
+    /// Missing if the query gives no rows.
+    pub columns: Option<Vec<Described>>,
+    /// Only for PostgreSQL: the numbers of the types that it wants for the values.
+    pub places: Vec<u32>,
+}
+
+#[derive(Debug)]
+pub struct Described {
+    pub name: String,
+    /// Nothing if there is only `null` in it.
+    pub gives: Option<Gives>,
+    /// The table and column if it is one as it is. For PostgreSQL, these are their numbers.
+    pub from: Option<(String, String)>,
+    /// Only for MySQL: whether it says that there can be `null`. Often, there never is.
+    pub can_be_null: bool,
+}
+
+/// What the program gets for the values in a column.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Gives {
+    Int,
+    Float,
+    Bool,
+    Decimal,
+    Text,
+    /// A text that never is a Date, a Time, a number or JSON, such as an `interval`.
+    OtherText,
+    Date,
+    Time,
+    Json,
+    /// These cannot be read yet.
+    Bytes,
+}
+
+/// What is wrong with a query.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Wrong {
+    pub kind: WrongKind,
+    /// What is not there, if the server says its name.
+    pub name: Option<String>,
+    pub place: Place,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WrongKind {
+    NoTable,
+    NoColumn,
+    NoFunction,
+    Grammar,
+    /// Something else that does not depend on how many values there are.
+    Words,
+    /// It can only be carried out, and not be read before.
+    CannotRead,
+    Other,
+}
+
+/// Where it is in the text of the query.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Place {
+    Unknown,
+    /// Counted from 1, and not in bytes.
+    Character(usize),
+    /// The text from there on, but only the first 80 bytes or characters of it.
+    Rest(String),
 }
 
 /// Connects to a server, and signs in. The connections to the same database share what is known

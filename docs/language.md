@@ -1832,11 +1832,47 @@ not checked: 1 of 2 queries
 ```
 
 - A query depends on the run if a part of it comes from a parameter or another function, or if there are 100 or more that can come out.
-- For a database on a [server](#databases-on-a-server), only that server can say what is right.
+- For a database on a server, only a server can say what is right, so this needs [`--database`](#queries-for-a-server).
 - `sql.open(path, [])` does not say which tables there are. A new database of `sql.memory([])` has none.
 - It is the same if the steps depend on the run, or need too much time or memory. For real tables and a few thousand rows, there is enough.
 
-If there is a List in a query, a wrong number of values is not found, as the List can have any. The [design](queries.md) says what comes next.
+If there is a List in a query, a wrong number of values is not found, as the List can have any. The [design](queries.md) says more about all this.
+
+### Queries for a server
+
+`cns` has no copy of PostgreSQL or MySQL in it. With `--database`, it asks a real one that is there for tests:
+
+```
+$ cns check --database postgres://postgres:secret@localhost:5432 shop.cns
+[E0805] Error: a String does not fit here
+    ╭─[ shop.cns:14:76 ]
+    │
+ 14 │     let sold = db.run(sql"update items set count = count - 1 where count = ${name}")?
+    │                                                                            ───┬───
+    │                                                                               ╰───── PostgreSQL needs an `integer` here
+    │
+    │ Help: use a value of another type; if there is always a number in it, `${...}::integer` says so
+────╯
+1 error
+```
+
+It makes a new database there, carries out the steps, asks about each query, and removes the database again. The others there stay as they are. It never uses the server that
+the program names. The user needs the same [rights](#with-a-server) as for simulated runs.
+
+`cns test --database` does this too, before it runs the tests. `cns run`, `cns build` and editors do not check these queries. Without `--database`, `cns check` lists them as not checked.
+
+**No query runs**, as it could do anything on that server. So less is known than for SQLite:
+
+| | PostgreSQL | MySQL |
+|---|---|---|
+| Names, grammar, fields without a column, types of columns | yes | yes |
+| A column that allows `null`, in a query without a condition | yes | yes |
+| The same with `where`, `join`, `returning` or a view | no | no |
+| `sum(price)`, `max(price)` and others like them, which are `null` without rows | yes | yes |
+| `null` from a `left join` | no | yes, without a condition |
+| A String where a number should be | yes | no |
+
+If the server does not answer, that is an error too, and the exit code is 2.
 
 ### Queries in several parts
 

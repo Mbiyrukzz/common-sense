@@ -229,6 +229,10 @@ impl TestServer {
         Ok(database)
     }
 
+    pub fn name(&self) -> &'static str {
+        self.target.dialect.name()
+    }
+
     pub fn is_mysql(&self) -> bool {
         self.target.dialect == Dialect::Mysql
     }

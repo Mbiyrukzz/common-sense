@@ -24,90 +24,16 @@ mod start;
 
 use std::collections::BTreeSet;
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, Once, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use programs::{For, Seen, check, patient, program};
-use servers::{Fate, Kind, Server, as_text, folder, proxy, server};
-
-/// The user for simulated runs, and the password.
-const ME: &str = "cns_tests:secret";
-
-/// Some tests look at which databases there are, so no other one can make some at the same time.
-static OTHERS: RwLock<()> = RwLock::new(());
-
-/// Does the same for each server that there is.
-fn with_each(test: impl Fn(&'static Server) + Sync) {
-    let _others = OTHERS.read().unwrap_or_else(PoisonError::into_inner);
-    with_all(test);
-}
-
-/// The same, but nothing else in this file runs in the meantime.
-fn alone_with_each(test: impl Fn(&'static Server) + Sync) {
-    let _alone = OTHERS.write().unwrap_or_else(PoisonError::into_inner);
-    with_all(test);
-}
-
-fn with_all(test: impl Fn(&'static Server) + Sync) {
-    std::thread::scope(|scope| {
-        let threads = [Kind::Postgres, Kind::Mysql].map(|kind| {
-            let test = &test;
-            scope.spawn(move || server(kind).map(test))
-        });
-        for thread in threads {
-            thread
-                .join()
-                .expect("one of the servers did something else");
-        }
-    });
-}
-
-impl Server {
-    /// The URL that `--database` gets. This user can do what the language reference says, and no more.
-    fn url(&self) -> String {
-        static MADE: [Once; 2] = [const { Once::new() }; 2];
-        MADE[self.kind as usize].call_once(|| {
-            if self.is_mysql() {
-                self.ask_anywhere(
-                    "create user if not exists cns_tests identified by 'secret';
-                     grant all on `cns\\_run\\_%`.* to cns_tests;
-                     grant select on performance_schema.* to cns_tests",
-                );
-            } else if self
-                .ask_anywhere("select 1 from pg_roles where rolname = 'cns_tests'")
-                .is_empty()
-            {
-                self.ask_anywhere("create role cns_tests login createdb password 'secret'");
-            }
-        });
-        self.url_for(ME, &self.at)
-    }
-
-    fn url_for(&self, who: &str, at: &str) -> String {
-        format!("{}://{who}@{at}", self.kind.scheme())
-    }
-
-    fn is_mysql(&self) -> bool {
-        self.kind == Kind::Mysql
-    }
-
-    /// For what is different in the two.
-    fn pick<T>(&self, postgres: T, mysql: T) -> T {
-        if self.is_mysql() { mysql } else { postgres }
-    }
-
-    /// The databases whose names start like this.
-    fn databases(&self, start: &str) -> BTreeSet<String> {
-        let all = self.ask_anywhere(self.pick(
-            "select datname from pg_database",
-            "select schema_name from information_schema.schemata",
-        ));
-        let found = all.lines().filter(|name| name.starts_with(start));
-        found.map(str::to_string).collect()
-    }
-}
+use servers::{
+    Fate, Kind, ME, OTHERS, Running, Server, alone_with_each, as_text, folder,
+    programs_with_databases, proxy, server, wait_for, with_each,
+};
 
 /// What a program connects to. Nothing is there.
 fn wanted(server: &Server) -> &'static str {
@@ -891,32 +817,6 @@ fn main() {
     print("done")
 }
 "#;
-
-struct Running(Child);
-
-impl Drop for Running {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
-
-/// The names of the databases of programs. The last part is only a number.
-fn programs_with_databases(server: &Server) -> BTreeSet<String> {
-    let all = server.databases("cns_run_");
-    let names = all
-        .iter()
-        .filter_map(|name| Some(name.rsplit_once('_')?.0.to_string()));
-    names.collect()
-}
-
-fn wait_for(what: &str, is_there: impl Fn() -> bool) {
-    let start = Instant::now();
-    while !is_there() {
-        assert!(start.elapsed() < Duration::from_secs(60), "{what}");
-        std::thread::sleep(Duration::from_millis(20));
-    }
-}
 
 /// `cns` only removes its own databases, and those that a killed one has left there.
 #[test]
