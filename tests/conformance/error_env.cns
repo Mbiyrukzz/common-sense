@@ -7,4 +7,6 @@ fn main() {
     let get = Env.get                             // expect-error: E0311
     let port: Int = Env.get("PORT")               // expect-error: E0310
     let none = Env.get()                          // expect-error: E0315
+    let first: String = Env.args()                // expect-error: E0310
+    let args = Env.args(1)                        // expect-error: E0315
 }

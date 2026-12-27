@@ -107,7 +107,7 @@ This is the first launch, as a preview that says so.
    needs a server for tests. *Done.*
 6. Two or three programs of several hundred lines, to find what is missing or annoying in the language. What they need most is
    built before the launch, and the rest is written down. The programs are there: `examples/site`, `examples/caves` and `examples/rooms`.
-   [What they need](programs.md) is not built yet.
+   [What they need](programs.md) has five steps. The first is done: arguments, exit codes, input and new folders.
 7. A tutorial that builds one service from nothing, with a mistake that `--seeds` finds.
 
 *Done when* four of five people get through the tutorial in 3 hours without help.

@@ -170,6 +170,61 @@ fn simulated_runs_leave_the_disk_alone() {
 }
 
 /// Both tasks read the number before one of them writes it.
+const FOLDERS: &str = r#"
+fn change() -> Result<Int, FileError> {
+    print(File.make_folder("new/a/b")?)
+    print(File.make_folder("new/a")?)
+    print(File.make_folder("old/c/")?)
+    File.write("new/a/b/text.txt", "text")?
+    print(File.list("new/a")?.join(" "))
+    print(File.list(".")?.join(" "))
+    print(File.make_folder("old/text.txt/d")?)
+    return Ok(0)
+}
+
+fn main() -> Result<Int, FileError> {
+    print(change()?)
+    return Ok(0)
+}
+"#;
+
+/// Folders are made with all that are missing on the way. A simulated run only says which.
+#[test]
+fn folders() {
+    let start = || {
+        let dir = folder("folders", &[("main.cns", FOLDERS)]);
+        std::fs::create_dir(dir.join("old")).unwrap();
+        std::fs::write(dir.join("old/text.txt"), "").unwrap();
+        dir
+    };
+    let out = "true\nfalse\ntrue\nb\nmain.cns new old\n";
+    let err = "error: there is a file in the way\n";
+    for run in [
+        |dir: &Path| cns(dir, &["run", "main.cns"]),
+        |dir: &Path| native(dir, &[], "main.cns"),
+    ] {
+        let dir = start();
+        assert_eq!(run(&dir), (1, out.to_string(), err.to_string()));
+        assert!(dir.join("old/c").is_dir());
+        let text = std::fs::read_to_string(dir.join("new/a/b/text.txt"));
+        assert_eq!(text.unwrap(), "text");
+    }
+
+    let dir = start();
+    let options = ["run", "main.cns", "--now", "2026-01-01T00:00:00Z"];
+    let (code, simulated, said) = cns(&dir, &options);
+    assert_eq!((code, simulated.as_str()), (1, out), "{said}");
+    let list = said.strip_prefix(err).unwrap();
+    let wanted = "\
+        \x20 new (new folder)\n\
+        \x20 new/a (new folder)\n\
+        \x20 new/a/b (new folder)\n\
+        \x20 new/a/b/text.txt\n\
+        \x20 old/c (new folder)\n";
+    assert!(list.ends_with(wanted), "{list}");
+    assert!(!dir.join("new").exists() && !dir.join("old/c").exists());
+}
+
 #[test]
 fn seeds_find_tasks_that_change_the_same_file() {
     let main = r#"

@@ -2,13 +2,13 @@
 //! functions that are called on the type, and arithmetic with times.
 
 use cns_syntax::ast::{self, Ident};
-use cns_syntax::{Diagnostic, Span};
+use cns_syntax::{Diagnostic, PROGRAM, Span};
 
 use crate::check::{Checker, error};
 use crate::effects::What;
 use crate::hir::*;
 use crate::names::closest;
-use crate::types::{ENV, FILE, Types};
+use crate::types::{ENV, FILE, INPUT, Types};
 
 /// How a function is used as a method, or on a type.
 #[derive(Clone, Copy)]
@@ -94,7 +94,7 @@ const HOUR: i64 = 60 * MINUTE;
 const DAY: i64 = 24 * HOUR;
 
 use Gives::{Many, Maybe, MaybeJson, MaybeList, MaybeMap, Read, Tried, TriedMany, Value};
-use Type::{Bool, Date, Decimal, Duration, Float, Int, String as Text, Time};
+use Type::{Bool, Date, Decimal, Duration, Float, Int, String as Text, Time, Unit};
 
 const TEXT: &[Known] = &[
     method("len", Native::Length, &[], Value(Int)),
@@ -202,14 +202,31 @@ const ON_FILE: &[Known] = &[
     method("append", Native::AppendFile, &[Text, Text], Tried(Int)),
     method("list", Native::ListFolder, &[Text], TriedMany(Text)),
     method("remove", Native::RemoveFile, &[Text], Tried(Bool)),
+    method("make_folder", Native::MakeFolder, &[Text], Tried(Bool)),
 ];
 
-const ON_ENV: &[Known] = &[method("get", Native::GetVariable, &[Text], Maybe(Text))];
+const ON_ENV: &[Known] = &[
+    method("get", Native::GetVariable, &[Text], Maybe(Text)),
+    method("args", Native::Arguments, &[], Many(Text)),
+];
+
+const ON_INPUT: &[Known] = &[method("line", Native::ReadLine, &[], Maybe(Text))];
+
+/// Only for the function that calls `main`.
+const ON_PROGRAM: &[Known] = &[
+    method("exit", Native::Exit, &[Int], Value(Unit)),
+    method("fail", Native::ExitWithError, &[Text], Value(Unit)),
+];
 
 /// Names that have functions for something outside of the program, but no values.
 type Outside = (&'static str, &'static [Known]);
 
-const OUTSIDE: [Outside; 2] = [(FILE, ON_FILE), (ENV, ON_ENV)];
+const OUTSIDE: [Outside; 4] = [
+    (FILE, ON_FILE),
+    (ENV, ON_ENV),
+    (INPUT, ON_INPUT),
+    (PROGRAM, ON_PROGRAM),
+];
 
 /// What a program writes to call a function that uses something outside of it,
 /// such as `File.read`.

@@ -210,6 +210,20 @@ natives! {
     0x65 FileErrorToString(Int, Str) -> (Str)
     /// The value of an environment variable, if there is one. That is an Option.
     0x66 GetVariable(Str) -> (Int, Str)
+    /// What somebody has written after the name of the program to start it.
+    0x67 Arguments() -> (Strs)
+    /// Makes a folder, and those around it. Gives a Result: whether it was not there before.
+    0x68 MakeFolder(Str) -> (Int, Bool, Int, Str)
+    /// Waits for the next line that somebody types, or that another program writes. That is an
+    /// Option, as there can be no more of them.
+    0x69 ReadLine() -> (Int, Str)
+
+    // How the program ends, for whoever has started it. The compiler calls these for a `main` with a
+    // result.
+    /// Stops the program if there is no such exit code.
+    0x6a Exit(Int) -> ()
+    /// Shows what went wrong.
+    0x6b ExitWithError(Str) -> ()
 
     // HTTP. Headers are Pairs of a name and a value.
     /// Takes requests from now on. This gets the port, how many bytes a body can have,
@@ -295,16 +309,25 @@ impl Native {
     pub fn effects(self) -> &'static [Effect] {
         use Native::*;
         match self {
-            ReadFile | WriteFile | AppendFile | ListFolder | RemoveFile => &[Effect::Files],
+            ReadFile | WriteFile | AppendFile | ListFolder | RemoveFile | MakeFolder => {
+                &[Effect::Files]
+            }
             Listen | NextRequest | TakeRequest | GiveResponse | Exchange => &[Effect::Network],
             OpenDatabase => &[Effect::Files, Effect::Databases],
             ConnectDatabase => &[Effect::Network, Effect::Databases],
             OpenMemory | AskDatabase | BeginTransaction | CommitTransaction | FailTransaction => {
                 &[Effect::Databases]
             }
-            GetVariable => &[Effect::Environment],
+            GetVariable | Arguments => &[Effect::Environment],
             _ => &[],
         }
+    }
+
+    /// Whether a task can have to wait for this, while others go on.
+    pub fn can_wait(self) -> bool {
+        let mut effects = self.effects().iter();
+        self == Native::ReadLine
+            || effects.any(|effect| matches!(effect, Effect::Network | Effect::Databases))
     }
 }
 

@@ -447,12 +447,14 @@ void cns_start_tasks(int64_t most);
 void cns_use_network(void);
 void cns_use_databases(void);
 void cns_use_servers(void);
+void cns_use_input(void);
 /* To be called at the end. It frees what may still arrive, and closes everything. */
 void cns_end_tasks(void);
-/* For tests: the same without a real network, databases or files, if the environment says so. */
+/* For tests: the same without a real network, databases, files or input, if the environment says so. */
 void cns_simulate_network(void);
 void cns_simulate_databases(void);
 void cns_simulate_servers(void);
+void cns_simulate_input(void);
 void cns_simulate_files(void);
 
 void cns_open_scope(void);

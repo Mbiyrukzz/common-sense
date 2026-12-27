@@ -27,7 +27,7 @@ cargo build --release
 | Command | Does |
 |---|---|
 | `cns new <folder>` | Makes a project |
-| `cns run [file]` | Runs a `.cns` source or `.csbc` bytecode file |
+| `cns run [file] [-- args]` | Runs a `.cns` source or `.csbc` bytecode file. What comes after `--` is for the program |
 | `cns test [file] [name]` | Runs the [tests](docs/language.md#tests), each one with many orders of its tasks |
 | `cns check [file]` | Reports errors without running. With `--database <url>`, also in queries for PostgreSQL and MySQL |
 | `cns fmt [file]` | Writes the code in [the usual form](docs/language.md#formatting) |
@@ -35,7 +35,7 @@ cargo build --release
 | `cns build --native [file] [-o out]` | Makes a program that needs no `cns` and is [much faster](docs/language.md#native-programs) |
 | `cns disasm [file]` | Shows the bytecode |
 | `cns lsp` | Tells an editor about mistakes while typing; the editor starts it |
-| `cns effects [file]` | Shows which packages use files, the network, databases or environment variables, how, and whether they may |
+| `cns effects [file]` | Shows which packages use files, the network, databases, environment variables or arguments, how, and whether they may |
 
 `cns help` lists the options of `run`, such as limits. `--seeds 1000` runs a program with tasks in many
 orders to find mistakes, and `--seed` repeats one of these runs exactly. With `--faults`, some requests
@@ -49,11 +49,12 @@ requests and keeps its data in a database. `examples/shop` uses the packages in 
 `examples/receipts`, and allows the second one to use files.
 
 Three of the projects in `examples` have more than 500 lines: `site` makes a website out of Markdown
-files, `caves` is a game, and `rooms` is a service that books rooms. All have tests, and the first
+files, `caves` is a game that you can play or watch, and `rooms` is a service that books rooms. All have tests, and the first
 lines of `src/main.cns` say how to start them.
 
 Exit codes: 0 success, 1 the code has errors, 2 `cns` was misused or could not
-read a file, 3 the program was stopped while running.
+read a file, 3 the program was stopped while running. With `cns run`, a program can also
+[choose its own](docs/language.md#programs).
 
 For VS Code, there is an [extension](editors/vscode/README.md) with colours, mistakes while typing, formatting and a click to run a test.
 
@@ -80,7 +81,7 @@ language behaves, with expected results written as comments. Add one with every
 feature. Other tests damage source and bytecode at random and check that nothing
 crashes, and run random programs with tasks in many orders to check that the results stay the same and
 that channels lose nothing. Files in simulated runs are compared with real ones,
-and the effects that the compiler finds with what the finished code calls. In random projects,
+and the effects that the compiler finds with what the finished code calls. Arguments, input and exit codes are the same for a program that `cns` runs and for a native one. In random projects,
 packages use files, the network and databases only where `common.toml` allows it. Random services
 answer the same in every order, and leave nothing behind when they fail, are too slow or are stopped.
 A real server gives the same answers as a simulated one to requests that arrive in any pieces, and

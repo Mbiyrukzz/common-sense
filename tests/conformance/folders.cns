@@ -1,0 +1,34 @@
+// options: --now 2026-01-01T00:00:00Z
+// Folders are made as files are: with a simulated clock, only in memory.
+
+fn show(result: Result<Bool, FileError>) {
+    match result { Ok(is_new) => print(is_new), Err(error) => print(error) }
+}
+
+fn list(path: String) {
+    match File.list(path) { Ok(names) => print("[${names.join(" ")}]"), Err(error) => print(error) }
+}
+
+fn make() -> Result<Bool, FileError> {
+    let is_new = File.make_folder("cns-made/a/b")?
+    File.write("cns-made/a/b/c.txt", "c")?
+    File.make_folder("cns-made/d")?
+    return Ok(is_new)
+}
+
+fn main() {
+    list("cns-made")                             // expect: there is no such file or folder
+    show(make())                                 // expect: true
+    show(File.make_folder("cns-made/a"))         // expect: false
+    show(File.make_folder("cns-made/a/../e/"))   // expect: true
+    show(File.make_folder("."))                  // expect: false
+    list("cns-made")                             // expect: [a d e]
+    list("cns-made/a")                           // expect: [b]
+    list("cns-made/d")                           // expect: []
+
+    // A file is no folder, neither at the end nor on the way.
+    show(File.make_folder("cns-made/a/b/c.txt"))    // expect: there is a file in the way
+    show(File.make_folder("cns-made/a/b/c.txt/d"))  // expect: there is a file in the way
+    match File.write("cns-made/a", "") { Ok(_) => print("written"), Err(_) => print("not written") }  // expect: not written
+    show(File.make_folder(""))                      // expect: there is no such file or folder
+}

@@ -17,7 +17,7 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use cns_bytecode::{Effect, Kind, Native};
+use cns_bytecode::{Kind, Native};
 use native::{CACHE, Checked, build_watched, check, cns, in_parallel, scratch, text};
 use programs::random_program;
 
@@ -163,9 +163,8 @@ fn the_library_fits_the_table() {
             .filter(|kind| matches!(made(**kind), "*mut List" | "*mut Map" | "*mut Link"));
         let mut types: Vec<String> = lists.map(|_| "*const ListKind".to_string()).collect();
         types.extend(params.iter().map(|&kind| given(kind).to_string()));
-        // Those that use something outside say whether the task has to wait.
-        let mut effects = native.effects().iter();
-        let can_wait = effects.any(|it| matches!(it, Effect::Network | Effect::Databases));
+        // Some say whether the task has to wait.
+        let can_wait = native.can_wait();
         let result = match results {
             [kind] if !can_wait => made(*kind),
             _ => {

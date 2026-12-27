@@ -1,0 +1,17 @@
+// Lines from whoever started the program. Nobody types anything here, so it is over at once.
+
+fn next() -> String {
+    return match Input.line() { Some(line) => "<${line}>", None => "over" }
+}
+
+fn main() {
+    print(next())                                // expect: over
+    let line: Option<String> = Input.line()
+    match line { Some(_) => print("more"), None => print("still over") }  // expect: still over
+    // Waiting for a key needs no value.
+    Input.line()
+    scope {
+        for _ in 0..3 { spawn next() }
+    }
+    print("done")                                // expect: done
+}

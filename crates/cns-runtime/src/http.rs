@@ -12,8 +12,7 @@ use cns_vm::{Headers, Request, Response, SimulatedNetwork, TrapKind, http};
 use crate::clock::{is_simulated, seed, with_clock};
 use crate::objects::{Item, Items, List, ListKind, MAX_TEXT, New, NewList, Own, Str, Text, for_c};
 use crate::or_stop;
-use crate::sql::use_events;
-use crate::tasks::with;
+use crate::tasks::{use_events, with};
 
 /// The name of a header, and its value.
 #[derive(Clone, Copy)]

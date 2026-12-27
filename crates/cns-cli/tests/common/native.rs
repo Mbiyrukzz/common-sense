@@ -9,7 +9,7 @@ use std::sync::{LazyLock, Mutex};
 use cns_bytecode::VerifiedModule;
 use cns_system::databases::{SimulatedDatabases, TemporaryFolder};
 use cns_system::disk::SimulatedDisk;
-use cns_vm::{Host, Limits, SimulatedClock, SimulatedNetwork, Trap};
+use cns_vm::{Host, Limits, NoInput, SimulatedClock, SimulatedNetwork, Trap};
 
 /// Where these tests keep object files. Nothing is there when they start.
 pub static CACHE: LazyLock<PathBuf> = LazyLock::new(|| scratch("cache"));
@@ -206,6 +206,8 @@ impl Both {
             clock: &SimulatedClock::new(simulated.now).with_step(simulated.step),
             disk: &*disk,
             env: &cns_system::variable,
+            args: &[],
+            input: &NoInput,
             network: &network,
             databases: Rc::new(SimulatedDatabases::new(number, &disk, &folder, None)),
             failed: simulated.goes_on.then_some(&mut failed),
@@ -213,7 +215,11 @@ impl Both {
         };
         let result = cns_vm::run(&self.module, &Limits::default(), host);
         let code = match result {
-            Ok(()) => 0,
+            Ok(exit) => {
+                let (code, line) = exit.parts();
+                report.extend(line.map(|line| line + "\n"));
+                code.into()
+            }
             Err(trap) => {
                 add(&trap, false);
                 3

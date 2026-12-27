@@ -1,5 +1,5 @@
 //! What this computer gives to programs, for `cns run` and for native programs: files, the clock,
-//! the network and databases. For simulated runs, there are others that change nothing.
+//! the input, the network and databases. For simulated runs, there are others that change nothing.
 
 mod calls;
 pub mod checking;
@@ -10,6 +10,7 @@ pub mod disk;
 pub mod files;
 mod hints;
 pub mod http1;
+mod input;
 mod mysql;
 pub mod network;
 mod postgres;
@@ -31,11 +32,19 @@ mod words;
 use std::io::{self, Write};
 
 pub use clock::{RealClock, unix_time};
+pub use input::RealInput;
 
 /// The value of an environment variable. If it is not valid text, no String can have it, and this is as
 /// if it was not there.
 pub fn variable(name: &str) -> Option<String> {
     std::env::var(name).ok()
+}
+
+/// What comes after the name of this program. A path that is not valid text cannot be used, but the
+/// others keep their places.
+pub fn arguments() -> Vec<String> {
+    let args = std::env::args_os().skip(1);
+    args.map(|arg| arg.to_string_lossy().into_owned()).collect()
 }
 
 /// Writes a line to stderr. If nobody reads that, this is no reason to stop.

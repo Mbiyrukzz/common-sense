@@ -1,5 +1,6 @@
 //! What tasks have to do with the network and databases: the servers of a program, the requests
-//! that they get, those that the program sends, and calls to databases that take a while.
+//! that they get, those that the program sends, and calls to databases that take a while. The lines
+//! that somebody types are also here.
 //!
 //! The VM and native programs both use this, as they do with [`Schedule`]. So what happens to a
 //! request, and when, is the same in both. Only they know how to make objects of it.
@@ -14,7 +15,8 @@ use crate::databases::{Asked, Databases, Done, Kept, Refused};
 use crate::http::{Headers, Request, Response, SendError, path};
 use crate::network::{Event, Listen, Network, Outgoing};
 use crate::schedule::{Schedule, TaskId, Waits};
-use crate::{TrapKind, calendar};
+use crate::text::MakeText;
+use crate::{Input, NoLine, TrapKind, calendar};
 
 type Result<T> = std::result::Result<T, TrapKind>;
 
@@ -40,6 +42,8 @@ pub struct Links {
     asks: Option<u64>,
     /// Whether it waits, or has waited, for others who change a database.
     in_line: bool,
+    /// Its place among those that wait for a line of the input.
+    reads: Option<u64>,
 }
 
 /// Everything that is going on. `C` is what `Memory` gives.
@@ -52,7 +56,9 @@ pub struct Requests<C> {
     sent: BTreeMap<u64, Sent<C>>,
     /// The calls to databases that take a while.
     asked: BTreeMap<u64, Asked<C>>,
-    /// How many servers and sent requests there have been.
+    /// Those that wait for a line of the input. The first one gets the next line.
+    readers: BTreeMap<u64, TaskId>,
+    /// How many servers, sent requests and readers there have been.
     count: u64,
     /// Those that wait for others who change a database, in the order in which they came. Can
     /// still name tasks that do something else now.
@@ -69,6 +75,7 @@ impl<C> Default for Requests<C> {
             deadlines: BTreeSet::new(),
             sent: BTreeMap::new(),
             asked: BTreeMap::new(),
+            readers: BTreeMap::new(),
             count: 0,
             line: Vec::new(),
             seen_over: 0,
@@ -182,6 +189,7 @@ impl<C> Requests<C> {
             && self.arrived.is_empty()
             && self.sent.is_empty()
             && self.asked.is_empty()
+            && self.readers.is_empty()
     }
 
     /// Whether there is a server that could get some.
@@ -189,9 +197,12 @@ impl<C> Requests<C> {
         self.servers.values().any(|server| !server.has_stopped)
     }
 
-    /// Whether something could happen in the network or a database that a task waits for.
+    /// Whether something could happen in the network, a database or the input that a task waits for.
     pub fn need_network(&self) -> bool {
-        self.are_expected() || !self.sent.is_empty() || !self.asked.is_empty()
+        self.are_expected()
+            || !self.sent.is_empty()
+            || !self.asked.is_empty()
+            || !self.readers.is_empty()
     }
 
     /// When the time is up for the next request.
@@ -370,6 +381,40 @@ impl<C> Requests<C> {
         known.map(|(answer, _)| Some(answer))
     }
 
+    /// The next line for the current task, or nothing if there will be no more. Fails if it has to
+    /// wait for that. `make` says how long the line can be.
+    pub fn line<T>(
+        &mut self,
+        make: &impl MakeText,
+        schedule: &mut Schedule<T>,
+        input: &dyn Input,
+    ) -> std::result::Result<Result<Option<String>>, Waits> {
+        let mine = schedule.links().reads;
+        let first = self.readers.keys().next().copied();
+        let (longest, left) = (make.longest(), make.left());
+        let found = match first == mine {
+            true => input.line(longest.min(left)),
+            false => Err(NoLine::Later),
+        };
+        let line = match found {
+            Ok(line) => Ok(line),
+            Err(NoLine::TooLong) if left < longest => Err(TrapKind::OutOfMemory),
+            Err(NoLine::TooLong) => Err(TrapKind::StringTooLong),
+            Err(NoLine::Later) => {
+                if mine.is_none() {
+                    let number = self.number();
+                    self.readers.insert(number, schedule.me());
+                    schedule.links().reads = Some(number);
+                }
+                return Err(Waits::ForNetwork);
+            }
+        };
+        if let Some(mine) = schedule.links().reads.take() {
+            self.readers.remove(&mine);
+        }
+        Ok(line)
+    }
+
     /// The current task wants something from a database. This says whether it can, or what it has
     /// to wait for.
     pub fn before_call<T>(
@@ -477,6 +522,7 @@ impl<C> Requests<C> {
         schedule: &mut Schedule<T>,
         network: &dyn Network,
         databases: &Rc<dyn Databases>,
+        input: &dyn Input,
         memory: &M,
     ) {
         while let Some(event) = network.poll(now) {
@@ -516,6 +562,12 @@ impl<C> Requests<C> {
                 asked.answer = Some(kept);
                 tell(asked.task, schedule);
             }
+        }
+        // This can also be the turn of one that somebody else was before.
+        if let Some(&task) = self.readers.values().next()
+            && input.has_news()
+        {
+            tell(task, schedule);
         }
     }
 
@@ -580,6 +632,9 @@ impl<C> Requests<C> {
             if asked.is_some_and(|asked| asked.answer.is_none()) {
                 databases.forget(id);
             }
+        }
+        if let Some(reader) = links.reads {
+            self.readers.remove(&reader);
         }
         if let Some(server) = links.listens {
             self.close(server, network);

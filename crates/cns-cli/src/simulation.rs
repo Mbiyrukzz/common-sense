@@ -9,7 +9,8 @@ use cns_system::disk::SimulatedDisk;
 use cns_system::say;
 use cns_system::test_servers::TestServer;
 use cns_vm::{
-    Databases, DatabasesWithFaults, Host, Limits, Line, SimulatedClock, SimulatedNetwork, Trap,
+    Databases, DatabasesWithFaults, Exit, Host, Limits, Line, NoInput, SimulatedClock,
+    SimulatedNetwork, Trap,
 };
 
 use crate::{Failure, show_result};
@@ -27,6 +28,8 @@ pub struct Simulation<'a> {
     /// The function that it starts with.
     pub entry: FuncIdx,
     pub limits: &'a Limits,
+    /// What the program gets as its arguments.
+    pub args: &'a [String],
     /// What the clock shows first.
     pub now: i64,
     /// Whether some requests and calls to databases go wrong.
@@ -39,7 +42,7 @@ pub struct Simulation<'a> {
 
 /// What happened in a simulated run.
 pub struct Run {
-    pub result: Result<(), Trap>,
+    pub result: Result<Exit, Trap>,
     /// All that went wrong because of `faults`.
     pub faults: Vec<Line>,
     /// False if the run would have been the same with any other seed.
@@ -67,6 +70,8 @@ impl Simulation<'_> {
             clock: &*clock,
             disk: &**disk,
             env: &cns_system::variable,
+            args: self.args,
+            input: &NoInput,
             network: &network,
             databases: match &faulty {
                 Some(faulty) => Rc::<DatabasesWithFaults>::clone(faulty),
@@ -118,12 +123,13 @@ impl Simulation<'_> {
         result
     }
 
-    /// Looks for a seed that stops the program, starting at 1.
+    /// Looks for a seed that stops the program, or that makes it end with another exit code than 0,
+    /// starting at 1.
     pub fn try_seeds(&self, seeds: u64) -> Result<(), Failure> {
         for seed in 1..=seeds {
             let run = self.run(Some(seed), &mut io::sink(), &Rc::default());
             self.check_server()?;
-            if run.result.is_ok() {
+            if run.result.is_ok_and(|exit| exit.parts().0 == 0) {
                 continue;
             }
             // A seed always gives the same run, so there was no need to keep the output.

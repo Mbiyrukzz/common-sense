@@ -16,7 +16,8 @@ use cns_system::server_tables::{self, ServerTables};
 use cns_system::servers::Gives;
 use cns_system::test_servers::TestServer;
 use cns_vm::{
-    Answer, Databases, Host, Limits, NoDisk, NoNetwork, Refused, SimulatedClock, SqlError, Value,
+    Answer, Databases, Host, Limits, NoDisk, NoInput, NoNetwork, Refused, SimulatedClock, SqlError,
+    Value,
 };
 
 use crate::Compiled;
@@ -350,13 +351,15 @@ fn all_steps(compiled: &Compiled, databases: &[Database]) -> Result<Vec<Steps>, 
             network: &NoNetwork("there is none while compiling"),
             databases: Rc::<Asked>::clone(&asked),
             env: &|_| None,
+            args: &[],
+            input: &NoInput,
             failed: None,
             seed: None,
         };
         let result = cns_vm::run_from(entry, &module, &LIMITS, host).result;
         match (result, asked.0.take()) {
-            (Ok(()), Some(steps)) => Steps::Are(steps),
-            (Ok(()), None) => Steps::HaveValue,
+            (Ok(_), Some(steps)) => Steps::Are(steps),
+            (Ok(_), None) => Steps::HaveValue,
             (Err(_), _) => Steps::Stopped,
         }
     });

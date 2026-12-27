@@ -1,5 +1,5 @@
 //! Files, by their path. All of these give a Result: 0 and the value, or 1 and the parts of a
-//! `FileError`. The place of what is missing is empty. Environment variables are here as well.
+//! `FileError`. The place of what is missing is empty. Environment variables and arguments are here as well.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -41,6 +41,17 @@ fn give_error<T>(
     *kind = variant;
     *why = or_stop(New.copy(text));
     found.ok()
+}
+
+/// The same for a Bool.
+fn give_whether(
+    found: Result<bool, FileError>,
+    is_error: &mut i64,
+    whether: &mut bool,
+    kind: &mut i64,
+    why: &mut *mut Text,
+) {
+    *whether = give_error(found, is_error, kind, why).unwrap_or(false);
 }
 
 /// The same for the size of a file, which has the place of the kind of error.
@@ -88,14 +99,23 @@ for_c! {
     fn cns_remove_file(
         path: Str, is_error: &mut i64, there: &mut bool, kind: &mut i64, why: &mut *mut Text,
     ) {
-        let found = give_error(disk().remove(path.str()), is_error, kind, why);
-        *there = found.unwrap_or(false);
+        give_whether(disk().remove(path.str()), is_error, there, kind, why);
+    }
+
+    fn cns_make_folder(
+        path: Str, is_error: &mut i64, is_new: &mut bool, kind: &mut i64, why: &mut *mut Text,
+    ) {
+        give_whether(disk().make_folder(path.str()), is_error, is_new, kind, why);
     }
 
     fn cns_get_variable(name: Str, is_none: &mut i64, value: &mut *mut Text) {
         let found = cns_system::variable(name.str());
         *is_none = found.is_none().into();
         *value = or_stop(New.copy(&found.unwrap_or_default()));
+    }
+
+    fn cns_arguments(lists: *const ListKind,) -> *mut List {
+        or_stop(NewList(lists).list(cns_system::arguments().iter()))
     }
 
     fn cns_file_error_to_string(kind: i64, why: Str) -> *mut Text {

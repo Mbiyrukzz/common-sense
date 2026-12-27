@@ -129,6 +129,7 @@ impl How<'_> {
             module: self.module,
             entry: test.func,
             limits: self.limits,
+            args: &[],
             now: SEED_TIME,
             faults: test.has_faults,
             folder: Rc::clone(&own.folder),

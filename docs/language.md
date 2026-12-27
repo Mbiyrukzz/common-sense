@@ -5,8 +5,29 @@ Only what is implemented is described here.
 ## Programs
 
 A program consists of functions, structs, enums and [traits](#traits), in any order. It starts at
-`fn main()`, which takes no parameters and returns nothing. It can be one file, or
+`fn main()`, which takes no parameters. It can be one file, or
 be spread over several [modules](#modules).
+
+`main` returns nothing, or a [`Result`](#option-and-result) that says how the program ends:
+
+```
+fn main() -> Result<Int, FileError> {
+    let args = Env.args()
+    if args.len() != 2 {
+        print("use it like this: site pages out")
+        return Ok(2)
+    }
+    File.make_folder(args[1])?
+    return Ok(0)
+}
+```
+
+- `Ok` has the exit code, which other programs and scripts see: 0 is a success, and anything up to 255 is not. With another number, the program
+  [stops](#stopping) with R0025.
+- For an `Err`, the program shows `error: ` and the text of the error where errors go, and the exit code is 1. So the type of the error needs a [text form](#text-forms).
+- Without a result, the exit code is 0. If something stops the program, it is always 3.
+
+`examples/site` is such a program. How it gets its [arguments](#arguments) and reads [input](#input) is described below.
 
 ## Types
 
@@ -476,6 +497,7 @@ fn count_visit() -> Result<Int, FileError> {
 | `File.append(path, text)` | the size in bytes. Makes the file, or adds to its end |
 | `File.list(folder)` | a List with the names of all files and folders in it, in the order of `sort` |
 | `File.remove(path)` | a Bool: whether there was such a file |
+| `File.make_folder(path)` | a Bool: whether it is new. Makes the folder, and all that are missing on the way to it |
 
 All of them give a `Result<..., FileError>`:
 
@@ -491,7 +513,8 @@ enum FileError {
 `FileError` is built in, and has a text form.
 
 - A path starts at the folder in which the program was started, unless it starts with `/`. `"."` is that folder.
-- Only normal files can be used, or links to them. Folders cannot be made or removed yet.
+- Only normal files can be used, or links to them. Folders cannot be removed yet.
+- If there is a file where `make_folder` needs a folder, that is a `Failed`.
 - A file with more than 64 MiB does not fit into a String, so reading it gives an error. If it needs more memory than
   there is, the program stops with R0010.
 - `Ok` means that the system has the text. If the power fails right afterwards, it can still be lost. After an `Err`,
@@ -502,10 +525,51 @@ enum FileError {
 
 With `cns run --now <time>`, `--seed <n>` or `--seeds <n>`, programs read the real files, but nothing they do changes
 the disk. What they write or remove stays in memory until the end, and they see it themselves. So every run
-starts with the same files. At the end, `cns` lists the files that would have changed. Such a run does not
+starts with the same files. At the end, `cns` lists the files that would have changed, and the new folders. Such a run does not
 know whether the system would allow making or removing a file in some folder.
 
 `examples/expenses.cns` keeps a list in a file.
+
+## Arguments
+
+`Env.args()` is a `List<String>` of what comes after the name of the program:
+
+```
+$ cns run -- pages out
+$ cns build --native -o site
+$ ./site pages out
+```
+
+Both start the program with `pages` and `out`. With `cns run`, everything after `--` belongs to the program, also what looks like an option of `cns`.
+
+- Without arguments, the List is empty. This is always so in [tests](#tests), so it helps to give them to a function that a test can call.
+- What is not valid UTF-8 is replaced by `\u{fffd}`.
+- This belongs to the [effect](#effects) `env`.
+
+## Input
+
+`Input.line()` waits until somebody has typed a line, and gives it as an `Option<String>`. `None` says that there will be no more:
+
+```
+fn main() {
+    print("What is your name?")
+    match Input.line() {
+        Some(name) => print("Hello ${name}")
+        None => print("Nobody there")
+    }
+}
+```
+
+The input can also be a file or what another program prints, as in `./words < text.txt`.
+
+- The end of the line, `\n` or `\r\n`, is not in the String. The last line does not need one.
+- While a [task](#tasks) waits for a line, the others go on. If several wait, each line goes to the one that has waited longest. A task that is stopped takes no line away.
+- What is not valid UTF-8 is replaced by `\u{fffd}`. A line with more than 64 MiB stops the program with R0005.
+- In tests, and with `--now`, `--seed` or `--seeds`, nobody types anything. So it is always `None`.
+- Like `print`, this is no [effect](#effects).
+- Single keys cannot be read yet, only whole lines.
+
+`cns run -- play` in `examples/caves` is a game that is played this way.
 
 ## Environment variables
 
@@ -933,7 +997,7 @@ contains everything it needs.
 
 An effect is something a function has to do with the world outside of the program. There are four: `fs` is using
 [files](#files), `net` is using the network, with [HTTP](#http), `sql` is using a [database](#databases), and `env` is reading
-[environment variables](#environment-variables). `print`, the clock and `sleep` are no effects. The compiler works out which
+[environment variables](#environment-variables) or [arguments](#arguments). `print`, `Input.line`, the clock and `sleep` are no effects. The compiler works out which
 functions have which effects, and nothing in the source says so.
 
 `cns effects` shows the effects of the project and of each package it uses, directly or not:
@@ -1368,7 +1432,7 @@ $ cns run --seeds 1000 stock.cns
 This was seed 2. To repeat it, use --seed 2
 ```
 
-`cns run --seeds 1000` tries the seeds 1 to 1000, up to the first one that stops the program. What the program prints is
+`cns run --seeds 1000` tries the seeds 1 to 1000, up to the first one that stops the program, or after which its [exit code](#programs) is not 0. What the program prints is
 only shown for that one. Without `assert`, this finds programs that get stuck, send to a closed channel, or
 stop for any other reason, but not those that only give a wrong result.
 
@@ -2300,6 +2364,7 @@ These stop the program and show the active calls:
 | R0022 | A method, path, status or header that [HTTP](#http) does not have |
 | R0023 | `to_json` of a Float that a Json cannot hold |
 | R0024 | `?` in a [test](#tests), if there is an error or None |
+| R0025 | An [exit code](#programs) that is not from 0 to 255 |
 
 The limits on nested calls, on memory and on the budget count for all tasks together.
 
@@ -2473,10 +2538,10 @@ HTTP and databases are inside of the program too, so a service is a single file.
 [described above](#http), and so are [databases](#databases).
 
 Native programs can be made on Linux, for a processor by Intel or AMD or one of the ARM family with 64 bits. It is always the one that `cns`
-itself runs on. On others, a program that uses tasks, HTTP or databases is an error:
+itself runs on. On others, a program that uses tasks, HTTP, databases or the input is an error:
 
 ```
-[E0701] Error: native programs cannot use tasks, HTTP or databases on this processor yet
+[E0701] Error: native programs cannot use tasks, HTTP, databases or the input on this processor yet
 ```
 
 Functions that the program never calls do not count. A debugger such as `gdb` shows the lines of the `.cns` files.

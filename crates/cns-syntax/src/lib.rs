@@ -11,7 +11,7 @@ mod parser;
 mod source;
 mod sql;
 
-pub use derive::{FROM_CELL, FROM_JSON, HIDDEN, ROWS, SQL, TO_JSON, TO_SQL};
+pub use derive::{FROM_CELL, FROM_JSON, HIDDEN, PROGRAM, ROWS, SQL, START, TO_JSON, TO_SQL};
 pub use diag::{Diagnostic, Span};
 pub use lexer::query_at;
 pub use modules::{

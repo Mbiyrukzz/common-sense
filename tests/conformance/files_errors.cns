@@ -11,6 +11,7 @@ fn wrong() -> Result<String, String> {
 fn main() {
     File.write("a", "b")                 // expect-error: E0326
     File.remove("a")                     // expect-error: E0326
+    File.make_folder("a")                // expect-error: E0326
     File.open("a")                       // expect-error: E0316
     let read = File.read                 // expect-error: E0311
     let one = File.read(1)               // expect-error: E0310

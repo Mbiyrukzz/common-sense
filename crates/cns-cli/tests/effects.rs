@@ -605,6 +605,8 @@ fn write() { let _ = File.write("a", "b") }
 fn append() { let _ = File.append("a", "b") }
 fn list() { let _ = File.list("a") }
 fn remove() { let _ = File.remove("a") }
+fn make_folder() { let _ = File.make_folder("a") }
+fn args() { let _ = Env.args() }
 
 struct Variable {
     name: String
@@ -656,6 +658,7 @@ fn others(shop: Shop) {
     sleep(Duration.milliseconds(1))
     let _ = "1".parse_int()
     let _ = "[1]".parse_json()
+    let _ = Input.line()
     var list = ["b", "a"]
     list.sort()
     let query = sql"a ${1}" + sql"b ${list}" + sql"c ${Color.Red}"
@@ -681,9 +684,11 @@ fn main() { }
     }
     let targets: Vec<&str> = found.keys().map(String::as_str).collect();
     let expected = [
+        "env Env.args",
         "env Env.get",
         "fs File.append",
         "fs File.list",
+        "fs File.make_folder",
         "fs File.read",
         "fs File.remove",
         "fs File.write",

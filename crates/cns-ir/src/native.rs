@@ -18,7 +18,7 @@ use std::path::Path;
 
 use cns_bytecode::{CollectionIdx, Effect, Kind as Form, Native, Pos, Ty};
 use cns_sema::hir::{BinOp, FuncId, LocalId, UnOp};
-use cns_syntax::{Diagnostic, Sources, Span, is_std};
+use cns_syntax::{Diagnostic, HIDDEN, Sources, Span, is_std};
 
 use crate::codegen::{Lines, reachable, redirect, skip_empty};
 use crate::layout::{Contents, Kind};
@@ -90,8 +90,8 @@ struct Uses {
     /// Whether this needs `cns_tasks.c`.
     tasks: bool,
     files: bool,
-    /// What it has to be given, in this order: the network first, as databases tell it that they
-    /// are done.
+    /// What it has to be given, in this order: the network first, as databases and the input tell it
+    /// that there is something new.
     outside: Vec<&'static str>,
 }
 
@@ -119,6 +119,7 @@ impl Uses {
         let outside = [
             has_network.then_some("network"),
             has(Effect::Databases).then_some(databases),
+            natives.contains(&Native::ReadLine).then_some("input"),
         ];
         Uses {
             tasks: statements().any(|stmt| is_for_tasks(&stmt.kind)),
@@ -309,16 +310,9 @@ fn spawns(body: &Body) -> bool {
     statements(body).any(|stmt| matches!(stmt.kind, StmtKind::Spawn { .. }))
 }
 
-/// Whether a function of the library uses the network or a database. Tasks can have to wait for
-/// both.
-fn is_outside(func: Native) -> bool {
-    let mut effects = func.effects().iter();
-    effects.any(|effect| matches!(effect, Effect::Network | Effect::Databases))
-}
-
 fn is_for_tasks(stmt: &StmtKind) -> bool {
     if let StmtKind::Native { func, .. } = stmt {
-        return is_outside(*func);
+        return func.can_wait();
     }
     matches!(
         stmt,
@@ -342,7 +336,7 @@ fn is_for_tasks(stmt: &StmtKind) -> bool {
 fn takes_steps_in(body: &Body) -> bool {
     let takes_steps = |stmt: &Stmt| match &stmt.kind {
         StmtKind::Call { .. } | StmtKind::Sort(_) => true,
-        StmtKind::Native { func, .. } => !func.effects().is_empty(),
+        StmtKind::Native { func, .. } => func.can_wait() || !func.effects().is_empty(),
         kind => is_for_tasks(kind),
     };
     statements(body).any(takes_steps) || has_loop(body)
@@ -406,7 +400,8 @@ fn used(bodies: &[Body], main: FuncId, sources: &Sources) -> Result<Vec<FuncId>,
         order.sort_unstable();
         return Ok(order);
     };
-    let message = "native programs cannot use tasks, HTTP or databases on this processor yet";
+    let message =
+        "native programs cannot use tasks, HTTP, databases or the input on this processor yet";
     let error = Diagnostic::new("E0701", span, message, "needed here").help("`cns run` can");
     Err(vec![error])
 }
@@ -424,8 +419,8 @@ fn native_name(func: Native) -> String {
 }
 
 /// Declares a function of the library. It gets the types of the Lists that it makes, then its
-/// arguments, and then where the results go. If there is only one, that is returned. Those that use
-/// the network or a database return whether the task has to wait, and then try again.
+/// arguments, and then where the results go. If there is only one, that is returned. Those for which a
+/// task can have to wait return whether that is so, and then try again.
 fn declare(func: Native) -> String {
     let ty = |form: Form| match form {
         Form::Int => "int64_t ",
@@ -442,10 +437,10 @@ fn declare(func: Native) -> String {
         false => ty(form).to_string(),
     }));
     let result = match results {
-        [form] if !is_outside(func) => ty(*form),
+        [form] if !func.can_wait() => ty(*form),
         _ => {
             params.extend(results.iter().map(|&form| format!("{}*", ty(form))));
-            if is_outside(func) { "bool " } else { "void " }
+            if func.can_wait() { "bool " } else { "void " }
         }
     };
     if params.is_empty() {
@@ -1404,7 +1399,7 @@ impl Emitter<'_, '_> {
 
     /// Calls a function of the library, which leaves its arguments as they are.
     fn native(&mut self, func: Native, args: &[LocalId], results: &[LocalId], span: Span) {
-        if !func.effects().is_empty() && !is_outside(func) {
+        if !func.effects().is_empty() && !func.can_wait() {
             // Tasks share the files, so it matters when they use them.
             self.steps("1");
         }
@@ -1425,7 +1420,7 @@ impl Emitter<'_, '_> {
             .collect();
         given.extend(args.iter().map(|arg| format!("v{arg}")));
         if let [to] = results[..]
-            && !is_outside(func)
+            && !func.can_wait()
         {
             self.set(to, &format!("{name}({})", given.join(", ")));
             return;
@@ -1443,7 +1438,7 @@ impl Emitter<'_, '_> {
             given.push(format!("{any}&r{i}"));
         }
         let call = format!("{name}({})", given.join(", "));
-        if is_outside(func) {
+        if func.can_wait() {
             line!(self.out, "    do {{");
             self.steps("1");
             line!(self.out, "    }} while ({call} && !cns_go_on());");
@@ -1669,7 +1664,8 @@ impl Emitter<'_, '_> {
                 places.join(", ")
             );
             let source = &file.all.sources.files()[self.source].name;
-            let source = match is_std(source) {
+            // Nobody has written the one that calls `main`.
+            let source = match is_std(source) || body.name.starts_with(HIDDEN) {
                 true => "0".to_string(),
                 false => quoted(source),
             };

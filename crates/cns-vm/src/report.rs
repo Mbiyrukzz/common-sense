@@ -11,7 +11,8 @@ pub const TRACE_ENDS: usize = 5;
 
 impl Trap {
     /// Several lines, without a break at the end. `goes_on` is true if only a request
-    /// was stopped. Calls in files that are `hidden` are left out.
+    /// was stopped. Calls in files that are `hidden` are left out, and those of functions that only the
+    /// compiler can name.
     pub fn report(&self, goes_on: bool, hidden: impl Fn(&str) -> bool) -> String {
         let mut lines = vec![self.kind.headline()];
         lines.extend(trace_lines(&self.trace, &hidden));
@@ -42,7 +43,8 @@ fn trace_lines(trace: &[Location], hidden: &impl Fn(&str) -> bool) -> Vec<String
     let mut started_task = false;
     let shown = trace.iter().filter_map(|at| {
         started_task |= at.started_task;
-        (!hidden(&at.source)).then(|| (at, std::mem::take(&mut started_task)))
+        let is_shown = !hidden(&at.source) && !at.func.starts_with('%');
+        is_shown.then(|| (at, std::mem::take(&mut started_task)))
     });
     call_lines(shown, |(at, started_task)| {
         let from = if started_task { "a task from " } else { "" };

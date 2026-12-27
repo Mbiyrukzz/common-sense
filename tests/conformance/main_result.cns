@@ -1,0 +1,21 @@
+// `main` can say how the program ends: 0 is a success. What an error looks like is in tests/tools.rs.
+
+enum Problem {
+    Missing(String)
+
+    fn to_string(self) -> String {
+        return match self { Missing(what) => "there is no ${what}" }
+    }
+}
+
+fn find(name: String) -> Result<Int, Problem> {
+    if name == "tea" { return Ok(3) }
+    return Err(Problem.Missing(name))
+}
+
+fn main() -> Result<Int, Problem> {
+    print(Env.args().len())                      // expect: 0
+    match find("salt") { Ok(_) => print("found"), Err(problem) => print(problem) }  // expect: there is no salt
+    print(find("tea")?)                          // expect: 3
+    return Ok(0)
+}

@@ -2,14 +2,16 @@
 //! run.
 
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 
 use crate::files::{
-    Found, ends_with_name, existing, failed, is_folder, kind, look, names, problem, read, writable,
+    Found, ends_with_name, existing, failed, in_the_way, is_folder, kind, look, names, problem,
+    read, writable,
 };
 use cns_vm::{Disk, FileError};
 
@@ -48,6 +50,8 @@ enum Now {
     With(Vec<u8>),
     /// The program has opened it as a database.
     Database(Rc<Copied>),
+    /// The program has made this folder.
+    Folder,
 }
 
 /// A copy that stands for a database.
@@ -68,7 +72,7 @@ pub enum Original<'a> {
 impl Now {
     fn held(&self) -> usize {
         match self {
-            Now::Gone | Now::Database(_) => 0,
+            Now::Gone | Now::Database(_) | Now::Folder => 0,
             Now::Only(bytes) | Now::With(bytes) => bytes.len(),
         }
     }
@@ -77,59 +81,99 @@ impl Now {
 /// Where a path leads.
 struct Spot {
     found: Found,
-    /// The full path, also of a file that could be made. Missing if there is no such
-    /// folder, or if it is one.
+    /// The full path, also of a file that could be made. Missing if there is no folder for it.
     at: Option<PathBuf>,
-    /// The same for the first link on the way there.
+    /// The same for the first link that has the name of it.
     link: Option<PathBuf>,
 }
 
+/// Parts of a path that are no names.
+const HERE: &str = ".";
+const UP: &str = "..";
+
+/// Puts the parts of a path into `left`, with the first one at the end. If it does not depend on where
+/// one is, `folder` is where it starts.
+fn go_to(path: &Path, folder: &mut PathBuf, left: &mut Vec<OsString>) {
+    // Only a folder can be in this place.
+    if !ends_with_name(path) {
+        left.push(HERE.into());
+    }
+    let start = left.len();
+    for part in path.components() {
+        match part {
+            Component::Prefix(_) | Component::RootDir => folder.push(part),
+            Component::CurDir => {}
+            Component::ParentDir | Component::Normal(_) => left.push(part.as_os_str().into()),
+        }
+    }
+    left[start..].reverse();
+}
+
 impl SimulatedDisk {
+    /// Follows a path as the system does, but also through folders that only the program knows.
     fn find(&self, path: &str) -> Result<Spot, FileError> {
-        let mut next = PathBuf::from(path);
+        let nothing = Spot {
+            found: Found::Nothing,
+            at: None,
+            link: None,
+        };
+        if path.is_empty() {
+            return Ok(nothing);
+        }
+        // Always a folder that is there, by its full path.
+        let mut folder = std::env::current_dir().map_err(problem)?;
+        let mut left = Vec::new();
+        go_to(Path::new(path), &mut folder, &mut left);
         let mut link = None;
-        for _ in 0..=LINKS {
-            let only = |found| Spot {
-                found,
-                at: None,
-                link: None,
-            };
-            if !ends_with_name(&next) {
-                // Programs cannot make or remove folders.
-                return look(&next).map(only);
+        let mut links = 0;
+        while let Some(part) = left.pop() {
+            if part == HERE {
+                continue;
             }
-            let folder = match next.parent() {
-                Some(folder) if !folder.as_os_str().is_empty() => folder,
-                _ => Path::new("."),
-            };
-            let folder = match folder.canonicalize().map_err(problem) {
-                Ok(folder) if folder.is_dir() => folder,
-                Ok(_) | Err(FileError::NotFound) => return Ok(only(Found::Nothing)),
-                Err(error) => return Err(error),
-            };
-            let at = folder.join(next.file_name().unwrap_or_default());
-            let spot = |found| {
-                let (at, link) = (Some(at.clone()), link.clone());
-                Spot { found, at, link }
-            };
-            if let Some(change) = self.changes.borrow().get(&at) {
-                return Ok(spot(match change.now {
-                    Now::Gone => Found::Nothing,
-                    _ => Found::File,
-                }));
+            if part == UP {
+                folder.pop();
+                continue;
             }
-            match fs::symlink_metadata(&at).map_err(problem) {
-                Ok(about) if about.is_symlink() => {
-                    next = folder.join(fs::read_link(&at).map_err(problem)?);
-                    link.get_or_insert(at);
+            let at = folder.join(part);
+            let is_last = left.is_empty();
+            let found = match self.changes.borrow().get(&at).map(|change| &change.now) {
+                Some(Now::Gone) => Found::Nothing,
+                Some(Now::Folder) => Found::Folder,
+                Some(_) => Found::File,
+                None => match fs::symlink_metadata(&at).map_err(problem) {
+                    Ok(about) if about.is_symlink() => {
+                        links += 1;
+                        if links > LINKS {
+                            look(path)?;
+                            return Err(failed("too many links"));
+                        }
+                        let to = fs::read_link(&at).map_err(problem)?;
+                        if is_last {
+                            link.get_or_insert(at);
+                        }
+                        go_to(&to, &mut folder, &mut left);
+                        continue;
+                    }
+                    Ok(about) if is_last => kind(about.file_type())?,
+                    Ok(about) if about.is_dir() => Found::Folder,
+                    Ok(_) | Err(FileError::NotFound) => Found::Nothing,
+                    Err(error) => return Err(error),
+                },
+            };
+            match found {
+                Found::Folder => folder = at,
+                _ if is_last => {
+                    let at = Some(at);
+                    return Ok(Spot { found, at, link });
                 }
-                Ok(about) => return kind(about.file_type()).map(spot),
-                Err(FileError::NotFound) => return Ok(spot(Found::Nothing)),
-                Err(error) => return Err(error),
+                _ => return Ok(nothing),
             }
         }
-        look(path)?;
-        Err(failed("too many links"))
+        Ok(Spot {
+            found: Found::Folder,
+            at: Some(folder),
+            link,
+        })
     }
 
     /// Fails if the program has this file open as a database, as in a real run.
@@ -193,6 +237,7 @@ impl SimulatedDisk {
             Now::Gone if fs::symlink_metadata(at).is_err() => None,
             Now::Gone => Some(format!("{} (removed)", change.path)),
             Now::Database(copied) if !copied.is_changed.get() => None,
+            Now::Folder => Some(format!("{} (new folder)", change.path)),
             _ => Some(change.path.clone()),
         });
         changes.collect()
@@ -211,7 +256,7 @@ impl SimulatedDisk {
             Some(Now::Database(copied)) => return Ok(Rc::clone(copied)),
             // It would destroy what belongs to another one.
             _ if self.check(&at).is_err() => return Err(is_database()),
-            Some(Now::Gone) => None,
+            Some(Now::Gone | Now::Folder) => None,
             Some(Now::Only(bytes)) => Some(bytes.clone()),
             Some(Now::With(more)) => {
                 let mut bytes = fs::read(&at).map_err(problem)?;
@@ -294,17 +339,22 @@ impl Disk for SimulatedDisk {
                 *now = Now::Only(text.as_bytes().to_vec());
                 return Ok(text.len() as u64);
             }
-            Now::Database(_) => unreachable!("they were handled before"),
+            Now::Database(_) | Now::Folder => unreachable!("they were handled before"),
         };
         bytes.extend_from_slice(text.as_bytes());
         Ok(before + bytes.len() as u64)
     }
 
     fn list(&self, folder: &str) -> Result<Vec<String>, FileError> {
-        is_folder(self.find(folder)?.found)?;
-        let folder = Path::new(folder).canonicalize().map_err(problem)?;
-        let mut names = names(&folder)?;
-        for (at, change) in self.changes.borrow().iter() {
+        let Spot { found, at, .. } = self.find(folder)?;
+        is_folder(found)?;
+        let folder = at.ok_or(FileError::NotFound)?;
+        let changes = self.changes.borrow();
+        let mut names = match changes.contains_key(&folder) {
+            true => BTreeSet::new(),
+            false => names(&folder)?,
+        };
+        for (at, change) in changes.iter() {
             let Some(name) = at.file_name().filter(|_| at.parent() == Some(&folder)) else {
                 continue;
             };
@@ -328,12 +378,36 @@ impl Disk for SimulatedDisk {
             _ => Ok(false),
         }
     }
+
+    fn make_folder(&self, path: &str) -> Result<bool, FileError> {
+        if path.is_empty() {
+            return Err(FileError::NotFound);
+        }
+        // The system finds out if the path is too long, or a loop.
+        look(path)?;
+        let mut is_new = false;
+        let ends = path.char_indices().skip(1);
+        let ends = ends.filter(|&(_, c)| std::path::is_separator(c));
+        for end in ends.map(|(at, _)| at).chain([path.len()]) {
+            let path = &path[..end];
+            let Spot { found, at, link } = self.find(path)?;
+            match (found, at, link) {
+                (Found::Folder, ..) => {}
+                (Found::Nothing, Some(at), None) => {
+                    self.change(at, path, Now::Folder)?;
+                    is_new = true;
+                }
+                // A link that leads nowhere is in the way as well.
+                _ => return Err(in_the_way()),
+            }
+        }
+        Ok(is_new)
+    }
 }
 
 // The tests make links, which works differently on other systems.
 #[cfg(all(test, unix))]
 mod tests {
-    use std::collections::BTreeSet;
     use std::os::unix::fs::symlink;
 
     use crate::files::RealDisk;
@@ -366,23 +440,39 @@ mod tests {
         dir
     }
 
-    /// Everything in a folder: what the files contain, and where links lead.
+    /// Everything in a folder and those in it: what the files contain, and where links lead.
     fn everything(dir: &Path) -> BTreeMap<String, Vec<u8>> {
         let mut found = BTreeMap::new();
-        for folder in ["", "sub/"] {
-            for name in names(&dir.join(folder)).unwrap() {
-                let path = dir.join(folder).join(&name);
+        let mut folders = vec![String::new()];
+        while let Some(folder) = folders.pop() {
+            for name in names(&dir.join(&folder)).unwrap() {
+                let path = dir.join(&folder).join(&name);
+                let name = format!("{folder}{name}");
                 let content = match fs::read_link(&path) {
                     Ok(to) => format!("-> {}", to.display()).into_bytes(),
+                    Err(_) if path.is_dir() => {
+                        folders.push(format!("{name}/"));
+                        b"a folder".to_vec()
+                    }
                     Err(_) => fs::read(&path).unwrap_or_default(),
                 };
-                found.insert(format!("{folder}{name}"), content);
+                found.insert(name, content);
             }
         }
         found
     }
 
-    const PATHS: [&str; 24] = [
+    const PATHS: [&str; 34] = [
+        "new",
+        "new/",
+        "new/x.txt",
+        "new/deep/er",
+        "new/deep/../x.txt",
+        "sub/new",
+        "up/new/y.txt",
+        "new2/../a.txt",
+        "dangling/x",
+        ".",
         "a.txt",
         "./a.txt",
         "sub/../a.txt",
@@ -430,7 +520,7 @@ mod tests {
                 let path = PATHS[next(PATHS.len())];
                 let text = "ab".repeat(next(4));
                 let max = [3, 1000][next(2)];
-                let what = next(5);
+                let what = next(6);
                 let act = |disk: &dyn Disk, dir: &Path| {
                     let path = format!("{}/{path}", dir.display());
                     match what {
@@ -438,6 +528,7 @@ mod tests {
                         1 => disk.write(&path, &text).map(|size| size.to_string()),
                         2 => disk.append(&path, &text).map(|size| size.to_string()),
                         3 => disk.list(&path).map(|names| names.join(" ")),
+                        4 => disk.make_folder(&path).map(|is_new| is_new.to_string()),
                         _ => disk.remove(&path).map(|there| there.to_string()),
                     }
                 };

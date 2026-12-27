@@ -1,6 +1,6 @@
-// Makes a website: each file in `pages` becomes one in `out`, and `out/all.html` lists them.
+// Makes a website: each file in the first folder becomes one in the second, and `all.html` lists them.
 //
-//     cns run
+//     cns run -- pages out
 
 import html
 import markdown
@@ -22,16 +22,20 @@ enum Problem {
     }
 }
 
-fn main() {
-    match make("pages", "out") {
-        Ok(count) => print("made ${count} pages")
-        Err(problem) => print(problem)
+fn main() -> Result<Int, Problem> {
+    let args = Env.args()
+    if args.len() != 2 {
+        print("use it like this: site pages out")
+        return Ok(2)
     }
+    print("made ${make(args[0], args[1])?} pages")
+    return Ok(0)
 }
 
 fn make(from: String, to: String) -> Result<Int, Problem> {
     let pages = read(from)?
     check_links(pages)?
+    match File.make_folder(to) { Ok(_) => {}, Err(error) => return Err(Problem.File(to, error)) }
     for page in pages { write("${to}/${page.address()}", show(page))? }
     write("${to}/all.html", show_all(pages))?
     return Ok(pages.len() + 1)

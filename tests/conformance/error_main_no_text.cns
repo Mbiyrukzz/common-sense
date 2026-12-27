@@ -1,0 +1,7 @@
+// The error of `main` is shown, so it has to have a text.
+
+struct Wrong { code: Int }
+
+fn main() -> Result<Int, Wrong> { // expect-error: E0322
+    return Err(Wrong { code: 1 })
+}

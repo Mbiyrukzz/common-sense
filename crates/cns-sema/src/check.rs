@@ -1,7 +1,9 @@
 use std::collections::{HashMap, HashSet};
 
 use cns_syntax::ast::{self, BinOp, Ident, Path, UnOp};
-use cns_syntax::{Diagnostic, FROM_JSON, Program as Source, STD, STD_JSON, Span, TO_JSON, Tests};
+use cns_syntax::{
+    Diagnostic, FROM_JSON, HIDDEN, Program as Source, START, STD, STD_JSON, Span, TO_JSON, Tests,
+};
 
 use crate::channels::is_channel_method;
 use crate::effects::{Effects, Use, What, Written};
@@ -272,16 +274,29 @@ pub fn check(program: &Source) -> Result<Program, Vec<Diagnostic>> {
         Some(id) => {
             let signature = &signatures[id];
             let plain = signature.params.is_empty() && signature.own.is_empty();
-            if !plain || signature.ret != Type::Unit {
+            if !plain {
                 diags.push(Diagnostic::new(
                     "E0302",
                     signature.span,
-                    "`main` must take no parameters and return nothing",
+                    "`main` cannot have parameters",
                     "change this to `fn main()`",
                 ));
+            } else if ![Type::Unit, Type::Error].contains(&signature.ret)
+                && !types.is_exit(signature.ret)
+            {
+                let message = format!("`main` cannot give `{}`", types.name(signature.ret));
+                diags.push(
+                    Diagnostic::new("E0302", signature.span, message, "the program starts here")
+                        .help(
+                            "it can give nothing, or a Result such as `Result<Int, String>`, with the \
+                             exit code or an error",
+                        ),
+                );
             }
         }
     }
+    // A `main` with a result is called by the compiler, which looks at that.
+    let main = ids.get(&(0, START)).copied().or(main);
 
     let forms = Forms::new(program, &ids, &members);
     // What the compiler wrote only makes sense if all that is declared does.
@@ -991,7 +1006,10 @@ impl<'a> Checker<'a, '_> {
             | ExprKind::WaitAtMost(..)
             | ExprKind::Cancel(_) => true,
             ExprKind::Method { on, .. } => on.acts(),
-            ExprKind::Native(func, _) => !func.effects().is_empty(),
+            // Waiting for a line is a reason as well.
+            ExprKind::Native(func, _) => {
+                !func.effects().is_empty() || func.can_wait() || checked.ty == Type::Unit
+            }
             _ => false,
         };
         if !does_something && checked.ty != Type::Error {
@@ -1998,6 +2016,7 @@ impl<'a> Checker<'a, '_> {
         let own = ids.filter(|(module, _)| *module == self.types.module);
         let names = own
             .map(|(_, name)| name)
+            .filter(|name| !name.starts_with(HIDDEN))
             .chain(BUILTINS)
             .chain(BUILTIN_VARIANTS);
         if let Some(similar) = closest(&name.name, names.copied()) {

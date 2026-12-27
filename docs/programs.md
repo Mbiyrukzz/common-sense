@@ -1,6 +1,6 @@
 # What larger programs need
 
-*Status: approved. The [steps](#proposal) say what is implemented.*
+*Status: approved, and [step 1](#1-tools) is done. The [language reference](language.md) says how it works. The other [steps](#proposal) are next.*
 
 To find out what is missing in the language, I wrote three programs of 500 to 700 lines, using only what the [language reference](language.md) says:
 
@@ -49,6 +49,9 @@ In this order. Each step is finished with its tests and a part in the language r
 
 ### 1. Tools
 
+*Done.* `examples/site` gets its folders as arguments, makes the second one and has exit codes. In `examples/caves`, somebody can play with
+`cns run -- play`.
+
 ```
 fn main() -> Result<Int, FileError> {
     let args = Env.args()
@@ -66,7 +69,7 @@ fn main() -> Result<Int, FileError> {
 - `main` can return a `Result<Int, E>`, if `E` has a text form. `Ok(0)` is the exit code. For an `Err`, the program shows `error: ` and the text where errors go, and the exit code is 1.
   Without a result, `main` is as before.
 - `Input.line()` waits for a line and gives an `Option<String>`, with `None` at the end. Meanwhile, other tasks go on. In a test there is nothing to read, so it is always `None`.
-- `File.make_folder(path)` makes a folder, and those around it. It is fine if it is there already.
+- `File.make_folder(path)` makes a folder, and those around it. It is fine if it is there already. The result says whether it is new.
 
 Single keys, as a real game needs them, come with calls to C in 0.5.
 

@@ -22,6 +22,10 @@ pub const FROM_CELL: &str = "%from_cell";
 pub const NEW_SQL: &str = "%sql.new";
 /// The type of a query.
 pub const SQL: &str = "Sql";
+/// Calls a `main` that has a result, and says how the program ends.
+pub const START: &str = "%main";
+/// Has the functions for that.
+pub const PROGRAM: &str = "%Program";
 /// Names that start with this are only for code that the compiler writes. `%json.field` is
 /// `field` in `std/json`, even if that is private.
 pub const HIDDEN: char = '%';
@@ -156,6 +160,53 @@ pub fn derive(file: &mut File, diags: &mut Vec<Diagnostic>) {
             (None, _) => {}
         }
     }
+}
+
+/// Adds the function that the program starts with, if its `main` has a result:
+/// ```text
+/// fn %main() {
+///     match main() {
+///         Ok(code) => { %Program.exit(code) }
+///         Err(error) => { %Program.fail("${error}") }
+///     }
+/// }
+/// ```
+pub fn start(file: &mut File) {
+    const VALUE: &str = "%value";
+    let main = file.funcs.iter().find(|func| func.name.name == "main");
+    let Some((main, ret)) = main.and_then(|main| Some((main, main.ret.as_ref()?))) else {
+        return;
+    };
+    // Otherwise it is no function to start with, which is reported later.
+    if !main.params.is_empty() || !main.type_params.is_empty() {
+        return;
+    }
+    // What is wrong with the error is reported at its type.
+    let code = Code(ret.args.last().map_or(ret.span, |error| error.span));
+    let arm = |name: &str, func: &str, value: Expr| {
+        let call = code.stmt(StmtKind::Expr(code.method(PROGRAM, func, value)));
+        Arm {
+            pattern: Pattern {
+                name: code.ident(name),
+                bindings: vec![code.ident(VALUE)],
+            },
+            body: ArmBody::Block(Block {
+                stmts: vec![call],
+                span: code.0,
+            }),
+        }
+    };
+    let text = code.expr(ExprKind::Str(vec![StrPart::Expr(code.name(VALUE))]));
+    let result = code.expr(ExprKind::Match {
+        value: Box::new(code.call("main", Vec::new())),
+        arms: vec![
+            arm("Ok", "exit", code.name(VALUE)),
+            arm("Err", "fail", text),
+        ],
+    });
+    let body = vec![code.stmt(StmtKind::Expr(result))];
+    let start = code.func(START, Vec::new(), None, body, main.name.span);
+    file.funcs.push(start);
 }
 
 /// The error for a type for which the compiler cannot write what it asks for.
@@ -584,7 +635,7 @@ impl Code {
         &self,
         name: &str,
         params: Vec<(&str, TypeExpr)>,
-        ret: TypeExpr,
+        ret: impl Into<Option<TypeExpr>>,
         stmts: Vec<Stmt>,
         whole: Span,
     ) -> Func {
@@ -599,7 +650,7 @@ impl Code {
             type_params: Vec::new(),
             receiver: None,
             params: params.collect(),
-            ret: Some(ret),
+            ret: ret.into(),
             has_body: true,
             is_derived: true,
             body: Block { stmts, span: whole },

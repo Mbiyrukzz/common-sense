@@ -1,19 +1,40 @@
 // A game in a cave: find gold, stay alive, and leave by the stairs on the last level.
 //
+//     cns run -- play
+//     SEED=5 cns run -- play
 //     cns run
-//     SEED=5 cns run
 //
-// A program cannot read keys yet, so the hero plays alone.
+// Without `play`, the hero plays alone.
 
+import cave
 import game
 import player
 
-fn main() {
+fn main() -> Result<Int, String> {
+    let args = Env.args()
     let seed = match Env.get("SEED") {
-        Some(text) => match text.parse_int() { Some(seed) => seed, None => 1 }
+        Some(text) => match text.parse_int() { Some(seed) => seed, None => return Err("SEED has to be a number") }
         None => 1
     }
     var one = game.Game.new(seed)
+    if args.len() == 0 {
+        watch(mut one)
+    } else if args[0] == "play" {
+        play(mut one)
+    } else {
+        print("use it like this: caves play")
+        return Ok(2)
+    }
+    print(one.view())
+    match one.state {
+        Won => print("you are out after ${one.turns} turns, with ${one.hero.gold} gold")
+        Dead(why) => print("killed by ${why} after ${one.turns} turns")
+        Playing => print("you are lost after ${one.turns} turns")
+    }
+    return Ok(0)
+}
+
+fn watch(one: mut game.Game) {
     var level = 0
     while is_playing(one) {
         if one.level != level {
@@ -22,14 +43,42 @@ fn main() {
         }
         let move = player.choose(one)
         one.play(move)
-        for line in one.news { print("${one.turns}: ${line}") }
+        tell(one)
     }
-    print(one.view())
-    match one.state {
-        Won => print("you are out after ${one.turns} turns, with ${one.hero.gold} gold")
-        Dead(why) => print("killed by ${why} after ${one.turns} turns")
-        Playing => print("you are lost")
+}
+
+// Each letter in a line is a move.
+fn play(one: mut game.Game) {
+    print("w a s d: go there, p: drink a potion, >: down the stairs, .: wait. Then press Enter")
+    while is_playing(one) {
+        print(one.view())
+        let line = match Input.line() { Some(line) => line, None => return }
+        for letter in line.chars() {
+            if !is_playing(one) { return }
+            match move(letter) {
+                Some(move) => {
+                    one.play(move)
+                    tell(one)
+                }
+                None => print("there is no move `${letter}`")
+            }
+        }
     }
+}
+
+fn move(letter: String) -> Option<game.Move> {
+    if letter == "w" { return Some(game.Move.Go(cave.Way.Up)) }
+    if letter == "a" { return Some(game.Move.Go(cave.Way.Left)) }
+    if letter == "s" { return Some(game.Move.Go(cave.Way.Down)) }
+    if letter == "d" { return Some(game.Move.Go(cave.Way.Right)) }
+    if letter == "p" { return Some(game.Move.Drink) }
+    if letter == ">" { return Some(game.Move.Leave) }
+    if letter == "." { return Some(game.Move.Wait) }
+    return None
+}
+
+fn tell(game: game.Game) {
+    for line in game.news { print("${game.turns}: ${line}") }
 }
 
 fn is_playing(game: game.Game) -> Bool {

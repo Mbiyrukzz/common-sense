@@ -1,4 +1,4 @@
-# CSBC and CSVM, version 15
+# CSBC and CSVM, version 16
 
 The instruction set is defined in one table in
 `crates/cns-bytecode/src/instr.rs`. This document covers what the table does not.
@@ -90,6 +90,10 @@ The instruction set is defined in one table in
   seconds, the VM can take a call back that has not started yet. Whoever is first, the thread or the VM, decides whether it happens.
 - What a task waits for outside of the VM, who gets which request, and when somebody gives up is decided in `requests.rs`. Native programs use the same
   code. It does not know how objects are kept, only how to count their memory.
+- The input is behind `Host` as `Input`. In a real run, a thread reads it in pieces, and only if a task wants a line. When a piece is there, the VM hears of it
+  like of something from the network. A line belongs to the first task in the queue in `requests.rs`.
+- If `main` has a result, `derive.rs` in `cns-syntax` adds a function `%main` that calls it, and the program starts there. Its last call is `Exit` or `ExitWithError`,
+  which only leave a note for `Host`. Functions whose name starts with `%` are not in any report.
 - When all tasks wait and one of them needs the network, the VM waits there. Otherwise it waits with the clock. After
   each turn it looks whether something has arrived.
 - Functions for strings, decimals, dates, times, JSON, files, HTTP and databases are part of the VM, and

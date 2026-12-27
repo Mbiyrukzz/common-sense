@@ -74,6 +74,27 @@ impl<F: Fn(&str) -> Result<(), FileError>> Disk for RealDisk<F> {
             Found::Nothing => Ok(false),
         }
     }
+
+    fn make_folder(&self, path: &str) -> Result<bool, FileError> {
+        match look(path)? {
+            Found::Folder => return Ok(false),
+            Found::File => return Err(in_the_way()),
+            Found::Nothing if path.is_empty() => return Err(FileError::NotFound),
+            Found::Nothing => {}
+        }
+        match fs::create_dir_all(path) {
+            Ok(()) => Ok(true),
+            Err(error) => Err(match error.kind() {
+                io::ErrorKind::AlreadyExists | io::ErrorKind::NotADirectory => in_the_way(),
+                _ => problem(error),
+            }),
+        }
+    }
+}
+
+/// Why there can be no folder. The file can also be where one of those around it has to be.
+pub fn in_the_way() -> FileError {
+    failed("there is a file in the way")
 }
 
 /// Any other reason.

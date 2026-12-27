@@ -25,6 +25,9 @@ pub trait Disk {
 
     /// Says whether there was such a file.
     fn remove(&self, path: &str) -> Result<bool, FileError>;
+
+    /// Makes a folder, and those around it. Says whether it was not there before.
+    fn make_folder(&self, path: &str) -> Result<bool, FileError>;
 }
 
 /// Why something did not work. Programs know this as an enum with the same name.
@@ -118,6 +121,10 @@ impl Disk for NoDisk {
     }
 
     fn remove(&self, _: &str) -> Result<bool, FileError> {
+        Err(FileError::NotAllowed)
+    }
+
+    fn make_folder(&self, _: &str) -> Result<bool, FileError> {
         Err(FileError::NotAllowed)
     }
 }

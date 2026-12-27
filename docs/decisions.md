@@ -550,6 +550,16 @@ without a server, it should still work. So it then lists these queries as not ch
 temporary files, although its database was in memory. So `cns lsp` and `cns check` give SQLite a limit for its memory that holds for the whole process, and with it no files. The other
 commands cannot have this limit, as it would also be there for the databases of the program.
 
+**A `main` with a result is called by a function that the compiler writes.** It is a `match` with the exit code on one side and the text of the error on the other, in the
+language itself. So the text form of an error, the ownership check and native code need nothing new. No report shows this function, as nobody has written it.
+
+**An exit code of 256 stops the program.** The system only keeps the last 8 bits, so 256 would be a success. Then `Ok(mistakes.len())` would say that all went well when there are 256 mistakes.
+
+**Reading input is no effect.** What somebody types is meant for the program, just as what it prints is meant for them. Arguments belong to `env`, as passwords can be in both.
+
+**Simulated runs read no input.** A run that somebody can repeat with its seed cannot depend on what was typed. As it is always at its end, a program that waits for lines
+does not get stuck, and `--seeds` can run it many times. A test that needs lines gives them to a function.
+
 ## Next, in order
 
 The [roadmap](roadmap.md) has the goals and the order. The first step for [native programs](native.md) showed that they
@@ -559,4 +569,5 @@ are fast enough. [Databases](databases.md#steps) with SQLite are done as well, a
 the language. The licence is there, and so are tests for each change and `cns` to download. Both still have to show on GitHub that they work, and macOS is to be tried
 there. The commands for each day are done too: `cns new`, `cns test` and `cns fmt`. So is an extension for VS Code, which is on the
 Marketplace. Queries are checked against the tables when compiling, for PostgreSQL and MySQL with a server for tests. Three programs of 500 to 700 lines
-are in `examples`. They found a bug, and what is missing in the language. Next is [what they need most](programs.md), and then the tutorial.
+are in `examples`. They found a bug, and what is missing in the language. The first of five steps for [what they need most](programs.md) is done: arguments, exit codes, input and new
+folders. Next are the others, and then the tutorial.

@@ -1,0 +1,3 @@
+fn main() -> Result<String, String> { // expect-error: E0302
+    return Ok("done")
+}

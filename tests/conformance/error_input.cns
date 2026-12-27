@@ -1,0 +1,12 @@
+// `Input` has a function, but no values.
+
+struct Input { n: Int }                          // expect-error: E0301
+
+fn show(input: Input) {}                         // expect-error: E0304
+
+fn main() {
+    let all = Input.lines()                      // expect-error: E0316
+    let line = Input.line                        // expect-error: E0311
+    let text: String = Input.line()              // expect-error: E0310
+    let none = Input.line(1)                     // expect-error: E0315
+}

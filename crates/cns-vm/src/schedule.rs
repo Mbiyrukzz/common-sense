@@ -39,7 +39,7 @@ pub enum Waits {
     ForChannel,
     /// To start another task in its innermost scope, which has a limit.
     ForRoom,
-    /// For a request or an answer, also from a database.
+    /// For a request or an answer, also from a database, or for a line of the input.
     ForNetwork,
     /// For others who change the same database.
     ForDatabase,

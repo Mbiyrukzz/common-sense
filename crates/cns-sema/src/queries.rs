@@ -497,7 +497,7 @@ impl<'a> Finder<'a> {
                 if let hir::Piece::Expr(expr) = piece
                     && let ExprKind::Native(native, _) = &expr.kind
                 {
-                    found |= !native.effects().is_empty();
+                    found |= !native.effects().is_empty() || native.can_wait();
                 }
             });
         }

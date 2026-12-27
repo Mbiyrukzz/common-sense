@@ -30,6 +30,8 @@ pub fn run_at(
         clock,
         disk: &NoDisk,
         env: &|_| None,
+        args: &[],
+        input: &cns_vm::NoInput,
         databases: std::rc::Rc::new(cns_vm::NoDatabases),
         network: &SimulatedNetwork::default(),
         failed: None,

@@ -428,6 +428,8 @@ fn queries_are_put_together_right() {
             clock: &cns_vm::SimulatedClock::new(0),
             disk: &cns_vm::NoDisk,
             env: &|_| None,
+            args: &[],
+            input: &cns_vm::NoInput,
             network: &cns_vm::SimulatedNetwork::default(),
             databases: Rc::<Recorder>::clone(&recorder),
             failed: None,

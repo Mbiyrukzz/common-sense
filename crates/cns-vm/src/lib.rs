@@ -14,6 +14,7 @@ mod disk;
 mod faults;
 mod heap;
 pub mod http;
+mod input;
 pub mod json;
 mod native;
 mod network;
@@ -33,8 +34,8 @@ use std::io::{self, Write};
 use std::rc::Rc;
 
 use cns_bytecode::{
-    ArgsIdx, Collection, Const, Decimal, Effect, Files, FuncIdx, Function, Instr, Module, Reg, Ty,
-    VerifiedModule,
+    ArgsIdx, Collection, Const, Decimal, Effect, Files, FuncIdx, Function, Instr, Module, Native,
+    Reg, Ty, VerifiedModule,
 };
 
 pub use calendar::{http_time, parse_date, parse_time, time_text};
@@ -52,6 +53,7 @@ pub use http::{
     Address, Headers, MAX_ANSWER_HEAD, MAX_HEAD, Request, Response, SendError,
     is_about_the_message, is_header_name, is_method, wrong_in_header,
 };
+pub use input::{Input, NoInput, NoLine};
 use native::Room;
 pub use network::{Event, Listen, Network, NoNetwork, Outgoing, SimulatedNetwork};
 pub use random::Random;
@@ -106,6 +108,9 @@ pub struct Host<'a> {
     pub databases: Rc<dyn Databases>,
     /// The environment variables, by their names.
     pub env: &'a dyn Fn(&str) -> Option<String>,
+    /// What comes after the name of the program.
+    pub args: &'a [String],
+    pub input: &'a dyn Input,
     /// What to do with an error in the answer to a request. All others go on after
     /// that. Without this, it stops the program like any other error.
     pub failed: Option<&'a mut dyn FnMut(&Trap)>,
@@ -165,6 +170,9 @@ pub enum TrapKind {
     NotInJson {
         value: f64,
     },
+    NoSuchExitCode {
+        code: i64,
+    },
 }
 
 impl TrapKind {
@@ -194,6 +202,7 @@ impl TrapKind {
             TrapKind::NotHttp(_) => "R0022",
             TrapKind::NotInJson { .. } => "R0023",
             TrapKind::NoValue(_) => "R0024",
+            TrapKind::NoSuchExitCode { .. } => "R0025",
         }
     }
 }
@@ -252,6 +261,9 @@ impl fmt::Display for TrapKind {
             TrapKind::NotInJson { value } => {
                 return write!(f, "{value:?} cannot be a number in JSON");
             }
+            TrapKind::NoSuchExitCode { code } => {
+                return write!(f, "an exit code is a number from 0 to 255, not {code}");
+            }
         })
     }
 }
@@ -282,14 +294,46 @@ pub struct Location {
     pub started_task: bool,
 }
 
+/// How a program that was not stopped has ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Exit {
+    /// With this exit code. If the program says nothing, it is 0.
+    Code(u8),
+    /// With an error, in its own words.
+    Error(String),
+}
+
+impl Default for Exit {
+    fn default() -> Self {
+        Exit::Code(0)
+    }
+}
+
+impl Exit {
+    /// What the program chose itself. Systems only know these exit codes. Others would be cut off, and
+    /// 256 would be the same as 0.
+    pub fn with(code: i64) -> Result<Self, TrapKind> {
+        let known = u8::try_from(code).map(Exit::Code);
+        known.map_err(|_| TrapKind::NoSuchExitCode { code })
+    }
+
+    /// The exit code, and the line that says why it is not 0.
+    pub fn parts(&self) -> (u8, Option<String>) {
+        match self {
+            Exit::Code(code) => (*code, None),
+            Exit::Error(why) => (1, Some(format!("error: {why}"))),
+        }
+    }
+}
+
 /// Runs a program from its entry function until it finishes or traps.
-pub fn run(module: &VerifiedModule, limits: &Limits, host: Host) -> Result<(), Trap> {
+pub fn run(module: &VerifiedModule, limits: &Limits, host: Host) -> Result<Exit, Trap> {
     run_from(module.module().entry, module, limits, host).result
 }
 
 /// What `run_from` can tell about a run.
 pub struct Outcome {
-    pub result: Result<(), Trap>,
+    pub result: Result<Exit, Trap>,
     /// If there was only one task, the seed did not decide anything in the VM.
     pub had_tasks: bool,
 }
@@ -303,7 +347,10 @@ pub fn run_from(entry: FuncIdx, module: &VerifiedModule, limits: &Limits, host: 
     assert!(takes_nothing && gives_nothing, "nobody would use it");
     match Vm::new(module, entry, limits, host) {
         Ok(mut vm) => Outcome {
-            result: vm.run(entry).map_err(|stop| stop.trap(module)),
+            result: match vm.run(entry) {
+                Ok(()) => Ok(std::mem::take(&mut vm.exit)),
+                Err(stop) => Err(stop.trap(module)),
+            },
             had_tasks: vm.tasks.schedule.had_others(),
         },
         Err(trap) => Outcome {
@@ -413,6 +460,8 @@ struct Vm<'m, 'o> {
     /// What is left of the budget for this turn, and what is left after it.
     budget: u64,
     later: u64,
+    /// What the program has said about that so far.
+    exit: Exit,
     host: Host<'o>,
 }
 
@@ -450,6 +499,7 @@ impl<'m, 'o> Vm<'m, 'o> {
             requests: Requests::default(),
             budget: limits.budget.unwrap_or(u64::MAX),
             later: 0,
+            exit: Exit::default(),
             host,
         })
     }
@@ -717,7 +767,10 @@ impl<'m> Vm<'m, '_> {
                     results,
                 } => {
                     match function.effects() {
-                        [] => {}
+                        [] if !matches!(
+                            function,
+                            Native::ReadLine | Native::Exit | Native::ExitWithError
+                        ) => {}
                         // Tasks share the files, so it matters when they use them.
                         [Effect::Files | Effect::Environment] => spend!(1),
                         _ => pause!(Pause::Task),

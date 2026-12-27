@@ -1,6 +1,6 @@
-//! The functions of the VM that use the network and databases. What happens there is up to
-//! [`Requests`](crate::requests::Requests). This gets the arguments out of the registers, and
-//! makes objects of what comes back.
+//! The functions of the VM that use the network and databases, or read what somebody types. What
+//! happens there is up to [`Requests`](crate::requests::Requests). This gets the arguments out of the
+//! registers, and makes objects of what comes back.
 
 use std::rc::Rc;
 
@@ -17,7 +17,7 @@ use crate::schedule::{TaskId, Waits};
 use crate::tasks::At;
 use crate::text::{MakeList, MakeText};
 use crate::word::Word;
-use crate::{TrapKind, Vm};
+use crate::{Exit, Host, TrapKind, Vm};
 
 type Result<T> = std::result::Result<T, TrapKind>;
 
@@ -62,7 +62,8 @@ fn pairs(headers: Headers, meter: &Rc<Meter>) -> Result<Slot> {
 }
 
 impl<'m> Vm<'m, '_> {
-    /// Runs one of the native functions that use the network or a database.
+    /// Runs one of the native functions that use the network or a database, read a line, or say how
+    /// the program ends.
     pub fn outside(
         &mut self,
         func: Native,
@@ -71,9 +72,35 @@ impl<'m> Vm<'m, '_> {
         at: &mut At<'m>,
     ) -> Result<()> {
         match func.effects() {
+            [] => self.with_whoever_runs_it(func, args, results, at),
             [Effect::Network] => self.network(func, args, results, at),
             _ => self.databases(func, args, results, at),
         }
+    }
+
+    fn with_whoever_runs_it(
+        &mut self,
+        func: Native,
+        args: ArgsIdx,
+        results: ArgsIdx,
+        at: &mut At<'m>,
+    ) -> Result<()> {
+        let room = Room::new(&self.meter, self.limits, &self.host);
+        let (words, objects) = self.stack.window(*at);
+        let mut regs = Registers::new(func, args, results, at.func, words, objects);
+        match func {
+            Native::ReadLine => {
+                let schedule = &mut self.tasks.schedule;
+                match self.requests.line(&room, schedule, self.host.input) {
+                    Ok(line) => regs.give_text(line?, &room)?,
+                    Err(waits) => return self.wait(waits, at),
+                }
+            }
+            Native::Exit => self.exit = Exit::with(regs.int(0))?,
+            Native::ExitWithError => self.exit = Exit::Error(regs.str(0).to_string()),
+            _ => unreachable!("only for functions without effects"),
+        }
+        Ok(())
     }
 
     fn network(
@@ -173,10 +200,15 @@ impl<'m> Vm<'m, '_> {
     }
 
     fn take_events(&mut self, now: i64) {
-        let (network, databases) = (self.host.network, &self.host.databases);
         let schedule = &mut self.tasks.schedule;
+        let Host {
+            network,
+            databases,
+            input,
+            ..
+        } = &self.host;
         self.requests
-            .take_events(now, schedule, network, databases, &self.meter);
+            .take_events(now, schedule, *network, databases, *input, &self.meter);
     }
 
     /// Ends a request because of an error, and everything that was done for it. The

@@ -35,6 +35,7 @@ const FILE_ERROR: &str = "FileError";
 /// These have functions like a type, but there are no values of them.
 pub const FILE: &str = "File";
 pub const ENV: &str = "Env";
+pub const INPUT: &str = "Input";
 
 pub const CHANNEL: &str = "Channel";
 
@@ -917,14 +918,20 @@ impl<'a> Types<'a> {
                 ));
                 return Type::Error;
             }
-            (None, None) if [FILE, ENV].contains(&name) => {
+            (None, None) if [FILE, ENV, INPUT].contains(&name) => {
                 let message = format!("there are no values of type `{name}`");
                 let help = match name {
                     FILE => {
                         "it only has functions, such as `File.read(path)`; what is in a file \
                          is a String"
                     }
-                    _ => "it only has the function `Env.get(name)`, which gives an Option<String>",
+                    INPUT => {
+                        "it only has the function `Input.line()`, which gives an Option<String>"
+                    }
+                    _ => {
+                        "it only has functions: `Env.get(name)` gives an Option<String>, and \
+                         `Env.args()` a List<String>"
+                    }
                 };
                 diags.push(
                     Diagnostic::new("E0304", ty.name.span(), message, "not a type").help(help),
@@ -1067,6 +1074,15 @@ impl<'a> Types<'a> {
 
     pub fn is_json(&self, ty: Type) -> bool {
         self.json == Some(ty)
+    }
+
+    /// Whether `main` can say with this how the program ends: a Result with an exit code.
+    pub fn is_exit(&self, ty: Type) -> bool {
+        let Type::Enum(id) = ty else {
+            return false;
+        };
+        let Enum { kind, variants, .. } = &self.enums[id];
+        *kind == EnumKind::Result && variants[0].payload == [Type::Int]
     }
 
     /// The built-in enum for what can go wrong with files.
@@ -1938,7 +1954,7 @@ pub fn is_primitive(ty: Type) -> bool {
 fn is_builtin(name: &str) -> bool {
     PRIMITIVES.iter().any(|(known, _)| *known == name)
         || GENERICS.iter().any(|(known, ..)| *known == name)
-        || [JSON, FILE_ERROR, FILE, ENV, SELF, SQL].contains(&name)
+        || [JSON, FILE_ERROR, FILE, ENV, INPUT, SELF, SQL].contains(&name)
 }
 
 fn builtin_name(name: &Ident) -> Diagnostic {

@@ -24,8 +24,8 @@ use cns_system::files::RealDisk;
 use cns_system::network::RealNetwork;
 use cns_system::real_databases::{OpenFiles, RealDatabases, is_database};
 use cns_system::test_servers::TestServer;
-use cns_system::{RealClock, say};
-use cns_vm::{Host, Limits, Trap, TrapKind};
+use cns_system::{RealClock, RealInput, say};
+use cns_vm::{Exit, Host, Limits, Trap, TrapKind};
 
 use crate::project::{Open, Problem, Root, Target};
 use crate::simulation::{SEED_TIME, Simulation};
@@ -38,7 +38,8 @@ Usage: cns <command> [file]
 
 Commands:
   new <folder>            Make a new project, with a program that says hello
-  run [file]              Run a program (.cns source or .csbc bytecode)
+  run [file] [-- args]    Run a program (.cns source or .csbc bytecode). It gets
+                          what comes after `--`, and decides about the exit code
   test [file] [name]      Run the tests of a project or file. With a name, only
                           those that have it in theirs
   check [file]            Look for errors without running
@@ -111,6 +112,8 @@ enum Failure {
     Rejected,
     /// The program was stopped while running; already printed.
     Trapped,
+    /// The program has chosen this exit code.
+    Ended(u8),
     Other(String),
 }
 
@@ -136,11 +139,11 @@ impl From<String> for Failure {
 }
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    match command(&args) {
+    match command(&cns_system::arguments()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(Failure::Rejected) => ExitCode::from(1),
         Err(Failure::Trapped) => ExitCode::from(3),
+        Err(Failure::Ended(code)) => ExitCode::from(code),
         Err(Failure::Other(message)) => {
             eprintln!("error: {message}");
             ExitCode::from(2)
@@ -178,7 +181,16 @@ fn command(args: &[String]) -> Result<(), Failure> {
                 "--seeds",
                 "--tasks",
             ];
-            let options = Options::parse(rest, &flags, &["--faults"])?;
+            let own = rest.iter().position(|arg| arg == "--");
+            let (rest, args) = match own {
+                Some(at) => (&rest[..at], &rest[at + 1..]),
+                None => (rest, &[][..]),
+            };
+            let options = Options::parse(rest, &flags, &["--faults"]);
+            let options = options.map_err(|why| match own.is_none() && why == ONLY_ONE {
+                true => format!("{why}; what the program gets comes after `--`"),
+                false => why,
+            })?;
             let limits = options.limits()?;
             let (seed, seeds) = options.seeds()?;
             let faults = options.has("--faults");
@@ -204,6 +216,7 @@ fn command(args: &[String]) -> Result<(), Failure> {
                 module: &module,
                 entry: module.module().entry,
                 limits: &limits,
+                args,
                 now: now.unwrap_or(SEED_TIME),
                 faults,
                 folder: Rc::new(TemporaryFolder::new(seeds.is_some())),
@@ -230,6 +243,8 @@ fn command(args: &[String]) -> Result<(), Failure> {
                         clock,
                         disk: &disk,
                         env: &cns_system::variable,
+                        args,
+                        input: &RealInput::new(network.events()),
                         network,
                         databases: Rc::new(databases),
                         // Whoever started the program is not there for each request.
@@ -391,6 +406,8 @@ fn command(args: &[String]) -> Result<(), Failure> {
     }
 }
 
+const ONLY_ONE: &str = "only one file can be given";
+
 struct Options {
     file: Option<PathBuf>,
     /// Those that were given and have no value.
@@ -406,7 +423,7 @@ impl Options {
         let mut files = files.into_iter();
         options.file = files.next().map(PathBuf::from);
         match files.next() {
-            Some(_) => Err("only one file can be given".to_string()),
+            Some(_) => Err(ONLY_ONE.to_string()),
             None => Ok(options),
         }
     }
@@ -812,10 +829,17 @@ fn show(diag: &Diagnostic, sources: &Sources) {
     let _ = report.finish().eprint(ariadne::sources(texts));
 }
 
-/// Shows why a program was stopped, if it was.
-fn show_result(result: Result<(), Trap>) -> Result<(), Failure> {
+/// Shows why a program was stopped, or its own error, if there is one.
+fn show_result(result: Result<Exit, Trap>) -> Result<(), Failure> {
     match result {
-        Ok(()) => Ok(()),
+        Ok(exit) => {
+            let (code, line) = exit.parts();
+            line.iter().for_each(|line| say(line));
+            match code {
+                0 => Ok(()),
+                _ => Err(Failure::Ended(code)),
+            }
+        }
         // The reader went away, as in `cns run x.cns | head`. Not an error.
         Err(Trap {
             kind: TrapKind::Output(e),

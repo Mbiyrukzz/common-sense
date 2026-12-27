@@ -213,6 +213,7 @@ mod tests {
             clock: &crate::SimulatedClock::new(0),
             disk: &crate::NoDisk,
             env: &|_| None,
+            args: &[],
         };
         let result = run(&room);
         assert_eq!(meter.used(), 0, "something was not freed");

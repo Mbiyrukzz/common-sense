@@ -8,8 +8,8 @@ use std::rc::Rc;
 
 use cns_bytecode::VerifiedModule;
 use cns_vm::{
-    Answer, Databases, Disk, Done, FileError, Host, Limits, Query, Refused, SqlError, Trap, Value,
-    Wants,
+    Answer, Databases, Disk, Done, Exit, FileError, Host, Input, Limits, NoLine, Query, Refused,
+    SqlError, Trap, Value, Wants,
 };
 
 /// A small deterministic random generator (xorshift), so failures reproduce.
@@ -97,6 +97,30 @@ impl Disk for Memory {
 
     fn remove(&self, path: &str) -> Result<bool, FileError> {
         Ok(self.0.borrow_mut().remove(path).is_some())
+    }
+
+    fn make_folder(&self, path: &str) -> Result<bool, FileError> {
+        Ok(path.len().is_multiple_of(2))
+    }
+}
+
+/// Has a line now and then, and otherwise lets the program wait.
+#[derive(Default)]
+struct Typist(Cell<usize>);
+
+impl Input for Typist {
+    fn line(&self, max: usize) -> Result<Option<String>, NoLine> {
+        self.0.set(self.0.get() + 1);
+        match self.0.get() {
+            count if count % 3 == 0 => Err(NoLine::Later),
+            count if count > 20 => Ok(None),
+            count if count > max => Err(NoLine::TooLong),
+            count => Ok(Some("?".repeat(count))),
+        }
+    }
+
+    fn has_news(&self) -> bool {
+        true
     }
 }
 
@@ -269,7 +293,7 @@ impl Databases for Parrot {
 }
 
 /// Runs a program with a clock that is of no use, as nothing may depend on it.
-fn run(module: &VerifiedModule, limits: &Limits, out: &mut dyn Write) -> Result<(), Trap> {
+fn run(module: &VerifiedModule, limits: &Limits, out: &mut dyn Write) -> Result<Exit, Trap> {
     // Finds more ways for tasks to get in each other's way than taking turns.
     run_with(module, limits, out, 1)
 }
@@ -279,7 +303,7 @@ fn run_with(
     limits: &Limits,
     out: &mut dyn Write,
     seed: u64,
-) -> Result<(), Trap> {
+) -> Result<Exit, Trap> {
     let clock = &cns_vm::SimulatedClock::new(i64::MIN);
     let parrot = Rc::new(Parrot::default());
     let host = Host {
@@ -287,6 +311,8 @@ fn run_with(
         clock,
         disk: &Memory::default(),
         env: &|name| (name.len() % 2 == 0).then(|| name.to_uppercase()),
+        args: &["one".to_string(), String::new()],
+        input: &Typist::default(),
         databases: Rc::<Parrot>::clone(&parrot),
         network: &cns_vm::SimulatedNetwork::default(),
         // More can go wrong if the others go on.
@@ -398,7 +424,7 @@ fn main() {
             ..Limits::default()
         };
         match run_with(&module, &limits, &mut std::io::sink(), seed) {
-            Ok(()) => ended += 1,
+            Ok(_) => ended += 1,
             Err(_) => stopped += 1,
         }
     }
@@ -767,11 +793,11 @@ fn sorting_uses_up_the_budget() {
     };
     // The loop takes 10,000 of it.
     assert_eq!(run(50_000), Err("R0006"));
-    assert_eq!(run(200_000), Ok(()));
+    assert_eq!(run(200_000), Ok(Exit::default()));
 }
 
 /// Runs `body` with a list of 10,000 numbers and too little memory to copy it.
-fn run_without_room_for_a_copy(body: &str) -> Result<(), String> {
+fn run_without_room_for_a_copy(body: &str) -> Result<Exit, String> {
     let source = format!(
         "struct Box {{ items: List<Int>, label: String }}
          struct Node {{ value: Int, kids: List<Node> }}
@@ -856,6 +882,10 @@ fn changing_a_list_does_not_copy_it() {
         "var a = make(); if a.len() > 1 { let b = copy(a); print(b.len()) }\n a.push(1)",
         "for i in 0..9 { match wrap(make()) { Some(x) => { let y = x; if y.len() > i { continue } }, None => { } } }",
     ] {
-        assert_eq!(run_without_room_for_a_copy(body), Ok(()), "{body}");
+        assert_eq!(
+            run_without_room_for_a_copy(body),
+            Ok(Exit::default()),
+            "{body}"
+        );
     }
 }

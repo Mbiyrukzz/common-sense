@@ -2,17 +2,15 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::sync::mpsc::Sender;
 
 use cns_system::databases::{SimulatedDatabases, TemporaryFolder};
 use cns_system::disk::SimulatedDisk;
 use cns_system::files::RealDisk;
-use cns_system::network::OnlyEvents;
 use cns_system::real_databases::{OpenFiles, OpenServer, RealDatabases, is_database};
 use cns_vm::databases::{Cell, no_such_database, outcome};
 use cns_vm::requests::Step;
 use cns_vm::text::{MakeList, MakeText};
-use cns_vm::{Databases, Done, Event, Query, Refused, SqlError, Value, Wants};
+use cns_vm::{Databases, Done, Query, Refused, SqlError, Value, Wants};
 
 use crate::clock::{is_simulated, seed, with_clock};
 use crate::files::use_disk;
@@ -20,7 +18,7 @@ use crate::objects::{
     Item, Items, Link, List, ListKind, MAX_TEXT, New, NewList, Own, Str, Strs, Text, for_c,
 };
 use crate::or_stop;
-use crate::tasks::with;
+use crate::tasks::{events, with};
 
 unsafe extern "C-unwind" {
     /// How many steps are left of this turn.
@@ -30,15 +28,8 @@ unsafe extern "C-unwind" {
 }
 
 thread_local! {
-    /// How something else than the network can say that the program should go on.
-    static EVENTS: RefCell<Option<Sender<Event>>> = const { RefCell::new(None) };
     /// The files of a simulated run.
     static SIMULATED: RefCell<Option<Rc<SimulatedDisk>>> = const { RefCell::new(None) };
-}
-
-/// The network has a place for events.
-pub fn use_events(events: Sender<Event>) {
-    EVENTS.set(Some(events));
 }
 
 unsafe extern "C-unwind" fn close_link(id: u64) {
@@ -65,19 +56,10 @@ pub extern "C-unwind" fn cns_use_servers() {
 }
 
 fn use_real(open_server: Option<OpenServer>) {
-    let events = EVENTS.with_borrow_mut(|events| {
-        let without_network = || {
-            let network = OnlyEvents::new();
-            let events = network.events();
-            with(|tasks| tasks.network = Box::new(network));
-            events
-        };
-        events.get_or_insert_with(without_network).clone()
-    });
     let files = Rc::<OpenFiles>::default();
     use_these(Rc::new(RealDatabases::new(
         Rc::clone(&files),
-        events,
+        events(),
         open_server,
     )));
     use_disk(Rc::new(RealDisk::new(move |path: &str| {

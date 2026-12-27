@@ -68,6 +68,8 @@ fn run_with(
         clock,
         disk: &NoDisk,
         env: &|_| None,
+        args: &[],
+        input: &cns_vm::NoInput,
         databases: std::rc::Rc::new(cns_vm::NoDatabases),
         network,
         failed: Some(&mut keep),

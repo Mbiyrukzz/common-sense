@@ -9,11 +9,9 @@ import std/sql
 import api
 import store
 
-fn main() {
-    match start() {
-        Ok(count) => print("answered ${count} requests")
-        Err(why) => print("cannot start: ${why}")
-    }
+fn main() -> Result<Int, String> {
+    print("answered ${start()?} requests")
+    return Ok(0)
 }
 
 fn start() -> Result<Int, String> {

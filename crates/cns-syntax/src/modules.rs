@@ -210,6 +210,9 @@ impl Loader<'_> {
             derive::derive(&mut file, &mut self.diags);
         }
         let index = self.program.modules.len();
+        if index == 0 {
+            derive::start(&mut file);
+        }
         self.program.modules.push(Module {
             path: match package {
                 0 => path.to_string(),

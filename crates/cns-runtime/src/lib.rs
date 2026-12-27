@@ -10,6 +10,7 @@ mod clock;
 mod decimals;
 mod files;
 mod http;
+mod input;
 mod json;
 mod objects;
 mod sql;
@@ -25,13 +26,15 @@ use std::io::{self, ErrorKind, Write};
 use std::panic::resume_unwind;
 use std::process::exit;
 use std::sync::LazyLock;
+use std::sync::atomic::{AtomicU8, Ordering};
 
 use cns_bytecode::Decimal;
+use cns_system::say;
 use cns_vm::decimal::compare;
 use cns_vm::text::MakeText;
-use cns_vm::{Pos, TrapKind, answering, append_float, call_lines, float_order, place};
+use cns_vm::{Exit, Pos, TrapKind, answering, append_float, call_lines, float_order, place};
 
-use crate::objects::{MAX_TEXT, New, Str, Text};
+use crate::objects::{MAX_TEXT, New, Str, Text, for_c};
 
 /// How much memory the calls of a program can take up. Only what is used counts.
 const STACK: usize = 256 << 20;
@@ -181,6 +184,22 @@ fn leave(code: i32) -> ! {
     exit(code)
 }
 
+/// What the program gives to whoever has started it, unless it is stopped.
+static EXIT: AtomicU8 = AtomicU8::new(0);
+
+for_c! {
+    fn cns_exit(code: i64) {
+        let (code, _) = or_stop(Exit::with(code)).parts();
+        EXIT.store(code, Ordering::Relaxed);
+    }
+
+    fn cns_exit_with_error(why: Str) {
+        let (code, line) = Exit::Error(why.str().to_string()).parts();
+        say(&line.unwrap_or_default());
+        EXIT.store(code, Ordering::Relaxed);
+    }
+}
+
 /// Runs a program, and gives its exit code.
 #[unsafe(no_mangle)]
 pub extern "C-unwind" fn cns_start(program: extern "C-unwind" fn()) -> c_int {
@@ -197,7 +216,7 @@ pub extern "C-unwind" fn cns_start(program: extern "C-unwind" fn()) -> c_int {
     };
     let thread = std::thread::Builder::new().stack_size(STACK).spawn(run);
     match thread.map(|thread| thread.join()) {
-        Ok(Ok(())) => 0,
+        Ok(Ok(())) => EXIT.load(Ordering::Relaxed).into(),
         Ok(Err(_)) => 3,
         Err(error) => {
             eprintln!("error: cannot start the program: {error}");

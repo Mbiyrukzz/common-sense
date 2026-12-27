@@ -7,11 +7,16 @@
 use std::cell::RefCell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
+use std::sync::mpsc::Sender;
 
+use cns_system::network::OnlyEvents;
 use cns_vm::requests::Requests;
 use cns_vm::schedule::{MAIN, SHOWN, Schedule, Stopping, TaskId, Waits};
 use cns_vm::text::MakeText;
-use cns_vm::{Clock, Databases, LISTENING, Network, NoDatabases, NoNetwork, Response, TrapKind};
+use cns_vm::{
+    Clock, Databases, Event, Input, LISTENING, Network, NoDatabases, NoInput, NoNetwork, Response,
+    TrapKind,
+};
 
 use crate::clock::{seed, with_clock};
 use crate::objects::{Charge, New};
@@ -42,6 +47,7 @@ pub struct Tasks {
     pub requests: Requests<Charge>,
     pub network: Box<dyn Network>,
     pub databases: Rc<dyn Databases>,
+    pub input: Box<dyn Input>,
     /// What comes next in looking for a task that can go on.
     next: Next,
 }
@@ -71,6 +77,26 @@ enum Found {
 
 thread_local! {
     static TASKS: RefCell<Option<Tasks>> = const { RefCell::new(None) };
+    /// How something else than the network can say that the program should go on.
+    static EVENTS: RefCell<Option<Sender<Event>>> = const { RefCell::new(None) };
+}
+
+/// The network has a place for events.
+pub fn use_events(events: Sender<Event>) {
+    EVENTS.set(Some(events));
+}
+
+/// Where to send them. If the program has no network, this makes that place.
+pub fn events() -> Sender<Event> {
+    EVENTS.with_borrow_mut(|events| {
+        let without_network = || {
+            let network = OnlyEvents::new();
+            let events = network.events();
+            with(|tasks| tasks.network = Box::new(network));
+            events
+        };
+        events.get_or_insert_with(without_network).clone()
+    })
 }
 
 /// Nothing in `work` may change to another task, or stop the program.
@@ -123,6 +149,7 @@ impl Tasks {
             &mut self.schedule,
             &*self.network,
             &self.databases,
+            &*self.input,
             &New,
         );
     }
@@ -220,6 +247,7 @@ pub extern "C-unwind" fn cns_first_task(main: *mut Task, most: i64) {
         requests: Requests::default(),
         network: Box::new(NoNetwork(nothing)),
         databases: Rc::new(NoDatabases),
+        input: Box::new(NoInput),
         next: Next::Wake,
     };
     TASKS.set(Some(tasks));

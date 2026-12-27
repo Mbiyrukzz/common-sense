@@ -630,6 +630,8 @@ fn random_functions_of(seed: u64) -> Outcome {
         network: &NoNetwork("there is none"),
         databases: Rc::<Notes>::clone(&notes),
         env: &|_| None,
+        args: &[],
+        input: &cns_vm::NoInput,
         failed: None,
         seed: None,
     };

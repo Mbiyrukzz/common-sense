@@ -29,6 +29,7 @@ pub struct Room<'a> {
     pub clock: &'a dyn Clock,
     pub disk: &'a dyn Disk,
     pub env: &'a dyn Fn(&str) -> Option<String>,
+    pub args: &'a [String],
 }
 
 impl<'a> Room<'a> {
@@ -39,6 +40,7 @@ impl<'a> Room<'a> {
             clock: host.clock,
             disk: host.disk,
             env: host.env,
+            args: host.args,
         }
     }
 }
@@ -173,7 +175,7 @@ impl<'a> Registers<'a> {
     }
 
     /// Writes an Option with a String.
-    fn give_text(&mut self, value: Option<String>, room: &Room) -> Result<()> {
+    pub fn give_text(&mut self, value: Option<String>, room: &Room) -> Result<()> {
         let text = room.copy(value.as_deref().unwrap_or_default())?;
         self.give_all([i64::from(value.is_none())], [text]);
         Ok(())
@@ -255,6 +257,16 @@ impl<'a> Registers<'a> {
             self.words[self.results[1].w()] = size.into();
         }
         Ok(())
+    }
+
+    /// Writes a Result with a Bool.
+    fn give_whether(
+        &mut self,
+        found: std::result::Result<bool, FileError>,
+        room: &Room,
+    ) -> Result<()> {
+        self.words[self.results[1].w()] = (*found.as_ref().unwrap_or(&false)).into();
+        self.give_error(found.err(), 2, 3, room)
     }
 
     /// Writes whether a Result is an `Err`, and the parts of that at these places.
@@ -456,10 +468,12 @@ pub fn call(
             regs.give_from_disk(found, || list(Vec::new()), room)
         }
         Native::RemoveFile => {
-            let removed = room.disk.remove(regs.str(0));
-            let there = *removed.as_ref().unwrap_or(&false);
-            regs.words[regs.results[1].w()] = there.into();
-            regs.give_error(removed.err(), 2, 3, room)
+            let was_there = room.disk.remove(regs.str(0));
+            regs.give_whether(was_there, room)
+        }
+        Native::MakeFolder => {
+            let is_new = room.disk.make_folder(regs.str(0));
+            regs.give_whether(is_new, room)
         }
         Native::FileErrorToString => {
             let error = FileError::from_parts(regs.int(0), regs.str(1));
@@ -484,7 +498,11 @@ pub fn call(
             regs.give_text(http::query(regs.str(0), regs.str(1)), room)
         }
         Native::GetVariable => regs.give_text((room.env)(regs.str(0)), room),
-        Native::Listen
+        Native::Arguments => regs.give_object(room.list(room.args.iter())?),
+        Native::ReadLine
+        | Native::Exit
+        | Native::ExitWithError
+        | Native::Listen
         | Native::NextRequest
         | Native::TakeRequest
         | Native::GiveResponse

@@ -1431,5 +1431,5 @@ fn whole(local: LocalId) -> Place {
 }
 
 pub fn gives_the_same(native: Native) -> bool {
-    native.effects().is_empty() && native != Native::Now
+    native.effects().is_empty() && !native.can_wait() && native != Native::Now
 }
