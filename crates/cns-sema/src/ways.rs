@@ -880,6 +880,8 @@ impl<'a> Follower<'a> {
                 return Ok(vec![(way, value)]);
             }
             ExprKind::Copy(inner) => return self.value(inner, way),
+            ExprKind::Fixed(inner) => return self.value(inner, way),
+            ExprKind::Filled(inner, size) => (format!("Filled {size}"), vec![inner]),
             ExprKind::Field(inner, field) => {
                 let ways = self.value(inner, way)?.into_iter();
                 let step = Step::Field(*field);
@@ -1037,6 +1039,9 @@ impl<'a> Follower<'a> {
                 (format!("ToFloat {:?} {:?}", inner.ty, expr.ty), vec![inner])
             }
             ExprKind::Low(inner) => (format!("Low {:?}", expr.ty), vec![inner]),
+            ExprKind::SwapBytes(inner) => (format!("SwapBytes {:?}", expr.ty), vec![inner]),
+            ExprKind::ToBytes(inner) => ("ToBytes".to_string(), vec![inner]),
+            ExprKind::FromBytes(bytes, at) => (format!("FromBytes {:?}", expr.ty), vec![bytes, at]),
             ExprKind::Wrapping(op, first, second) => (
                 format!("Wrapping {op:?} {:?}", expr.ty),
                 vec![first, second],
@@ -1318,6 +1323,9 @@ impl<'a> Follower<'a> {
             way.locals[root.local] = Some(new);
         }
         match on {
+            Method::Len if let Type::Array(id) = base.ty => {
+                Rc::new(Known::Int(self.finder.size(id) as i64))
+            }
             Method::Len => self.length(&values[0]),
             _ if on.acts() => self.new_from(values),
             _ => self.made(format!("{on:?}"), values.to_vec()),

@@ -5,6 +5,7 @@ use std::marker::PhantomData;
 
 use cns_vm::TrapKind;
 use cns_vm::bytes::MakeBytes;
+use cns_vm::pack::Form;
 use cns_vm::requests::Memory;
 use cns_vm::text::{Counted, MakeList, MakeText};
 
@@ -618,6 +619,21 @@ impl New {
                 // SAFETY: there is room for one for each.
                 unsafe { bytes.add(i).write(number as u8) };
             }
+        }))
+    }
+}
+
+impl New {
+    /// These numbers in this form.
+    pub fn packed(self, form: &Form, numbers: &[i64]) -> Result<*mut Text, TrapKind> {
+        if form.size() > MAX_TEXT {
+            return Err(TrapKind::BytesTooLong);
+        }
+        // They are only made once there is enough memory for the result.
+        Ok(self.room_for(form.size(), |to| {
+            let bytes = form.pack(numbers.iter().copied());
+            // SAFETY: there is room for all of them, which are as many as the form says.
+            unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), to, form.size()) };
         }))
     }
 }

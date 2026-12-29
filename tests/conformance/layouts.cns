@@ -1,0 +1,132 @@
+const NAME_SIZE = 4
+
+struct Header: Layout {
+    kind: UInt16
+    flags: Int16
+    size: UInt32
+    gap: Array<UInt8, NAME_SIZE>
+    weight: Float32
+    exact: Float
+
+    fn is_large(self) -> Bool { return self.size > 1000 }
+}
+
+struct Entry: Layout {
+    name: Array<UInt8, NAME_SIZE>
+    place: Place
+}
+
+struct Place: Layout {
+    x: Int32
+    y: Int32
+}
+
+struct Table: Layout {
+    count: UInt64
+    entries: Array<Entry, 3>
+    grid: Array<Array<Int8, 2>, 2>
+    rest: Array<UInt32, 2>
+}
+
+struct Wide: Layout {
+    lowest: Int
+    highest: UInt64
+    small: Array<Int8, 8>
+}
+
+const START = Header { kind: 0x0201, flags: -2, size: 4_000_000_000, gap: [1, 2, 3, 4], weight: 1.5, exact: 0.1 }
+
+fn shown(bytes: Bytes) -> String {
+    var text = ""
+    for i, byte in bytes { text = if i == 0 { "${byte}" } else { "${text} ${byte}" } }
+    return text
+}
+
+fn read(bytes: Bytes, at: Int) -> Option<String> {
+    let header = Header.from_bytes(bytes, at)?
+    return Some("${header.kind} ${header.flags} ${header.size} ${header.gap[3]} ${header.weight} ${header.exact}")
+}
+
+fn said(text: Option<String>) -> String {
+    return match text {
+        Some(text) => text
+        None => "too few bytes"
+    }
+}
+
+fn main() {
+    print("${Header.SIZE} ${Entry.SIZE} ${Place.SIZE} ${Table.SIZE} ${Wide.SIZE}") // expect: 24 12 8 56 24
+    let bytes = START.to_bytes()
+    print(bytes.len())
+    // expect: 24
+    print(shown(bytes))
+    // expect: 1 2 254 255 0 40 107 238 1 2 3 4 0 0 192 63 154 153 153 153 153 153 185 63
+
+    // Anywhere in the Bytes, if there are enough.
+    print(said(read(bytes, 0)))
+    // expect: 513 -2 4000000000 4 1.5 0.1
+    print(said(read("abc".to_bytes() + bytes + bytes, 3 + Header.SIZE)))
+    // expect: 513 -2 4000000000 4 1.5 0.1
+    for at in [1, -1, 24, 9_223_372_036_854_775_807, -9_223_372_036_854_775_807] {
+        print(said(read(bytes, at)))
+    }
+    // expect: too few bytes
+    // expect: too few bytes
+    // expect: too few bytes
+    // expect: too few bytes
+    // expect: too few bytes
+    print(said(read("".to_bytes(), 0)))
+    // expect: too few bytes
+
+    // It is `Plain` as well.
+    var header = START
+    header.gap[0] = 9
+    header.size = header.size.swap_bytes()
+    print("${header == START} ${header.size} ${header.is_large()} ${START.gap[0]}") // expect: false 2649070 true 1
+    print("${header.kind.swap_bytes()} ${header.flags.swap_bytes()}")               // expect: 258 -257
+
+    // Structs in arrays in structs.
+    var table = Table {
+        count: 3
+        entries: Array.filled(Entry { name: [97, 98, 99, 0], place: Place { x: -1, y: 2 } })
+        grid: [[1, -1], [2, -2]]
+        rest: [7, 8]
+    }
+    table.entries[1].place.x = 258
+    table.entries[2].name[3] = 100
+    let all = table.to_bytes()
+    print(shown(all.slice(8, 32)))
+    // expect: 97 98 99 0 255 255 255 255 2 0 0 0 97 98 99 0 2 1 0 0 2 0 0 0
+    print(shown(all.slice(32, 56)))
+    // expect: 97 98 99 100 255 255 255 255 2 0 0 0 1 255 2 254 7 0 0 0 8 0 0 0
+    match Table.from_bytes(all, 0) {
+        Some(again) => {
+            print("${again == table} ${again.entries[1].place.x} ${again.grid[1][1]}") // expect: true 258 -2
+            table = again
+        }
+        None => print("too few bytes")
+    }
+    match Entry.from_bytes(all, 8 + 2 * Entry.SIZE) {
+        Some(entry) => print("${entry == table.entries[2]} ${entry.name[3]}") // expect: true 100
+        None => print("too few bytes")
+    }
+    // An Array of them, and of numbers.
+    print(table.entries.to_bytes() == all.slice(8, 44)) // expect: true
+    let numbers: Array<UInt16, 2> = [1, 65_535]
+    print(shown(numbers.to_bytes()))                    // expect: 1 0 255 255
+    let floats: Array<Float32, 1> = [-0.5]
+    print(shown(floats.to_bytes()))                     // expect: 0 0 0 191
+
+    let wide = Wide {
+        lowest: -9_223_372_036_854_775_807 - 1
+        highest: 18_446_744_073_709_551_615
+        small: [-128, 127, 0, 1, -1, 2, -2, 3]
+    }
+    print(shown(wide.to_bytes()))
+    // expect: 0 0 0 0 0 0 0 128 255 255 255 255 255 255 255 255 128 127 0 1 255 2 254 3
+    match Wide.from_bytes(wide.to_bytes(), 0) {
+        Some(again) => print("${again == wide} ${again.lowest} ${again.highest} ${again.small[0]}")
+        None => print("too few bytes")
+    }
+    // expect: true -9223372036854775808 18446744073709551615 -128
+}

@@ -652,6 +652,34 @@ day, and `to_bytes()` is there for whoever wants the text.
 **Bytes go to PostgreSQL as they are, and come back as hexadecimal digits.** Answers are texts for all other types, and one form for all of them is simpler. For an image of 1 MB, it is 2 MB over a connection that is
 usually within one house. If that is ever too slow, answers can have the other form too.
 
+**The size of an Array comes before everything else.** A type has to be known before a constant can be calculated, and a constant can have a type with a size in it. So sizes are calculated first, of
+whole numbers and of constants made of such numbers only. `const LOOPS = TILES.len()` cannot be the size of another Array, and the error says why. In return, there is no order that anybody has to know.
+
+**No function works with arrays of any size.** `fn sum<N>(items: Array<Int, N>)` would be a second kind of type parameter, with rules of its own for `N + 1`. A function that does not care about the
+size takes a List, and `to_list()` makes one.
+
+**A position that is known is checked by the compiler, and all others while running.** `line[80]` cannot be meant. For `line[i]`, the compiler could follow the numbers and sometimes be sure, but then
+a small change elsewhere would make an error appear here. Natively, the C compiler leaves out the check where it sees that nothing can go wrong, as in most loops.
+
+**An Array is copied only when it changes.** It counts as copied when it is used, like an Int, so nobody has to think about owners. But a screen of 2,000 characters that is passed on would cost 2,000
+steps each time. So it is shared, like a List in the VM, and the first change makes the copy. The price is a look at a counter for each change.
+
+**An Array has no form in JSON.** Reading one would fail whenever the number of elements is another one, and whoever writes the other side would have to know that number. A List says what JSON has:
+any number.
+
+**A gap in a `Layout` is an error.** In C, it holds whatever was in the memory before, so secrets have leaked that way, and two structs that are the same can have other bytes. Most people do not know
+that there is a gap. Now they see it, and the field that they add has a value.
+
+**There is no way to say that a struct has no gaps.** C calls this `packed`, and some file formats need it: a UInt32 that starts at an odd place. Arrays of UInt8 can hold such a number, and a method
+can put it together. If many formats turn out to need this, it can come later.
+
+**Bool and enums cannot be in a `Layout`.** A byte that comes from a file can be 7. As a Bool, that would be neither true nor false, and as an enum it would be no variant. A `match` in a method says what
+happens with the others, where somebody has to think about it.
+
+**A number is read directly from the Bytes.** At first, a function of the runtime put all numbers into a List, and the program took them from there. Each step could stop the program as far as the C
+compiler knew. For a test with about a hundred such calls in one function, it had not finished after five minutes. Now the program looks once whether all of it is there, and after that nothing can go
+wrong. This is also faster, as it only copies.
+
 **The tutorial has a comment in front of each block of code.** Readers do not see it. It says whether the block is a file, a change or a command, so a test can follow the tutorial as
 they do, and compare each output. Without that, the first change of a message or a function would make it wrong, and those who notice are the ones who know the language least.
 
@@ -670,4 +698,4 @@ Marketplace. Queries are checked against the tables when compiling, for PostgreS
 are in `examples`. They found a bug, and what is missing in the language. The five steps for [what they need most](programs.md) are done: arguments, exit codes, input and new
 folders, errors of another type, more ways to choose, more for Lists, and small structs. The [tutorial](tutorial.md) is written, and people have to
 try it. 0.5 has started with constants, as the size of an array will be one, with functions as values, and with small numbers, `Float32` and
-operations on bits. `Bytes` came next, for files, HTTP and databases. Next are arrays, and structs whose layout in memory is fixed.
+operations on bits. `Bytes` came next, for files, HTTP and databases, and then arrays, and structs whose layout in memory is fixed. Next are calls to C, with a small game.

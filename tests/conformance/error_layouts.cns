@@ -1,0 +1,63 @@
+enum Kind { A, B }
+
+struct Text: Layout { name: String }  // expect-error: E0365
+struct Flag: Layout { is_on: Bool }   // expect-error: E0365
+struct Variant: Layout { kind: Kind } // expect-error: E0365
+struct Before: Layout {
+    kind: UInt8
+    size: UInt32 // expect-error: E0365
+}
+struct After: Layout { // expect-error: E0365
+    size: UInt32
+    kind: UInt8
+}
+struct Both: Layout {
+    kind: UInt16
+    size: Int // expect-error: E0365
+    last: UInt8
+}
+struct Empty: Layout {} // expect-error: E0318
+struct Small: Layout {
+    a: UInt8
+    b: UInt8
+}
+struct Texts: Layout {
+    first: Small
+    rest: Array<Small, 2>
+    names: Array<String, 2> // expect-error: E0365
+}
+struct Other { a: UInt8 }
+struct Outer: Layout { other: Other } // expect-error: E0365
+struct Own: Layout {
+    a: UInt8
+
+    fn to_bytes(self) -> Bytes { return "".to_bytes() } // expect-error: E0317
+    fn from_bytes(a: Int) -> Int { return a }           // expect-error: E0317
+}
+struct Many<T>: Layout { a: T }                               // expect-error: E0365
+trait Known: Layout {}                                        // expect-error: E0344
+enum Variants: Layout { X }                                   // expect-error: E0344
+struct Large: Layout { a: Array<Array<UInt8, 10000>, 10000> } // expect-error: E0365
+
+fn size_of<T: Layout>(value: T) {} // expect-error: E0344
+
+struct Header: Layout {
+    kind: UInt16
+    size: UInt16
+}
+
+fn main() {
+    print(Header.SIZE())                                 // expect-error: E0314
+    print(Header.from_bytes("a".to_bytes()))             // expect-error: E0315
+    let a = Header.from_bytes(1, 0)                      // expect-error: E0310
+    let b = Header.from_bytes                            // expect-error: E0311
+    print(Header { kind: 1, size: 2 }.to_bytes(1).len()) // expect-error: E0315
+    print(Other { a: 1 }.to_bytes().len())               // expect-error: E0316
+    let c = Other.from_bytes("".to_bytes(), 0)           // expect-error: E0316
+    print(Other.SIZE)                                    // expect-error: E0316
+    Header.SIZE = 3                                      // expect-error: E0306
+    let d = Header.from_bytes("a".to_bytes(), 0)
+    print(d.kind)           // expect-error: E0316
+    print(1.5.swap_bytes()) // expect-error: E0206
+    print(1.swap_bytes(1))  // expect-error: E0315
+}

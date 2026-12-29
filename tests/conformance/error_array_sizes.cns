@@ -1,0 +1,26 @@
+const ZERO = 0
+const LARGE = 100000000
+const HALF = 1.5
+const LOOP: Array<Int, LOOPS> = Array.filled(1) // expect-error: E0363
+const LOOPS = LOOP.len()
+
+struct Sizes {
+    a: Array<Int, 0>       // expect-error: E0363
+    b: Array<Int, ZERO>    // expect-error: E0363
+    c: Array<Int, LARGE>   // expect-error: E0363
+    d: Array<Int, HALF>    // expect-error: E0363
+    e: Array<Int, missing> // expect-error: E0363
+    f: Array<Int>          // expect-error: E0304
+    g: Array<Int, Int>     // expect-error: E0363
+    h: Array<Int, 4, 4>    // expect-error: E0304
+    i: List<Int, 4>        // expect-error: E0304 E0304
+    j: List<4>             // expect-error: E0304
+}
+
+struct Lists: Plain { lists: Array<List<Int>, 2> } // expect-error: E0359
+struct Around { inside: Array<Around, 2> }         // expect-error: E0318
+
+fn of_size(n: Int) -> Array<Int, n> { return Array.filled(0) } // expect-error: E0363
+fn of_type<N>(items: Array<Int, N>) {}                         // expect-error: E0363
+
+fn main() {}

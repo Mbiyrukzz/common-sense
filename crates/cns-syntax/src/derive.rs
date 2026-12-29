@@ -592,6 +592,7 @@ impl Code {
             },
             args,
             func: None,
+            number: None,
             span: self.0,
         }
     }

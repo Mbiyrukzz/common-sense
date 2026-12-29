@@ -1,0 +1,15 @@
+fn main() {
+    let a: Array<List<Int>, 2> = Array.filled([1])
+    let b = a
+    print(a[0].len()) // expect-error: E0501
+    let list = [1]
+    let c: Array<List<Int>, 2> = [list, list] // expect-error: E0501
+    keep(b)
+    print(b.len()) // expect-error: E0501
+    // The others are copied.
+    let numbers: Array<Int, 2> = [1, 2]
+    let same = numbers
+    print(numbers[0] + same[0])
+}
+
+fn keep(lists: take Array<List<Int>, 2>) {}

@@ -1,8 +1,9 @@
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use cns_bytecode::{
-    ArgsIdx, Collection, Const, ConstIdx, Files, FuncIdx, Function, Instr, MAX_REGS, Module, Pos,
-    Reg, Target, Ty,
+    self as bytecode, ArgsIdx, Collection, Const, ConstIdx, Files, FuncIdx, Function, Instr,
+    MAX_REGS, Module, Pos, Reg, Target, Ty,
 };
 use cns_sema::hir::{BinOp, FuncId, LocalId, UnOp};
 use cns_syntax::{Diagnostic, Source, Sources, Span};
@@ -46,7 +47,7 @@ pub fn generate(
 fn collection(contents: Contents) -> Collection {
     let value = Files::sort(contents.parts.iter().copied());
     match contents.kind {
-        Kind::List => Collection::List(value),
+        Kind::List | Kind::Array(..) => Collection::List(value),
         Kind::Map(key) => Collection::Map {
             key: Files::sort(key.iter().copied()),
             value,
@@ -79,6 +80,8 @@ struct Consts {
     ints: HashMap<i64, ConstIdx>,
     floats: HashMap<u64, ConstIdx>,
     strs: HashMap<String, ConstIdx>,
+    /// By where they are.
+    tables: HashMap<*const Table, ConstIdx>,
 }
 
 impl Consts {
@@ -88,10 +91,35 @@ impl Consts {
             Const::Int(n) => *self.ints.entry(*n).or_insert(next),
             Const::Float(f) => *self.floats.entry(f.to_bits()).or_insert(next),
             Const::Str(s) => *self.strs.entry(s.clone()).or_insert(next),
+            Const::List(_) => next,
         };
         if idx == next {
             self.values.push(value);
         }
+        idx
+    }
+
+    fn table(&mut self, table: &Rc<Table>) -> ConstIdx {
+        if let Some(&known) = self.tables.get(&Rc::as_ptr(table)) {
+            return known;
+        }
+        let (mut words, mut objects) = (Vec::new(), Vec::new());
+        for value in &table.values {
+            match value {
+                Value::Int(n) => words.push(*n),
+                Value::Float(n) => words.push(n.to_bits() as i64),
+                Value::Bool(is) => words.push((*is).into()),
+                Value::Str(text) => objects.push(self.add(Const::Str(text.clone()))),
+                Value::Table(table) => objects.push(self.table(table)),
+            }
+        }
+        let idx = self.add(Const::List(bytecode::Table {
+            of: table.of,
+            size: table.size as u32,
+            words,
+            objects,
+        }));
+        self.tables.insert(Rc::as_ptr(table), idx);
         idx
     }
 }
@@ -308,7 +336,7 @@ impl Emitter<'_> {
                         false => Instr::Set { to, at, part, src },
                     }
                 }
-                StmtKind::Push { list, values } => Instr::Push {
+                StmtKind::Push { list, values, .. } => Instr::Push {
                     list: self.reg(*list),
                     values: self.arg_list(values),
                 },
@@ -461,7 +489,7 @@ impl Emitter<'_> {
             },
             Rvalue::Float(f) => self.constant(dst, Const::Float(*f)),
             Rvalue::Bool(value) => Instr::LoadBool { dst, value: *value },
-            Rvalue::Str(s) => Instr::LoadStr {
+            Rvalue::Str(s) => Instr::LoadObject {
                 dst,
                 value: self.consts.add(Const::Str(s.clone())),
             },
@@ -473,7 +501,16 @@ impl Emitter<'_> {
                     (true, _) => Instr::Share { dst, src },
                 }
             }
-            Rvalue::New => Instr::New { dst },
+            Rvalue::Table(table) => Instr::LoadObject {
+                dst,
+                value: self.consts.table(table),
+            },
+            Rvalue::New | Rvalue::WithRoom(_) => Instr::New { dst },
+            Rvalue::Filled(count, values) => Instr::Fill {
+                dst,
+                count: self.reg(*count),
+                values: self.arg_list(values),
+            },
             Rvalue::Channel(size) => Instr::NewChannel {
                 dst,
                 size: self.reg(*size),
@@ -481,6 +518,12 @@ impl Emitter<'_> {
             Rvalue::Len(src) => Instr::Len {
                 dst,
                 src: self.reg(*src),
+            },
+            Rvalue::Number { from, at, form } => Instr::Unpack {
+                dst,
+                from: self.reg(*from),
+                at: self.reg(*at),
+                form: *form,
             },
             Rvalue::Find(from, key) => Instr::Find {
                 dst,

@@ -1,6 +1,7 @@
 //! The methods of Bytes. The C knows itself how many there are, and what is at a position.
 
 use cns_vm::bytes::{self, MakeBytes};
+use cns_vm::pack::Form;
 
 use crate::objects::{Blob, Items, List, ListKind, New, Own, Str, Text, for_c};
 use crate::or_stop;
@@ -59,5 +60,10 @@ for_c! {
 
     fn cns_list_to_bytes(numbers: Items<i64>) -> *mut Text {
         or_stop(New.of_numbers(numbers.slice()))
+    }
+
+    fn cns_pack_numbers(form: Str, numbers: Items<i64>) -> *mut Text {
+        let form = Form::read(form.str());
+        or_stop(New.packed(&form, numbers.slice()))
     }
 }

@@ -12,8 +12,11 @@ use cns_syntax::ast::{self, Ident};
 use cns_syntax::{Diagnostic, Program, Span};
 use cns_vm::{append_float, append_float32, calendar, decimal};
 
+use crate::arrays::{fixed, fixed_element, fixed_size};
 use crate::check::Checker;
-use crate::hir::{BinOp, Expr, ExprKind, Native, Type, UnOp, Whole, calculation, wrapping};
+use crate::hir::{
+    BinOp, Element, Expr, ExprKind, Method, Native, Step, Type, UnOp, Whole, calculation, wrapping,
+};
 use crate::types::{Types, builtin_name, is_builtin};
 
 /// The constants of all modules.
@@ -262,6 +265,25 @@ fn placed(value: &Expr, span: Span) -> Expr {
     }
 }
 
+/// The whole number that this is, if the compiler can calculate it.
+pub fn whole_value(expr: &Expr) -> Option<i64> {
+    match calculate(expr.clone()).ok()?.kind {
+        ExprKind::Int(value) => Some(value),
+        _ => None,
+    }
+}
+
+/// The field of a struct that is a value.
+fn field(of: Expr, index: usize) -> Option<Expr> {
+    match of.kind {
+        ExprKind::Struct(fields) => {
+            let mut fields = fields.into_iter();
+            Some(fields.find(|(at, _)| *at == index)?.1)
+        }
+        _ => None,
+    }
+}
+
 /// Turns this into a value without anything left to do.
 fn calculate(expr: Expr) -> Calculated<Expr> {
     let Expr { kind, ty, span } = expr;
@@ -271,7 +293,54 @@ fn calculate(expr: Expr) -> Calculated<Expr> {
         | ExprKind::Float(_)
         | ExprKind::Decimal(_)
         | ExprKind::Bool(_)
-        | ExprKind::Str(_) => kind,
+        | ExprKind::Str(_)
+        | ExprKind::Fixed(_) => kind,
+        ExprKind::List(values) if matches!(ty, Type::Array(_)) => {
+            let values: Calculated<Vec<Expr>> = all(values);
+            fixed(ExprKind::List(values?), ty, span)
+        }
+        ExprKind::Filled(value, size) => {
+            let value = Box::new(calculate(*value)?);
+            fixed(ExprKind::Filled(value, size), ty, span)
+        }
+        ExprKind::Element(element) => {
+            let Element { of, key, path } = *element;
+            let (of, key) = (calculate(of)?, calculate(key)?);
+            let (Some(size), ExprKind::Int(at)) = (fixed_size(&of), &key.kind) else {
+                return Err(Failed::Unknown(span));
+            };
+            let found = usize::try_from(*at).ok();
+            let Some(mut found) = found.and_then(|at| fixed_element(&of, at)).cloned() else {
+                let why = format!("there are only {size} elements");
+                return Err(Failed::Nothing(span, why));
+            };
+            for step in path {
+                let Step::Field(index) = step else {
+                    return Err(Failed::Unknown(span));
+                };
+                found = field(found, index).ok_or(Failed::Unknown(span))?;
+            }
+            found.kind
+        }
+        ExprKind::Method { on, base, args } => {
+            let base = calculate(*base)?;
+            let size = fixed_size(&base).ok_or(Failed::Unknown(span))?;
+            let args: Calculated<Vec<Expr>> = all(args);
+            match (on, &args?[..]) {
+                (Method::Len, _) => ExprKind::Int(size as i64),
+                (Method::Get, [at]) => {
+                    let ExprKind::Int(at) = at.kind else {
+                        return Err(Failed::Unknown(span));
+                    };
+                    let found = usize::try_from(at).ok();
+                    match found.and_then(|at| fixed_element(&base, at)) {
+                        Some(found) => ExprKind::Variant(0, vec![found.clone()]),
+                        None => ExprKind::Variant(1, Vec::new()),
+                    }
+                }
+                _ => return Err(Failed::Unknown(span)),
+            }
+        }
         ExprKind::Struct(fields) => {
             let fields = fields.into_iter();
             let fields = fields.map(|(at, value)| Ok((at, calculate(value)?)));
@@ -281,15 +350,13 @@ fn calculate(expr: Expr) -> Calculated<Expr> {
             let values: Calculated<Vec<Expr>> = all(values);
             ExprKind::Variant(which, values?)
         }
-        ExprKind::Field(base, index) => match calculate(*base)?.kind {
-            ExprKind::Struct(fields) => {
-                let field = fields.into_iter().find(|(at, _)| *at == index);
-                field.ok_or(Failed::Unknown(span))?.1.kind
-            }
-            _ => return Err(Failed::Unknown(span)),
-        },
+        ExprKind::Field(base, index) => {
+            let found = field(calculate(*base)?, index);
+            found.ok_or(Failed::Unknown(span))?.kind
+        }
         ExprKind::Unary(op, of) => unary(op, calculate(*of)?, span)?,
         ExprKind::Low(of) => convert(ConvertOp::Low, ty, &calculate(*of)?, span)?,
+        ExprKind::SwapBytes(of) => convert(ConvertOp::SwapBytes, ty, &calculate(*of)?, span)?,
         ExprKind::Wrapping(op, left, right) => whole(
             wrapping(op),
             ty,
@@ -554,6 +621,13 @@ fn same(a: &Expr, b: &Expr) -> Option<bool> {
             let field = |index| other.iter().find(|(at, _)| *at == index);
             let pairs = one.iter().map(|(at, a)| Some((a, &field(*at)?.1)));
             all(pairs.collect::<Option<Vec<_>>>()?)
+        }
+        (ExprKind::Fixed(one), ExprKind::Fixed(other)) => {
+            if let (ExprKind::Filled(a, _), ExprKind::Filled(b, _)) = (&one.kind, &other.kind) {
+                return same(a, b);
+            }
+            let pair = |at| Some((fixed_element(one, at)?, fixed_element(other, at)?));
+            all((0..fixed_size(one)?).map(pair).collect::<Option<_>>()?)
         }
         _ => order(a, b).map(|order| order == Some(Ordering::Equal)),
     }

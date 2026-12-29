@@ -1,4 +1,4 @@
-# CSBC and CSVM, version 19
+# CSBC and CSVM, version 20
 
 The instruction set is defined in one table in
 `crates/cns-bytecode/src/instr.rs`. This document covers what the table does not.
@@ -29,6 +29,9 @@ The instruction set is defined in one table in
   An element that is a struct or enum consists of several values, its parts. The
   words of all elements are stored in one piece and the objects in another, so a
   list of numbers is a plain array.
+- An Array is a List here. The compiler knows how many elements it has, and `Fill` makes one of elements that are all the same.
+- A List can also be a constant, as an Array in the source is. Its elements are in the file, or only one that all of them are the same as. The VM makes it once, when the program starts, and
+  `LoadObject` shares it. It can have Strings and other Lists in it, which are constants that come before it.
 - Instructions that pass or store a collection move it: the register counts as
   never written afterwards. `Share` shares it instead. A shared collection is copied
   when it is changed, so programs cannot tell. The compiler clears registers it is
@@ -65,6 +68,9 @@ The instruction set is defined in one table in
   Float32 is a Float that is rounded after each step. So nothing else has to know about them, such as Lists.
 - `Calc` calculates with small whole numbers and with bits, and `Convert` changes numbers into other ones. One byte of each says what to do, and for which type. All that
   they do is in `crates/cns-bytecode/src/whole.rs`, and the compiler uses the same code for constants. Int has faster instructions of its own for what it does most.
+- A struct with a [`Layout`](language.md#layout) is like any other one here. `Unpack` reads one number from Bytes, with a letter that says which: `H` is a UInt16, as in Python's `struct`.
+  For the other way, all numbers go into a List, and `PackNumbers` makes Bytes of them. It gets a text with all letters, such as `HHI512B`. Native programs read each number
+  directly, after they have looked once whether all of it is there.
 - `Sort` sorts a List of Ints as UInt64 if it is told so. Nothing else looks at numbers without knowing their type.
 - `Fail` stops the program, and names a constant with the text of the condition that is false.
 - `Stop` does this for `?` in a test. The constant has the text of what gives no value, and a register has a String that says what it
@@ -143,7 +149,7 @@ Little-endian. Lists and strings start with a u32 length.
 | version | u16 |
 | source files | list of names |
 | collection types | list of: tag byte (0 List, 1 Map, 2 Task, 3 Channel, 4 Link), key types for a Map, part types |
-| constants | list of: tag byte (0 Int, 1 Float, 2 String), then the value |
+| constants | list of: tag byte (0 Int, 1 Float, 2 String, 3 List), then the value. For a List, that is its type (u16), the number of elements (u32), and two lists: the words (8 bytes each) and the objects (u32 indices of constants) |
 | functions | list, see below |
 | entry | u16 function index |
 
@@ -170,6 +176,7 @@ trusts nothing in the file, and checks that:
 - every instruction gets operands of the right types, in the right file;
 - no register is read before it is written, or after a collection was moved out of
   it, on any path;
+- a List that is a constant has values that fit its type, and only objects that come before it;
 - no collection is stored in itself, so counting references is enough to free it. A Channel can be changed
   by all who share it, so its type may not lead back to itself;
 - execution cannot run past the end of a function;

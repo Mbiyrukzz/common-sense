@@ -2,6 +2,7 @@
 //! type. Producing one means the program is well typed.
 
 use std::collections::HashSet;
+use std::rc::Rc;
 
 pub use cns_bytecode::{Native, Whole, whole};
 use cns_syntax::Span;
@@ -16,6 +17,8 @@ pub type StructId = usize;
 pub type EnumId = usize;
 /// Index into `Program::lists`.
 pub type ListId = usize;
+/// Index into `Program::arrays`.
+pub type ArrayId = usize;
 /// Index into `Program::maps`.
 pub type MapId = usize;
 /// Index into `Program::tasks`.
@@ -49,6 +52,8 @@ pub enum Type {
     Struct(StructId),
     Enum(EnumId),
     List(ListId),
+    /// Always has the same number of elements, which is a part of the type.
+    Array(ArrayId),
     Map(MapId),
     Task(TaskId),
     Channel(ChannelId),
@@ -128,6 +133,7 @@ pub struct Program {
     pub structs: Vec<Struct>,
     pub enums: Vec<Enum>,
     pub lists: Vec<List>,
+    pub arrays: Vec<Array>,
     pub maps: Vec<Map>,
     pub tasks: Vec<Task>,
     pub channels: Vec<Channel>,
@@ -161,6 +167,7 @@ impl Program {
             structs: &self.structs,
             enums: &self.enums,
             lists: &self.lists,
+            arrays: &self.arrays,
             maps: &self.maps,
             tasks: &self.tasks,
             channels: &self.channels,
@@ -172,7 +179,7 @@ impl Program {
 #[derive(Debug)]
 pub struct Struct {
     pub fields: Vec<Field>,
-    /// True if it says that it is `Plain`, so that it is copied and has `==`.
+    /// True if it says that it is `Plain`, or has a `Layout`, so that it is copied and has `==`.
     pub plain: bool,
 }
 
@@ -205,6 +212,16 @@ pub struct Enum {
 pub struct List {
     pub item: Type,
     /// True if it contains a parameter, so that no value has this type.
+    pub is_open: bool,
+}
+
+#[derive(Debug)]
+pub struct Array {
+    /// Never contains a Task.
+    pub item: Type,
+    /// How many there are. At least 1.
+    pub size: usize,
+    /// As in `List`.
     pub is_open: bool,
 }
 
@@ -250,6 +267,7 @@ pub struct Compound<'a> {
     pub structs: &'a [Struct],
     pub enums: &'a [Enum],
     pub lists: &'a [List],
+    pub arrays: &'a [Array],
     pub maps: &'a [Map],
     pub tasks: &'a [Task],
     pub channels: &'a [Channel],
@@ -311,6 +329,7 @@ impl Compound<'_> {
                     left.extend(variants.flat_map(|variant| &variant.payload));
                 }
                 Type::List(id) => left.push(self.lists[id].item),
+                Type::Array(id) => left.push(self.arrays[id].item),
                 Type::Map(id) => left.push(self.maps[id].value),
                 Type::Task(id) => left.push(self.tasks[id].result),
                 Type::Channel(id) => left.push(self.channels[id].item),
@@ -368,6 +387,8 @@ pub enum Constraint {
     Equal,
     /// To be copied when it is used, and `Equal`. Declared structs say so themselves.
     Plain,
+    /// To be kept in memory in the same way as C does it. Also `Plain`. Only declared structs can say this.
+    Layout,
     /// To be the key of a Map. Also `Plain`.
     Key,
     /// `<` and the like, and sorting. Also `Plain`.
@@ -389,9 +410,10 @@ pub enum Constraint {
 
 impl Constraint {
     /// Those that every program can name.
-    pub const ALL: [(&str, Constraint); 8] = [
+    pub const ALL: [(&str, Constraint); 9] = [
         ("Equal", Constraint::Equal),
         ("Plain", Constraint::Plain),
+        ("Layout", Constraint::Layout),
         ("Key", Constraint::Key),
         ("Sortable", Constraint::Sortable),
         ("Number", Constraint::Number),
@@ -404,7 +426,11 @@ impl Constraint {
     pub fn is_for_types(self) -> bool {
         matches!(
             self,
-            Constraint::Plain | Constraint::ToJson | Constraint::FromJson | Constraint::Row
+            Constraint::Plain
+                | Constraint::Layout
+                | Constraint::ToJson
+                | Constraint::FromJson
+                | Constraint::Row
         )
     }
 
@@ -414,7 +440,7 @@ impl Constraint {
             || matches!(
                 (self, other),
                 (Plain, Equal)
-                    | (Key | Sortable, Plain | Equal)
+                    | (Key | Sortable | Layout, Plain | Equal)
                     | (Number, Sortable | Plain | Equal | Text)
             )
     }
@@ -569,11 +595,11 @@ pub enum StmtKind {
         end: Expr,
         body: Vec<Stmt>,
     },
-    /// Goes over the List or Map as it is when the loop starts. With a Channel,
+    /// Goes over the List, Array or Map as it is when the loop starts. With a Channel,
     /// receives values until it is closed.
     ForEach {
         items: Expr,
-        /// The variable for the position in a List, or the key in a Map.
+        /// The variable for the position in a List or Array, or the key in a Map.
         key: Option<LocalId>,
         item: Option<LocalId>,
         body: Vec<Stmt>,
@@ -607,7 +633,7 @@ pub enum ExprKind {
     Place(Place),
     /// Takes a value that `moves` out of a place, which cannot be used afterwards.
     Move(Place),
-    /// Reads an element of a List or Map, or a part of one.
+    /// Reads an element of a List, Array or Map, or a part of one.
     Element(Box<Element>),
     /// What the target of a `SetElement` held before.
     Old,
@@ -619,7 +645,13 @@ pub enum ExprKind {
     Struct(Vec<(usize, Expr)>),
     /// A new enum: which variant, and the values that come with it.
     Variant(usize, Vec<Expr>),
+    /// A new List, or an Array with as many elements as it has to have.
     List(Vec<Expr>),
+    /// An Array in which each element is this, and how many there are.
+    Filled(Box<Expr>, usize),
+    /// An Array that is, or is in, a constant: a `List` or `Filled`, in which everything is calculated. Its
+    /// uses share it, as it can be large.
+    Fixed(Rc<Expr>),
     /// Keys and values, in evaluation order.
     Map(Vec<(Expr, Expr)>),
     /// A built-in method. If it changes the List or Map, its base has a `root`.
@@ -669,8 +701,14 @@ pub enum ExprKind {
     ToFloat(Box<Expr>),
     /// The whole number that has the lowest bits of this one.
     Low(Box<Expr>),
+    /// The whole number with the same bytes in the opposite order.
+    SwapBytes(Box<Expr>),
     /// Adds, subtracts or multiplies two whole numbers of a type, of which only the lowest bits count.
     Wrapping(BinOp, Box<Expr>, Box<Expr>),
+    /// The Bytes of a value that has a `Layout`.
+    ToBytes(Box<Expr>),
+    /// The other way: from these Bytes, starting at this position. Gives an Option.
+    FromBytes(Box<Expr>, Box<Expr>),
     /// Calls a function of the VM. It only reads its arguments, and gives
     /// something new.
     Native(Native, Vec<Expr>),
@@ -681,7 +719,7 @@ pub enum ExprKind {
 
 #[derive(Clone, Debug)]
 pub struct Element {
-    /// The List or Map.
+    /// The List, Array or Map.
     pub of: Expr,
     /// The position or key.
     pub key: Expr,
@@ -706,6 +744,8 @@ pub enum Method {
     TakeOut,
     Keys,
     Values,
+    /// On an Array.
+    ToList,
     /// On a List of something that has `<`.
     Sort,
     /// On a List of String.
@@ -728,7 +768,7 @@ impl Method {
         use Method::*;
         match self {
             Push | Insert | Pop | RemoveAt | RemoveKey | TakeOut | Sort => true,
-            Len | Get | Has | Keys | Values | Join => false,
+            Len | Get | Has | Keys | Values | ToList | Join => false,
             WaitAll | WaitAllOk | Send | Receive | Close => false,
         }
     }
@@ -921,6 +961,9 @@ impl Expr {
             }
             ExprKind::Copy(inner)
             | ExprKind::Field(inner, _)
+            | ExprKind::Filled(inner, _)
+            | ExprKind::SwapBytes(inner)
+            | ExprKind::ToBytes(inner)
             | ExprKind::Try(inner, _)
             | ExprKind::Unary(_, inner)
             | ExprKind::Wait(inner)
@@ -932,6 +975,7 @@ impl Expr {
             | ExprKind::ToInt(inner)
             | ExprKind::ToFloat(inner)
             | ExprKind::Low(inner) => inner.walk(visit),
+            ExprKind::Fixed(inner) => inner.walk(visit),
             ExprKind::Struct(fields) => fields.iter().for_each(|(_, value)| value.walk(visit)),
             ExprKind::Variant(_, values)
             | ExprKind::List(values)
@@ -954,6 +998,7 @@ impl Expr {
             }
             | ExprKind::Binary(_, first, second)
             | ExprKind::Wrapping(_, first, second)
+            | ExprKind::FromBytes(first, second)
             | ExprKind::WaitAtMost(first, second) => {
                 first.walk(visit);
                 second.walk(visit);
@@ -1017,6 +1062,7 @@ impl Expr {
             | ExprKind::Decimal(_)
             | ExprKind::Bool(_)
             | ExprKind::Str(_)
+            | ExprKind::Fixed(_)
             | ExprKind::Failure
             | ExprKind::Old => {}
             ExprKind::Element(element) => {
@@ -1042,6 +1088,9 @@ impl Expr {
             ExprKind::Move(place) => visit(Action::Moves(place)),
             ExprKind::Copy(inner)
             | ExprKind::Field(inner, _)
+            | ExprKind::Filled(inner, _)
+            | ExprKind::SwapBytes(inner)
+            | ExprKind::ToBytes(inner)
             | ExprKind::Unary(_, inner)
             | ExprKind::Print(inner)
             | ExprKind::Wait(inner)
@@ -1054,6 +1103,7 @@ impl Expr {
             | ExprKind::Low(inner) => inner.actions(visit),
             ExprKind::Binary(_, a, b)
             | ExprKind::Wrapping(_, a, b)
+            | ExprKind::FromBytes(a, b)
             | ExprKind::WaitAtMost(a, b) => {
                 a.actions(visit);
                 b.actions(visit);

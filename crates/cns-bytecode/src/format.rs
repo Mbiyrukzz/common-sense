@@ -4,11 +4,13 @@
 use std::fmt;
 
 use crate::instr::Operand;
-use crate::{Collection, CollectionIdx, Const, Files, FuncIdx, Function, Instr, Module, Pos, Ty};
+use crate::{
+    Collection, CollectionIdx, Const, Files, FuncIdx, Function, Instr, Module, Pos, Table, Ty,
+};
 
 pub const MAGIC: [u8; 4] = *b"CSBC";
 /// Changes whenever the encoding or an instruction's meaning changes.
-pub const VERSION: u16 = 19;
+pub const VERSION: u16 = 20;
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct DecodeError {
@@ -54,6 +56,15 @@ pub fn encode(module: &Module) -> Vec<u8> {
         Const::Str(s) => {
             out.push(2);
             write_str(out, s);
+        }
+        Const::List(table) => {
+            out.push(3);
+            table.of.write(out);
+            table.size.write(out);
+            write_list(out, &table.words, |out, word| {
+                out.extend_from_slice(&word.to_le_bytes());
+            });
+            write_list(out, &table.objects, |out, object| object.write(out));
         }
     });
     write_list(&mut out, &module.funcs, |out, func| {
@@ -104,6 +115,12 @@ pub fn decode(bytes: &[u8]) -> Result<Module, DecodeError> {
                 0 => Const::Int(i64::from_le_bytes(r.array()?)),
                 1 => Const::Float(f64::from_bits(u64::from_le_bytes(r.array()?))),
                 2 => Const::Str(r.string()?),
+                3 => Const::List(Table {
+                    of: Operand::read(r)?,
+                    size: Operand::read(r)?,
+                    words: r.list(|r| Ok(i64::from_le_bytes(r.array()?)))?,
+                    objects: r.list(Operand::read)?,
+                }),
                 _ => return Err(r.error("unknown constant type")),
             })
         })?,

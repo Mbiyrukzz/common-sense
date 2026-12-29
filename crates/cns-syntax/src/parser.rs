@@ -643,7 +643,10 @@ impl<'t> Parser<'t, '_> {
             let open = p.pos;
             if p.eat(&Tok::Lt) {
                 loop {
-                    args.push(p.ty()?);
+                    args.push(match p.size() {
+                        Some(size) => size,
+                        None => p.ty()?,
+                    });
                     if !p.eat(&Tok::Comma) {
                         break;
                     }
@@ -655,8 +658,28 @@ impl<'t> Parser<'t, '_> {
                 name,
                 args,
                 func: None,
+                number: None,
                 span,
             })
+        })
+    }
+
+    /// The number in `Array<Int, 80>`, if there is one next.
+    fn size(&mut self) -> Option<TypeExpr> {
+        let Tok::Int(number) = *self.peek() else {
+            return None;
+        };
+        let span = self.advance().span;
+        let name = Ident {
+            name: number.to_string(),
+            span,
+        };
+        Some(TypeExpr {
+            name: Path { module: None, name },
+            args: Vec::new(),
+            func: None,
+            number: Some(number),
+            span,
         })
     }
 
@@ -694,6 +717,7 @@ impl<'t> Parser<'t, '_> {
             name: Path { module: None, name },
             args,
             func: Some(modes),
+            number: None,
             span,
         })
     }

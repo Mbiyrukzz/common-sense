@@ -1,6 +1,7 @@
 //! Name resolution and type checking: syntax tree in, checked program out.
 
 pub mod allow;
+mod arrays;
 mod channels;
 mod check;
 mod choices;

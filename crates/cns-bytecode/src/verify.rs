@@ -17,7 +17,7 @@ use std::fmt;
 
 use crate::{
     ArgsIdx, Collection, Const, ConstIdx, Files, FuncIdx, Function, Instr, Kind, MAX_PARTS,
-    MAX_REGS, Module, Reg, Ty,
+    MAX_REGS, Module, Reg, Table, Ty,
 };
 
 /// A module that passed verification. Only [`verify`] can create one.
@@ -58,6 +58,7 @@ pub fn verify(module: Module) -> Result<VerifiedModule, VerifyError> {
     };
     let entry_error = |message| error("(entry)", message);
     check_collections(&module).map_err(|message| error("(types)", message))?;
+    check_consts(&module).map_err(|message| error("(constants)", message))?;
     let entry = module
         .funcs
         .get(module.entry.idx())
@@ -117,6 +118,42 @@ fn check_collections(module: &Module) -> Result<(), &'static str> {
         true => Err("a Channel can carry a Channel of the same type"),
         false => Ok(()),
     }
+}
+
+fn check_consts(module: &Module) -> Result<(), &'static str> {
+    for (i, value) in module.consts.iter().enumerate() {
+        let Const::List(table) = value else { continue };
+        let Some(Collection::List(parts)) = module.collections.get(table.of.idx()) else {
+            return Err("a constant List needs the type of one");
+        };
+        let (count, given) = (parts.count(), (table.words.len(), table.objects.len()));
+        // A List has at least one part, so not both of these are always 0.
+        let has = |size: usize| {
+            let wanted = |count: usize| count.checked_mul(size);
+            wanted(count.words) == Some(given.0) && wanted(count.objects) == Some(given.1)
+        };
+        if !has(table.size as usize) && !has(1) {
+            return Err("a constant List has a wrong number of values");
+        }
+        let mut words = table.words.iter().zip(parts.words.iter().cycle());
+        if words.any(|(word, ty)| *ty == Ty::Bool && !(0..=1).contains(word)) {
+            return Err("a constant List has a Bool that is none");
+        }
+        // As each only has those before it, none is in itself.
+        let fits = |object: &ConstIdx, ty: &Ty| {
+            let found = module.consts[..i].get(object.idx());
+            match (found, ty) {
+                (Some(Const::Str(_)), Ty::Str) => true,
+                (Some(Const::List(Table { of, .. })), Ty::Collection(ty)) => of == ty,
+                _ => false,
+            }
+        };
+        let mut objects = table.objects.iter().zip(parts.objects.iter().cycle());
+        if !objects.all(|(object, ty)| fits(object, ty)) {
+            return Err("a constant List has another constant that does not fit");
+        }
+    }
+    Ok(())
 }
 
 /// True if the values of some Channel can have one of the same type in them. That
@@ -341,12 +378,13 @@ impl<'m> Checker<'m> {
                 self.expect_file(reg, true)?;
                 self.reg(reg).map(|_| ())
             }
-            LoadConst { dst, value } | LoadStr { dst, value } => {
-                self.expect_file(dst, matches!(instr, LoadStr { .. }))?;
+            LoadConst { dst, value } | LoadObject { dst, value } => {
+                self.expect_file(dst, matches!(instr, LoadObject { .. }))?;
                 match self.module.consts.get(value.idx()) {
                     Some(Const::Int(_)) => self.expect(dst, Ty::Int),
                     Some(Const::Float(_)) => self.expect(dst, Ty::Float),
                     Some(Const::Str(_)) => self.expect(dst, Ty::Str),
+                    Some(Const::List(table)) => self.expect(dst, Ty::Collection(table.of)),
                     None => Err(format!("{value} does not exist")),
                 }
             }
@@ -499,6 +537,16 @@ impl<'m> Checker<'m> {
             Insert { list, at, values } => {
                 self.expect(at, Ty::Int)?;
                 self.expect_list(values, self.expect_list_type(list)?)
+            }
+            Unpack {
+                dst,
+                from,
+                at,
+                form,
+            } => all(&[(dst, form.ty()), (from, Ty::Bytes), (at, Ty::Int)]),
+            Fill { dst, count, values } => {
+                self.expect(count, Ty::Int)?;
+                self.expect_list(values, self.expect_list_type(dst)?)
             }
             Put { map, key, values } => {
                 let [types, value] = self.expect_map(map)?;
@@ -685,7 +733,7 @@ impl<'m> Checker<'m> {
         };
         match instr {
             LoadConst { dst, .. }
-            | LoadStr { dst, .. }
+            | LoadObject { dst, .. }
             | LoadInt { dst, .. }
             | LoadBool { dst, .. }
             | New { dst } => access(Regs::None, Regs::One([dst])),
@@ -721,6 +769,12 @@ impl<'m> Checker<'m> {
             | EqStr { dst, a, b }
             | LtStr { dst, a, b }
             | LeStr { dst, a, b }
+            | Unpack {
+                dst,
+                from: a,
+                at: b,
+                ..
+            }
             | Get {
                 dst,
                 from: a,
@@ -831,6 +885,11 @@ impl<'m> Checker<'m> {
                 reads: Regs::Two([list, at]),
                 moves: element(list, values),
                 writes: Regs::None,
+            },
+            Fill { dst, count, values } => Access {
+                reads: Regs::One([count]),
+                moves: element(dst, values),
+                writes: Regs::One([dst]),
             },
             Put { map, key, values } => Access {
                 reads: search(map, key),
@@ -1006,7 +1065,7 @@ impl RegSet {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{CollectionIdx, ConstIdx, Native, Target, decode, encode};
+    use crate::{CollectionIdx, ConstIdx, Native, Number, Target, decode, encode};
 
     const R0: Reg = Reg::word(0);
     const R1: Reg = Reg::word(1);
@@ -1057,7 +1116,7 @@ mod tests {
     #[test]
     fn accepts_valid_code_and_round_trips() {
         let code = vec![
-            Instr::LoadStr {
+            Instr::LoadObject {
                 dst: O0,
                 value: ConstIdx(0),
             },
@@ -1067,6 +1126,123 @@ mod tests {
         let module = module(vec![func(vec![Ty::Str], code)]);
         assert_eq!(decode(&encode(&module)), Ok(module.clone()));
         assert!(verify(module).is_ok());
+    }
+
+    #[test]
+    fn numbers_are_read_from_bytes() {
+        let unpack = |dst, letter| Instr::Unpack {
+            dst,
+            from: O0,
+            at: R0,
+            form: Number::from_letter(letter).unwrap(),
+        };
+        let with = |code: Vec<Instr>| {
+            let mut main = func(vec![Ty::Int, Ty::Float, Ty::Bytes, Ty::Str], code);
+            main.args = vec![O1, O0];
+            module(vec![main])
+        };
+        let text = Instr::LoadObject {
+            dst: O1,
+            value: ConstIdx(0),
+        };
+        let bytes = Instr::Native {
+            func: Native::StringToBytes,
+            args: ArgsIdx(0),
+            results: ArgsIdx(1),
+        };
+        let at = Instr::LoadInt { dst: R0, value: 1 };
+        let good = with(vec![
+            text,
+            bytes,
+            at,
+            unpack(R0, b'H'),
+            unpack(R1, b'f'),
+            RET,
+        ]);
+        assert_eq!(decode(&encode(&good)), Ok(good.clone()));
+        assert!(verify(good).is_ok());
+        let code = vec![text, bytes, at, unpack(R0, b'd'), RET];
+        rejects(with(code), "r0 is Int, expected Float");
+        let code = vec![text, bytes, at, unpack(R1, b'q'), RET];
+        rejects(with(code), "r1 is Float, expected Int");
+        rejects(
+            with(vec![at, unpack(R0, b'q'), RET]),
+            "o0 is read before it is written",
+        );
+        rejects(with(vec![text, bytes, unpack(R1, b'd'), RET]), "r0 is read");
+        // There is no such letter.
+        let mut code = encode(&with(vec![text, bytes, at, unpack(R0, b'H'), RET]));
+        let letter = code.iter().rposition(|&byte| byte == b'H').unwrap();
+        code[letter] = b'x';
+        assert!(decode(&code).is_err());
+    }
+
+    #[test]
+    fn checks_lists_that_are_constants() {
+        let code = |value| {
+            let load = Instr::LoadObject {
+                dst: O0,
+                value: ConstIdx(value),
+            };
+            vec![load, Instr::Return { values: ArgsIdx(0) }]
+        };
+        let with = |table: Table, more: Vec<Const>| {
+            let numbers = Ty::Collection(CollectionIdx(2));
+            let texts = Ty::Collection(CollectionIdx(3));
+            let ty = Ty::Collection(table.of);
+            let mut module = module(vec![func(vec![ty], code(more.len() as u32 + 1))]);
+            let of = |parts: &[Ty]| Collection::List(Files::sort(parts.iter().copied()));
+            module.collections.extend([
+                of(&[Ty::Int, Ty::Bool]),
+                of(&[Ty::Str]),
+                of(&[numbers, texts]),
+            ]);
+            module.consts.extend(more);
+            module.consts.push(Const::List(table));
+            module
+        };
+        let table = |of: u16, size: u32, words: &[i64], objects: &[u32]| Table {
+            of: CollectionIdx(of),
+            size,
+            words: words.to_vec(),
+            objects: objects.iter().map(|&at| ConstIdx(at)).collect(),
+        };
+        let accepts = |module: Module| {
+            assert_eq!(decode(&encode(&module)), Ok(module.clone()));
+            verify(module).unwrap();
+        };
+        accepts(with(table(2, 2, &[5, 0, -7, 1], &[]), vec![]));
+        accepts(with(table(2, 1000, &[5, 1], &[]), vec![]));
+        accepts(with(table(2, 0, &[], &[]), vec![]));
+        accepts(with(table(3, 2, &[], &[0, 0]), vec![]));
+        accepts(with(table(3, 900, &[], &[0]), vec![]));
+        let parts = || {
+            [table(2, 1, &[5, 0], &[]), table(3, 1, &[], &[0])]
+                .map(Const::List)
+                .to_vec()
+        };
+        accepts(with(table(4, 1, &[], &[1, 2]), parts()));
+
+        let wrong = "wrong number of values";
+        rejects(with(table(2, 2, &[5, 0, 7], &[]), vec![]), wrong);
+        rejects(with(table(2, 2, &[5, 0], &[0]), vec![]), wrong);
+        rejects(with(table(2, 0, &[5], &[]), vec![]), wrong);
+        rejects(with(table(2, 3, &[5, 0, 7, 1], &[]), vec![]), wrong);
+        rejects(with(table(2, 1, &[5, 2], &[]), vec![]), "Bool");
+        let other = "does not fit";
+        rejects(with(table(3, 1, &[], &[9]), vec![]), other);
+        // Itself, and one that comes after it.
+        rejects(with(table(3, 1, &[], &[1]), vec![]), other);
+        rejects(with(table(3, 1, &[], &[1]), vec![Const::Int(1)]), other);
+        rejects(with(table(4, 1, &[], &[2, 1]), parts()), other);
+        // A Map, and nothing.
+        rejects(with(table(1, 1, &[1, 1], &[]), vec![]), "type of one");
+        let mut unknown = with(table(3, 1, &[], &[0]), vec![]);
+        unknown.consts[1] = Const::List(table(9, 1, &[], &[0]));
+        rejects(unknown, "type of one");
+        let mut confused = with(table(3, 1, &[], &[0]), vec![]);
+        confused.funcs[0].regs.objects[0] = Ty::Collection(CollectionIdx(2));
+        rejects(confused, "expected c3");
     }
 
     #[test]
@@ -1086,7 +1262,7 @@ mod tests {
             vec![Instr::Print { src: O1 }, ret],
             "o1 does not",
         );
-        let load = Instr::LoadStr {
+        let load = Instr::LoadObject {
             dst: O0,
             value: ConstIdx(9),
         };
@@ -1128,7 +1304,7 @@ mod tests {
             Instr::Move { dst: R0, src: R1 },
             Instr::Clear { reg: R0 },
             Instr::LoadConst { dst: O0, value },
-            Instr::LoadStr { dst: R0, value },
+            Instr::LoadObject { dst: R0, value },
             Instr::Get {
                 dst: O0,
                 from: map,
@@ -1297,6 +1473,27 @@ mod tests {
         assert_eq!(decode(&encode(&good)), Ok(good.clone()));
         assert!(verify(good).is_ok());
 
+        // Those that are moved into a new one leave their register before it is written.
+        let count = Instr::LoadInt { dst: R0, value: 3 };
+        let fill = |dst| Instr::Fill {
+            dst,
+            count: R0,
+            values: ArgsIdx(0),
+        };
+        for dst in [O0, O1] {
+            let code = vec![count, new(O1), fill(dst), RET];
+            let good = with_args(vec![Ty::Int, TREE, TREE], vec![O1], code);
+            assert_eq!(decode(&encode(&good)), Ok(good.clone()));
+            assert!(verify(good).is_ok());
+        }
+        let regs = || vec![Ty::Int, TREE, TREE];
+        let code = vec![new(O1), fill(O0), RET];
+        rejects(with_args(regs(), vec![O1], code), "r0 is read");
+        let code = vec![count, new(O1), fill(O0), fill(O0), RET];
+        rejects(with_args(regs(), vec![O1], code), "o1 is read");
+        let code = vec![count, fill(O0), RET];
+        rejects(with_args(regs(), vec![R0], code), "r0");
+
         let code = vec![new(O0), new(O1), push, push, RET];
         rejects(with_args(vec![TREE, TREE], vec![O1], code), "o1 is read");
         // A list inside itself would never be freed.
@@ -1403,7 +1600,7 @@ mod tests {
 
     #[test]
     fn checks_the_signature_of_native_functions() {
-        let load = |dst| Instr::LoadStr {
+        let load = |dst| Instr::LoadObject {
             dst,
             value: ConstIdx(0),
         };
@@ -1451,7 +1648,7 @@ mod tests {
             value,
         };
         let build = |list: Collection, map: Collection, result: Ty| {
-            let load = Instr::LoadStr {
+            let load = Instr::LoadObject {
                 dst: O0,
                 value: ConstIdx(0),
             };
@@ -1683,7 +1880,7 @@ mod tests {
             text: ConstIdx(text),
             why,
         };
-        let load = Instr::LoadStr {
+        let load = Instr::LoadObject {
             dst: O0,
             value: ConstIdx(1),
         };

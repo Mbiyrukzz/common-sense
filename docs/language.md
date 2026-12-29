@@ -260,8 +260,8 @@ print(names[Place { x: 1, y: 2 }])  // the door
 - It is copied when it is used, like an Int, so there is no need for `copy(...)`.
 - `==` and `!=` compare all its fields. There is no `<`.
 - It can be the [key of a Map](#maps) if each of its fields can be one. A Float, a Float32 or a Decimal cannot.
-- All its fields have to be `Plain` as well: numbers, Bool, String, Bytes, dates and times, enums without values, and other
-  structs that say so. With a List in it, for example, copying could take long, so that has to be written out.
+- All its fields have to be `Plain` as well: numbers, Bool, String, Bytes, dates and times, enums without values, other
+  structs that say so, and [arrays](#arrays) of these. With a List in it, for example, copying could take long, so that has to be written out.
 - A generic struct needs parameters that are `Plain`, as in `struct Line<T: Plain>: Plain { from: T, to: T }`.
 
 ## Enums
@@ -441,6 +441,72 @@ pages.sort()
 - If none of two is before the other, they stay in their order.
 - This order is only for `sort`. To compare two of them elsewhere, call `is_before`, as `<` does not work on them. So a function with
   [`T: Sortable`](#generic-functions-and-types) does not take them either.
+
+## Arrays
+
+An Array has a fixed number of elements, which is a part of its type:
+
+```
+const WIDTH = 80
+
+var line: Array<UInt8, WIDTH> = Array.filled(32)    // the same everywhere
+line[0] = 65
+print(line.len())                                   // 80
+
+let days: Array<Int, 3> = [31, 28, 31]
+for i, count in days { print("${i}: ${count}") }
+```
+
+Most programs only need a List. An Array is for what never changes its size, such as a line of a screen, a board, or a table that stands in a [constant](#constants).
+
+- The size is a number from 1 to 16,777,216, or a constant. That can be calculated from whole numbers and other such constants: `const CELLS = WIDTH * HEIGHT`.
+- `[1, 2, 3]` is an Array where one is needed, and has to have as many elements. Everywhere else, it is a List.
+- `line[80]` is an error of the compiler. `line[i]` stops the program if there is no such element, as with a List.
+- **It is copied when it is used, if its elements are.** Then it also has `==`, and can be in a [`Plain`](#plain-structs) struct. In fact, the elements are
+  only copied once one of the two changes. An Array of Lists belongs to [one owner](#ownership), as they do.
+- It cannot have a Task in it, or be the key of a Map. It has no form in [JSON](#json): use a List for that.
+
+| Method | Does |
+|---|---|
+| `len()` | number of elements |
+| `get(i)` | `Some(element)`, or `None` |
+| `to_list()` | a List with the same elements |
+| `to_bytes()` | its [Bytes](#bytes), if the elements are numbers or have a [`Layout`](#layout) |
+
+A function can take an Array of any type, but not of any size: `fn first<T: Plain>(items: Array<T, 3>) -> T`.
+
+Natively, each element only has as many bytes as it needs, also as part of a struct: 1 for a UInt8, and 4 for a Float32. In the VM, each number has 8.
+
+### Layout
+
+Files, networks and devices have numbers in an order that somebody else has chosen. `Layout` says that a struct looks in memory exactly as it is written:
+
+```
+struct Header: Layout {
+    kind: UInt16
+    flags: UInt16
+    size: UInt32
+}
+
+fn size_of(file: Bytes) -> Option<UInt32> {
+    let header = Header.from_bytes(file, 0)?
+    return Some(header.size)
+}
+```
+
+| | |
+|---|---|
+| `Header.from_bytes(bytes, at)` | the Header that starts at this position, or `None` if not all of it is there |
+| `header.to_bytes()` | the other way |
+| `Header.SIZE` | how many bytes it has, here 8 |
+
+- Its fields are whole numbers, Float, Float32, arrays of these, and other structs with a `Layout`. It is `Plain` as well. A Bool or an enum cannot be in it, as a
+  byte can also be something else: use a UInt8, and a method that says what it means.
+- They come in the order in which they are written, at the places where C has them: a UInt32 at a multiple of 4, and an Int at one of 8. If that leaves a gap, the compiler says so,
+  and what to write there: `gap: Array<UInt8, 2>`.
+- The lowest byte comes first. In network formats and some files, it is the other way around: `header.size.swap_bytes()` is the number with its bytes in the opposite order.
+  All [whole numbers](#small-numbers) have this.
+- A struct with type parameters cannot have a `Layout`.
 
 ## Maps
 
@@ -860,7 +926,7 @@ has to be able to do:
 
 | Constraint | Allows | Types |
 |---|---|---|
-| `T: Equal` | `==` `!=` | numbers, Bool, String, Bytes, dates and times, enums without values, [`Plain` structs](#plain-structs) |
+| `T: Equal` | `==` `!=` | numbers, Bool, String, Bytes, dates and times, enums without values, [`Plain` structs](#plain-structs), [arrays](#arrays) of these |
 | `T: Plain` | values are copied when used, `==` `!=` | the same |
 | `T: Key` | keys of a Map, all of `Plain` | whole numbers, Bool, String, Bytes, dates and times, enums without values, `Plain` structs of these |
 | `T: Sortable` | `<` `<=` `>` `>=`, `sort` on a List, all of `Plain` | numbers, String, dates and times. For others, it is only for [`sort`](#sorting) |
@@ -1232,7 +1298,8 @@ contain itself only by way of a List or Map, as in
 `struct Folder { folders: List<Folder> }`. A type holds at most 256 values,
 counting everything inside it and every variant, and nests at most 32 levels. A Decimal
 counts as two.
-What is in a List, Map or Channel does not count. A program has at most 64 MiB of source.
+What is in a List, Map or Channel does not count, and an Array counts like one of its elements. A struct with a
+[`Layout`](#layout) has at most 16 MiB. A program has at most 64 MiB of source.
 
 A type written with all its parts, such as `Map<String, List<Int>>`, nests at most
 32 levels and names at most 200 types. A program uses at most 10,000 different
@@ -1243,7 +1310,7 @@ an error.
 
 ## Ownership
 
-Every struct, Sql, List and Map has one owner, except [`Plain` structs](#plain-structs), and so has every enum with one of these
+Every struct, Sql, List and Map has one owner, except [`Plain` structs](#plain-structs), and so has every enum or [Array](#arrays) with one of these
 somewhere inside, such as `Option<User>`. Storing it in another variable or field, returning
 it, or passing it to a `take` parameter moves it, and the old variable can no
 longer be used:
@@ -1334,10 +1401,22 @@ Others can use it with `pub`: `game.LONGEST_WAIT`.
 | Duration, Date | `Duration.minutes(2)` and the others like it, `Date.new(2028, 2, 29)` |
 | [functions](#functions-as-values) | their names |
 | [`Plain`](#plain-structs) structs, and enums, Options and Results that hold only what is in this table | other constants, also of other files, and their fields |
+| [arrays](#arrays) of all these | `[1, 2, 3]`, `Array.filled(0)`, and `len()`, `get(i)` and the elements of other constants |
 | | `to_int`, `to_float` and the others like it, `to_string`, and what [small numbers](#small-numbers) have, such as `UInt8.low(n)` |
 
 Nothing else can be called, and there is no `if` or `match`. There are no constants of Bytes yet. A List, a Map and all that belongs to somebody cannot be constants, as each use would have to copy them.
 A function that returns one does the same, and shows that it makes a new one each time.
+
+An Array is there once, however often its name is used:
+
+```
+const TILES: Array<Tile, 2> = [
+    Tile { char: "#", is_open: false },
+    Tile { char: ".", is_open: true },
+]
+
+struct Tile: Plain { char: String, is_open: Bool }
+```
 
 A constant cannot change. A variable with the same name hides it, as in an inner block. By custom, constants are written in capitals, but `cns` does not ask for it.
 
@@ -1503,6 +1582,7 @@ let more = red + 56          // stops the program
 | `to_float32(n)` | the nearest Float32, from the same types |
 | `UInt8.low(n)`, `Int32.low(n)` and so on, also `Int.low(n)` | only the lowest bits of a whole number, so `UInt8.low(300)` is 44. This always works |
 | `a.wrapping_add(b)`, `wrapping_sub`, `wrapping_mul` | the same as `+`, `-` and `*`, but it goes around at the end: 250 and 10 give 4 in a UInt8. This is for checksums and random numbers. Int has it too |
+| `n.swap_bytes()` | the number with its bytes in the opposite order, for formats in which the highest one comes first, see [`Layout`](#layout). Int has it too |
 
 `to_int`, `to_float`, `to_decimal` and `to_string` take them as well.
 
@@ -2673,9 +2753,9 @@ These stop the program and show the active calls:
 | R0005 | String or Bytes longer than 64 MiB |
 | R0006 | Budget from `--budget` spent, also by a query that takes too long |
 | R0007 | Output could not be written |
-| R0008 | No element at this position of a List, or no byte at this one of Bytes |
+| R0008 | No element at this position of a List or Array, or no byte at this one of Bytes |
 | R0009 | Key missing from a Map |
-| R0010 | Strings, Bytes, lists, maps, channels, rows of a database and requests on their way need more memory than allowed: 1 GiB, or what `--memory` says |
+| R0010 | Strings, Bytes, lists, arrays, maps, channels, rows of a database and requests on their way need more memory than allowed: 1 GiB, or what `--memory` says |
 | R0011 | No such positions in a String, Bytes or List for `slice` |
 | R0012 | `split` or `replace` looking for an empty String |
 | R0013 | Decimal result with too many digits |

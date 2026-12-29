@@ -212,14 +212,25 @@ impl Checker<'_, '_> {
             let want = want.filter(|_| is_open(left));
             return (self.value(left, want), self.value(right, None));
         }
-        match (is_open(left), is_open(right)) {
+        // In a comparison, this also goes for an Array.
+        let is_array = |expr: &ast::Expr| match &expr.kind {
+            ast::ExprKind::List(_) => op.is_question(),
+            ast::ExprKind::MethodCall { base, .. } => op.is_question() && self.names_array(base),
+            _ => false,
+        };
+        let arrays = (is_array(left), is_array(right));
+        // Any other type would only make a message about `[]` worse.
+        let wanted = |of: Type, is_array: bool| {
+            Some(of).filter(|ty| !is_array || matches!(ty, Type::Array(_)))
+        };
+        match (is_open(left) || arrays.0, is_open(right) || arrays.1) {
             (true, false) => {
                 let right = self.value(right, None);
-                (self.value(left, Some(right.ty)), right)
+                (self.value(left, wanted(right.ty, arrays.0)), right)
             }
             (false, true) => {
                 let left = self.value(left, None);
-                let right = self.value(right, Some(left.ty));
+                let right = self.value(right, wanted(left.ty, arrays.1));
                 (left, right)
             }
             (true, true) => {

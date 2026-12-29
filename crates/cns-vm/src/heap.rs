@@ -10,7 +10,7 @@ use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use cns_bytecode::{Decimal, Files, Reg, Ty};
+use cns_bytecode::{ConstIdx, Decimal, Files, Reg, Table, Ty};
 
 use crate::TrapKind;
 use crate::channel::Channel;
@@ -362,6 +362,47 @@ impl List {
             len,
             meter: Rc::clone(meter),
         })
+    }
+
+    /// One that a program starts with. `object` gives those that come before it.
+    pub fn constant(
+        table: &Table,
+        types: &Files<Vec<Ty>>,
+        object: impl Fn(&ConstIdx) -> Slot,
+        meter: &Rc<Meter>,
+    ) -> Result<Self> {
+        let (width, len) = (types.count(), table.size as usize);
+        meter.check(OBJECT.saturating_add(len.saturating_mul(width.total() * SLOT)))?;
+        // If there is only one element, it stands for all.
+        let word = |(word, ty): (&i64, &Ty)| Word::constant(*word, *ty);
+        let words = table.words.iter().zip(types.words.iter().cycle());
+        let words = words.map(word).cycle().take(len * width.words);
+        let objects = table.objects.iter().cycle().take(len * width.objects);
+        let mut parts = Parts::new(width);
+        parts.words.reserve_exact(len * width.words);
+        parts.words.extend(words);
+        parts.objects.reserve_exact(len * width.objects);
+        parts.objects.extend(objects.map(object));
+        List::with(parts, len, meter)
+    }
+
+    /// One with this many elements that are all the same. Less than 0 are none.
+    pub fn filled(
+        count: i64,
+        width: Files<usize>,
+        given: Given,
+        meter: &Rc<Meter>,
+    ) -> Result<Self> {
+        let len = usize::try_from(count).unwrap_or(0);
+        meter.check(OBJECT.saturating_add(len.saturating_mul(width.total() * SLOT)))?;
+        let mut one = Parts::new(width);
+        one.push(given);
+        let mut parts = Parts::new(width);
+        parts.words = one.words.repeat(len);
+        parts.objects.reserve_exact(len * width.objects);
+        let objects = one.objects.iter().cycle().take(len * width.objects);
+        parts.objects.extend(objects.cloned());
+        List::with(parts, len, meter)
     }
 
     /// Makes room for one more element.

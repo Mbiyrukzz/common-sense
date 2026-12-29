@@ -369,8 +369,8 @@ impl<'m> Vm<'m, '_> {
         self.next(at)
     }
 
-    /// Runs one of the instructions for tasks, or one that uses the network. Kept out
-    /// of the main loop, like everything here.
+    /// Runs one of the instructions for tasks, or one that uses the network, or a rare one.
+    /// Kept out of the main loop, like everything here.
     fn task(&mut self, at: &mut At<'m>) -> Result<(), TrapKind> {
         let instr = at.func.code[at.pc - 1];
         // A turn can also end before any of these. Channels and the network are where
@@ -541,6 +541,7 @@ impl<'m> Vm<'m, '_> {
                 args,
                 results,
             } => self.outside(func, args, results, at)?,
+            Instr::Fill { .. } | Instr::Unpack { .. } => self.rare(instr, at)?,
             _ => unreachable!("the main loop runs all others"),
         }
         Ok(())

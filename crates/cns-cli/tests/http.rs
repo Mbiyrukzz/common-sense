@@ -638,7 +638,7 @@ fn wrong_numbers_do_no_harm() {
             }
             for (i, &dst) in strings.iter().chain([&spare]).enumerate() {
                 let value = cns_bytecode::ConstIdx((i % texts.len()) as u32);
-                code.push(Instr::LoadStr { dst, value });
+                code.push(Instr::LoadObject { dst, value });
             }
             code.push(Instr::Native {
                 func: Native::StringToBytes,

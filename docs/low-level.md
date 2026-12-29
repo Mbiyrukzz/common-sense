@@ -118,6 +118,7 @@ print("${header.size} of ${Header.SIZE}")    // SIZE is 8
 
 - The fields are small numbers, Int, Float, arrays of these, and other structs with `Layout`. All of them are `Plain` as well.
 - They are in this order, and each begins where C would have it. **If that leaves a gap, it is an error,** which says how to fill it: `gap: Array<UInt8, 2>`.
+- `header.to_bytes()` goes back to Bytes, and works for arrays of these as well.
 - The lowest byte comes first, as in all processors that the roadmap names. For the other way, as in network formats, there is `swap_bytes()`.
 
 ## Calls to C
@@ -298,7 +299,7 @@ Each is finished with its tests and a part in the language reference before the 
 1. **[Functions as values](language.md#functions-as-values).** *Done.* *Test:* random programs that call through values do the same in the VM and natively, and effects are found through them.
 2. **[Small numbers, `Float32` and bits](language.md#small-numbers).** *Done.* *Test:* random calculations of all types are the same as constants, in the VM, natively, and in Rust.
 3. **[Bytes](language.md#bytes):** files, HTTP and databases, in real and simulated runs. *Done.* *Test:* all 256 bytes arrive as they were, everywhere. An image goes through a service and SQLite, PostgreSQL and MySQL.
-4. **Arrays and `Layout`.** *Test:* random structs have the same size and places as in C, as GCC sees them.
+4. **[Arrays](language.md#arrays) and [`Layout`](language.md#layout).** *Done.* *Test:* random structs have the same size and places as in C, as GCC sees them.
 5. **Calls to C, `unsafe`, the effect `raw`, and `cns run --native`.** *Test:* a C file gets and gives back values of all types. **The game:** its rules run with 1,000 seeds, and SDL draws it
    without a screen, so that its pictures can be compared. A change to it shows in less than a second.
 6. **Raw memory, and programs without a system. The kernel:** it starts in QEMU, answers keys, and two programs that never end take turns. *Test:* a script presses keys and reads what it

@@ -483,6 +483,10 @@ pub fn check(program: &Source) -> Result<Program, Vec<Diagnostic>> {
         funcs[at] = chooses(&types, ty, origin, &funcs);
     }
 
+    // Whatever is wrong with the constant should have been found.
+    if let (true, Some(span)) = (diags.is_empty(), types.sizes.unknown) {
+        diags.push(crate::types::sizes::not_known(span));
+    }
     let effects = match diags.is_empty() {
         true => {
             // This can lead to types that no code has.
@@ -500,6 +504,7 @@ pub fn check(program: &Source) -> Result<Program, Vec<Diagnostic>> {
             structs: types.structs,
             enums: types.enums,
             lists: types.lists,
+            arrays: types.arrays,
             maps: types.maps,
             tasks: types.tasks,
             channels: types.channels,
@@ -853,6 +858,7 @@ impl<'a> Checker<'a, '_> {
                 let name = format!("{}[{}]", self.text(&element.of), short(&element.key));
                 let item = match element.of.ty {
                     Type::List(id) => self.types.lists[id].item,
+                    Type::Array(id) => self.types.arrays[id].item,
                     Type::Map(id) => self.types.maps[id].value,
                     _ => return name,
                 };
@@ -1444,6 +1450,9 @@ impl<'a> Checker<'a, '_> {
                 if self.names_channel(base) {
                     return self.on_channel(name, Some(args), want, span);
                 }
+                if self.names_array(base) {
+                    return self.on_array(name, Some(args), want, span);
+                }
                 if let Some(outside) = self.names_outside(base) {
                     return self.on_outside(outside, name, Some(args), span);
                 }
@@ -1473,8 +1482,12 @@ impl<'a> Checker<'a, '_> {
                 return result;
             }
             ast::ExprKind::Index { base, key } => {
+                let name = match &base.kind {
+                    ast::ExprKind::Name(name) => Some(name.as_str()),
+                    _ => None,
+                };
                 let base = self.value(base, None);
-                return self.element(base, key, span);
+                return self.element(base, name, key, span);
             }
             ast::ExprKind::List(items) => return self.list(items, want, span),
             ast::ExprKind::Map(entries) => return self.map(entries, want, span),
@@ -1487,6 +1500,9 @@ impl<'a> Checker<'a, '_> {
             ast::ExprKind::Field { base, name } => {
                 if self.names_channel(base) {
                     return self.on_channel(name, None, want, span);
+                }
+                if self.names_array(base) {
+                    return self.on_array(name, None, want, span);
                 }
                 if let Some(outside) = self.names_outside(base) {
                     return self.on_outside(outside, name, None, span);
@@ -1644,6 +1660,14 @@ impl<'a> Checker<'a, '_> {
                 Some("use `match` to look at the values inside".to_string())
             } else if matches!(ty, Type::List(_) | Type::Map(_)) && ty == right.ty {
                 Some("lists and maps have no operators; use a loop".to_string())
+            } else if matches!(ty, Type::Array(_)) && ty == right.ty {
+                Some(match op {
+                    Eq | Ne => {
+                        "this works if the elements have `==`; compare what matters in a loop"
+                            .to_string()
+                    }
+                    _ => "arrays have no operators, except `==` and `!=`; use a loop".to_string(),
+                })
             } else {
                 sides_help(&left, &right)
             };
@@ -1752,7 +1776,10 @@ impl<'a> Checker<'a, '_> {
                 };
                 if let Some(what) = self.types.only_one(expr.ty) {
                     help = take_out(what);
-                } else if matches!(&expr.kind, ExprKind::Element(e) if e.path.is_empty()) {
+                } else if matches!(
+                    &expr.kind,
+                    ExprKind::Element(e) if e.path.is_empty() && !matches!(e.of.ty, Type::Array(_))
+                ) {
                     help += ", or take it out with `remove`";
                 }
                 self.diags.push(
@@ -1892,7 +1919,7 @@ impl<'a> Checker<'a, '_> {
             );
             return error(expr.span);
         }
-        if let Type::List(_) | Type::Map(_) = expr.ty {
+        if let Type::List(_) | Type::Array(_) | Type::Map(_) = expr.ty {
             self.diags.push(
                 Diagnostic::new(
                     "E0322",
@@ -1985,7 +2012,9 @@ impl<'a> Checker<'a, '_> {
                     diag = diag.help("get the result first, with `.wait()`");
                 }
                 let has_method = match base.ty {
-                    Type::List(_) | Type::Map(_) | Type::String | Type::Bytes => true,
+                    Type::List(_) | Type::Array(_) | Type::Map(_) | Type::String | Type::Bytes => {
+                        true
+                    }
                     Type::Channel(_) => is_channel_method(&name.name),
                     _ => false,
                 };
@@ -2459,6 +2488,11 @@ pub fn conversion_help(expr: &Expr, want: Type) -> Option<String> {
             "`.to_text()` gives an Option, as not all bytes are a text".to_string()
         }
         (Type::Bytes, Type::List(_)) => "`.to_list()` gives a List<UInt8>".to_string(),
+        (Type::Array(_), Type::List(_)) => "`.to_list()` gives a List".to_string(),
+        (Type::List(_), Type::Array(_)) => {
+            "an Array has a fixed number of elements; start with `Array.filled(...)`, and set them in a loop"
+                .to_string()
+        }
         (Type::List(_), Type::Bytes) => "`.to_bytes()` makes them of a List<UInt8>".to_string(),
         (Type::Time, Type::Date) => "`.date()` gives its date, in UTC".to_string(),
         (Type::Date, Type::Time) => {

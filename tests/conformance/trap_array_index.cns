@@ -1,0 +1,11 @@
+fn main() {
+    let numbers: Array<UInt8, 3> = [1, 2, 3]
+    var total = 0
+    for i in 0..4 {
+        print(total)              // expect: 0
+        // expect: 1
+        // expect: 3
+        // expect: 6
+        total += to_int(numbers[i]) // expect-trap: R0008
+    }
+}

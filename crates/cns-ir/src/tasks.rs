@@ -135,7 +135,7 @@ impl Lower<'_> {
             }
             if ty != Type::Unit {
                 let values = lower.given(value, span);
-                lower.emit(StmtKind::Push { list, values }, span);
+                lower.push(list, values, false, span);
             }
         });
         if ok {

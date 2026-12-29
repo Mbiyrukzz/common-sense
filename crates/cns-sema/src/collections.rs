@@ -34,6 +34,10 @@ const MAP_METHODS: &[(&str, Option<Method>)] = &[
     ("keys", Some(Method::Keys)),
     ("values", Some(Method::Values)),
 ];
+pub fn is_list_method(name: &str) -> bool {
+    LIST_METHODS.iter().any(|(known, _)| *known == name)
+}
+
 /// Only for `std/lists` itself.
 const HIDDEN_METHODS: &[(&str, Option<Method>)] = &[
     ("len", Some(Method::Len)),
@@ -42,11 +46,12 @@ const HIDDEN_METHODS: &[(&str, Option<Method>)] = &[
 ];
 
 impl Checker<'_, '_> {
-    /// What selects an element of a List or Map, and the type of the elements.
+    /// What selects an element of a List, Array or Map, and the type of the elements.
     fn element_types(&self, ty: Type) -> Option<(Type, Type)> {
         match ty {
             Type::Bytes => Some((Type::Int, Type::Int)),
             Type::List(id) => Some((Type::Int, self.types.lists[id].item)),
+            Type::Array(id) => Some((Type::Int, self.types.arrays[id].item)),
             Type::Map(id) => {
                 let map = &self.types.maps[id];
                 Some((map.key, map.value))
@@ -100,9 +105,15 @@ impl Checker<'_, '_> {
         value
     }
 
+    /// `[1, 2, 3]`, which is an Array if one is needed.
     pub fn list(&mut self, items: &[ast::Expr], want: Option<Type>, span: Span) -> Expr {
+        let array = match want {
+            Some(ty @ Type::Array(id)) => Some((ty, id)),
+            _ => None,
+        };
         let mut item_ty = match want {
             Some(Type::List(id)) => Some(self.types.lists[id].item),
+            Some(Type::Array(id)) => Some(self.types.arrays[id].item),
             // After a mistake elsewhere, not knowing the type is not another one.
             Some(Type::Error) => Some(Type::Error),
             _ => None,
@@ -117,10 +128,14 @@ impl Checker<'_, '_> {
         for i in first.into_iter().chain(last) {
             checked[i] = Some(self.item(&items[i], &mut item_ty));
         }
-        let items = checked.into_iter().flatten().collect();
-        let ty = match item_ty {
-            Some(item) => self.types.list(item, span, self.diags),
-            None => Type::Error,
+        let items: Vec<Expr> = checked.into_iter().flatten().collect();
+        if let Some((_, id)) = array {
+            self.check_size(id, items.len(), span);
+        }
+        let ty = match (array, item_ty) {
+            (Some((ty, _)), _) => ty,
+            (None, Some(item)) => self.types.list(item, span, self.diags),
+            (None, None) => Type::Error,
         };
         Expr {
             kind: ExprKind::List(items),
@@ -172,8 +187,8 @@ impl Checker<'_, '_> {
         }
     }
 
-    /// `base[key]`
-    pub fn element(&mut self, base: Expr, key: &ast::Expr, span: Span) -> Expr {
+    /// `base[key]`. If `base` is only a name, that is the `name`.
+    pub fn element(&mut self, base: Expr, name: Option<&str>, key: &ast::Expr, span: Span) -> Expr {
         let types = self.element_types(base.ty);
         let key = self.value(key, types.map(|(key, _)| key));
         let Some((key_ty, ty)) = types else {
@@ -183,7 +198,7 @@ impl Checker<'_, '_> {
                     "E0331",
                     base.span,
                     format!("{name} has no elements"),
-                    "`[...]` works on List, Map and Bytes",
+                    "`[...]` works on List, Array, Map and Bytes",
                 );
                 if base.ty == Type::String {
                     diag = diag.help("take a part with `.slice(start, end)`, or use `.chars()`");
@@ -196,6 +211,7 @@ impl Checker<'_, '_> {
         if ty == Type::Error {
             return error(span);
         }
+        self.check_position(&base, name, &key);
         if base.ty == Type::Bytes {
             let kind = ExprKind::Native(Native::ByteAt, vec![base, key]);
             return Expr { kind, ty, span };
@@ -222,6 +238,9 @@ impl Checker<'_, '_> {
     ) -> Expr {
         if let Some(declared) = self.types.declared_type(base.ty) {
             return self.declared_method(base, declared, name, args, want, span);
+        }
+        if let Type::Array(id) = base.ty {
+            return self.array_method(base, id, name, args, span);
         }
         if let Type::Param(id) = base.ty {
             return self.param_method(base, id, name, args, want, span);
@@ -287,6 +306,7 @@ impl Checker<'_, '_> {
             Method::Insert => &[key, item],
             Method::Join => &[Type::String],
             Method::WaitAll | Method::WaitAllOk => unreachable!("checked before"),
+            Method::ToList => unreachable!("only on an Array"),
             Method::Send | Method::Receive | Method::Close => {
                 unreachable!("not on a List or Map")
             }
@@ -529,7 +549,7 @@ impl Checker<'_, '_> {
                 "E0332",
                 items.span,
                 format!("cannot loop over {}", self.types.name(items.ty)),
-                "`for` needs a List, a Map, a Channel, Bytes or a range",
+                "`for` needs a List, an Array, a Map, a Channel, Bytes or a range",
             );
             if items.ty == Type::Int {
                 diag = diag.help("to count, write a range: `for i in 0..n`");

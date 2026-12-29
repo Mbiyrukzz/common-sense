@@ -88,6 +88,15 @@ pub struct Slots {
 }
 
 impl Slots {
+    /// One that belongs to somebody else.
+    pub fn one(first: LocalId) -> Slots {
+        Slots {
+            first,
+            count: 1,
+            owned: false,
+        }
+    }
+
     pub fn iter(self) -> std::ops::Range<LocalId> {
         self.first..self.first + self.count
     }
@@ -482,13 +491,21 @@ impl Lower<'_> {
                 self.current = second;
                 self.branch(b, yes, no);
             }
-            ExprKind::Binary(op, a, b) if matches!(a.ty, Type::Struct(_)) => {
+            ExprKind::Binary(op, a, b) if has_parts(a.ty) => {
                 let (yes, no) = match op {
                     BinOp::Ne => (no, yes),
                     _ => (yes, no),
                 };
+                let outer_temps = self.used_temps.len();
                 let both = self.operands(&[a, b]);
-                self.go_on_if_same(both[0].first, both[1].first, a.ty, no, cond.span);
+                let different = self.new_block();
+                self.go_on_if_same(both[0].first, both[1].first, a.ty, different, cond.span);
+                // Both ways have to free what was only made for this.
+                let same = std::mem::replace(&mut self.current, different);
+                self.clear_temps(outer_temps, cond.span);
+                self.end(Terminator::Goto(no), cond.span);
+                self.current = same;
+                self.reuse_temps(outer_temps, cond.span);
                 self.end(Terminator::Goto(yes), cond.span);
             }
             ExprKind::Binary(BinOp::Ne, a, b) if a.ty != Type::Decimal => {
@@ -520,13 +537,16 @@ impl Lower<'_> {
 
     /// Compares the values of type `ty` that start in these slots, one part after the other. Goes
     /// to `no` once two parts are different.
-    fn go_on_if_same(&mut self, a: LocalId, b: LocalId, ty: Type, no: BlockId, span: Span) {
+    pub fn go_on_if_same(&mut self, a: LocalId, b: LocalId, ty: Type, no: BlockId, span: Span) {
         if let Type::Struct(id) = ty {
             for index in 0..self.program.structs[id].fields.len() {
                 let (start, ty) = self.layouts.field(ty, index);
                 self.go_on_if_same(a + start, b + start, ty, no, span);
             }
             return;
+        }
+        if let Type::Array(_) = ty {
+            return self.go_on_if_same_elements((a, b), ty, no, span);
         }
         let cond = self.temp(Type::Bool).first;
         if ty == Type::Decimal {
@@ -1008,6 +1028,8 @@ impl Lower<'_> {
             ExprKind::Struct(_)
             | ExprKind::Variant(..)
             | ExprKind::Match(_)
+            | ExprKind::FromBytes(..)
+            | ExprKind::Filled(..)
             | ExprKind::List(_)
             | ExprKind::Map(_) => true,
             ExprKind::Element(_) => self.layouts.slots(value.ty).len() > 1,
@@ -1031,10 +1053,7 @@ impl Lower<'_> {
             ExprKind::Int(n) => Rvalue::Int(*n),
             ExprKind::Float(f) => Rvalue::Float(*f),
             ExprKind::Decimal(d) => {
-                let decimal = i128::try_from(d.coefficient).ok();
-                let decimal = decimal.and_then(|n| Decimal::new(n, d.scale));
-                let words = decimal.expect("the lexer checks this").words();
-                for (i, word) in words.into_iter().enumerate() {
+                for (i, word) in words(d).into_iter().enumerate() {
                     self.assign(dst + i, Rvalue::Int(word), span);
                 }
                 return;
@@ -1071,7 +1090,31 @@ impl Lower<'_> {
                 return self.finish_variant(expr.ty, *variant, dst, span);
             }
             ExprKind::Match(found) => return self.match_into(found, dst, span),
+            ExprKind::List(_) | ExprKind::Fixed(_) if let Some(table) = self.table(expr) => {
+                Rvalue::Table(table)
+            }
+            ExprKind::Fixed(inner) => return self.expr_into(inner, dst),
+            ExprKind::List(items) if matches!(expr.ty, Type::Array(_)) => {
+                return self.array(items, dst, span);
+            }
             ExprKind::List(items) => return self.list(items, dst, span),
+            ExprKind::Filled(value, count) => {
+                self.filled(value, *count, dst, span);
+                return self.reuse_temps(outer_temps, span);
+            }
+            ExprKind::ToBytes(value) => {
+                self.pack(value, dst, span);
+                return self.reuse_temps(outer_temps, span);
+            }
+            ExprKind::FromBytes(bytes, at) => {
+                self.unpack(bytes, at, expr.ty, dst, span);
+                return self.reuse_temps(outer_temps, span);
+            }
+            ExprKind::SwapBytes(value) => {
+                let of = expr.ty.whole().expect("checked to be a whole number");
+                let value = self.operand(value).first;
+                Rvalue::Convert(Convert::new(ConvertOp::SwapBytes, of), value)
+            }
             ExprKind::Map(entries) => return self.map(entries, dst, span),
             ExprKind::Element(element) => {
                 self.element(element, dst, span);
@@ -1104,7 +1147,7 @@ impl Lower<'_> {
                 }
             }
             ExprKind::Binary(op, a, _)
-                if matches!(op, BinOp::And | BinOp::Or) || matches!(a.ty, Type::Struct(_)) =>
+                if matches!(op, BinOp::And | BinOp::Or) || has_parts(a.ty) =>
             {
                 let (yes, no, done) = (self.new_block(), self.new_block(), self.new_block());
                 self.branch(expr, yes, no);
@@ -1214,6 +1257,12 @@ impl Lower<'_> {
     /// Once an expression is evaluated, the temporaries of its operands are
     /// free again: all those after the first `outer` in use.
     pub fn reuse_temps(&mut self, outer: usize, span: Span) {
+        self.clear_temps(outer, span);
+        self.forget_temps(outer);
+    }
+
+    /// Frees what is in them, but they are still in use.
+    fn clear_temps(&mut self, outer: usize, span: Span) {
         for i in outer..self.used_temps.len() {
             let (ty, first) = self.used_temps[i];
             let slots = Slots {
@@ -1223,13 +1272,24 @@ impl Lower<'_> {
             };
             self.clear(slots, span);
         }
-        self.forget_temps(outer);
     }
 
     /// Like `reuse_temps`, where the function returns and frees them anyway.
     fn forget_temps(&mut self, outer: usize) {
         self.free_temps.extend(self.used_temps.drain(outer..));
     }
+}
+
+/// Whether `==` compares values of this type one part after the other.
+fn has_parts(ty: Type) -> bool {
+    matches!(ty, Type::Struct(_) | Type::Array(_))
+}
+
+/// The two Ints that a Decimal in the source is.
+pub fn words(number: &hir::Decimal) -> [i64; 2] {
+    let decimal = i128::try_from(number.coefficient).ok();
+    let decimal = decimal.and_then(|n| Decimal::new(n, number.scale));
+    decimal.expect("the lexer checks this").words()
 }
 
 /// The place whose slots `operand` would hand out directly, if any.

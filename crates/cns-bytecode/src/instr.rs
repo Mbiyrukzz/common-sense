@@ -2,6 +2,7 @@ use std::fmt;
 
 use crate::format::{DecodeError, Reader};
 use crate::native::Native;
+use crate::number::Number;
 use crate::whole::{Calc, Convert};
 
 macro_rules! index {
@@ -190,7 +191,8 @@ instructions! {
     /// An Int small enough to fit in the instruction.
     0x03 LoadInt { dst: Reg, value: i32 }
     0x04 LoadBool { dst: Reg, value: bool }
-    0x05 LoadStr { dst: Reg, value: ConstIdx }
+    /// A String, or a List that is there from the start.
+    0x05 LoadObject { dst: Reg, value: ConstIdx }
     /// Makes `dst` refer to the same object as `src`.
     0x06 Share { dst: Reg, src: Reg }
     /// Like `Share`, but `src` counts as never written afterwards.
@@ -335,6 +337,10 @@ instructions! {
     ///
     /// With `unsigned`, the highest bit of an Int is no sign.
     0x7f Sort { list: Reg, unsigned: bool }
+    /// A List of `count` elements that all consist of these values.
+    0x80 Fill { dst: Reg, count: Reg, values: ArgsIdx }
+    /// Reads a number from Bytes, starting at a position. All of it has to be there.
+    0x81 Unpack { dst: Reg, from: Reg, at: Reg, form: Number }
 }
 
 impl Instr {

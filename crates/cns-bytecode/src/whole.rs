@@ -132,6 +132,20 @@ impl Whole {
         }
     }
 
+    /// The number that has the bytes of this one in the other order. This is rare, and the VM
+    /// runs all others faster without it in its main loop.
+    #[inline(never)]
+    fn swapped(self, value: i64) -> i64 {
+        match self {
+            Whole::Int | Whole::UInt64 => value.swap_bytes(),
+            Whole::Int8 | Whole::UInt8 => value,
+            Whole::Int16 => (value as i16).swap_bytes().into(),
+            Whole::Int32 => (value as i32).swap_bytes().into(),
+            Whole::UInt16 => (value as u16).swap_bytes().into(),
+            Whole::UInt32 => (value as u32).swap_bytes().into(),
+        }
+    }
+
     /// Drops what is behind the point.
     #[inline]
     pub fn from_float(self, value: f64) -> Result<i64, Wrong> {
@@ -241,6 +255,8 @@ pub enum ConvertOp {
     FromUInt,
     /// Takes the lowest bits.
     Low,
+    /// Puts the bytes in the opposite order.
+    SwapBytes,
     /// Drops what is behind the point. The rest has to fit.
     FromFloat,
     // The type does not matter for these, and is Int.
@@ -271,12 +287,13 @@ impl ConvertOp {
         }
     }
 
-    const ALL: [ConvertOp; 10] = [
+    const ALL: [ConvertOp; 11] = [
         ConvertOp::Neg,
         ConvertOp::Not,
         ConvertOp::FromInt,
         ConvertOp::FromUInt,
         ConvertOp::Low,
+        ConvertOp::SwapBytes,
         ConvertOp::FromFloat,
         ConvertOp::Round,
         ConvertOp::IntToFloat32,
@@ -288,7 +305,7 @@ impl ConvertOp {
     pub fn types(self) -> (Ty, Ty) {
         use ConvertOp::*;
         match self {
-            Neg | Not | FromInt | FromUInt | Low => (Ty::Int, Ty::Int),
+            Neg | Not | FromInt | FromUInt | Low | SwapBytes => (Ty::Int, Ty::Int),
             FromFloat => (Ty::Float, Ty::Int),
             Round => (Ty::Float, Ty::Float),
             IntToFloat32 | UIntToFloat | UIntToFloat32 => (Ty::Int, Ty::Float),
@@ -437,6 +454,7 @@ impl Convert {
             ConvertOp::FromInt => fits(of.has(value)),
             ConvertOp::FromUInt => fits(of == Whole::UInt64 || value >= 0 && of.has(value)),
             ConvertOp::Low => Ok(of.low(value)),
+            ConvertOp::SwapBytes => Ok(of.swapped(value)),
             op => unreachable!("{op:?} has a Float"),
         }
     }
@@ -510,6 +528,7 @@ mod tests {
                 let convert = |op| Convert::new(op, of).run(a as i64);
                 assert_eq!(convert(ConvertOp::Neg), fits(a.checked_neg()), "{of} {a}");
                 assert_eq!(convert(ConvertOp::Not), Ok(!a as i64));
+                assert_eq!(convert(ConvertOp::SwapBytes), Ok(a.swap_bytes() as i64));
                 for &b in &numbers() {
                     let place = Calc::new(CalcOp::Left, of).run(a as i64, b);
                     let other = Calc::new(CalcOp::Right, of).run(a as i64, b);

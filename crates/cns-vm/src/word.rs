@@ -45,6 +45,16 @@ impl Word {
         self.bits
     }
 
+    /// What a List that is a constant has.
+    pub fn constant(bits: i64, ty: Ty) -> Word {
+        match ty {
+            Ty::Int => bits.into(),
+            Ty::Float => f64::from_bits(bits as u64).into(),
+            Ty::Bool => (bits != 0).into(),
+            Ty::Str | Ty::Bytes | Ty::Collection(_) => unreachable!("verified to be a word"),
+        }
+    }
+
     #[inline(always)]
     pub fn int(self) -> i64 {
         self.get(Kind::Int) as i64

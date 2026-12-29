@@ -6,7 +6,7 @@ use std::collections::{HashMap, VecDeque};
 use cns_syntax::ast::{self, Ident};
 use cns_syntax::{Diagnostic, Span};
 
-use crate::check::{Checker, Signature};
+use crate::check::{Checker, Signature, error};
 use crate::effects::What;
 use crate::forms::Does;
 use crate::hir::*;
@@ -151,6 +151,11 @@ impl Checker<'_, '_> {
     fn infer_from(&mut self, expr: &ast::Expr, pattern: Option<Type>, found: &mut Found) -> Expr {
         let known = pattern.filter(|&ty| self.types.is_known(ty, found));
         let want = known.map(|ty| self.types.replace(ty, found, expr.span, self.diags));
+        if let (None, Some(pattern @ Type::Array(id)), ast::ExprKind::List(items)) =
+            (want, pattern, &expr.kind)
+        {
+            return self.open_array(items, id, pattern, found, expr.span);
+        }
         let value = match (self.function_named(expr), pattern) {
             // A generic function can follow from a part of the type, and then says the rest.
             (Some(func), Some(pattern)) if want.is_none() => {
@@ -162,6 +167,38 @@ impl Checker<'_, '_> {
             self.types.learn(pattern, value.ty, found);
         }
         value
+    }
+
+    /// The elements of an Array whose type depends on them, as for a parameter `Array<T, 3>`.
+    fn open_array(
+        &mut self,
+        items: &[ast::Expr],
+        id: ArrayId,
+        pattern: Type,
+        found: &mut Found,
+        span: Span,
+    ) -> Expr {
+        let item = self.types.arrays[id].item;
+        let places: Vec<_> = items.iter().map(|value| (value, Some(item))).collect();
+        let values = self.infer(&places, None, found);
+        let values: Vec<Expr> = values.into_iter().map(|v| self.consume(v)).collect();
+        if !self.types.is_known(pattern, found) {
+            // Whoever needs the type says so.
+            return error(span);
+        }
+        let ty = self.types.replace(pattern, found, span, self.diags);
+        if let Type::Array(id) = ty {
+            let item = self.types.arrays[id].item;
+            for value in &values {
+                self.expect_type(value, item, |diag| diag);
+            }
+            self.check_size(id, values.len(), span);
+        }
+        Expr {
+            kind: ExprKind::List(values),
+            ty,
+            span,
+        }
     }
 
     /// True if an expression may need to be told its type.
@@ -196,7 +233,11 @@ impl Checker<'_, '_> {
                 });
                 self.parts_leave_open(self.types.own_params(ty), parts)
             }
-            ast::ExprKind::MethodCall { base, .. } if self.names_channel(base) => true,
+            ast::ExprKind::MethodCall { base, .. }
+                if self.names_channel(base) || self.names_array(base) =>
+            {
+                true
+            }
             ast::ExprKind::MethodCall { base, name, args } => {
                 let func = match (self.type_named(base), self.module_named(base)) {
                     (Some(ty), _) => self.member(ty, &name.name),

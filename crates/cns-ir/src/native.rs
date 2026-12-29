@@ -15,14 +15,15 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write;
 use std::path::Path;
+use std::rc::Rc;
 
 use cns_bytecode::whole::{Calc, CalcOp, Convert, ConvertOp};
-use cns_bytecode::{CollectionIdx, Effect, Kind as Form, Native, Pos, Ty, Whole};
+use cns_bytecode::{CollectionIdx, Effect, Kind as Form, Native, Number, Pos, Ty, Whole};
 use cns_sema::hir::{BinOp, FuncId, LocalId, UnOp};
 use cns_syntax::{Diagnostic, HIDDEN, Sources, Span, is_std};
 
 use crate::codegen::{Lines, reachable, redirect, skip_empty};
-use crate::layout::{Contents, Kind};
+use crate::layout::{Contents, Kind, Stored};
 use crate::mir::*;
 
 /// What C calls a type of whole numbers.
@@ -36,6 +37,24 @@ fn c_type(of: Whole) -> &'static str {
         Whole::UInt16 => "uint16_t",
         Whole::UInt32 => "uint32_t",
         Whole::UInt64 => "uint64_t",
+    }
+}
+
+/// A Float in C.
+fn c_float(value: f64) -> String {
+    match value {
+        value if value.is_finite() => format!("{value:?}"),
+        // Only a constant can be one of these, as `1.0e308 * 10.0`.
+        value if value.is_nan() => "(double)NAN".to_string(),
+        value if value > 0.0 => "(double)INFINITY".to_string(),
+        _ => "-(double)INFINITY".to_string(),
+    }
+}
+
+fn c_int(value: i64) -> String {
+    match value {
+        i64::MIN => "INT64_MIN".to_string(),
+        n => format!("INT64_C({n})"),
     }
 }
 
@@ -503,6 +522,8 @@ struct File<'a> {
     collections: Vec<usize>,
     /// The number of each String in the source.
     texts: HashMap<String, usize>,
+    /// That of each Array that is there from the start, by where it is.
+    tables: HashMap<*const Table, usize>,
     /// The C for these, and for the places in functions.
     constants: String,
     /// The functions of the library that it calls, with their declarations.
@@ -517,6 +538,7 @@ impl<'a> File<'a> {
             all,
             collections: Vec::new(),
             texts: HashMap::new(),
+            tables: HashMap::new(),
             constants: String::new(),
             natives: BTreeMap::new(),
             starts: BTreeMap::new(),
@@ -658,7 +680,15 @@ impl<'a> File<'a> {
                 line!(out, "    {}k{i};", self.ty(*ty));
             }
             for (i, ty) in parts.iter().enumerate() {
-                line!(out, "    {}p{i};", self.ty(*ty));
+                let stored = match kind {
+                    Kind::Array(_, stored) => stored[i],
+                    _ => Stored::Slot,
+                };
+                match stored {
+                    Stored::Slot => line!(out, "    {}p{i};", self.ty(*ty)),
+                    Stored::Whole(of) => line!(out, "    {} p{i};", c_type(of)),
+                    Stored::Float32 => line!(out, "    float p{i};"),
+                }
             }
             line!(out, "}} E{id};");
             line!(out, "struct L{id} {{");
@@ -667,7 +697,7 @@ impl<'a> File<'a> {
                 Kind::Task => line!(out, "    union {{ cns_list head; cns_handle handle; }};"),
                 Kind::Channel => line!(out, "    union {{ cns_list head; cns_channel channel; }};"),
                 Kind::Link => line!(out, "    union {{ cns_list head; cns_link link; }};"),
-                Kind::List => line!(out, "    cns_list head;"),
+                Kind::List | Kind::Array(..) => line!(out, "    cns_list head;"),
             }
             if !matches!(kind, Kind::Channel) {
                 line!(out, "    E{id} items[];");
@@ -680,7 +710,7 @@ impl<'a> File<'a> {
             let texts: Vec<String> = texts.map(|(i, ty)| key_part(i, *ty)).collect();
             let has_objects = !objects.is_empty() || !texts.is_empty();
             // Nobody makes a copy of the others.
-            let is_copied = matches!(kind, Kind::List | Kind::Map(_));
+            let is_copied = matches!(kind, Kind::List | Kind::Array(..) | Kind::Map(_));
             for verb in ["share", "drop"] {
                 if !has_objects || (verb == "share" && !is_copied) {
                     continue;
@@ -722,7 +752,7 @@ impl<'a> File<'a> {
             };
             let nests = objects.iter().any(|(_, ty)| !is_text(*ty));
             let form = match kind {
-                Kind::List => "LIST",
+                Kind::List | Kind::Array(..) => "LIST",
                 Kind::Link => "LINK",
                 Kind::Map(_) => "MAP",
                 Kind::Task => "TASK",
@@ -788,6 +818,49 @@ impl<'a> File<'a> {
             );
         }
         format!("(cns_text *)&t{id}")
+    }
+
+    /// The C for an Array that is there from the start.
+    fn table(&mut self, table: &Rc<Table>) -> String {
+        let of = self.number(table.of);
+        if table.size == 0 {
+            return format!("&empty{of}");
+        }
+        if let Some(id) = self.tables.get(&Rc::as_ptr(table)) {
+            return format!("(L{of} *)&c{id}");
+        }
+        let values = table.values.iter().map(|value| match value {
+            Value::Int(n) => c_int(*n),
+            Value::Float(n) => c_float(*n),
+            Value::Bool(is) => is.to_string(),
+            Value::Str(text) => self.text(text),
+            Value::Table(table) => self.table(table),
+        });
+        let values: Vec<String> = values.collect();
+        let width = self.all.collections[table.of.idx()].parts.len();
+        let elements: Vec<String> = values
+            .chunks(width)
+            .map(|parts| format!("{{{}}}", parts.join(", ")))
+            .collect();
+        let id = self.tables.len();
+        let size = table.size;
+        let out = &mut self.constants;
+        line!(
+            out,
+            "static struct {{ cns_list head; E{of} items[{size}]; }} c{id} = \
+             {{{{.refs = 1, .size = {size}, .room = {size}, .kind = &kind{of}}}, {{"
+        );
+        match &elements[..] {
+            [one] => line!(out, "    [0 ... {}] = {one}", size - 1),
+            all => {
+                for some in all.chunks(16) {
+                    line!(out, "    {},", some.join(", "));
+                }
+            }
+        }
+        line!(out, "}}}};");
+        self.tables.insert(Rc::as_ptr(table), id);
+        format!("(L{of} *)&c{id}")
     }
 
     fn function(&mut self, func: FuncId) -> String {
@@ -1041,12 +1114,28 @@ impl Emitter<'_, '_> {
         if self.key_types(list).is_some() {
             return;
         }
-        let place = self.place(span);
+        let (place, size) = (self.place(span), self.size(list));
         line!(
             self.out,
-            "    if (cns_rare((uint64_t)v{at} >= (uint64_t)v{list}->head.size)) \
-             cns_stop({place}, cns_no_position(v{at}, v{list}->head.size));"
+            "    if (cns_rare((uint64_t)v{at} >= (uint64_t){size})) \
+             cns_stop({place}, cns_no_position(v{at}, {size}));"
         );
+    }
+
+    /// How many elements a List or Array has.
+    fn size(&self, list: LocalId) -> String {
+        match self.array_size(list) {
+            Some(size) => format!("INT64_C({size})"),
+            None => format!("v{list}->head.size"),
+        }
+    }
+
+    /// The same, if it is an Array.
+    fn array_size(&self, list: LocalId) -> Option<usize> {
+        match self.file.all.collections[self.list(list)?.idx()].kind {
+            Kind::Array(size, _) => Some(size),
+            _ => None,
+        }
     }
 
     /// Makes sure that a change of this List or Map does not show elsewhere.
@@ -1134,8 +1223,14 @@ impl Emitter<'_, '_> {
                 }
                 line!(self.out, "    }}");
             }
-            StmtKind::Push { list, values } => {
-                self.make_room(*list, span);
+            StmtKind::Push {
+                list,
+                values,
+                has_room,
+            } => {
+                if !has_room {
+                    self.make_room(*list, span);
+                }
                 let to = format!("v{list}->items[v{list}->head.size]");
                 self.fill(&to, values);
                 line!(self.out, "    v{list}->head.size++;");
@@ -1296,6 +1391,33 @@ impl Emitter<'_, '_> {
             line!(self.out, "    list->items[to].p{i} = {value};");
         }
         line!(self.out, "    to++; }}");
+        self.set(dst, "list");
+        line!(self.out, "    }}");
+    }
+
+    /// Makes an Array of elements that are all these values.
+    fn filled(&mut self, dst: LocalId, count: LocalId, values: &[LocalId], span: Span) {
+        self.at(span);
+        let (id, _) = self.parts(dst);
+        line!(
+            self.out,
+            "    {{ L{id} *list = (void *)cns_list_for(&kind{id}, v{count});"
+        );
+        line!(self.out, "    for (int64_t i = 0; i < v{count}; i++) {{");
+        for (i, value) in values.iter().enumerate() {
+            let value = match self.body.locals[*value] {
+                Ty::Str | Ty::Bytes => format!("cns_share_text(v{value})"),
+                Ty::Collection(_) => format!("cns_share(v{value})"),
+                _ => format!("v{value}"),
+            };
+            line!(self.out, "    list->items[i].p{i} = {value};");
+        }
+        line!(self.out, "    }}");
+        for &value in values {
+            if self.list(value).is_some() {
+                line!(self.out, "    cns_drop(v{value}); v{value} = 0;");
+            }
+        }
         self.set(dst, "list");
         line!(self.out, "    }}");
     }
@@ -1524,6 +1646,9 @@ impl Emitter<'_, '_> {
             }
             _ => {}
         }
+        if let (Native::FloatToBits, [float], &[to]) = (func, &args[..], &results[..]) {
+            return line!(self.out, "    memcpy(&v{to}, &v{float}, sizeof v{to});");
+        }
         let name = native_name(func);
         let known = self.file.natives.entry(name.clone());
         known.or_insert_with(|| declare(func));
@@ -1588,13 +1713,8 @@ impl Emitter<'_, '_> {
 
     fn assign(&mut self, dst: LocalId, value: &Rvalue, span: Span) {
         let value = match value {
-            Rvalue::Int(i64::MIN) => "INT64_MIN".to_string(),
-            Rvalue::Int(n) => format!("INT64_C({n})"),
-            Rvalue::Float(f) if f.is_finite() => format!("{f:?}"),
-            // Only a constant can be one of these, as `1.0e308 * 10.0`.
-            Rvalue::Float(f) if f.is_nan() => "(double)NAN".to_string(),
-            Rvalue::Float(f) if *f > 0.0 => "(double)INFINITY".to_string(),
-            Rvalue::Float(_) => "-(double)INFINITY".to_string(),
+            Rvalue::Int(n) => c_int(*n),
+            Rvalue::Float(f) => c_float(*f),
             Rvalue::Bool(value) => value.to_string(),
             Rvalue::Str(text) => {
                 let text = self.file.text(text);
@@ -1617,15 +1737,44 @@ impl Emitter<'_, '_> {
                 let id = self.file.number(id);
                 format!("cns_share(&empty{id})")
             }
-            Rvalue::Len(src) => format!("v{src}->head.size"),
+            Rvalue::Table(table) => {
+                let table = self.file.table(table);
+                format!("cns_share({table})")
+            }
+            Rvalue::WithRoom(count) => {
+                self.at(span);
+                let (id, _) = self.parts(dst);
+                line!(
+                    self.out,
+                    "    {{ L{id} *list = (void *)cns_list_for(&kind{id}, {count}); \
+                     list->head.size = 0;"
+                );
+                self.set(dst, "list");
+                line!(self.out, "    }}");
+                return;
+            }
+            Rvalue::Filled(count, values) => return self.filled(dst, *count, values, span),
+            Rvalue::Len(src) => self.size(*src),
+            Rvalue::Number { from, at, form } => {
+                let ty = match form {
+                    Number::Whole(of) => c_type(*of),
+                    Number::Float32 => "float",
+                    Number::Float => "double",
+                };
+                line!(
+                    self.out,
+                    "    {{ {ty} n; memcpy(&n, v{from}->bytes + v{at}, sizeof n); v{dst} = n; }}"
+                );
+                return;
+            }
             Rvalue::Find(from, key) if self.key_types(*from).is_some() => {
                 let (hash, search) = self.search(*from, key);
                 format!("{search}{hash})")
             }
             // The key of a List is the position itself.
             Rvalue::Find(from, key) => {
-                let key = key[0];
-                format!("(uint64_t)v{key} < (uint64_t)v{from}->head.size ? v{key} : -1")
+                let (key, size) = (key[0], self.size(*from));
+                format!("(uint64_t)v{key} < (uint64_t){size} ? v{key} : -1")
             }
             Rvalue::Locate(map, key) => {
                 let place = self.place(span);
@@ -1832,6 +1981,10 @@ impl Emitter<'_, '_> {
                 format!("v{src}")
             }
             ConvertOp::Low => format!("(int64_t)({c})v{src}"),
+            ConvertOp::SwapBytes => match of.bits() {
+                8 => format!("v{src}"),
+                bits => format!("(int64_t)({c})__builtin_bswap{bits}((uint{bits}_t)v{src})"),
+            },
             ConvertOp::FromFloat => {
                 let (from, to) = match of {
                     Whole::Int => ("-0x1p63".to_string(), "< 0x1p63".to_string()),

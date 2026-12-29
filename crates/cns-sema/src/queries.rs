@@ -266,6 +266,7 @@ impl<'a> Finder<'a> {
                     left.extend(variants.flat_map(|variant| &variant.payload));
                 }
                 Type::List(id) => left.push(self.program.lists[id].item),
+                Type::Array(id) => left.push(self.program.arrays[id].item),
                 Type::Map(id) => left.push(self.program.maps[id].value),
                 Type::Task(id) => left.push(self.program.tasks[id].result),
                 Type::Channel(id) => left.push(self.program.channels[id].item),
@@ -288,6 +289,11 @@ impl<'a> Finder<'a> {
             Type::Enum(id) => self.program.enums[id].variants.len(),
             _ => 1,
         }
+    }
+
+    /// How many elements an Array of this type has.
+    pub fn size(&self, id: ArrayId) -> usize {
+        self.program.arrays[id].size
     }
 
     pub fn type_at(&self, func: &Func, place: &Place) -> Type {
@@ -629,12 +635,16 @@ fn is_fixed<'f>(expr: &'f Expr, func: &'f Func, before: &mut Vec<(LocalId, &'f S
         | ExprKind::Float(_)
         | ExprKind::Decimal(_)
         | ExprKind::Bool(_)
-        | ExprKind::Str(_) => Vec::new(),
+        | ExprKind::Str(_)
+        | ExprKind::Fixed(_) => Vec::new(),
         ExprKind::List(values) | ExprKind::Variant(_, values) | ExprKind::Format(values) => {
             values.iter().collect()
         }
         ExprKind::Struct(fields) => fields.iter().map(|(_, value)| value).collect(),
-        ExprKind::Copy(inner) | ExprKind::Field(inner, _) | ExprKind::Unary(_, inner) => {
+        ExprKind::Copy(inner)
+        | ExprKind::Field(inner, _)
+        | ExprKind::Filled(inner, _)
+        | ExprKind::Unary(_, inner) => {
             vec![inner]
         }
         ExprKind::Binary(_, first, second) => vec![first, second],

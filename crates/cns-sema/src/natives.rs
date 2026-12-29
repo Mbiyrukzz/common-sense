@@ -35,6 +35,7 @@ enum Does {
     Per(i64),
     /// Calculates with the lowest bits only.
     Around(BinOp),
+    SwapBytes,
 }
 
 #[derive(Clone, Copy)]
@@ -125,6 +126,14 @@ macro_rules! around {
                 Usage {
                     does: Does::Around(BinOp::Mul),
                     params: &[$ty],
+                    gives: Value($ty),
+                },
+            ),
+            (
+                "swap_bytes",
+                Usage {
+                    does: Does::SwapBytes,
+                    params: &[],
                     gives: Value($ty),
                 },
             ),
@@ -420,7 +429,10 @@ impl Checker<'_, '_> {
             return Err(base);
         };
         // Most programs do not need these, so only who looks for one gets to know of them.
-        if base.ty == Int && !name.name.starts_with("wrap") {
+        let has_own = ["wrap", "swap"]
+            .iter()
+            .any(|own| name.name.starts_with(own));
+        if base.ty == Int && !has_own {
             return Err(base);
         }
         let Some(usage) = self.known_method(base.ty, methods, name, args) else {
@@ -560,6 +572,7 @@ impl Checker<'_, '_> {
                 let other = Box::new(args.remove(1));
                 ExprKind::Wrapping(op, Box::new(args.remove(0)), other)
             }
+            Does::SwapBytes => ExprKind::SwapBytes(Box::new(args.remove(0))),
             Does::Call(func) => {
                 self.note_effect(func, span);
                 ExprKind::Native(func, args)

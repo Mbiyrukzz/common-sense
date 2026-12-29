@@ -26,6 +26,12 @@ fn write_module(out: &mut String, module: &Module) -> std::fmt::Result {
             Const::Int(n) => writeln!(out, "k{i} = {n}")?,
             Const::Float(f) => writeln!(out, "k{i} = {f:?}")?,
             Const::Str(s) => writeln!(out, "k{i} = {s:?}")?,
+            Const::List(table) => {
+                let objects = table.objects.iter().map(|object| object.to_string());
+                let objects: Vec<String> = objects.collect();
+                let (of, size, words) = (table.of, table.size, &table.words);
+                writeln!(out, "k{i} = {of} {size} {words:?} [{}]", objects.join(", "))?;
+            }
         }
     }
     for (i, func) in module.funcs.iter().enumerate() {

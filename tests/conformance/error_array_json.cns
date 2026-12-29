@@ -1,0 +1,4 @@
+struct Counts: ToJson { counts: Array<Int, 2> } // expect-error: E0352
+struct Read: FromJson { counts: Array<Int, 2> } // expect-error: E0352
+
+fn main() {}

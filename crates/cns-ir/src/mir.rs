@@ -1,5 +1,7 @@
+use std::rc::Rc;
+
 use cns_bytecode::whole::{Calc, Convert};
-use cns_bytecode::{Native, Ty};
+use cns_bytecode::{CollectionIdx, Native, Number, Ty};
 use cns_sema::hir::{BinOp, FuncId, LocalId, OnlyOne, UnOp};
 use cns_syntax::Span;
 
@@ -132,6 +134,8 @@ pub enum StmtKind {
     Push {
         list: LocalId,
         values: Vec<LocalId>,
+        /// Whether it comes from `WithRoom`, and has not got all elements yet.
+        has_room: bool,
     },
     Insert {
         list: LocalId,
@@ -160,6 +164,7 @@ impl StmtKind {
     pub fn moves(&self, local: LocalId) -> bool {
         match self {
             StmtKind::Assign(_, Rvalue::Move(src)) => *src == local,
+            StmtKind::Assign(_, Rvalue::Filled(_, values)) => values.contains(&local),
             StmtKind::Clear(src) | StmtKind::Cancel(src) | StmtKind::SetPart { src, .. } => {
                 *src == local
             }
@@ -208,6 +213,12 @@ pub enum Rvalue {
     Format(Vec<LocalId>),
     /// An empty collection.
     New,
+    /// An Array that is there from the start.
+    Table(Rc<Table>),
+    /// An empty List or Array with room for this many elements, which are pushed next.
+    WithRoom(usize),
+    /// An Array of this many elements, which all are these values. Collections are moved into it.
+    Filled(LocalId, Vec<LocalId>),
     /// A Channel of this size.
     Channel(LocalId),
     Len(LocalId),
@@ -215,6 +226,12 @@ pub enum Rvalue {
     Find(LocalId, Vec<LocalId>),
     /// The position of a key in a Map, which has to exist.
     Locate(LocalId, Vec<LocalId>),
+    /// The number at a position in Bytes, where all of it is there.
+    Number {
+        from: LocalId,
+        at: LocalId,
+        form: Number,
+    },
     /// Part of the element at a position. If it is a collection, `take` moves
     /// it out and leaves an empty one.
     Part {
@@ -225,6 +242,24 @@ pub enum Rvalue {
     },
     Keys(LocalId),
     Values(LocalId),
+}
+
+/// An Array of which everything is known.
+#[derive(Debug)]
+pub struct Table {
+    pub of: CollectionIdx,
+    pub size: usize,
+    /// The slots of all elements, one element after another, or of a single one that all are the same as.
+    pub values: Vec<Value>,
+}
+
+#[derive(Clone, Debug)]
+pub enum Value {
+    Int(i64),
+    Float(f64),
+    Bool(bool),
+    Str(String),
+    Table(Rc<Table>),
 }
 
 #[derive(Clone, Debug)]

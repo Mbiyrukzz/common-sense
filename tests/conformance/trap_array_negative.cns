@@ -1,0 +1,8 @@
+fn main() {
+    var numbers: Array<Array<Int, 2>, 3> = Array.filled([1, 2])
+    var at = 2
+    while true {
+        numbers[at][1] = 5        // expect-trap: R0008
+        at -= 1
+    }
+}

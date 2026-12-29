@@ -95,7 +95,7 @@ impl Lower<'_> {
             .collect()
     }
 
-    fn int(&mut self, value: i64, span: Span) -> LocalId {
+    pub fn int(&mut self, value: i64, span: Span) -> LocalId {
         let temp = self.temp(Type::Int).first;
         self.assign(temp, Rvalue::Int(value), span);
         temp
@@ -290,11 +290,16 @@ impl Lower<'_> {
 
     pub fn list(&mut self, items: &[Expr], dst: LocalId, span: Span) {
         self.assign(dst, Rvalue::New, span);
+        self.push_all(items, dst, false, span);
+    }
+
+    /// Adds these to the List or Array in `dst`.
+    pub fn push_all(&mut self, items: &[Expr], dst: LocalId, has_room: bool, span: Span) {
         for item in items {
             let outer_temps = self.used_temps.len();
             let slots = self.operand(item);
             let values = self.given(slots, item.span);
-            self.emit(StmtKind::Push { list: dst, values }, item.span);
+            self.push(dst, values, has_room, item.span);
             self.reuse_temps(outer_temps, span);
         }
     }
@@ -336,7 +341,11 @@ impl Lower<'_> {
             let from = operands[0].first;
             match on {
                 Method::Join => self.native(Native::Join, &operands, result, dst, span),
-                Method::Len => self.assign(dst, Rvalue::Len(from), span),
+                Method::Len => {
+                    let length = self.length(from, base.ty);
+                    self.assign(dst, length, span);
+                }
+                Method::ToList => self.copy_to_list(from, base.ty, dst, span),
                 Method::Keys => self.assign(dst, Rvalue::Keys(from), span),
                 Method::Values => self.assign(dst, Rvalue::Values(from), span),
                 Method::Has => {
@@ -363,7 +372,7 @@ impl Lower<'_> {
         match on {
             Method::Push => {
                 let values = self.given(args[0], span);
-                self.emit(StmtKind::Push { list: from, values }, span);
+                self.push(from, values, false, span);
             }
             Method::Insert => {
                 let kind = StmtKind::Insert {
@@ -404,6 +413,14 @@ impl Lower<'_> {
             _ => self.find(from, args[0], true, result, dst, span),
         }
         self.close(&target, opened);
+    }
+
+    /// How many elements there are.
+    fn length(&self, from: LocalId, ty: Type) -> Rvalue {
+        match ty {
+            Type::Array(_) => Rvalue::Int(self.layouts.array(ty).1 as i64),
+            _ => Rvalue::Len(from),
+        }
     }
 
     /// Takes an element out of a collection.
@@ -499,7 +516,8 @@ impl Lower<'_> {
         if items.ty == Type::Bytes {
             self.native(Native::ByteCount, &[source], Type::Int, length, items.span);
         } else {
-            self.assign(length, Rvalue::Len(from), items.span);
+            let value = self.length(from, items.ty);
+            self.assign(length, value, items.span);
         }
         match items.ty {
             Type::Map(_) => {

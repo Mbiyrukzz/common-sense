@@ -1,0 +1,3 @@
+fn less(items: Array<Int, -1>) {} // expect-error: E0201
+fn more(items: Array<Int, 1 + 1>) {} // expect-error: E0201
+fn main() {}

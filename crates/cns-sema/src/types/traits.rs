@@ -78,7 +78,10 @@ impl Types<'_> {
         for (param, &id) in params.iter().zip(ids) {
             let mut seen: Vec<Has> = Vec::new();
             for wanted in &param.constraints {
-                if self.constraint(wanted).is_some() {
+                if let Some(constraint) = self.constraint(wanted) {
+                    if constraint == Constraint::Layout {
+                        diags.push(cannot_add(wanted, constraint));
+                    }
                     continue;
                 }
                 if let Some(found) = self.resolve_trait(wanted, diags) {
@@ -122,7 +125,8 @@ impl Types<'_> {
                     }
                     continue;
                 }
-                let fits = constraint != Constraint::Plain || matches!(ty, Type::Struct(_));
+                let is_for_structs = matches!(constraint, Constraint::Plain | Constraint::Layout);
+                let fits = !is_for_structs || matches!(ty, Type::Struct(_));
                 if !constraint.is_for_types() || !fits {
                     diags.push(cannot_add(wanted, constraint));
                 } else if let Some(first) = self.asked.insert((ty, constraint), wanted.span) {
@@ -160,7 +164,9 @@ impl Types<'_> {
         let mut seen = Vec::new();
         for wanted in &decl.requires {
             match self.constraint(wanted) {
-                Some(constraint @ (Constraint::Number | Constraint::Sortable)) => {
+                Some(
+                    constraint @ (Constraint::Number | Constraint::Sortable | Constraint::Layout),
+                ) => {
                     diags.push(cannot_add(wanted, constraint));
                 }
                 Some(constraint) => requires.constraints.push(constraint),
@@ -627,6 +633,9 @@ fn cannot_add(wanted: &TypeExpr, constraint: Constraint) -> Diagnostic {
         Constraint::Plain => {
             "leave this out: enums without values are like that anyway, and others cannot be"
                 .to_string()
+        }
+        Constraint::Layout => {
+            "only a struct can say this, about itself: `struct Header: Layout`".to_string()
         }
         _ => unreachable!("types can have these"),
     };

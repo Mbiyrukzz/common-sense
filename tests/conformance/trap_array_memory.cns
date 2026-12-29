@@ -1,0 +1,15 @@
+// options: --memory 1
+fn main() {
+    // Arrays that are not used any more do not count.
+    var total = 0
+    for n in 0..100 {
+        let numbers: Array<Int, 10_000> = Array.filled(n)
+        total += numbers[9_999]
+    }
+    print(total)                  // expect: 4950
+    // Inside another one, they are the same one until they change.
+    var rows: Array<Array<Int, 10_000>, 100> = Array.filled(Array.filled(1))
+    for i, _ in rows {
+        rows[i][0] = 2            // expect-trap: R0010
+    }
+}

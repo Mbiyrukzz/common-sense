@@ -10,6 +10,7 @@ mod disasm;
 mod format;
 mod instr;
 mod native;
+mod number;
 mod verify;
 pub mod whole;
 
@@ -18,6 +19,7 @@ pub use disasm::disassemble;
 pub use format::{DecodeError, MAGIC, VERSION, decode, encode};
 pub use instr::{ArgsIdx, CollectionIdx, ConstIdx, FuncIdx, Instr, Reg, Target};
 pub use native::{Effect, Kind, Native};
+pub use number::Number;
 pub use verify::{VerifiedModule, VerifyError, verify};
 pub use whole::Whole;
 
@@ -144,6 +146,20 @@ pub enum Const {
     Int(i64),
     Float(f64),
     Str(String),
+    List(Table),
+}
+
+/// A List that is there from the start.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Table {
+    pub of: CollectionIdx,
+    /// How many elements it has.
+    pub size: u32,
+    /// The words of all elements, one element after another; or of a single one, which all are the same as. A Bool
+    /// is 0 or 1, and a Float is its bits.
+    pub words: Vec<i64>,
+    /// The same for the objects, which are Strings and Lists. Those come before this one.
+    pub objects: Vec<ConstIdx>,
 }
 
 /// A source position, counted from 1.

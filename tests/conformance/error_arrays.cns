@@ -1,0 +1,54 @@
+fn main() {
+    var a: Array<Int, 4> = Array.filled(0)
+    a[4] = 1                                     // expect-error: E0364
+    a[-1] = 1                                    // expect-error: E0364
+    print(a[2 * 2])                              // expect-error: E0364
+    a["x"] = 1                                   // expect-error: E0310
+    a[0] = "x"                                   // expect-error: E0310
+    a.push(1)                                    // expect-error: E0316
+    a.length()                                   // expect-error: E0316
+    a.len = 3                                    // expect-error: E0316
+    print(a)                                     // expect-error: E0322
+    print("${a}")                                // expect-error: E0322
+    let b: Array<Int, 5> = a                     // expect-error: E0310
+    let c: Array<Int, 2> = [1, 2, 3]             // expect-error: E0363
+    let d: List<Int> = a                         // expect-error: E0310
+    let e: Array<Int, 3> = [1, 2, 3].slice(0, 3) // expect-error: E0310
+    let f = Array.filled(1)                      // expect-error: E0323
+    let g = Array.new(1)                         // expect-error: E0316
+    let h = Array.filled                         // expect-error: E0316
+    let i: Array<Int, 3> = Array.filled("a")     // expect-error: E0310
+    let j: Array<Int, 3> = Array.filled()        // expect-error: E0315
+    let k: Array<Int, 1> = []                    // expect-error: E0363
+    let l: Array<Int, 2> = [1, "a"]              // expect-error: E0310
+    let m: Array<UInt8, 2> = [1, 256]            // expect-error: E0103
+    let n = Array                                // expect-error: E0311
+    print(a == b)                                // expect-error: E0313
+    print(a < a)                                 // expect-error: E0313
+    print(a == [1, 2])                           // expect-error: E0363
+    let o: Map<Array<Int, 2>, Int> = [:]         // expect-error: E0333
+    let p: Array<String, 2> = ["a", "b"]
+    print(p.to_bytes().len()) // expect-error: E0345
+    print(to_json(a))         // expect-error: E0352
+    var q: Array<Array<Int, 2>, 2> = [[1, 2], [3, 4]]
+    q[2][0] = 1                 // expect-error: E0364
+    q[1][2] = 1                 // expect-error: E0364
+    q[0] = [1]                  // expect-error: E0363
+    print(q[0][2])              // expect-error: E0364
+    for row in q { row[0] = 1 } // expect-error: E0306
+    for row in q { print(row) } // expect-error: E0322
+    c[0] = 1                    // expect-error: E0306
+    change(q)                   // expect-error: E0310 E0319
+    change(mut c)               // expect-error: E0306
+    first([1, 2])               // expect-error: E0363
+    first([1, "a", 2])          // expect-error: E0310
+    first(Array.filled(1))      // expect-error: E0323
+    first([None, None, None])   // expect-error: E0323
+    scope {
+        let tasks: Array<Task<Int>, 1> = [spawn first([1, 2, 3])] // expect-error: E0349
+    }
+}
+
+fn change(row: mut Array<Int, 2>) {}
+
+fn first<T: Plain>(items: Array<T, 3>) -> T { return items[0] }

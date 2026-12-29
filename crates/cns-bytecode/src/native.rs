@@ -141,6 +141,11 @@ natives! {
     0x1f BytesToList(Bytes) -> (Ints)
     /// Only the lowest 8 bits of each Int count. The compiler allows no others.
     0x5c ListToBytes(Ints) -> (Bytes)
+    /// The bytes of a value with a `Layout`: these numbers, one after the other, in this form. It has a letter
+    /// for each, see `Number`. In front of it can be how many there are, as in `80H`, also for several in
+    /// parentheses. For Floats, the List has their bits.
+    0x5d PackNumbers(Str, Ints) -> (Bytes)
+    0x5e FloatToBits(Float) -> (Int)
 
     // These stop the program if the result has too many digits before the point,
     // and when dividing by 0.

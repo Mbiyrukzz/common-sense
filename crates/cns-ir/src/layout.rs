@@ -1,5 +1,12 @@
-use cns_bytecode::{CollectionIdx, Ty};
-use cns_sema::hir::{Compound, OnlyOne, Place, Program, Step, Type};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use cns_bytecode::{CollectionIdx, Number, Ty, Whole};
+use cns_sema::hir::{Compound, Expr, OnlyOne, Place, Program, Step, Type};
+
+use crate::arrays::number;
+use crate::mir::Table;
 
 /// Where structs and enums keep their values. Everything inside a value is
 /// spread out over a run of slots; in a function, a slot is a local.
@@ -8,7 +15,7 @@ use cns_sema::hir::{Compound, OnlyOne, Place, Program, Step, Type};
 /// - An enum is an Int telling which variant it is, then room for the values of
 ///   any variant. Variants share slots where the types allow it.
 /// - A Decimal is two Ints.
-/// - A List or Map is one slot. Its elements are laid out in the same way, but
+/// - A List, Array or Map is one slot. Its elements are laid out in the same way, but
 ///   in the collection itself.
 /// - A Task is one slot as well. Its result is somewhere else until it is done.
 /// - So is a Channel. The values in it are laid out like elements.
@@ -17,7 +24,7 @@ pub struct Layouts<'p> {
     compound: Compound<'p>,
     structs: Vec<Option<StructLayout>>,
     enums: Vec<Option<EnumLayout>>,
-    /// The slot types of all lists, then of all maps, tasks and channels, and then those of
+    /// The slot types of all lists, then of all arrays, maps, tasks and channels, and then those of
     /// the two kinds of Link if the program needs them.
     slots: Vec<Ty>,
     /// The collections by their numbers in bytecode. Those that contain a type
@@ -28,12 +35,16 @@ pub struct Layouts<'p> {
     params: Vec<bool>,
     /// What each list holds.
     lists: Vec<Type>,
+    /// What each array holds, and how many of them.
+    arrays: Vec<(Type, usize)>,
     /// The key and value of each map.
     maps: Vec<(Type, Type)>,
     /// What each task gives.
     tasks: Vec<Type>,
     /// What each channel carries.
     channels: Vec<Type>,
+    /// What the arrays in constants have become. Nothing if their values are not all known.
+    pub tables: RefCell<HashMap<*const Expr, Option<Rc<Table>>>>,
 }
 
 /// What bytecode has to know about a type of collection.
@@ -45,11 +56,22 @@ pub struct Contents<'a> {
 
 pub enum Kind<'a> {
     List,
+    /// With this many elements, and how native programs keep each of the parts.
+    Array(usize, Vec<Stored>),
     /// With the slots of a key.
     Map(&'a [Ty]),
     Task,
     Channel,
     Link,
+}
+
+/// How an Array has a part of its elements in memory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stored {
+    /// As in a local.
+    Slot,
+    Whole(Whole),
+    Float32,
 }
 
 struct StructLayout {
@@ -70,6 +92,8 @@ impl<'p> Layouts<'p> {
     pub fn new(program: &'p Program) -> Self {
         let lists = program.lists.iter().enumerate();
         let lists = lists.map(|(id, list)| (Type::List(id), list.is_open));
+        let arrays = program.arrays.iter().enumerate();
+        let arrays = arrays.map(|(id, array)| (Type::Array(id), array.is_open));
         let maps = program.maps.iter().enumerate();
         let maps = maps.map(|(id, map)| (Type::Map(id), map.is_open));
         let tasks = program.tasks.iter().enumerate();
@@ -80,7 +104,8 @@ impl<'p> Layouts<'p> {
         let has_links = fields.any(|field| field.ty == Type::Link);
         let links = [(Type::Link, false), (Type::OwnLink, false)].into_iter();
         let links = links.filter(|_| has_links);
-        let all = lists.chain(maps).chain(tasks).chain(channels).chain(links);
+        let all = lists.chain(arrays).chain(maps);
+        let all = all.chain(tasks).chain(channels).chain(links);
         let all: Vec<(Type, bool)> = all.collect();
         let (mut order, mut slots) = (Vec::new(), vec![Ty::Int; all.len()]);
         let mut closed = 0;
@@ -101,9 +126,11 @@ impl<'p> Layouts<'p> {
             closed,
             params: program.params.iter().map(|param| param.moves()).collect(),
             lists: program.lists.iter().map(|list| list.item).collect(),
+            arrays: program.arrays.iter().map(|a| (a.item, a.size)).collect(),
             maps: program.maps.iter().map(|m| (m.key, m.value)).collect(),
             tasks: program.tasks.iter().map(|task| task.result).collect(),
             channels: program.channels.iter().map(|c| c.item).collect(),
+            tables: RefCell::default(),
         };
         for id in 0..program.structs.len() {
             layouts.add(Type::Struct(id), program);
@@ -169,6 +196,85 @@ impl<'p> Layouts<'p> {
         }
     }
 
+    /// What an Array holds, and how many of them.
+    pub fn array(&self, array: Type) -> (Type, usize) {
+        match array {
+            Type::Array(id) => self.arrays[id],
+            _ => unreachable!("checked to be an Array"),
+        }
+    }
+
+    /// The type of the List with these, which the checker has added.
+    pub fn list_of(&self, item: Type) -> Type {
+        let id = self.lists.iter().position(|&known| known == item);
+        Type::List(id.expect("the checker added these"))
+    }
+
+    /// Whether this is a List or an Array.
+    pub fn is_in_order(&self, idx: CollectionIdx) -> bool {
+        matches!(self.collection(idx), Type::List(_) | Type::Array(_))
+    }
+
+    /// The numbers in a value with a `Layout`, as `cns_bytecode::Native::PackNumbers` needs them.
+    pub fn form(&self, ty: Type) -> String {
+        match ty {
+            Type::Array(id) => {
+                let (item, size) = self.arrays[id];
+                match number(item) {
+                    Some(number) => format!("{size}{number}"),
+                    None => format!("{size}({})", self.form(item)),
+                }
+            }
+            Type::Struct(_) => {
+                let fields = 0..self.field_count(ty);
+                fields.map(|i| self.form(self.field(ty, i).1)).collect()
+            }
+            _ => number(ty).expect("checked to be a number").to_string(),
+        }
+    }
+
+    /// Adds up something about all numbers in a value with a `Layout`.
+    fn sum(&self, ty: Type, of: &impl Fn(Number) -> usize) -> usize {
+        match ty {
+            Type::Array(id) => self.arrays[id].1 * self.sum(self.arrays[id].0, of),
+            Type::Struct(_) => {
+                let fields = 0..self.field_count(ty);
+                fields.map(|i| self.sum(self.field(ty, i).1, of)).sum()
+            }
+            _ => of(number(ty).expect("checked to be a number")),
+        }
+    }
+
+    /// How many bytes such a value has. There is nothing between its numbers.
+    pub fn byte_count(&self, ty: Type) -> usize {
+        self.sum(ty, &Number::size)
+    }
+
+    pub fn number_count(&self, ty: Type) -> usize {
+        self.sum(ty, &|_| 1)
+    }
+
+    /// Adds how native programs keep each slot of an element.
+    fn store(&self, ty: Type, parts: &mut Vec<Stored>) {
+        parts.push(match ty {
+            Type::Small(of) => Stored::Whole(of),
+            Type::Float32 => Stored::Float32,
+            // Only which variant it is.
+            Type::Enum(_) if self.slots(ty).len() == 1 => match self.variants(ty).len() {
+                0..=0x100 => Stored::Whole(Whole::UInt8),
+                0x101..=0x1_0000 => Stored::Whole(Whole::UInt16),
+                _ => return parts.push(Stored::Slot),
+            },
+            Type::Struct(_) => {
+                for i in 0..self.field_count(ty) {
+                    self.store(self.field(ty, i).1, parts);
+                }
+                return;
+            }
+            _ => return parts.extend(self.slots(ty).iter().map(|_| Stored::Slot)),
+        });
+    }
+
     /// The slots a value of this type takes up.
     pub fn slots(&self, ty: Type) -> &[Ty] {
         match ty {
@@ -187,10 +293,11 @@ impl<'p> Layouts<'p> {
             Type::Struct(id) => &self.structs[id].as_ref().expect("laid out").slots,
             Type::Enum(id) => &self.enums[id].as_ref().expect("laid out").slots,
             Type::List(id) => &self.slots[id..=id],
-            Type::Map(id) => &self.slots[self.lists.len() + id..][..1],
-            Type::Task(id) => &self.slots[self.lists.len() + self.maps.len() + id..][..1],
+            Type::Array(id) => &self.slots[self.lists.len() + id..][..1],
+            Type::Map(id) => &self.slots[self.before_maps() + id..][..1],
+            Type::Task(id) => &self.slots[self.before_maps() + self.maps.len() + id..][..1],
             Type::Channel(id) => {
-                let before = self.lists.len() + self.maps.len() + self.tasks.len();
+                let before = self.before_maps() + self.maps.len() + self.tasks.len();
                 &self.slots[before + id..][..1]
             }
             Type::Link => &self.slots[self.slots.len() - 2..][..1],
@@ -204,6 +311,10 @@ impl<'p> Layouts<'p> {
         }
     }
 
+    fn before_maps(&self) -> usize {
+        self.lists.len() + self.arrays.len()
+    }
+
     /// The types of collection, in the order of their numbers in bytecode.
     pub fn collections(&self) -> Vec<Contents<'_>> {
         let used = self.order[..self.closed].iter();
@@ -211,6 +322,12 @@ impl<'p> Layouts<'p> {
             let (kind, item) = match ty {
                 Type::Link | Type::OwnLink => (Kind::Link, Type::Unit),
                 Type::List(id) => (Kind::List, self.lists[id]),
+                Type::Array(id) => {
+                    let (item, size) = self.arrays[id];
+                    let mut parts = Vec::new();
+                    self.store(item, &mut parts);
+                    (Kind::Array(size, parts), item)
+                }
                 Type::Map(id) => {
                     let (key, value) = self.maps[id];
                     (Kind::Map(self.slots(key)), value)
@@ -233,6 +350,7 @@ impl<'p> Layouts<'p> {
     pub fn element(&self, collection: Type, path: &[Step]) -> (usize, Type) {
         let item = match collection {
             Type::List(id) => self.lists[id],
+            Type::Array(id) => self.arrays[id].0,
             Type::Map(id) => self.maps[id].1,
             _ => unreachable!("only collections have elements"),
         };
@@ -244,12 +362,8 @@ impl<'p> Layouts<'p> {
         let Type::Map(id) = map else {
             unreachable!("only maps have entries");
         };
-        let list = |item| {
-            let id = self.lists.iter().position(|&known| known == item);
-            Type::List(id.expect("the checker added these"))
-        };
         let (key, value) = self.maps[id];
-        (list(key), list(value))
+        (self.list_of(key), self.list_of(value))
     }
 
     /// Where the values of each variant start, and their types.
@@ -262,6 +376,13 @@ impl<'p> Layouts<'p> {
 
     pub fn payload(&self, ty: Type, variant: usize) -> &[(usize, Type)] {
         &self.variants(ty)[variant]
+    }
+
+    pub fn field_count(&self, ty: Type) -> usize {
+        match ty {
+            Type::Struct(id) => self.structs[id].as_ref().expect("laid out").fields.len(),
+            _ => unreachable!("only structs have fields"),
+        }
     }
 
     /// Where a field starts within its struct, and its type.
@@ -292,6 +413,7 @@ impl<'p> Layouts<'p> {
         match ty {
             Type::Struct(id) => self.structs[id].as_ref().expect("laid out").moves,
             Type::List(_) | Type::Map(_) | Type::Task(_) | Type::OwnLink => true,
+            Type::Array(id) => self.moves(self.arrays[id].0),
             Type::Enum(id) => self.enums[id].as_ref().expect("laid out").moves,
             Type::Param(id) => self.params[id],
             _ => false,

@@ -316,7 +316,7 @@ fn check_constraints(
                 format!("`{ty}` cannot be a key, which `{wanted}` requires"),
                 "enums without values can, and so can `Plain` structs that have only keys in them",
             ),
-            Constraint::Plain => (
+            Constraint::Plain | Constraint::Layout => (
                 format!("`{ty}` is not `Plain`, which `{wanted}` requires"),
                 "enums without values are, and so are structs with `Plain` among their traits",
             ),
@@ -431,7 +431,13 @@ impl<'a> Checker<'a, '_> {
         {
             return self.call_declared(func, name, None, args, want, span);
         }
-        let names = self.member_names(ty, false);
+        if found.is_none()
+            && let Some(value) = self.on_layout(ty, name, args, span)
+        {
+            return value;
+        }
+        let mut names = self.member_names(ty, false);
+        names.extend(self.layout_names(ty, false));
         let similar = closest(&name.name, names.iter().copied());
         if let Type::Enum(id) = ty
             && found.is_none()
@@ -507,6 +513,13 @@ impl<'a> Checker<'a, '_> {
     ) -> Expr {
         let found = self.member(declared, &name.name);
         let ty = base.ty;
+        let base = match found {
+            Some(_) => base,
+            None => match self.layout_method(base, name, args, span) {
+                Ok(value) => return value,
+                Err(base) => base,
+            },
+        };
         if let Some(func) = found
             && func.1.has_self
             && self.can_use(func.1)
@@ -541,7 +554,8 @@ impl<'a> Checker<'a, '_> {
                 let ty = self.types.name(base.ty);
                 let message = format!("{ty} has no method `{}`", name.name);
                 let diag = Diagnostic::new("E0316", name.span, message, "unknown method");
-                let names = self.member_names(declared, true);
+                let mut names = self.member_names(declared, true);
+                names.extend(self.layout_names(base.ty, true));
                 diag.help(if self.field_called(base.ty, &name.name).is_some() {
                     format!("this is a field: `.{}`, without `()`", name.name)
                 } else if let Some(similar) = closest(&name.name, names.iter().copied()) {

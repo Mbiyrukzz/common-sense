@@ -14,6 +14,7 @@ use crate::decimal::{self, Rounding};
 use crate::disk::{read_bytes, read_text};
 use crate::heap::{Blob, List, Meter, Object, SLOT, Slot, Text, object, part_of_list};
 use crate::json;
+use crate::pack::Form;
 use crate::text::{Counted, MakeList, MakeText};
 use crate::values::{self, Json};
 use crate::word::Word;
@@ -409,6 +410,14 @@ pub fn call(
             let bytes: Vec<u8> = numbers.iter().map(|n| n.int() as u8).collect();
             regs.give_object(room.bytes(&[&bytes])?)
         }
+        Native::PackNumbers => {
+            let numbers = object(regs.slot(1)).words();
+            let form = Form::read(regs.str(0));
+            room.meter.check(form.size())?;
+            let bytes = form.pack(numbers.iter().map(|n| n.int()));
+            regs.give_object(room.bytes(&[&bytes])?)
+        }
+        Native::FloatToBits => regs.give(regs.float(0).to_bits() as i64),
 
         Native::DecimalAdd => {
             let (a, b) = decimals(&regs);

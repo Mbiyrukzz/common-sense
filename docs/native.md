@@ -32,7 +32,7 @@ $ ./shop
 - It stops for the same reasons, with the same codes, and shows the active calls:
 
 ```
-[R0008] Stopped: no element 3 in a List of 3 elements
+[R0008] Stopped: no element 3, as they go from 0 to 2
   in inner (deep.cns:2:12)
   in outer (deep.cns:5:12)
   in main (deep.cns:9:11)

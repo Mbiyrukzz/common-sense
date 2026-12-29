@@ -1,0 +1,144 @@
+enum Shape {
+    Empty
+    Grid(Array<Int, 4>)
+    Named(String, Array<String, 2>)
+    Raw(Bytes)
+}
+
+struct Pair: Plain {
+    left: Array<Int, 2>
+    names: Array<String, 2>
+}
+
+fn first<T: Plain>(items: Array<T, 3>) -> T {
+    return items[0]
+}
+
+fn same<T: Equal>(a: T, b: T) -> Bool {
+    return a == b
+}
+
+fn show(shape: Shape) -> String {
+    return match shape {
+        Empty => "empty"
+        Grid(cells) => "grid ${cells[0]} ${cells[3]}"
+        Named(name, tags) => "${name} ${tags[0]} ${tags[1]}"
+        Raw(bytes) => "raw ${bytes.len()}"
+    }
+}
+
+fn total(rows: Array<List<Int>, 2>) -> Int {
+    var sum = 0
+    for row in rows {
+        for n in row { sum += n }
+    }
+    return sum
+}
+
+fn next(count: mut Int) -> Int {
+    count += 1
+    return count
+}
+
+fn found(items: Array<String, 3>, wanted: String) -> Option<Int> {
+    for i, item in items {
+        if item == wanted { return Some(i) }
+    }
+    return None
+}
+
+fn squares(n: Int) -> Array<Int, 3> {
+    return [n, n * n, n * n * n]
+}
+
+fn position(items: Array<String, 3>, wanted: String) -> Option<Array<Int, 1>> {
+    let at = found(items, wanted)?
+    return Some([at])
+}
+
+fn main() {
+    print(show(Shape.Empty))                  // expect: empty
+    print(show(Shape.Grid([1, 2, 3, 4])))     // expect: grid 1 4
+    print(show(Shape.Named("n", ["a", "b"]))) // expect: n a b
+    print(show(Shape.Raw("abc".to_bytes())))  // expect: raw 3
+    print(first([5, 6, 7]))                   // expect: 5
+    print(first(["x", "y", "z"]))             // expect: x
+    print(same(squares(2), squares(2)))       // expect: true
+    print(same(squares(1), squares(2)))       // expect: false
+
+    // Elements that are moved.
+    var rows: Array<List<Int>, 2> = [[1, 2], [3]]
+    rows[1].push(4)
+    rows[0] = [10]
+    print("${rows[1].len()} ${rows[1][1]}") // expect: 2 4
+    print(total(rows))                      // expect: 17
+
+    // In Lists and Maps.
+    var list: List<Array<Int, 2>> = [[1, 2], [3, 4]]
+    list.push([5, 6])
+    list[1][0] = 30
+    let kept = list[1]
+    list[1][1] = 40
+    print("${list[1][0]} ${list[1][1]} ${kept[1]} ${list[2][0]}") // expect: 30 40 4 5
+    var map: Map<String, Array<Int, 2>> = ["a": [1, 2]]
+    map["b"] = [3, 4]
+    map["b"][0] += 10
+    match map.get("b") {
+        Some(pair) => print("${pair[0]} ${pair[1]}") // expect: 13 4
+        None => print("none")
+    }
+
+    // Every element is calculated once, from left to right.
+    var count = 0
+    let counted: Array<Int, 3> = [next(mut count), next(mut count), next(mut count)]
+    print("${counted[0]} ${counted[1]} ${counted[2]} ${count}") // expect: 1 2 3 3
+    let filled: Array<Int, 5> = Array.filled(next(mut count))
+    print("${filled[4]} ${count}") // expect: 4 4
+    var swapped: Array<Int, 2> = [1, 2]
+    swapped = [swapped[1], swapped[0]]
+    print("${swapped[0]} ${swapped[1]}") // expect: 2 1
+    swapped = Array.filled(swapped[1])
+    print("${swapped[0]} ${swapped[1]}") // expect: 1 1
+
+    match position(["a", "b", "c"], "c") { Some(at) => print(at[0]), None => print("none") } // expect: 2
+    match position(["a", "b", "c"], "d") { Some(at) => print(at[0]), None => print("none") } // expect: none
+    if squares(2) == [2, 4, 8] { print("same") }                                             // expect: same
+    if squares(2) != [2, 4, 9] { print("other") }                                            // expect: other
+    print(squares(3)[2])                                                                     // expect: 27
+
+    let a = Pair { left: [1, 2], names: ["x", "y"] }
+    var b = a
+    print(a == b) // expect: true
+    b.names[1] = "z"
+    print("${a == b} ${a.names[1]} ${b.names[1]}") // expect: false y z
+
+    // A loop goes over what was there at its start.
+    var line: Array<Int, 3> = [1, 2, 3]
+    for i, n in line {
+        line[2] = 10
+        if i == 2 { print(n) } // expect: 3
+        if n == 9 { break }
+    }
+    print(line[2]) // expect: 10
+    var grid: Array<Array<Float, 2>, 2> = Array.filled(Array.filled(0.5))
+    grid[0][1] = grid[1][0] + 1.0
+    print("${grid[0][1]} ${grid[1][1]}") // expect: 1.5 0.5
+    scope {
+        let task = spawn squares(4)
+        let done = task.wait()
+        print(done[2]) // expect: 64
+    }
+    let channel: Channel<Array<Int, 3>> = Channel.new(2)
+    scope {
+        spawn send(channel)
+        for some in channel { print(some[1]) }
+        // expect: 1
+        // expect: 4
+        // expect: 9
+    }
+}
+
+fn send(channel: Channel<Array<Int, 3>>) {
+    for n in 1..4 { channel.send(squares(n)) }
+    channel.close()
+}

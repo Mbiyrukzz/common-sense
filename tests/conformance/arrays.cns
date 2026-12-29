@@ -1,0 +1,72 @@
+const WIDTH = 8
+const TILES: Array<Array<UInt8, 3>, 2> = [[1, 2, 3], [4, 5, 6]]
+const NAMES: Array<String, 3> = ["zero", "one", "two"]
+const COSTS: Array<Decimal, 2> = [1.50d, -2.25d]
+
+enum Color { Red, Green, Blue }
+
+struct Cell: Plain {
+    char: UInt8
+    color: Color
+    weight: Float32
+}
+
+struct Board: Plain {
+    cells: Array<Array<Int, 3>, 3>
+    turn: Int
+}
+
+fn change(line: Array<UInt8, WIDTH>) -> Array<UInt8, WIDTH> {
+    var copy = line
+    copy[0] = 90
+    return copy
+}
+
+fn set(line: mut Array<UInt8, WIDTH>, at: Int) {
+    line[at] = 1
+}
+
+fn main() {
+    var line: Array<UInt8, WIDTH> = Array.filled(32)
+    line[0] = 65
+    print(line[0])          // expect: 65
+    print(line.len())       // expect: 8
+    let other = change(line)
+    print("${line[0]} ${other[0]} ${other[7]}") // expect: 65 90 32
+    set(mut line, 3)
+    print(line[3])                                  // expect: 1
+    print(line == other)                            // expect: false
+    print(change(line) == change(line))             // expect: true
+    if change(line) != other { print("different") } // expect: different
+    var sum = 0
+    for i, row in TILES {
+        for tile in row { sum += to_int(tile) * (i + 1) }
+    }
+    print(sum)              // expect: 36
+    print(TILES[1][2])      // expect: 6
+    for name in NAMES { print(name) }
+    // expect: zero
+    // expect: one
+    // expect: two
+    print(COSTS[1])         // expect: -2.25
+    var cells: Array<Cell, 4> = Array.filled(Cell { char: 7, color: Color.Green, weight: 0.5 })
+    cells[2].char = 200
+    cells[2].color = Color.Blue
+    let blue = match cells[2].color { Blue => "blue", _ => "no" }
+    print("${cells[2].char} ${blue} ${cells[1].char} ${cells[3].weight}") // expect: 200 blue 7 0.5
+    var board = Board { cells: Array.filled([1, 2, 3]), turn: 1 }
+    let before = board
+    board.cells[1][1] = 9
+    board.cells[2] = [7, 8, 9]
+    print("${board.cells[0][1]} ${board.cells[1][1]} ${board.cells[2][0]} ${before.cells[1][1]}") // expect: 2 9 7 2
+    print(board == before)                                                                        // expect: false
+    board.cells[1][1] = 2
+    board.cells[2] = board.cells[0]
+    print(board == before)  // expect: true
+    let list = TILES[0].to_list()
+    print("${list.len()} ${list[2]}")                                   // expect: 3 3
+    match line.get(9) { Some(n) => print(n), None => print("nothing") } // expect: nothing
+    let i = 8
+    line[i - 1] = 3
+    print(line[i - 1])      // expect: 3
+}

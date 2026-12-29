@@ -86,6 +86,8 @@ pub struct TypeExpr {
     /// Set if this is `fn(User, mut Int) -> Bool`: what such a function may do with each argument. Then
     /// `args` are the types of these, and of the result if there is one.
     pub func: Option<Vec<Mode>>,
+    /// Set if this is no type but a number, as the size in `Array<Int, 80>`. Then it is also the name.
+    pub number: Option<u64>,
     pub span: Span,
 }
 

@@ -7,13 +7,17 @@ use cns_syntax::ast::{self, Ident, Path, TypeExpr};
 use cns_syntax::{Diagnostic, HIDDEN, Program, SQL, STD_LISTS, STD_SQL, Span};
 
 use crate::hir::{
-    Channel, Compound, Constraint, Enum, EnumId, EnumKind, Field, FuncType, List, Map, Mode,
+    Array, Channel, Compound, Constraint, Enum, EnumId, EnumKind, Field, FuncType, List, Map, Mode,
     OnlyOne, Param, ParamId, Struct, StructId, Task, TraitId, Type, Variant, Whole,
 };
 use crate::methods::TO_STRING;
 use crate::names::closest;
 
+pub mod layout;
+pub mod sizes;
 pub mod traits;
+use layout::Memory;
+use sizes::Sizes;
 use traits::{Has, Requires};
 
 const PRIMITIVES: [(&str, Type); 17] = [
@@ -59,6 +63,7 @@ pub const ENV: &str = "Env";
 pub const INPUT: &str = "Input";
 
 pub const CHANNEL: &str = "Channel";
+pub const ARRAY: &str = "Array";
 
 /// Only for `std/sql`.
 const LINKS: [(&str, Type); 2] = [("Link", Type::Link), ("OwnLink", Type::OwnLink)];
@@ -67,10 +72,12 @@ const LINKS: [(&str, Type); 2] = [("Link", Type::Link), ("OwnLink", Type::OwnLin
 const SELF: &str = "Self";
 
 /// Built-in types that contain other types, with an example for each.
-const GENERICS: [(&str, Generic, &str); 6] = [
+const GENERICS: [(&str, Generic, &str); 7] = [
     ("Option", Generic::Option, "Option<Int>"),
     ("Result", Generic::Result, "Result<Int, String>"),
     ("List", Generic::List, "List<Int>"),
+    // Any size stands for all of them here.
+    (ARRAY, Generic::Array(0), "Array<Int, 80>"),
     ("Map", Generic::Map, "Map<String, Int>"),
     ("Task", Generic::Task, "Task<Int>"),
     (CHANNEL, Generic::Channel, "Channel<Int>"),
@@ -82,6 +89,8 @@ pub enum Generic {
     Option,
     Result,
     List,
+    /// With this many elements.
+    Array(usize),
     Map,
     /// Contains `Unit` if there is no result. No other type can do that.
     Task,
@@ -123,8 +132,9 @@ pub struct Types<'a> {
     /// The declared enums, then every `Option`, `Result` and version of a
     /// generic one in use.
     pub enums: Vec<Enum>,
-    /// Every type of List, Map, Task and Channel in use.
+    /// Every type of List, Array, Map, Task and Channel in use.
     pub lists: Vec<List>,
+    pub arrays: Vec<Array>,
     pub maps: Vec<Map>,
     pub tasks: Vec<Task>,
     pub channels: Vec<Channel>,
@@ -164,7 +174,10 @@ pub struct Types<'a> {
     generics: HashMap<Type, Instance>,
     /// Generic types whose declaration has an error that was reported.
     broken: HashSet<Generic>,
-    sizes: HashMap<Type, Size>,
+    measured: HashMap<Type, Size>,
+    /// How each declared struct with a `Layout` is kept in memory. Nothing if that cannot be.
+    memories: HashMap<StructId, Option<Memory>>,
+    pub sizes: Sizes<'a>,
     /// False while declarations are being read and sizes are not known yet.
     declared: bool,
     settling: bool,
@@ -197,6 +210,8 @@ enum Requirement {
     Key(Type, Span),
     /// This is what a Channel carries.
     Carried(Type, Span),
+    /// These are the elements of an Array.
+    Item(Type, Span),
     /// These take the place of the parameters of a declared type.
     Args(Generic, Vec<Type>, Span),
 }
@@ -319,6 +334,7 @@ impl<'a> Types<'a> {
             structs: Vec::new(),
             enums: Vec::new(),
             lists: Vec::new(),
+            arrays: Vec::new(),
             maps: Vec::new(),
             tasks: Vec::new(),
             channels: Vec::new(),
@@ -342,7 +358,9 @@ impl<'a> Types<'a> {
             instances: HashMap::new(),
             generics: HashMap::new(),
             broken: HashSet::new(),
-            sizes: HashMap::new(),
+            measured: HashMap::new(),
+            memories: HashMap::new(),
+            sizes: Sizes::new(program),
             declared: false,
             settling: false,
             unfilled: Vec::new(),
@@ -385,7 +403,8 @@ impl<'a> Types<'a> {
             let ty = Type::Struct(id);
             types.own_traits(module, ty, &decl.type_params, &decl.name, diags);
             types.implement(ty, &decl.traits, &decl.name, &traits, diags);
-            types.structs[id].plain = types.asks_for(ty, Constraint::Plain).is_some();
+            let mut asked = [Constraint::Plain, Constraint::Layout].into_iter();
+            types.structs[id].plain = asked.any(|asked| types.asks_for(ty, asked).is_some());
         }
         for (id, &(module, decl)) in enums.iter().enumerate() {
             let ty = Type::Enum(id);
@@ -450,9 +469,14 @@ impl<'a> Types<'a> {
             }
         }
         types.settle(diags);
+        types.lay_out(structs.len());
         for (id, &(module, decl)) in structs.iter().enumerate() {
             types.module = module;
-            types.check_plain(id, decl, diags);
+            // What has a layout is `Plain` as well.
+            match types.asks_for(Type::Struct(id), Constraint::Layout) {
+                Some(_) => types.check_layout(id, decl, diags),
+                None => types.check_plain(id, decl, diags),
+            }
         }
         types
     }
@@ -532,9 +556,12 @@ impl<'a> Types<'a> {
                 false => "a struct can only be `Plain` if all its fields are".to_string(),
             },
             Type::Enum(_) => "of the enums, only those without values are `Plain`".to_string(),
-            _ => "numbers, Bool, String, dates, times and enums without values are `Plain`, and \
-                  so are structs that say so"
-                .to_string(),
+            Type::Array(id) => self.plain_help(self.arrays[id].item),
+            _ => {
+                "numbers, Bool, String, Bytes, dates, times and enums without values are `Plain`, \
+                  and so are structs that say so, and arrays of all these"
+                    .to_string()
+            }
         }
     }
 
@@ -634,11 +661,12 @@ impl<'a> Types<'a> {
     }
 
     /// How many types there are of each kind that is made from others.
-    pub fn counts(&self) -> [usize; 7] {
+    pub fn counts(&self) -> [usize; 8] {
         [
             self.structs.len(),
             self.enums.len(),
             self.lists.len(),
+            self.arrays.len(),
             self.maps.len(),
             self.tasks.len(),
             self.channels.len(),
@@ -647,11 +675,21 @@ impl<'a> Types<'a> {
     }
 
     /// Takes out what was added since then. Nothing may still use these types.
-    pub fn forget(&mut self, since: [usize; 7]) {
-        let [structs, enums, lists, maps, tasks, channels, functions] = since;
+    pub fn forget(&mut self, since: [usize; 8]) {
+        let [
+            structs,
+            enums,
+            lists,
+            arrays,
+            maps,
+            tasks,
+            channels,
+            functions,
+        ] = since;
         self.structs.truncate(structs);
         self.enums.truncate(enums);
         self.lists.truncate(lists);
+        self.arrays.truncate(arrays);
         self.maps.truncate(maps);
         self.tasks.truncate(tasks);
         self.channels.truncate(channels);
@@ -1073,6 +1111,17 @@ impl<'a> Types<'a> {
     fn resolve_any(&mut self, ty: &TypeExpr, diags: &mut Vec<Diagnostic>) -> Type {
         let name = ty.name.to_string();
         let name = name.as_str();
+        if ty.number.is_some() {
+            let message = format!("`{name}` is a number, not a type");
+            diags.push(
+                Diagnostic::new("E0304", ty.span, message, "not a type")
+                    .help("only an Array has a size, which comes last, as in `Array<Int, 80>`"),
+            );
+            return Type::Error;
+        }
+        if name == ARRAY {
+            return self.array_type(ty, diags);
+        }
         let mut args: Vec<Type> = ty.args.iter().map(|arg| self.resolve(arg, diags)).collect();
 
         if let Some(modes) = &ty.func {
@@ -1155,7 +1204,8 @@ impl<'a> Types<'a> {
                     Some(similar) => format!("did you mean `{similar}`?"),
                     None => "define it with `struct` or `enum`; the built-in types are \
                              Int, Float, Decimal, Bool, String, Bytes, Date, Time, \
-                             Duration, Json, Sql, FileError, Option, Result, List, Map, Task and Channel"
+                             Duration, Json, Sql, FileError, Option, Result, List, Array, Map, Task and \
+                             Channel"
                         .to_string(),
                 };
                 diags.push(
@@ -1196,6 +1246,26 @@ impl<'a> Types<'a> {
                 Type::Error
             }
             None => found.unwrap_or(Type::Error),
+        }
+    }
+
+    /// `Array<Int, 80>`
+    fn array_type(&mut self, ty: &TypeExpr, diags: &mut Vec<Diagnostic>) -> Type {
+        let [item, size] = &ty.args[..] else {
+            let message = "`Array` needs a type and a size";
+            let label = match ty.args.len() {
+                0 => "none given".to_string(),
+                1 => "only one of them given".to_string(),
+                count => format!("{count} given"),
+            };
+            let help = "for example `Array<Int, 80>`; a List has any number of elements";
+            diags.push(Diagnostic::new("E0304", ty.span, message, label).help(help));
+            return Type::Error;
+        };
+        let item = self.resolve(item, diags);
+        match self.size(size, diags) {
+            Some(size) => self.array(item, size, ty.span, diags),
+            None => Type::Error,
         }
     }
 
@@ -1259,6 +1329,7 @@ impl<'a> Types<'a> {
             structs: &self.structs,
             enums: &self.enums,
             lists: &self.lists,
+            arrays: &self.arrays,
             maps: &self.maps,
             tasks: &self.tasks,
             channels: &self.channels,
@@ -1396,6 +1467,14 @@ impl<'a> Types<'a> {
                 });
                 Type::List(self.lists.len() - 1)
             }
+            Generic::Array(size) => {
+                self.arrays.push(Array {
+                    item: args[0],
+                    size,
+                    is_open: instance.open,
+                });
+                Type::Array(self.arrays.len() - 1)
+            }
             Generic::Map => {
                 self.maps.push(Map {
                     key: args[0],
@@ -1459,6 +1538,10 @@ impl<'a> Types<'a> {
             Generic::List | Generic::Task | Generic::Func(_) => {}
             Generic::Map => self.unchecked.push(Requirement::Key(args[0], span)),
             Generic::Channel => self.unchecked.push(Requirement::Carried(args[0], span)),
+            Generic::Array(_) => {
+                self.unmeasured.push((ty, span));
+                self.unchecked.push(Requirement::Item(args[0], span));
+            }
             Generic::Option | Generic::Result => self.unmeasured.push((ty, span)),
             Generic::Struct(_) | Generic::Enum(_) => {
                 self.unfilled.push((ty, span));
@@ -1680,6 +1763,9 @@ impl<'a> Types<'a> {
         if let ToJson | FromJson | Row | Column = constraint {
             return self.obstacle(ty, constraint).is_none();
         }
+        if constraint == Layout {
+            return ty == Type::Error || self.memory(ty).is_some();
+        }
         match ty {
             Type::Error => true,
             Type::Param(id) => self.params[id].allows(constraint),
@@ -1704,6 +1790,9 @@ impl<'a> Types<'a> {
                 Key => self.no_key_in(ty).is_none(),
                 _ => false,
             },
+            Type::Array(id) if matches!(constraint, Equal | Plain) => {
+                self.allows(self.arrays[id].item, constraint)
+            }
             _ => false,
         }
     }
@@ -1731,6 +1820,7 @@ impl<'a> Types<'a> {
             // For an enum, `sql.Row` means that it can be a column.
             Type::Struct(_) if constraint == column => false,
             Type::List(_) | Type::Map(_) if [row, column].contains(&constraint) => false,
+            Type::Array(_) => false,
             Type::List(id) => return self.obstacle(self.lists[id].item, constraint),
             Type::Map(id) if self.maps[id].key == Type::String => {
                 return self.obstacle(self.maps[id].value, constraint);
@@ -1805,8 +1895,11 @@ impl<'a> Types<'a> {
             };
         }
         let help = match ty {
-            Type::List(_) | Type::Map(_) if is_for_sql => {
+            Type::List(_) | Type::Array(_) | Type::Map(_) if is_for_sql => {
                 "a column has one value; use a table of its own for these, or a Json"
+            }
+            Type::Array(_) => {
+                "use a List for this, which has one; `.to_list()` makes one of an Array"
             }
             Type::Map(_) => "the keys of an object in JSON are always Strings",
             Type::Duration => {
@@ -1875,6 +1968,17 @@ impl<'a> Types<'a> {
         let (ty, span) = match required {
             Requirement::Key(ty, span) => (ty, span),
             Requirement::Carried(item, span) => return self.check_carried(item, span, diags),
+            Requirement::Item(item, span) => {
+                if let Some(what) = self.only_one(item) {
+                    let message = format!("an Array cannot have {} in it", what.name());
+                    let label = "it could never be taken out again";
+                    diags.push(
+                        Diagnostic::new("E0349", span, message, label)
+                            .help("use a List, which gives its elements away with `remove`"),
+                    );
+                }
+                return;
+            }
             Requirement::Args(generic, args, span) => {
                 let found = Found {
                     params: self.declared_params(generic).to_vec(),
@@ -1951,9 +2055,10 @@ impl<'a> Types<'a> {
             ),
             Constraint::Plain => (
                 "Plain",
-                "that takes a number, Bool, String, Date, Time, Duration, an enum without values, \
-                 or a struct that says that it is `Plain`",
+                "that takes a number, Bool, String, Bytes, Date, Time, Duration, an enum without values, \
+                 a struct that says that it is `Plain`, or an Array of these",
             ),
+            Constraint::Layout => ("Layout", "that takes a struct that says that it has one"),
             Constraint::Key => (
                 "Key",
                 "that takes Int, Bool, String, Date, Time, Duration, an enum without values, or \
@@ -2023,7 +2128,11 @@ impl<'a> Types<'a> {
                 return self.base(instance.generic);
             }
             let args = instance.args.iter().map(|&arg| self.name(arg));
-            let args: Vec<String> = args.collect();
+            let size = match instance.generic {
+                Generic::Array(size) => Some(size.to_string()),
+                _ => None,
+            };
+            let args: Vec<String> = args.chain(size).collect();
             return format!("{}<{}>", self.base(instance.generic), args.join(", "));
         }
         if let Some((name, _)) = PRIMITIVES.iter().find(|(_, known)| *known == ty) {
@@ -2057,6 +2166,7 @@ impl<'a> Types<'a> {
             Generic::Enum(id) => self.home_name(Type::Enum(id)),
             Generic::Trait(id) => self.home_name(Type::Trait(id)),
             Generic::Func(_) => "fn".to_string(),
+            Generic::Array(_) => ARRAY.to_string(),
             _ => {
                 let builtin = GENERICS.iter().find(|(_, known, _)| *known == generic);
                 builtin.map_or(String::new(), |(name, ..)| name.to_string())
@@ -2094,12 +2204,13 @@ impl<'a> Types<'a> {
     }
 
     /// True if storing or passing on a value of this type moves it. That goes
-    /// for structs, lists, maps, and enums that contain one of these. Other
+    /// for structs, lists, maps, and enums and arrays that contain one of these. Other
     /// values are copied, and so is a database.
     pub fn moves(&self, ty: Type) -> bool {
         match ty {
             Type::Struct(id) => self.structs[id].moves(),
             Type::List(_) | Type::Map(_) | Type::Task(_) | Type::OwnLink => true,
+            Type::Array(id) => self.moves(self.arrays[id].item),
             Type::Enum(id) => self.enums[id].moves,
             Type::Param(id) => self.params[id].moves(),
             _ => false,
@@ -2107,7 +2218,8 @@ impl<'a> Types<'a> {
     }
 
     /// The types of the values inside. What is in a List or Map is kept
-    /// elsewhere, so that does not count.
+    /// elsewhere, so that does not count. An Array counts like one of its elements, as all others have the
+    /// same type.
     fn parts(&self, ty: Type) -> Vec<Type> {
         match ty {
             Type::Struct(id) => self.structs[id].fields.iter().map(|f| f.ty).collect(),
@@ -2115,6 +2227,7 @@ impl<'a> Types<'a> {
                 let variants = self.enums[id].variants.iter();
                 variants.flat_map(|v| v.payload.iter().copied()).collect()
             }
+            Type::Array(id) => vec![self.arrays[id].item],
             _ => Vec::new(),
         }
     }
@@ -2125,7 +2238,7 @@ impl<'a> Types<'a> {
     /// `span` is what to point at, and `depth` is how many types are being
     /// measured, including this one.
     fn measure(&mut self, ty: Type, span: Span, depth: usize, diags: &mut Vec<Diagnostic>) -> bool {
-        if self.sizes.contains_key(&ty) {
+        if self.measured.contains_key(&ty) {
             return true;
         }
         let generic = self.generics.get(&ty).map(|instance| instance.generic);
@@ -2135,10 +2248,10 @@ impl<'a> Types<'a> {
                 nesting: 1,
                 moves: true,
             };
-            self.sizes.insert(ty, size);
+            self.measured.insert(ty, size);
             return true;
         }
-        self.sizes.insert(ty, Size::Open);
+        self.measured.insert(ty, Size::Open);
         // An enum also holds which variant it is.
         let mut values = usize::from(matches!(ty, Type::Enum(_)));
         let mut nesting = 1;
@@ -2146,18 +2259,18 @@ impl<'a> Types<'a> {
         let mut fits = true;
         let mut limit = None;
         for part in self.parts(ty) {
-            if !matches!(part, Type::Struct(_) | Type::Enum(_)) {
+            if !matches!(part, Type::Struct(_) | Type::Enum(_) | Type::Array(_)) {
                 // A Decimal takes up two registers.
                 values += if part == Type::Decimal { 2 } else { 1 };
                 moves |= self.moves(part);
                 continue;
             }
-            if depth == MAX_NESTING && !self.sizes.contains_key(&part) {
+            if depth == MAX_NESTING && !self.measured.contains_key(&part) {
                 limit = Some(format!("types can nest {MAX_NESTING} levels"));
                 break;
             }
             self.measure(part, span, depth + 1, diags);
-            match self.sizes[&part] {
+            match self.measured[&part] {
                 Size::Known {
                     values: inner_values,
                     nesting: inner_nesting,
@@ -2206,7 +2319,7 @@ impl<'a> Types<'a> {
             nesting,
             moves,
         };
-        self.sizes.insert(ty, size);
+        self.measured.insert(ty, size);
         fits
     }
 }

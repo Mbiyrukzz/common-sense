@@ -1,0 +1,18 @@
+const TILES: Array<UInt8, 3> = [1, 2, 3]
+const PAST = TILES[3]                               // expect-error: E0364
+const LONG = TILES.to_list()                        // expect-error: E0360
+const BYTES = TILES.to_bytes()                      // expect-error: E0360
+const NEXT = Array.filled(0)                        // expect-error: E0323
+const HIGH: Array<UInt8, 3> = [1, 2, 300]           // expect-error: E0103
+const FEW: Array<UInt8, 3> = [1, 2]                 // expect-error: E0363
+const ROWS: Array<Array<Int, 2>, 2> = [[1, 2], [3]] // expect-error: E0363
+const MADE: Array<Int, 2> = [one(), 2]              // expect-error: E0360
+const LISTS: Array<List<Int>, 1> = [[1]]            // expect-error: E0360
+
+fn one() -> Int { return 1 }
+
+fn main() {
+    TILES[0] = 1              // expect-error: E0306
+    print(TILES[TILES.len()]) // expect-error: E0364
+    print(TILES[-1])          // expect-error: E0364
+}

@@ -20,6 +20,7 @@ pub mod json;
 mod native;
 mod network;
 mod outside;
+pub mod pack;
 mod random;
 mod report;
 pub mod requests;
@@ -36,8 +37,8 @@ use std::rc::Rc;
 
 use cns_bytecode::whole::{Wrong, round};
 use cns_bytecode::{
-    ArgsIdx, Collection, Const, Decimal, Effect, Files, FuncIdx, Function, Instr, Module, Native,
-    Reg, Ty, VerifiedModule, Whole,
+    ArgsIdx, Collection, Const, ConstIdx, Decimal, Effect, Files, FuncIdx, Function, Instr, Module,
+    Native, Reg, Ty, VerifiedModule, Whole,
 };
 
 pub use calendar::{http_time, parse_date, parse_time, time_text};
@@ -257,8 +258,11 @@ impl fmt::Display for TrapKind {
             TrapKind::BudgetSpent => "execution budget is spent",
             TrapKind::Output(error) => return write!(f, "cannot write output: {error}"),
             TrapKind::NoSuchPosition { at, len } => {
-                let plural = if *len == 1 { "" } else { "s" };
-                return write!(f, "no element {at} in a List of {len} element{plural}");
+                return match *len {
+                    0 => write!(f, "no element {at} in an empty List"),
+                    1 => write!(f, "no element {at}, as the only one is 0"),
+                    _ => write!(f, "no element {at}, as they go from 0 to {}", len - 1),
+                };
             }
             TrapKind::NoSuchKey => "the Map does not have this key",
             TrapKind::OutOfMemory => "the program needs more memory than it may use",
@@ -457,15 +461,28 @@ fn number(value: &Const) -> Word {
     match value {
         Const::Int(n) => (*n).into(),
         Const::Float(f) => (*f).into(),
-        Const::Str(_) => Word::EMPTY,
+        Const::Str(_) | Const::List(_) => Word::EMPTY,
     }
 }
 
-fn string(value: &Const, meter: &Rc<Meter>) -> Result<Slot, TrapKind> {
-    Ok(match value {
-        Const::Str(s) => Object::Text(Text::new(s.clone(), meter)?).into(),
-        _ => None,
-    })
+/// The Strings and Lists that a program starts with. The others are `None` here.
+fn objects(module: &Module, meter: &Rc<Meter>) -> Result<Vec<Slot>, TrapKind> {
+    let mut all: Vec<Slot> = Vec::with_capacity(module.consts.len());
+    for value in &module.consts {
+        let object = match value {
+            Const::Str(s) => Object::Text(Text::new(s.clone(), meter)?).into(),
+            Const::List(table) => {
+                let Collection::List(types) = &module.collections[table.of.idx()] else {
+                    unreachable!("verified to be a List");
+                };
+                let part = |object: &ConstIdx| all[object.idx()].clone();
+                Object::List(List::constant(table, types, part, meter)?).into()
+            }
+            Const::Int(_) | Const::Float(_) => None,
+        };
+        all.push(object);
+    }
+    Ok(all)
 }
 
 fn empty(ty: &Collection, meter: &Rc<Meter>) -> Result<Slot, TrapKind> {
@@ -500,8 +517,8 @@ struct Vm<'m, 'o> {
     collections: &'m [Collection],
     /// The constants that are numbers. The others are `EMPTY` here.
     numbers: Vec<Word>,
-    /// The constants that are strings. The others are `None` here.
-    strings: Vec<Slot>,
+    /// The constants that are strings and lists. The others are `None` here.
+    objects: Vec<Slot>,
     /// An empty collection of each type. All new ones start as a copy, which
     /// allocates nothing until something is added. For a Task, one that never ends,
     /// for a Channel, one that is closed, and for a Link, one that leads nowhere.
@@ -539,14 +556,13 @@ impl<'m, 'o> Vm<'m, 'o> {
             request: None,
             listening: false,
         };
-        let strings = module.consts.iter().map(|value| string(value, &meter));
         let empty = module.collections.iter().map(|ty| empty(ty, &meter));
         Ok(Vm {
             module,
             funcs: &module.funcs,
             collections: &module.collections,
             numbers: module.consts.iter().map(number).collect(),
-            strings: strings.collect::<Result<_, _>>().map_err(start)?,
+            objects: objects(module, &meter).map_err(start)?,
             empty: empty.collect::<Result<_, _>>().map_err(start)?,
             meter: Rc::clone(&meter),
             limits,
@@ -638,8 +654,8 @@ impl<'m> Vm<'m, '_> {
                 Instr::LoadConst { dst, value } => regs[dst.w()] = self.numbers[value.idx()],
                 Instr::LoadInt { dst, value } => regs[dst.w()] = i64::from(value).into(),
                 Instr::LoadBool { dst, value } => regs[dst.w()] = value.into(),
-                Instr::LoadStr { dst, value } => {
-                    objs[dst.o()] = self.strings[value.idx()].clone();
+                Instr::LoadObject { dst, value } => {
+                    objs[dst.o()] = self.objects[value.idx()].clone();
                 }
                 Instr::Share { dst, src } => objs[dst.o()] = objs[src.o()].clone(),
                 Instr::Move { dst, src } => {
@@ -862,32 +878,73 @@ impl<'m> Vm<'m, '_> {
                 }
 
                 Instr::Fail { text } => {
-                    let text = object(&self.strings[text.idx()]).text().str();
+                    let text = object(&self.objects[text.idx()]).text().str();
                     trap!(TrapKind::NotTrue(text.to_string()));
                 }
                 Instr::Stop { text, why } => {
-                    let what = object(&self.strings[text.idx()]).text().str();
+                    let what = object(&self.objects[text.idx()]).text().str();
                     let why = object(&objs[why.o()]).text().str();
                     trap!(TrapKind::NoValue(format!("`{what}` gives {why}")));
                 }
 
-                Instr::OpenScope {}
-                | Instr::OpenLimited { .. }
-                | Instr::Spawn { .. }
-                | Instr::Wait { .. }
-                | Instr::JoinScope {}
-                | Instr::CancelScope {}
-                | Instr::Cancel { .. }
-                | Instr::WaitAtMost { .. }
-                | Instr::Sleep { .. }
-                | Instr::NewChannel { .. }
-                | Instr::Send { .. }
-                | Instr::Receive { .. }
-                | Instr::Close { .. } => pause!(Pause::Task),
+                Instr::New { .. }
+                | Instr::Len { .. }
+                | Instr::Find { .. }
+                | Instr::Locate { .. }
+                | Instr::Get { .. }
+                | Instr::GetObject { .. }
+                | Instr::Take { .. }
+                | Instr::Set { .. }
+                | Instr::SetObject { .. }
+                | Instr::Push { .. }
+                | Instr::Insert { .. }
+                | Instr::Put { .. }
+                | Instr::Remove { .. }
+                | Instr::Keys { .. }
+                | Instr::Values { .. } => {
+                    attempt!(collection(instr, func, regs, objs, &self.empty));
+                }
 
-                _ => attempt!(collection(instr, func, regs, objs, &self.empty)),
+                // Those for tasks, and rare ones. Even one more call in this loop made all
+                // others up to 40% slower.
+                _ => pause!(Pause::Task),
             }
         }
+    }
+
+    /// Runs an instruction that few programs use.
+    fn rare(&mut self, instr: Instr, at: &At) -> Result<(), TrapKind> {
+        let regs = &mut self.stack.words[at.base.words..];
+        let objs = &mut self.stack.objects[at.base.objects..];
+        match instr {
+            Instr::Fill { dst, count, values } => {
+                let Ty::Collection(ty) = at.func.regs.objects[dst.o()] else {
+                    unreachable!("verified to be a collection");
+                };
+                let width = object(&self.empty[ty.idx()]).width();
+                let given = Given {
+                    words: regs,
+                    objects: objs,
+                    regs: &at.func.args[values.idx()..][..width.total()],
+                };
+                let count = given.words[count.w()].int();
+                let list = List::filled(count, width, given, &self.meter)?;
+                objs[dst.o()] = Object::List(list).into();
+            }
+            Instr::Unpack {
+                dst,
+                from,
+                at,
+                form,
+            } => {
+                let (bytes, start) = (object(&objs[from.o()]).bytes(), regs[at.w()].int());
+                let end = start.saturating_add(form.size() as i64);
+                let bits = form.of_bytes(bytes::slice(bytes, start, end)?);
+                regs[dst.w()] = Word::constant(bits, form.ty());
+            }
+            _ => unreachable!("handled by the main loop"),
+        }
+        Ok(())
     }
 
     /// Makes room for this many registers in total.
