@@ -1,7 +1,7 @@
 fn main() {
-    let a = 1 & 2       // expect-error: E0101 E0201
+    let a = 1 @ 2       // expect-error: E0101 E0201
     let b = 99999999999999999999 // expect-error: E0103
-    let c = 9223372036854775808  // expect-error: E0103
+    let c = 18446744073709551616 // expect-error: E0103
     let d = 12abc       // expect-error: E0103
     let e = "bad \q"    // expect-error: E0105
     let f = "open ${a   // expect-error: E0102

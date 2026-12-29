@@ -1,0 +1,70 @@
+// Small numbers in the places where a type is not known at once: in patterns, in functions
+// for all types, in channels and as values of a Map.
+
+fn name(n: UInt8) -> String {
+    return match n {
+        0 => "none"
+        255 => "all"
+        _ => "some"
+    }
+}
+
+fn sign(n: Int8) -> String {
+    return match n {
+        -128 => "lowest"
+        -1 => "minus one"
+        _ => "other"
+    }
+}
+
+fn is_highest(n: UInt64) -> Bool {
+    return match n {
+        18446744073709551615 => true
+        _ => false
+    }
+}
+
+fn sorted<T: Sortable>(list: List<T>) -> List<T> {
+    var all = copy(list)
+    all.sort()
+    return all
+}
+
+fn joined<T: Text>(list: List<T>) -> String {
+    var text = ""
+    for one in list { text += "${one} " }
+    return text.trim()
+}
+
+fn pack(parts: Channel<UInt8>) {
+    parts.send(200)
+    parts.send(55)
+    parts.close()
+}
+
+fn main() {
+    print("${name(0)} ${name(255)} ${name(7)}")                   // expect: none all some
+    print("${sign(-128)} ${sign(-1)} ${sign(1)}")                 // expect: lowest minus one other
+    print("${is_highest(18446744073709551615)} ${is_highest(1)}") // expect: true false
+
+    let ids: List<UInt64> = [18446744073709551615, 1, 9223372036854775808, 9223372036854775807]
+    print(joined(sorted(ids)))
+    // expect: 1 9223372036854775807 9223372036854775808 18446744073709551615
+    let small: List<Int8> = [3, -128, 127, 0]
+    print(joined(sorted(small)))                         // expect: -128 0 3 127
+    let shares: List<Float32> = [0.3, -0.1, 0.1]
+    print(joined(sorted(shares)))                        // expect: -0.1 0.1 0.3
+
+    var sum: UInt8 = 0
+    scope {
+        let parts: Channel<UInt8> = Channel.new(1)
+        spawn pack(parts)
+        for part in parts { sum += part }
+    }
+    print(sum)                                           // expect: 255
+
+    let shares_of: Map<UInt8, Float32> = [1: 0.1, 255: 1.5]
+    for age, share in shares_of { print("${age} ${share + 0.2}") }
+    // expect: 1 0.3
+    // expect: 255 1.7
+}

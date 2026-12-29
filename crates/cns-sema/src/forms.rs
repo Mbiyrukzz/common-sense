@@ -161,6 +161,8 @@ impl<'a, 'p> Forms<'a, 'p> {
         let kind = match ty {
             Type::Int => "int",
             Type::Float => "float",
+            Type::Float32 => "float32",
+            Type::Small(of) => &of.name().to_lowercase(),
             Type::Decimal => "decimal",
             Type::Bool => "bool",
             Type::String => "string",
@@ -320,8 +322,8 @@ impl Checker<'_, '_> {
     /// known here.
     fn cell_kind(&self, ty: Type) -> i64 {
         match ty {
-            Type::Int => 1,
-            Type::Float => 2,
+            Type::Int | Type::Small(_) => 1,
+            Type::Float | Type::Float32 => 2,
             Type::Bool => 3,
             Type::Decimal => 4,
             Type::String => 5,

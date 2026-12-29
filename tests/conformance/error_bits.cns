@@ -1,0 +1,18 @@
+fn main() {
+    let flags = 5
+    if flags & 4 == 0 { print("no") }              // expect-error: E0213
+    let a = 1 + flags & 4                          // expect-error: E0213
+    let b = flags & 4 + 1                          // expect-error: E0213
+    let c = flags | 4 & 1                          // expect-error: E0213
+    let d = 1 << 2 + 3                             // expect-error: E0213
+    let e = flags >> 1 & 1                         // expect-error: E0213
+    let f = 0 != flags ^ 1                         // expect-error: E0213
+    let g = flags * 2 | 1                          // expect-error: E0213
+    let h = &flags                                 // expect-error: E0201
+    let i = | x | x                                // expect-error: E0201
+    let j = flags > > 1                            // expect-error: E0201
+    let k: &Int = 1                                // expect-error: E0201
+    let l = 1 << 2 >> 3                            // expect-error: E0213
+    let m = flags & 4 && true                      // expect-error: E0213
+    flags & = 1                                    // expect-error: E0201
+}

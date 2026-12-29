@@ -1,3 +1,4 @@
+use cns_bytecode::whole::{Calc, Convert};
 use cns_bytecode::{Native, Ty};
 use cns_sema::hir::{BinOp, FuncId, LocalId, OnlyOne, UnOp};
 use cns_syntax::Span;
@@ -147,7 +148,11 @@ pub enum StmtKind {
         from: LocalId,
         at: LocalId,
     },
-    Sort(LocalId),
+    /// If `unsigned`, the highest bit of an Int is no sign.
+    Sort {
+        list: LocalId,
+        unsigned: bool,
+    },
 }
 
 impl StmtKind {
@@ -194,6 +199,10 @@ pub enum Rvalue {
     Unary(UnOp, LocalId),
     /// Never `Ne`, `Gt`, `Ge`, `And` or `Or`: lowering rewrites those.
     Binary(BinOp, LocalId, LocalId),
+    /// What an Int has no operator for: other whole numbers, and bits.
+    Calc(Calc, LocalId, LocalId),
+    /// The same for a single number.
+    Convert(Convert, LocalId),
     IntToFloat(LocalId),
     FloatToInt(LocalId),
     Format(Vec<LocalId>),

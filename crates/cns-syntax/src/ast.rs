@@ -279,6 +279,8 @@ impl Decimal {
 #[derive(Debug)]
 pub enum ExprKind {
     Int(i64),
+    /// A number that only a UInt64 can be.
+    LargeInt(u64),
     Float(f64),
     Decimal(Decimal),
     Bool(bool),
@@ -397,6 +399,18 @@ pub enum StrPart {
 pub enum UnOp {
     Neg,
     Not,
+    /// `~`
+    BitNot,
+}
+
+impl UnOp {
+    pub fn symbol(self) -> &'static str {
+        match self {
+            UnOp::Neg => "-",
+            UnOp::Not => "!",
+            UnOp::BitNot => "~",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -414,9 +428,29 @@ pub enum BinOp {
     Ge,
     And,
     Or,
+    BitAnd,
+    BitOr,
+    BitXor,
+    Shl,
+    Shr,
 }
 
 impl BinOp {
+    /// Whether it works with the bits of a number.
+    pub fn is_bits(self) -> bool {
+        self.is_shift() || matches!(self, BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor)
+    }
+
+    pub fn is_shift(self) -> bool {
+        matches!(self, BinOp::Shl | BinOp::Shr)
+    }
+
+    /// Whether it gives a Bool.
+    pub fn is_question(self) -> bool {
+        use BinOp::*;
+        matches!(self, Eq | Ne | Lt | Le | Gt | Ge | And | Or)
+    }
+
     pub fn symbol(self) -> &'static str {
         match self {
             BinOp::Add => "+",
@@ -432,6 +466,11 @@ impl BinOp {
             BinOp::Ge => ">=",
             BinOp::And => "&&",
             BinOp::Or => "||",
+            BinOp::BitAnd => "&",
+            BinOp::BitOr => "|",
+            BinOp::BitXor => "^",
+            BinOp::Shl => "<<",
+            BinOp::Shr => ">>",
         }
     }
 }

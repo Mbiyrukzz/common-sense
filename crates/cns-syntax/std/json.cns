@@ -46,6 +46,21 @@ fn none_of(names: List<String>, json: Json) -> String {
 
 fn int_to(value: Int) -> Json { return Json.Number(to_decimal(value)) }
 fn float_to(value: Float) -> Json { return Json.Number(digits(value)) }
+fn int8_to(value: Int8) -> Json { return int_to(to_int(value)) }
+fn int16_to(value: Int16) -> Json { return int_to(to_int(value)) }
+fn int32_to(value: Int32) -> Json { return int_to(to_int(value)) }
+fn uint8_to(value: UInt8) -> Json { return int_to(to_int(value)) }
+fn uint16_to(value: UInt16) -> Json { return int_to(to_int(value)) }
+fn uint32_to(value: UInt32) -> Json { return int_to(to_int(value)) }
+fn uint64_to(value: UInt64) -> Json { return Json.Number(to_decimal(value)) }
+
+// With the digits that this shows, and not all those of the Float that it is.
+fn float32_to(value: Float32) -> Json {
+    return match "${value}".parse_float() {
+        Some(short) => float_to(short)
+        None => float_to(to_float(value))
+    }
+}
 fn decimal_to(value: Decimal) -> Json { return Json.Number(value) }
 fn bool_to(value: Bool) -> Json { return Json.Bool(value) }
 fn string_to(value: String) -> Json { return Json.String(value) }
@@ -88,6 +103,40 @@ fn int_from(json: Json) -> Result<Int, String> {
         _ => Err(not_a(wanted, json))
     }
 }
+
+// The same for one that has to be from `lowest` to `highest`.
+fn part_from(json: Json, lowest: Int, highest: Int) -> Result<Int, String> {
+    let value = int_from(json)?
+    if value < lowest || value > highest {
+        return Err("expected a number from ${lowest} to ${highest}, found ${value}")
+    }
+    return Ok(value)
+}
+
+fn int8_from(json: Json) -> Result<Int8, String> { return Ok(to_int8(part_from(json, -128, 127)?)) }
+fn int16_from(json: Json) -> Result<Int16, String> { return Ok(to_int16(part_from(json, -32768, 32767)?)) }
+fn uint8_from(json: Json) -> Result<UInt8, String> { return Ok(to_uint8(part_from(json, 0, 255)?)) }
+fn uint16_from(json: Json) -> Result<UInt16, String> { return Ok(to_uint16(part_from(json, 0, 65535)?)) }
+fn uint32_from(json: Json) -> Result<UInt32, String> { return Ok(to_uint32(part_from(json, 0, 4294967295)?)) }
+
+fn int32_from(json: Json) -> Result<Int32, String> {
+    return Ok(to_int32(part_from(json, -2147483648, 2147483647)?))
+}
+
+fn uint64_from(json: Json) -> Result<UInt64, String> {
+    // Half of it, and what is left, are both small enough for an Int.
+    if let Some(value) = json.decimal() {
+        if value.round_down(0) == value && value > 9223372036854775807d && value <= 18446744073709551615d {
+            let half = (value / 2d).round_down(0)
+            return Ok(to_uint64(to_int(half)) * 2 + to_uint64(to_int(value - half * 2d)))
+        }
+    }
+    let value = int_from(json)?
+    if value < 0 { return Err("expected a number from 0 to 18446744073709551615, found ${value}") }
+    return Ok(to_uint64(value))
+}
+
+fn float32_from(json: Json) -> Result<Float32, String> { return Ok(to_float32(float_from(json)?)) }
 
 fn float_from(json: Json) -> Result<Float, String> {
     return match json.float() { Some(value) => Ok(value), None => Err(not_a("a number", json)) }

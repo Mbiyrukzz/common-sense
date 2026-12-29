@@ -1,0 +1,169 @@
+struct Color: Plain {
+    red: UInt8
+    green: UInt8
+    blue: UInt8
+
+    /// As one number, with 8 bits for each part.
+    fn packed(self) -> UInt32 {
+        return (to_uint32(self.red) << 16) | (to_uint32(self.green) << 8) | to_uint32(self.blue)
+    }
+}
+
+struct Point { x: Float32, y: Float32 }
+
+const WHITE = Color { red: 255, green: 0xff, blue: 255 }
+const LOWEST: Int8 = -128
+const HIGHEST: UInt64 = 18446744073709551615
+const MASK: UInt16 = 1 << 15
+const HALF: Float32 = 0.5
+const SUM: UInt8 = 100 + 2 * 50
+const FLAGS = 0x0f | 0xf0
+
+fn unpacked(all: UInt32) -> Color {
+    return Color { red: UInt8.low(all >> 16), green: UInt8.low(all >> 8), blue: UInt8.low(all) }
+}
+
+fn largest<T: Sortable>(list: List<T>) -> T {
+    var best = copy(list[0])
+    for one in list { if best < one { best = copy(one) } }
+    return best
+}
+
+fn sum<T: Number>(list: List<T>, start: T) -> T {
+    var sum = start
+    for one in list { sum = sum + one }
+    return sum
+}
+
+/// A well-known way to make a number from a text.
+fn hash(bytes: List<UInt8>) -> UInt64 {
+    var hash: UInt64 = 0xcbf29ce484222325
+    for byte in bytes { hash = (hash ^ to_uint64(byte)).wrapping_mul(0x100000001b3) }
+    return hash
+}
+
+fn name(code: UInt16) -> String {
+    return match code {
+        0 => "nothing"
+        404 => "not found"
+        65535 => "the last one"
+        _ => "${code}"
+    }
+}
+
+fn main() {
+    // They take the type that is needed.
+    let red: UInt8 = 200
+    print(red + 55)                                         // expect: 255
+    print(55 + red)                                         // expect: 255
+    print(red - 200)                                        // expect: 0
+    print(to_int(red) + 56)                                 // expect: 256
+    print(red / 7 * 7 + red % 7)                            // expect: 200
+    print(red > 199 && 201 > red && red == 200 && red != 1) // expect: true
+    var level: Int8 = 127
+    level -= 1
+    level = -level
+    print("${level} ${LOWEST}")                     // expect: -126 -128
+    print(SUM)                                      // expect: 200
+
+    // Each type up to its ends.
+    let all8: List<Int8> = [127, -1, 0, -128]
+    let all16: List<Int16> = [-32768, 32767]
+    let all32: List<Int32> = [-2147483648, 2147483647]
+    let bytes: List<UInt8> = [0, 255]
+    let words: List<UInt16> = [0, 65535]
+    let longs: List<UInt32> = [0, 4294967295]
+    print("${sum(all8, 0)} ${sum(all16, 0)} ${sum(all32, 0)}")                  // expect: -2 -1 -1
+    print("${largest(bytes)} ${largest(words)} ${largest(longs)}")              // expect: 255 65535 4294967295
+
+    // The highest bit of a UInt64 is no sign.
+    print(HIGHEST)                                                             // expect: 18446744073709551615
+    print(HIGHEST / 10 + HIGHEST % 10)                                         // expect: 1844674407370955166
+    print(HIGHEST > 1 && !(HIGHEST < 1) && 1 <= HIGHEST && HIGHEST >= HIGHEST) // expect: true
+    var large: List<UInt64> = [5, HIGHEST, 0, 9223372036854775808, 9223372036854775807]
+    large.sort()
+    for one in large { print(one) }
+    // expect: 0
+    // expect: 5
+    // expect: 9223372036854775807
+    // expect: 9223372036854775808
+    // expect: 18446744073709551615
+    print(to_float(HIGHEST))                        // expect: 1.8446744073709552e19
+    print(to_uint64(1.8446744073709550e19))         // expect: 18446744073709549568
+    print(to_decimal(HIGHEST) + 1d)                 // expect: 18446744073709551616
+
+    // From one to another.
+    print(to_uint8(255) + to_uint8(to_int8(0)))                                           // expect: 255
+    print(to_int16(to_uint8(255)) * -100)                                                 // expect: -25500
+    print(to_uint8(255.9))                                                                // expect: 255
+    print(to_int(to_uint64(77)))                                                          // expect: 77
+    print(to_float(to_int8(-3)) / 2.0)                                                    // expect: -1.5
+    print("${UInt8.low(300)} ${Int8.low(200)} ${UInt8.low(-1)} ${Int32.low(4294967295)}") // expect: 44 -56 255 -1
+    print("${UInt64.low(-1)} ${Int.low(HIGHEST)}")                                        // expect: 18446744073709551615 -1
+
+    // Going around at the end, where that is meant.
+    print(red.wrapping_add(56))                     // expect: 0
+    print(red.wrapping_sub(201))                    // expect: 255
+    print(red.wrapping_mul(3))                      // expect: 88
+    print(LOWEST.wrapping_sub(1))                   // expect: 127
+    print(9223372036854775807.wrapping_add(1))      // expect: -9223372036854775808
+    print(hash([116, 101, 97]))                     // expect: 6261350492309512777
+
+    // Bits, also of an Int.
+    print("${12 & 10} ${12 | 10} ${12 ^ 10} ${~12}")         // expect: 8 14 6 -13
+    print("${~red} ${1 << 10} ${-9 >> 1} ${FLAGS}")          // expect: 55 1024 -5 255
+    print("${red << 1} ${red >> 3} ${red << 8} ${red >> 8}") // expect: 144 25 0 0
+    print("${1 << 63} ${1 << 64} ${-1 >> 64}")               // expect: -9223372036854775808 0 -1
+    print((HIGHEST << 63) >> 63)                             // expect: 1
+    print(HIGHEST >> 64)                                     // expect: 0
+    print(MASK)                                              // expect: 32768
+    print((MASK & 0x8000) != 0)                              // expect: true
+    var bits: UInt8 = 0
+    bits |= 0x81
+    bits ^= 1
+    bits >>= 4
+    bits <<= 1
+    bits &= 0x1f
+    print(bits)                                     // expect: 16
+    for i in 0..3 { print(to_uint8(1) << i) }
+    // expect: 1
+    // expect: 2
+    // expect: 4
+
+    // In structs, as keys, and in patterns.
+    let tea = Color { red: 200, green: 100, blue: 7 }
+    print(tea.packed())                             // expect: 13132807
+    print(unpacked(tea.packed()) == tea)            // expect: true
+    print(unpacked(tea.packed()) == WHITE)          // expect: false
+    var names: Map<Color, String> = [:]
+    names[WHITE] = "white"
+    names[tea] = "tea"
+    print(names[unpacked(0xffffff)])                // expect: white
+    var counts: Map<UInt8, Int> = [1: 10, 2: 20]
+    counts[1] += 1
+    print(counts[1])                                // expect: 11
+    for code in [to_uint16(0), 404, 500, 65535] { print(name(code)) }
+    // expect: nothing
+    // expect: not found
+    // expect: 500
+    // expect: the last one
+    let some: Option<UInt8> = Some(7)
+    if let Some(value) = some { print(value + 1) }  // expect: 8
+
+    // A Float32 has fewer digits, and shows only those that it has.
+    let tenth: Float32 = 0.1
+    print(tenth)                                    // expect: 0.1
+    print(to_float(tenth))                          // expect: 0.10000000149011612
+    print(tenth + 0.2)                              // expect: 0.3
+    print(0.1 + 0.2)                                // expect: 0.30000000000000004
+    let third: Float32 = 1.0 / 3.0
+    print("${third} ${third * 3.0} ${-third}")      // expect: 0.33333334 1.0 -0.33333334
+    print(to_float32(16777217))                     // expect: 16777216.0
+    print(HALF + 1.0 == 1.5)                        // expect: true
+    let point = Point { x: 1.5, y: to_float32(2) }
+    print(point.x * point.y)                        // expect: 3.0
+    print(to_int(point.x * 3.0))                    // expect: 4
+    var sizes: List<Float32> = [0.3, 0.1, 0.2]
+    sizes.sort()
+    print("${sizes[0]} ${sizes[1]} ${sizes[2]}")    // expect: 0.1 0.2 0.3
+}

@@ -33,9 +33,10 @@ use std::fmt;
 use std::io::{self, Write};
 use std::rc::Rc;
 
+use cns_bytecode::whole::{Wrong, round};
 use cns_bytecode::{
     ArgsIdx, Collection, Const, Decimal, Effect, Files, FuncIdx, Function, Instr, Module, Native,
-    Reg, Ty, VerifiedModule,
+    Reg, Ty, VerifiedModule, Whole,
 };
 
 pub use calendar::{http_time, parse_date, parse_time, time_text};
@@ -61,7 +62,7 @@ pub use report::{LISTENING, TRACE_ENDS, answering, call_lines, place};
 use requests::Requests;
 use tasks::{At, Pause, Stack, Tasks};
 use word::Word;
-pub use word::append_float;
+pub use word::{append_float, append_float32};
 
 /// Bounds on what a program may use.
 #[derive(Clone, Debug)]
@@ -179,6 +180,19 @@ pub enum TrapKind {
     NoSuchExitCode {
         code: i64,
     },
+    /// The same as the first ones, for a type of whole numbers that is not Int.
+    Whole(Wrong),
+}
+
+impl From<Wrong> for TrapKind {
+    fn from(wrong: Wrong) -> Self {
+        match wrong {
+            Wrong::DividedByZero => TrapKind::DivideByZero,
+            Wrong::Result(Whole::Int) => TrapKind::IntegerOverflow,
+            Wrong::Number(Whole::Int) => TrapKind::NotAnInt,
+            wrong => TrapKind::Whole(wrong),
+        }
+    }
 }
 
 impl TrapKind {
@@ -209,6 +223,10 @@ impl TrapKind {
             TrapKind::NotInJson { .. } => "R0023",
             TrapKind::NoValue(_) => "R0024",
             TrapKind::NoSuchExitCode { .. } => "R0025",
+            TrapKind::Whole(Wrong::Result(_)) => "R0001",
+            TrapKind::Whole(Wrong::DividedByZero) => "R0002",
+            TrapKind::Whole(Wrong::Number(_)) => "R0004",
+            TrapKind::Whole(Wrong::Moved { .. }) => "R0026",
         }
     }
 }
@@ -277,6 +295,7 @@ impl fmt::Display for TrapKind {
             TrapKind::NoSuchExitCode { code } => {
                 return write!(f, "an exit code is a number from 0 to 255, not {code}");
             }
+            TrapKind::Whole(wrong) => return write!(f, "{wrong}"),
         })
     }
 }
@@ -549,7 +568,7 @@ impl<'m> Vm<'m, '_> {
             ($result:expr) => {
                 match $result {
                     Ok(value) => value,
-                    Err(kind) => trap!(kind),
+                    Err(kind) => trap!(kind.into()),
                 }
             };
         }
@@ -626,6 +645,22 @@ impl<'m> Vm<'m, '_> {
                     Some(n) => regs[dst.w()] = n.into(),
                     None => trap!(TrapKind::IntegerOverflow),
                 },
+                Instr::Calc { dst, a, b, op } => {
+                    let result = attempt!(op.run(regs[a.w()].int(), regs[b.w()].int()));
+                    regs[dst.w()] = match op.compares() {
+                        true => (result != 0).into(),
+                        false => result.into(),
+                    };
+                }
+                Instr::Convert { dst, src, op } => {
+                    let from = regs[src.w()];
+                    regs[dst.w()] = match op.op().types() {
+                        (Ty::Int, Ty::Int) => attempt!(op.run(from.int())).into(),
+                        (Ty::Int, _) => op.to_float(from.int()).into(),
+                        (_, Ty::Int) => attempt!(op.of().from_float(from.float())).into(),
+                        _ => round(from.float()).into(),
+                    };
+                }
 
                 Instr::AddFloat { dst, a, b } => binary!(dst, a, b, float, |a, b| a + b),
                 Instr::SubFloat { dst, a, b } => binary!(dst, a, b, float, |a, b| a - b),
@@ -796,11 +831,11 @@ impl<'m> Vm<'m, '_> {
                         function, args, results, func, regs, objs, room
                     ));
                 }
-                Instr::Sort { list } => {
+                Instr::Sort { list, unsigned } => {
                     // About how many comparisons it takes.
                     let len = object(&objs[list.o()]).len() as u64;
                     spend!(len * u64::from(len.checked_ilog2().unwrap_or(0)));
-                    attempt!(sort(list, func, objs, self.collections));
+                    attempt!(sort(list, unsigned, func, objs, self.collections));
                 }
 
                 Instr::Fail { text } => {
@@ -880,6 +915,7 @@ fn compare(objs: &[Slot], a: Reg, b: Reg) -> Ordering {
 #[inline(never)]
 fn sort(
     list: Reg,
+    unsigned: bool,
     func: &Function,
     objs: &mut [Slot],
     collections: &[Collection],
@@ -887,7 +923,7 @@ fn sort(
     let Ty::Collection(idx) = func.regs.objects[list.o()] else {
         unreachable!("verified to be a collection");
     };
-    heap::list_mut(&mut objs[list.o()])?.sort(collections[idx.idx()].parts());
+    heap::list_mut(&mut objs[list.o()])?.sort(collections[idx.idx()].parts(), unsigned);
     Ok(())
 }
 

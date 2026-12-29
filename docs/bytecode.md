@@ -1,4 +1,4 @@
-# CSBC and CSVM, version 16
+# CSBC and CSVM, version 18
 
 The instruction set is defined in one table in
 `crates/cns-bytecode/src/instr.rs`. This document covers what the table does not.
@@ -61,6 +61,11 @@ The instruction set is defined in one table in
   one unit each, so that a random order can also change tasks there.
 - With a seed, the next task is a random one, and so is the length of its turn: 1, 2, 4 or up to 1,024 units. In half of
   the seeds, all turns have one unit. Mistakes that need tasks to change places at every step would be very rare otherwise.
+- [Small numbers](language.md#small-numbers) are Ints and Floats here. A small whole number has the value that it stands for, and a UInt64 the same bits as an Int. A
+  Float32 is a Float that is rounded after each step. So nothing else has to know about them, such as Lists.
+- `Calc` calculates with small whole numbers and with bits, and `Convert` changes numbers into other ones. One byte of each says what to do, and for which type. All that
+  they do is in `crates/cns-bytecode/src/whole.rs`, and the compiler uses the same code for constants. Int has faster instructions of its own for what it does most.
+- `Sort` sorts a List of Ints as UInt64 if it is told so. Nothing else looks at numbers without knowing their type.
 - `Fail` stops the program, and names a constant with the text of the condition that is false.
 - `Stop` does this for `?` in a test. The constant has the text of what gives no value, and a register has a String that says what it
   gives instead. Only tests have this instruction, and they are never in a `.csbc` file. The VM starts them with

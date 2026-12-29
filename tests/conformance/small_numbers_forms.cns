@@ -1,0 +1,76 @@
+// Small numbers in JSON and in the rows of a database: what does not fit is an error, as in
+// the rest of the text or row.
+
+import std/sql
+
+struct Pixel: ToJson + FromJson + sql.Row {
+    a: Int8
+    b: Int16
+    c: Int32
+    d: UInt8
+    e: UInt16
+    f: UInt32
+    h: Float32
+    i: Option<UInt8>
+}
+
+struct Id: ToJson + FromJson { id: UInt64, sizes: List<Float32> }
+
+fn show(text: String) -> Result<Bool, String> {
+    let pixel: Pixel = from_json(text.parse_json()?)?
+    print(to_json(pixel))
+    return Ok(true)
+}
+
+fn try_id(text: String) -> Result<Bool, String> {
+    let id: Id = from_json(text.parse_json()?)?
+    print(to_json(id))
+    return Ok(true)
+}
+
+fn said(result: Result<Bool, String>) {
+    match result { Ok(_) => {}, Err(why) => print(why) }
+}
+
+fn rows() -> Result<Bool, sql.Error> {
+    let db = sql.memory([sql"create table pixel (a integer not null, b integer not null, c integer not null, d integer not null, e integer not null, f integer not null, h real not null, i integer) strict"])?
+    let pixel = Pixel { a: -128, b: 32767, c: -2147483648, d: 255, e: 65535, f: 4294967295, h: 0.1, i: Some(9) }
+    db.run(sql"insert into pixel values (${pixel.a}, ${pixel.b}, ${pixel.c}, ${pixel.d}, ${pixel.e}, ${pixel.f}, ${pixel.h}, ${pixel.i})")?
+    let all: List<Pixel> = db.all(sql"select a, b, c, d, e, f, h, i from pixel")?
+    print(to_json(all))
+    // expect: [{"a":-128,"b":32767,"c":-2147483648,"d":255,"e":65535,"f":4294967295,"h":0.1,"i":9}]
+    let some: List<UInt8> = [1, 255]
+    let count: Option<Int> = db.first(sql"select count(*) from pixel where d in ${some}")?
+    if let Some(n) = count { print(n) }
+    // expect: 1
+    let wrong: Result<Option<UInt8>, sql.Error> = db.first(sql"select f from pixel")
+    match wrong { Ok(_) => {}, Err(error) => print(error) }
+    // expect: expected a number from 0 to 255, found another
+    return Ok(true)
+}
+
+fn main() {
+    match rows() { Ok(_) => {}, Err(error) => print(error) }
+    said(show("{\"a\":-128,\"b\":-32768,\"c\":-2147483648,\"d\":255,\"e\":65535,\"f\":4294967295,\"h\":0.1,\"i\":null}"))
+    // expect: {"a":-128,"b":-32768,"c":-2147483648,"d":255,"e":65535,"f":4294967295,"h":0.1,"i":null}
+    said(show("{\"a\":-129,\"b\":0,\"c\":0,\"d\":0,\"e\":0,\"f\":0,\"h\":0.1,\"i\":7}"))
+    // expect: a: expected a number from -128 to 127, found -129
+    said(show("{\"a\":0,\"b\":0,\"c\":0,\"d\":256,\"e\":0,\"f\":0,\"h\":0.1,\"i\":7}"))
+    // expect: d: expected a number from 0 to 255, found 256
+    said(show("{\"a\":0,\"b\":0,\"c\":0,\"d\":2.5,\"e\":0,\"f\":0,\"h\":0.1,\"i\":7}"))
+    // expect: d: expected a whole number, found a fraction
+    said(show("{\"a\":0,\"b\":0,\"c\":0,\"d\":2,\"e\":0,\"f\":0,\"h\":1e10,\"i\":300}"))
+    // expect: i: expected a number from 0 to 255, found 300
+    said(try_id("{\"id\":18446744073709551615,\"sizes\":[1,0.3]}"))
+    // expect: {"id":18446744073709551615,"sizes":[1.0,0.3]}
+    said(try_id("{\"id\":9223372036854775808,\"sizes\":[]}"))
+    // expect: {"id":9223372036854775808,"sizes":[]}
+    said(try_id("{\"id\":9223372036854775807,\"sizes\":[]}"))
+    // expect: {"id":9223372036854775807,"sizes":[]}
+    said(try_id("{\"id\":18446744073709551616,\"sizes\":[]}"))
+    // expect: id: expected a whole number, found one that is too large
+    said(try_id("{\"id\":-1,\"sizes\":[]}"))
+    // expect: id: expected a number from 0 to 18446744073709551615, found -1
+    said(try_id("{\"id\":1.5,\"sizes\":[]}"))
+    // expect: id: expected a whole number, found a fraction
+}

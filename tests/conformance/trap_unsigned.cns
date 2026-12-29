@@ -1,0 +1,5 @@
+fn main() {
+    let none: UInt64 = 0
+    print(none.wrapping_sub(1))     // expect: 18446744073709551615
+    print(none - 1)                 // expect-trap: R0001
+}

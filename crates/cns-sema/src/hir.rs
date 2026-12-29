@@ -3,11 +3,12 @@
 
 use std::collections::HashSet;
 
-pub use cns_bytecode::Native;
+pub use cns_bytecode::{Native, Whole, whole};
 use cns_syntax::Span;
 pub use cns_syntax::ast::{BinOp, Decimal, Mode, UnOp};
 
 use crate::effects::Effects;
+use whole::CalcOp;
 
 /// Index into `Program::structs`.
 pub type StructId = usize;
@@ -32,6 +33,11 @@ pub type TraitId = usize;
 pub enum Type {
     Int,
     Float,
+    /// All whole numbers except Int, which has its own. In an expression, this is an `Int`; for a UInt64, the one
+    /// with the same bits.
+    Small(Whole),
+    /// Never has more digits than fit into 32 bits, but is a `Float` in an expression.
+    Float32,
     Decimal,
     Bool,
     String,
@@ -59,6 +65,54 @@ pub enum Type {
     /// Stands in for a type that could not be determined, so that one mistake
     /// is reported once. Never present in a program that passed checking.
     Error,
+}
+
+impl Type {
+    /// Which whole numbers these are.
+    pub fn whole(self) -> Option<Whole> {
+        match self {
+            Type::Int => Some(Whole::Int),
+            Type::Small(of) => Some(of),
+            _ => None,
+        }
+    }
+}
+
+impl From<Whole> for Type {
+    fn from(of: Whole) -> Self {
+        match of {
+            Whole::Int => Type::Int,
+            of => Type::Small(of),
+        }
+    }
+}
+
+/// What an operator does with two whole numbers. The remaining ones are made of these.
+pub fn calculation(op: BinOp) -> Option<CalcOp> {
+    Some(match op {
+        BinOp::Add => CalcOp::Add,
+        BinOp::Sub => CalcOp::Sub,
+        BinOp::Mul => CalcOp::Mul,
+        BinOp::Div => CalcOp::Div,
+        BinOp::Rem => CalcOp::Rem,
+        BinOp::BitAnd => CalcOp::And,
+        BinOp::BitOr => CalcOp::Or,
+        BinOp::BitXor => CalcOp::Xor,
+        BinOp::Shl => CalcOp::Left,
+        BinOp::Shr => CalcOp::Right,
+        BinOp::Lt => CalcOp::Lt,
+        BinOp::Le => CalcOp::Le,
+        _ => return None,
+    })
+}
+
+/// The same for the methods whose names start with `wrapping`.
+pub fn wrapping(op: BinOp) -> CalcOp {
+    match op {
+        BinOp::Add => CalcOp::AddAround,
+        BinOp::Sub => CalcOp::SubAround,
+        _ => CalcOp::MulAround,
+    }
 }
 
 pub type FuncId = usize;
@@ -607,10 +661,14 @@ pub enum ExprKind {
     /// Stops the program if this is false.
     Assert(Box<Expr>),
     Print(Box<Expr>),
-    /// From a Float or Decimal.
+    /// From any other number to any whole number.
     ToInt(Box<Expr>),
-    /// From an Int or Decimal.
+    /// From any other number to a Float or Float32.
     ToFloat(Box<Expr>),
+    /// The whole number that has the lowest bits of this one.
+    Low(Box<Expr>),
+    /// Adds, subtracts or multiplies two whole numbers of a type, of which only the lowest bits count.
+    Wrapping(BinOp, Box<Expr>, Box<Expr>),
     /// Calls a function of the VM. It only reads its arguments, and gives
     /// something new.
     Native(Native, Vec<Expr>),
@@ -870,7 +928,8 @@ impl Expr {
             | ExprKind::Assert(inner)
             | ExprKind::Print(inner)
             | ExprKind::ToInt(inner)
-            | ExprKind::ToFloat(inner) => inner.walk(visit),
+            | ExprKind::ToFloat(inner)
+            | ExprKind::Low(inner) => inner.walk(visit),
             ExprKind::Struct(fields) => fields.iter().for_each(|(_, value)| value.walk(visit)),
             ExprKind::Variant(_, values)
             | ExprKind::List(values)
@@ -892,6 +951,7 @@ impl Expr {
                 why: second,
             }
             | ExprKind::Binary(_, first, second)
+            | ExprKind::Wrapping(_, first, second)
             | ExprKind::WaitAtMost(first, second) => {
                 first.walk(visit);
                 second.walk(visit);
@@ -988,8 +1048,11 @@ impl Expr {
             | ExprKind::Channel(inner)
             | ExprKind::Assert(inner)
             | ExprKind::ToInt(inner)
-            | ExprKind::ToFloat(inner) => inner.actions(visit),
-            ExprKind::Binary(_, a, b) | ExprKind::WaitAtMost(a, b) => {
+            | ExprKind::ToFloat(inner)
+            | ExprKind::Low(inner) => inner.actions(visit),
+            ExprKind::Binary(_, a, b)
+            | ExprKind::Wrapping(_, a, b)
+            | ExprKind::WaitAtMost(a, b) => {
                 a.actions(visit);
                 b.actions(visit);
             }

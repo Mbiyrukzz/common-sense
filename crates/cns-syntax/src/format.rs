@@ -98,7 +98,7 @@ enum Role {
     CloseTypes,
     /// Such as `+`, `=` and `=>`.
     Between,
-    /// `-` and `!` in front of a value.
+    /// `-`, `!` and `~` in front of a value.
     Sign,
     /// `.` and `..`, and the `/` in the path of an import.
     Dots,
@@ -120,7 +120,7 @@ fn role(tokens: &[Token], index: usize, is_type: bool, in_brackets: bool, in_pat
         Tok::Dot | Tok::DotDot => Role::Dots,
         Tok::Comma | Tok::Semi | Tok::Colon => Role::After,
         Tok::Question => Role::Question,
-        Tok::Bang => Role::Sign,
+        Tok::Bang | Tok::Tilde => Role::Sign,
         Tok::Minus => {
             // As in the parser: at the start of a line, a statement starts with it.
             let starts = token.newline && !in_brackets;
@@ -165,6 +165,10 @@ fn role(tokens: &[Token], index: usize, is_type: bool, in_brackets: bool, in_pat
         | Tok::StarAssign
         | Tok::SlashAssign
         | Tok::PercentAssign
+        | Tok::AmpAssign
+        | Tok::PipeAssign
+        | Tok::CaretAssign
+        | Tok::ShlAssign
         | Tok::Plus
         | Tok::Star
         | Tok::Slash
@@ -176,7 +180,11 @@ fn role(tokens: &[Token], index: usize, is_type: bool, in_brackets: bool, in_pat
         | Tok::Gt
         | Tok::Ge
         | Tok::AndAnd
-        | Tok::OrOr => Role::Between,
+        | Tok::OrOr
+        | Tok::Amp
+        | Tok::Pipe
+        | Tok::Caret
+        | Tok::Shl => Role::Between,
     }
 }
 
@@ -205,6 +213,8 @@ fn has_space((tok, before): (&Tok, Role), (next, after): (&Tok, Role)) -> bool {
     match (before, after) {
         // Two of them together look like something else.
         (Role::Sign, Role::Sign) => *tok == Tok::Minus && *next == Tok::Minus,
+        // `>>` and `>>=`
+        (Role::Between, Role::Between) => *tok != Tok::Gt,
         // `[:]`
         (Role::After, Role::Close) => false,
         (Role::OpenBlock, Role::CloseBlock) => false,
@@ -617,7 +627,8 @@ struct A<
         for text in [
             "fn main() {",
             "fn main() { \"a }",
-            "fn main() { a | b }",
+            "fn main() { a | }",
+            "fn main() { a > > b }",
             "struct",
         ] {
             let Err(Unformatted::Wrong(diags)) = format(text, false) else {
@@ -749,6 +760,12 @@ struct A<
         for token in tokens {
             let (start, stop) = (token.span.start as usize, token.span.end as usize);
             let gap = &text[end..start];
+            // `>>` moves bits only if both are next to each other. After a type, it does not matter.
+            if gap.is_empty() && text[start..].starts_with('>') && text[..end].ends_with(" >") {
+                out.push_str(&text[start..stop]);
+                end = stop;
+                continue;
+            }
             let count = gap.matches('\n').count();
             for (i, line) in gap.split('\n').enumerate() {
                 if i > 0 {

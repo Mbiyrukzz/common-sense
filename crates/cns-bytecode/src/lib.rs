@@ -11,6 +11,7 @@ mod format;
 mod instr;
 mod native;
 mod verify;
+pub mod whole;
 
 pub use decimal::Decimal;
 pub use disasm::disassemble;
@@ -18,6 +19,7 @@ pub use format::{DecodeError, MAGIC, VERSION, decode, encode};
 pub use instr::{ArgsIdx, CollectionIdx, ConstIdx, FuncIdx, Instr, Reg, Target};
 pub use native::{Effect, Kind, Native};
 pub use verify::{VerifiedModule, VerifyError, verify};
+pub use whole::Whole;
 
 /// Something for words, and the same for objects.
 ///

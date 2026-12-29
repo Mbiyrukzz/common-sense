@@ -16,7 +16,7 @@ use crate::json;
 use crate::text::{Counted, MakeList, MakeText};
 use crate::values::{self, Json};
 use crate::word::Word;
-use crate::{Clock, Disk, FileError, Host, Limits, TrapKind, http, text};
+use crate::{Clock, Disk, FileError, Host, Limits, TrapKind, append_float32, http, text};
 
 type Result<T> = std::result::Result<T, TrapKind>;
 
@@ -364,6 +364,16 @@ pub fn call(
             regs.give(whole.ok_or(TrapKind::NotAnInt)?)
         }
         Native::DecimalToFloat => regs.give(decimal::to_float(regs.decimal(0))),
+        Native::UIntToString => {
+            let value = regs.int(0) as u64;
+            regs.give_object(room.copy(&value.to_string())?)
+        }
+        Native::Float32ToString => {
+            let mut text = String::new();
+            append_float32(regs.float(0), &mut text);
+            regs.give_object(room.copy(&text)?)
+        }
+        Native::UIntToDecimal => regs.give_decimal(Some((regs.int(0) as u64).into())),
         Native::IntToDecimal => regs.give_decimal(Some(regs.int(0).into())),
         Native::DecimalRound | Native::DecimalRoundEven | Native::DecimalRoundDown => {
             let how = match func {

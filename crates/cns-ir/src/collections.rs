@@ -7,7 +7,7 @@
 
 use std::collections::HashSet;
 
-use cns_bytecode::{Native, Ty};
+use cns_bytecode::{Native, Ty, Whole};
 use cns_sema::hir::{self, BinOp, Element, Expr, ExprKind, LocalId, Method, Place, Type};
 use cns_syntax::Span;
 
@@ -373,7 +373,11 @@ impl Lower<'_> {
                 };
                 self.emit(kind, span);
             }
-            Method::Sort => self.emit(StmtKind::Sort(from), span),
+            Method::Sort => {
+                let unsigned = self.layouts.item(base.ty) == Type::Small(Whole::UInt64);
+                let list = from;
+                self.emit(StmtKind::Sort { list, unsigned }, span);
+            }
             Method::RemoveAt | Method::TakeOut => {
                 let at = args[0].first;
                 let slots = Slots {

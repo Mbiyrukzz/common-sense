@@ -639,8 +639,8 @@ fn wrong_on_server(
 fn fits(kind: &Kind, gives: Gives) -> bool {
     match kind {
         // A sum of whole numbers can be a Decimal.
-        Kind::Int => matches!(gives, Gives::Int | Gives::Decimal),
-        Kind::Float => matches!(gives, Gives::Float | Gives::Int | Gives::Decimal),
+        Kind::Int(_) => matches!(gives, Gives::Int | Gives::Decimal),
+        Kind::Float | Kind::Float32 => matches!(gives, Gives::Float | Gives::Int | Gives::Decimal),
         Kind::Bool => matches!(gives, Gives::Bool | Gives::Int),
         Kind::Decimal => matches!(gives, Gives::Decimal | Gives::Int | Gives::Text),
         Kind::Text | Kind::Enum(_) => matches!(gives, Gives::Text | Gives::OtherText),
@@ -671,8 +671,8 @@ fn help_for_server(kind: &Kind, gives: Gives, tables: &ServerTables) -> String {
         return "bytes cannot be read yet".to_string();
     }
     let ty = match kind {
-        Kind::Int => "`int` or `bigint`",
-        Kind::Float => pick("`real` or `double precision`", "`float` or `double`"),
+        Kind::Int(_) => "`int` or `bigint`",
+        Kind::Float | Kind::Float32 => pick("`real` or `double precision`", "`float` or `double`"),
         Kind::Bool => "`boolean`",
         Kind::Decimal => pick("`numeric`", "`decimal`"),
         Kind::Text | Kind::Enum(_) => pick("`text`", "`varchar` or `text`"),
@@ -765,8 +765,8 @@ fn does_not_fit(query: &Query, used: &Used, seen: &Seen) -> Option<Diagnostic> {
             Stored::Text => "a text",
         };
         let stored = match field.kind {
-            Kind::Int | Kind::Bool => "`int`",
-            Kind::Float => "`real`",
+            Kind::Int(_) | Kind::Bool => "`int`",
+            Kind::Float | Kind::Float32 => "`real`",
             _ => "`text`",
         };
         let is = with_article(&field.kind);
@@ -827,8 +827,8 @@ fn is_null(query: &Query, used: &Used, null: &Null) -> Diagnostic {
 /// What can become a field, as in `std/sql`. Some values still cannot: a text can be a date or not.
 fn fitting(kind: &Kind) -> &'static [Stored] {
     match kind {
-        Kind::Int | Kind::Bool => &[Stored::Int],
-        Kind::Float => &[Stored::Float, Stored::Int],
+        Kind::Int(_) | Kind::Bool => &[Stored::Int],
+        Kind::Float | Kind::Float32 => &[Stored::Float, Stored::Int],
         Kind::Decimal => &[Stored::Text, Stored::Int],
         Kind::Text | Kind::Date | Kind::Time | Kind::Json | Kind::Enum(_) => &[Stored::Text],
     }
@@ -836,8 +836,9 @@ fn fitting(kind: &Kind) -> &'static [Stored] {
 
 fn type_name(kind: &Kind) -> &'static str {
     match kind {
-        Kind::Int => "Int",
+        Kind::Int(of) => of.name(),
         Kind::Float => "Float",
+        Kind::Float32 => "Float32",
         Kind::Bool => "Bool",
         Kind::Decimal => "Decimal",
         Kind::Text => "String",
@@ -866,8 +867,8 @@ fn example(kind: &Kind, same: usize) -> Example {
     let date = |text: &str| Value::Date(text.to_string());
     let decimal = |int: i64| Value::Decimal(int.to_string());
     let [equal, less, more] = match kind {
-        Kind::Int => [INT, INT - 1, INT + 1].map(Value::Int),
-        Kind::Float => [INT, INT - 1, INT + 1].map(|int| Value::Float(int as f64)),
+        Kind::Int(_) => [INT, INT - 1, INT + 1].map(Value::Int),
+        Kind::Float | Kind::Float32 => [INT, INT - 1, INT + 1].map(|int| Value::Float(int as f64)),
         Kind::Bool => [true, false, false].map(Value::Bool),
         Kind::Decimal => [INT, INT - 1, INT + 1].map(decimal),
         // The last letter is the one before, and the one after.

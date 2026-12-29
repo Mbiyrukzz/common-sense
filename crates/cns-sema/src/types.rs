@@ -8,7 +8,7 @@ use cns_syntax::{Diagnostic, HIDDEN, Program, SQL, STD_LISTS, STD_SQL, Span};
 
 use crate::hir::{
     Channel, Compound, Constraint, Enum, EnumId, EnumKind, Field, FuncType, List, Map, Mode,
-    OnlyOne, Param, ParamId, Struct, StructId, Task, TraitId, Type, Variant,
+    OnlyOne, Param, ParamId, Struct, StructId, Task, TraitId, Type, Variant, Whole,
 };
 use crate::methods::TO_STRING;
 use crate::names::closest;
@@ -16,7 +16,7 @@ use crate::names::closest;
 pub mod traits;
 use traits::{Has, Requires};
 
-const PRIMITIVES: [(&str, Type); 8] = [
+const PRIMITIVES: [(&str, Type); 16] = [
     ("Int", Type::Int),
     ("Float", Type::Float),
     ("Decimal", Type::Decimal),
@@ -25,6 +25,26 @@ const PRIMITIVES: [(&str, Type); 8] = [
     ("Date", Type::Date),
     ("Time", Type::Time),
     ("Duration", Type::Duration),
+    ("Int8", Type::Small(Whole::Int8)),
+    ("Int16", Type::Small(Whole::Int16)),
+    ("Int32", Type::Small(Whole::Int32)),
+    ("UInt8", Type::Small(Whole::UInt8)),
+    ("UInt16", Type::Small(Whole::UInt16)),
+    ("UInt32", Type::Small(Whole::UInt32)),
+    ("UInt64", Type::Small(Whole::UInt64)),
+    ("Float32", Type::Float32),
+];
+
+/// What some other languages call a number, and what it is here.
+const OTHER_NAMES: [(&str, &str); 5] = [
+    ("Int64", "an `Int` has 64 bits"),
+    ("Float64", "a `Float` has 64 bits"),
+    ("Double", "a `Float` has 64 bits"),
+    (
+        "UInt",
+        "`UInt64` has all 64 bits, and most programs use `Int`",
+    ),
+    ("Byte", "this is a `UInt8`"),
 ];
 
 /// The built-in enums. Unlike the types above they are made from others, so they are
@@ -1128,7 +1148,9 @@ impl<'a> Types<'a> {
                 let names = PRIMITIVES.iter().map(|&(known, _)| known);
                 let names = names.chain(GENERICS.iter().map(|&(known, ..)| known));
                 let names = names.chain([JSON, FILE_ERROR, SQL]);
+                let other = OTHER_NAMES.iter().find(|(other, _)| *other == name);
                 let help = match closest(name, names.chain(self.declared_names())) {
+                    _ if let Some((_, help)) = other => help.to_string(),
                     Some(similar) => format!("did you mean `{similar}`?"),
                     None => "define it with `struct` or `enum`; the built-in types are \
                              Int, Float, Decimal, Bool, String, Date, Time, Duration, \
@@ -1660,8 +1682,8 @@ impl<'a> Types<'a> {
         match ty {
             Type::Error => true,
             Type::Param(id) => self.params[id].allows(constraint),
-            Type::Int => true,
-            Type::Float | Type::Decimal => constraint != Key,
+            Type::Int | Type::Small(_) => true,
+            Type::Float | Type::Float32 | Type::Decimal => constraint != Key,
             Type::Bool => !matches!(constraint, Sortable | Number),
             Type::String | Type::Date | Type::Time | Type::Duration => constraint != Number,
             Type::Struct(_) | Type::Enum(_) if constraint == Text => {
@@ -1690,9 +1712,13 @@ impl<'a> Types<'a> {
         let (row, column) = (Constraint::Row, Constraint::Column);
         let allowed = match ty {
             Type::Param(id) => self.params[id].allows(constraint),
+            // No database has a type for all of these.
+            Type::Small(Whole::UInt64) => ![row, column].contains(&constraint),
             Type::Error
             | Type::Int
+            | Type::Small(_)
             | Type::Float
+            | Type::Float32
             | Type::Decimal
             | Type::Bool
             | Type::String
@@ -1786,6 +1812,10 @@ impl<'a> Types<'a> {
             Type::Task(_) => "get the result first, with `.wait()`",
             Type::Enum(id) if self.enums[id].kind == EnumKind::Result => {
                 "get the value first, with `?` or `match`"
+            }
+            Type::Small(Whole::UInt64) => {
+                "a column has no type for this; an Int is enough for nearly everything, and `Int.low(...)` keeps \
+                 all bits"
             }
             _ if is_for_sql => {
                 return format!(

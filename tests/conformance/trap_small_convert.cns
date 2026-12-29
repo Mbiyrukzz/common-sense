@@ -1,0 +1,5 @@
+fn main() {
+    var sizes = [255, 256]
+    for size in sizes { print(to_uint8(size)) }    // expect-trap: R0004
+    // expect: 255
+}

@@ -117,8 +117,9 @@ impl Text {
 /// What a `${...}` in a query is, or a field.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Kind {
-    Int,
+    Int(Whole),
     Float,
+    Float32,
     Bool,
     Decimal,
     Text,
@@ -566,8 +567,10 @@ impl<'a> Finder<'a> {
     /// Nothing for a part of the query that is an `Sql` itself.
     fn field(&self, ty: Type) -> Option<Field> {
         let kind = match ty {
-            Type::Int => Kind::Int,
+            Type::Int => Kind::Int(Whole::Int),
+            Type::Small(of) => Kind::Int(of),
             Type::Float => Kind::Float,
+            Type::Float32 => Kind::Float32,
             Type::Bool => Kind::Bool,
             Type::Decimal => Kind::Decimal,
             Type::String => Kind::Text,

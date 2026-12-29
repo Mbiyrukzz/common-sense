@@ -7,12 +7,13 @@ use std::cmp::Ordering;
 use std::collections::HashMap;
 
 use cns_bytecode::Decimal;
+use cns_bytecode::whole::{Calc, CalcOp, Convert, ConvertOp, Wrong, round};
 use cns_syntax::ast::{self, Ident};
 use cns_syntax::{Diagnostic, Program, Span};
-use cns_vm::{append_float, calendar, decimal};
+use cns_vm::{append_float, append_float32, calendar, decimal};
 
 use crate::check::Checker;
-use crate::hir::{BinOp, Expr, ExprKind, Native, Type, UnOp};
+use crate::hir::{BinOp, Expr, ExprKind, Native, Type, UnOp, Whole, calculation, wrapping};
 use crate::types::{Types, builtin_name, is_builtin};
 
 /// The constants of all modules.
@@ -112,7 +113,7 @@ enum Failed {
     /// This part is nothing that the compiler can calculate.
     Unknown(Span),
     /// This calculation has no result, as `1 / 0`.
-    Nothing(Span, &'static str),
+    Nothing(Span, String),
 }
 
 type Calculated<T> = Result<T, Failed>;
@@ -194,12 +195,14 @@ impl Checker<'_, '_> {
     fn constant(&mut self, declared: &ast::Constant) -> Option<Expr> {
         let want = declared.ty.as_ref();
         let want = want.map(|ty| (self.types.resolve(ty, self.diags), ty.span));
+        let before = self.diags.len();
         let value = self.value(&declared.value, want.map(|(ty, _)| ty));
         if let Some((ty, span)) = want {
             let name = format!("declared as {}", self.types.name(ty));
             self.expect_type(&value, ty, |diag| diag.note(span, name));
         }
-        if value.ty == Type::Error {
+        // What is wrong in it was reported.
+        if value.ty == Type::Error || self.diags.len() > before {
             return None;
         }
         let ty = self.types.name(value.ty);
@@ -286,6 +289,14 @@ fn calculate(expr: Expr) -> Calculated<Expr> {
             _ => return Err(Failed::Unknown(span)),
         },
         ExprKind::Unary(op, of) => unary(op, calculate(*of)?, span)?,
+        ExprKind::Low(of) => convert(ConvertOp::Low, ty, &calculate(*of)?, span)?,
+        ExprKind::Wrapping(op, left, right) => whole(
+            wrapping(op),
+            ty,
+            &calculate(*left)?,
+            &calculate(*right)?,
+            span,
+        )?,
         // The right side only counts if it is needed, as in a program.
         ExprKind::Binary(op @ (BinOp::And | BinOp::Or), left, right) => {
             match calculate(*left)?.kind {
@@ -298,16 +309,32 @@ fn calculate(expr: Expr) -> Calculated<Expr> {
         }
         ExprKind::ToInt(of) => {
             let of = calculate(*of)?;
-            let whole = match of.kind {
-                ExprKind::Float(value) => whole(value),
-                _ => decimal::to_int(number(&of).ok_or(Failed::Unknown(span))?),
-            };
-            ExprKind::Int(whole.ok_or(Failed::Nothing(span, "does not fit into an Int"))?)
+            let to = ty.whole().ok_or(Failed::Unknown(span))?;
+            match of.kind {
+                ExprKind::Int(_) => {
+                    let from = of.ty.whole().unwrap_or(Whole::Int);
+                    convert(ConvertOp::from_whole(from), ty, &of, span)?
+                }
+                ExprKind::Float(value) => {
+                    ExprKind::Int(to.from_float(value).map_err(|wrong| failed(wrong, span))?)
+                }
+                _ => {
+                    let value = decimal::to_int(number(&of).ok_or(Failed::Unknown(span))?);
+                    ExprKind::Int(value.ok_or(failed(Wrong::Number(to), span))?)
+                }
+            }
         }
         ExprKind::ToFloat(of) => {
             let of = calculate(*of)?;
             ExprKind::Float(match of.kind {
-                ExprKind::Int(value) => value as f64,
+                ExprKind::Int(value) => {
+                    let from = of.ty.whole().unwrap_or(Whole::Int);
+                    let op = ConvertOp::to_float(from, ty == Type::Float32);
+                    op.map_or(value as f64, |op| {
+                        Convert::new(op, Whole::Int).to_float(value)
+                    })
+                }
+                ExprKind::Float(value) => rounded(value, ty),
                 _ => decimal::to_float(number(&of).ok_or(Failed::Unknown(span))?),
             })
         }
@@ -317,7 +344,9 @@ fn calculate(expr: Expr) -> Calculated<Expr> {
                 let part = calculate(part)?;
                 match (&part.kind, part.ty) {
                     (ExprKind::Str(part), _) => text.push_str(part),
-                    (ExprKind::Int(value), Type::Int) => text.push_str(&value.to_string()),
+                    (ExprKind::Int(value), Type::Int | Type::Small(_)) => {
+                        text.push_str(&part.ty.whole().unwrap_or(Whole::Int).text(*value));
+                    }
                     (ExprKind::Int(value), Type::Date) => {
                         text.push_str(&calendar::date_text(*value));
                     }
@@ -325,6 +354,9 @@ fn calculate(expr: Expr) -> Calculated<Expr> {
                         text.push_str(&calendar::duration_text(*value));
                     }
                     (ExprKind::Bool(value), _) => text.push_str(&value.to_string()),
+                    (ExprKind::Float(value), Type::Float32) => {
+                        append_float32(*value, &mut text);
+                    }
                     (ExprKind::Float(value), _) => append_float(*value, &mut text),
                     _ => {
                         let value = number(&part).ok_or(Failed::Unknown(part.span))?;
@@ -343,10 +375,51 @@ fn calculate(expr: Expr) -> Calculated<Expr> {
     Ok(Expr { kind, ty, span })
 }
 
-/// A Float without what is behind the point, if that fits. Both bounds are powers of two, and NaN fails both.
-fn whole(value: f64) -> Option<i64> {
-    let value = value.trunc();
-    (value >= i64::MIN as f64 && value < -(i64::MIN as f64)).then_some(value as i64)
+/// As it is kept in this type.
+fn rounded(value: f64, ty: Type) -> f64 {
+    match ty {
+        Type::Float32 => round(value),
+        _ => value,
+    }
+}
+
+/// Why something with whole numbers has no result.
+fn failed(wrong: Wrong, span: Span) -> Failed {
+    let why = match wrong {
+        Wrong::DividedByZero => BY_ZERO.to_string(),
+        Wrong::Result(of) | Wrong::Number(of) => {
+            format!("does not fit into {}", of.with_article())
+        }
+        Wrong::Moved { by, of } => {
+            format!(
+                "moves the bits by {by}, but they can only be moved by 0 to {}",
+                of.bits()
+            )
+        }
+    };
+    Failed::Nothing(span, why)
+}
+
+/// Calculates with two whole numbers of a type. The result has it as well, unless it is a Bool.
+fn whole(op: CalcOp, ty: Type, a: &Expr, b: &Expr, span: Span) -> Calculated<ExprKind> {
+    let (Some(of), ExprKind::Int(a), ExprKind::Int(b)) = (ty.whole(), &a.kind, &b.kind) else {
+        return Err(Failed::Unknown(span));
+    };
+    let calc = Calc::new(op, of);
+    let value = calc.run(*a, *b).map_err(|wrong| failed(wrong, span))?;
+    Ok(match calc.compares() {
+        true => ExprKind::Bool(value != 0),
+        false => ExprKind::Int(value),
+    })
+}
+
+/// Makes a whole number of this type from another one.
+fn convert(op: ConvertOp, ty: Type, from: &Expr, span: Span) -> Calculated<ExprKind> {
+    let (Some(of), ExprKind::Int(value)) = (ty.whole(), &from.kind) else {
+        return Err(Failed::Unknown(span));
+    };
+    let value = Convert::new(op, of).run(*value);
+    Ok(ExprKind::Int(value.map_err(|wrong| failed(wrong, span))?))
 }
 
 /// A Decimal can have a minus in front of it.
@@ -379,16 +452,17 @@ fn written(value: Decimal, span: Span) -> ExprKind {
     }
 }
 
-const TOO_LARGE: &str = "does not fit into an Int";
 const TOO_MANY_DIGITS: &str = "has too many digits for a Decimal";
 const BY_ZERO: &str = "divides by zero";
 
 fn unary(op: UnOp, of: Expr, span: Span) -> Calculated<ExprKind> {
     Ok(match (op, &of.kind) {
-        (UnOp::Neg, ExprKind::Int(value)) => {
+        (UnOp::Neg, ExprKind::Int(value)) if of.ty == Type::Duration => {
             let value = value.checked_neg();
-            ExprKind::Int(value.ok_or(Failed::Nothing(span, TOO_LARGE))?)
+            ExprKind::Int(value.ok_or(failed(Wrong::Result(Whole::Int), span))?)
         }
+        (UnOp::Neg, ExprKind::Int(_)) => convert(ConvertOp::Neg, of.ty, &of, span)?,
+        (UnOp::BitNot, _) => convert(ConvertOp::Not, of.ty, &of, span)?,
         (UnOp::Neg, ExprKind::Float(value)) => ExprKind::Float(-value),
         (UnOp::Not, ExprKind::Bool(value)) => ExprKind::Bool(!value),
         (UnOp::Neg, _) => {
@@ -418,30 +492,23 @@ fn binary(op: BinOp, a: &Expr, b: &Expr, span: Span) -> Calculated<ExprKind> {
     } {
         return Ok(ExprKind::Bool(is));
     }
-    let nothing = |why| Failed::Nothing(span, why);
-    if let (ExprKind::Int(a), ExprKind::Int(b)) = (&a.kind, &b.kind) {
-        let (a, b) = (*a, *b);
+    let nothing = |why: &str| Failed::Nothing(span, why.to_string());
+    if let (ExprKind::Int(_), ExprKind::Int(_)) = (&a.kind, &b.kind) {
+        let calc = calculation(op).ok_or(Failed::Unknown(span))?;
+        // Durations and what they are multiplied with are kept in the same way.
+        let ty = a.ty.whole().map_or(Type::Int, Type::from);
+        return whole(calc, ty, a, b, span);
+    }
+    if let (ExprKind::Float(one), ExprKind::Float(other)) = (&a.kind, &b.kind) {
         let value = match op {
-            Div | Rem if b == 0 => return Err(nothing(BY_ZERO)),
-            Add => a.checked_add(b),
-            Sub => a.checked_sub(b),
-            Mul => a.checked_mul(b),
-            Div => a.checked_div(b),
-            // The lowest Int % -1 is 0.
-            Rem => Some(a.wrapping_rem(b)),
+            Add => one + other,
+            Sub => one - other,
+            Mul => one * other,
+            Div => one / other,
+            Rem => one % other,
             _ => return Err(Failed::Unknown(span)),
         };
-        return Ok(ExprKind::Int(value.ok_or(nothing(TOO_LARGE))?));
-    }
-    if let (ExprKind::Float(a), ExprKind::Float(b)) = (&a.kind, &b.kind) {
-        return Ok(ExprKind::Float(match op {
-            Add => a + b,
-            Sub => a - b,
-            Mul => a * b,
-            Div => a / b,
-            Rem => a % b,
-            _ => return Err(Failed::Unknown(span)),
-        }));
+        return Ok(ExprKind::Float(rounded(value, a.ty)));
     }
     let (Some(a), Some(b)) = (number(a), number(b)) else {
         return Err(Failed::Unknown(span));
@@ -461,7 +528,10 @@ fn binary(op: BinOp, a: &Expr, b: &Expr, span: Span) -> Calculated<ExprKind> {
 /// Which of two values comes first. Inside is nothing if a Float is no number.
 fn order(a: &Expr, b: &Expr) -> Option<Option<Ordering>> {
     Some(match (&a.kind, &b.kind) {
-        (ExprKind::Int(a), ExprKind::Int(b)) => Some(a.cmp(b)),
+        (ExprKind::Int(one), ExprKind::Int(other)) => Some(match a.ty {
+            Type::Small(Whole::UInt64) => (*one as u64).cmp(&(*other as u64)),
+            _ => one.cmp(other),
+        }),
         (ExprKind::Float(a), ExprKind::Float(b)) => a.partial_cmp(b),
         (ExprKind::Str(a), ExprKind::Str(b)) => Some(a.cmp(b)),
         _ => Some(decimal::compare(number(a)?, number(b)?)),
@@ -500,9 +570,12 @@ fn native(func: Native, args: &[Expr], span: Span) -> Calculated<ExprKind> {
         .collect();
     Ok(match (func, &ints[..]) {
         (Native::IntToDecimal, &[value]) => written(Decimal::from(value), span),
+        (Native::UIntToDecimal, &[value]) => written(Decimal::from(value as u64), span),
         (Native::NewDate, &[year, month, day]) => {
             let date = calendar::new_date(year, month, day);
-            ExprKind::Int(date.map_err(|_| Failed::Nothing(span, "there is no such date"))?)
+            ExprKind::Int(
+                date.map_err(|_| Failed::Nothing(span, "there is no such date".to_string()))?,
+            )
         }
         _ => return Err(Failed::Unknown(span)),
     })

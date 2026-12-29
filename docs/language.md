@@ -35,6 +35,7 @@ fn main() -> Result<Int, FileError> {
 |---|---|
 | `Int` | 64-bit signed integers |
 | `Float` | 64-bit IEEE 754 numbers |
+| `UInt8`, `Float32` and others | numbers with fewer bits, see [Small numbers](#small-numbers) |
 | `Decimal` | exact decimal numbers, see [Decimals](#decimals) |
 | `Date` `Time` `Duration` | see [Dates and times](#dates-and-times) |
 | `Json` | any JSON value, see [JSON](#json) |
@@ -221,7 +222,7 @@ print(names[Place { x: 1, y: 2 }])  // the door
 
 - It is copied when it is used, like an Int, so there is no need for `copy(...)`.
 - `==` and `!=` compare all its fields. There is no `<`.
-- It can be the [key of a Map](#maps) if each of its fields can be one. A Float or a Decimal cannot.
+- It can be the [key of a Map](#maps) if each of its fields can be one. A Float, a Float32 or a Decimal cannot.
 - All its fields have to be `Plain` as well: numbers, Bool, String, dates and times, enums without values, and other
   structs that say so. With a List in it, for example, copying could take long, so that has to be written out.
 - A generic struct needs parameters that are `Plain`, as in `struct Line<T: Plain>: Plain { from: T, to: T }`.
@@ -519,8 +520,8 @@ String that says what is wrong. If nothing else names the type, `Order.from_json
 
 | Type | JSON | When reading |
 |---|---|---|
-| Int, Decimal | a number | an Int has to be whole and fit, so `3.0` is fine and `3.5` is not |
-| Float | the number with the digits that `print` shows | the nearest Float |
+| Int, [small whole numbers](#small-numbers), Decimal | a number | all but a Decimal have to be whole and fit, so `3.0` is fine and `3.5` is not |
+| Float, Float32 | the number with the digits that `print` shows | the nearest one |
 | Bool, String, Json | the same | |
 | Date, Time | a text, `"2026-12-24"` or `"2026-12-24T09:30:00Z"` | the same forms as `parse_date` and `parse_time` |
 | `Option<T>` | `null`, or the value | a field that is missing is `None` too |
@@ -822,9 +823,9 @@ has to be able to do:
 |---|---|---|
 | `T: Equal` | `==` `!=` | numbers, Bool, String, dates and times, enums without values, [`Plain` structs](#plain-structs) |
 | `T: Plain` | values are copied when used, `==` `!=` | the same |
-| `T: Key` | keys of a Map, all of `Plain` | Int, Bool, String, dates and times, enums without values, `Plain` structs of these |
+| `T: Key` | keys of a Map, all of `Plain` | whole numbers, Bool, String, dates and times, enums without values, `Plain` structs of these |
 | `T: Sortable` | `<` `<=` `>` `>=`, `sort` on a List, all of `Plain` | numbers, String, dates and times. For others, it is only for [`sort`](#sorting) |
-| `T: Number` | arithmetic, all of `Sortable`, text | Int, Float, Decimal |
+| `T: Number` | `+` `-` `*` `/` `%`, all of `Sortable`, text | all numbers |
 | `T: Text` | `print`, `to_string`, `"${...}"` | numbers, Bool, String, dates and times, Json, types with a [text form](#text-forms) |
 | `T: ToJson` | `to_json` | what has a [form in JSON](#json-from-structs-and-back) |
 | `T: FromJson` | `from_json` | the same |
@@ -1251,8 +1252,8 @@ value out first with `var mine = user`.
 
 ## Literals
 
-- Int: `42`, `1_000`, `0xff`
-- Float: `1.5`, `2.0e-3`
+- Int, and other [whole numbers](#small-numbers) where one is needed: `42`, `1_000`, `0xff`
+- Float, or Float32 where one is needed: `1.5`, `2.0e-3`
 - Decimal: `1.50d`, `3d`
 - String: `"text"`, on one line. Escapes: `\n \t \r \0 \" \\ \$`.
 - `"${expression}"` inserts the text form of a value.
@@ -1290,11 +1291,11 @@ Others can use it with `pub`: `game.LONGEST_WAIT`.
 
 | It can be | It can be made of |
 |---|---|
-| Int, Float, Decimal, Bool, String | literals, `"${...}"`, and all operators |
+| numbers, Bool, String | literals, `"${...}"`, and all operators |
 | Duration, Date | `Duration.minutes(2)` and the others like it, `Date.new(2028, 2, 29)` |
 | [functions](#functions-as-values) | their names |
 | [`Plain`](#plain-structs) structs, and enums, Options and Results that hold only what is in this table | other constants, also of other files, and their fields |
-| | `to_int`, `to_float`, `to_decimal` and `to_string` |
+| | `to_int`, `to_float` and the others like it, `to_string`, and what [small numbers](#small-numbers) have, such as `UInt8.low(n)` |
 
 Nothing else can be called, and there is no `if` or `match`. A List, a Map and all that belongs to somebody cannot be constants, as each use would have to copy them.
 A function that returns one does the same, and shows that it makes a new one each time.
@@ -1416,21 +1417,89 @@ From tightest to loosest:
 | Operators | On |
 |---|---|
 | `value.field` `value[key]` `value?` | structs; List and Map; Option and Result |
-| `-x` `!x` | numbers and Duration; Bool |
+| `-x` `!x` `~x` | numbers and Duration; Bool; [bits](#bits) of whole numbers |
 | `*` `/` `%` | two numbers of the same type; for Duration see [Dates and times](#dates-and-times) |
 | `+` `-` | the same; `+` also joins two Strings, or two Sql |
+| `<<` `>>` `&` `^` <code>&#124;</code> | [bits](#bits) of whole numbers, always with parentheses next to other operators |
 | `<` `<=` `>` `>=` | two numbers, Strings, Dates, Times or Durations of the same type |
 | `==` `!=` | two values of one type, except enums with values, lists, maps, and structs that are not [`Plain`](#plain-structs) |
 | `&&` | Bool; the right side runs only if needed |
 | <code>&#124;&#124;</code> | Bool; the right side runs only if needed |
 
-Comparisons cannot be chained. Int division rounds toward zero, and `%` takes
+Comparisons cannot be chained. Division of whole numbers rounds toward zero, and `%` takes
 the sign of the left side.
+
+## Small numbers
+
+Int and Float are right for nearly everything. For files, devices, graphics and libraries in C, there are numbers that take fewer bits:
+
+| Type | Values |
+|---|---|
+| `Int8` | -128 to 127 |
+| `Int16` | -32,768 to 32,767 |
+| `Int32` | -2,147,483,648 to 2,147,483,647 |
+| `UInt8` | 0 to 255 |
+| `UInt16` | 0 to 65,535 |
+| `UInt32` | 0 to 4,294,967,295 |
+| `UInt64` | 0 to 18,446,744,073,709,551,615 |
+| `Float32` | 32-bit IEEE 754 numbers, with 6 to 9 digits |
+
+```
+let red: UInt8 = 200
+let sum = red + 55           // 255, a UInt8
+let wide = to_int(red) + 56  // 256, an Int
+let more = red + 56          // stops the program
+```
+
+- **They calculate like Int and Float**, only with numbers of the same type. What does not fit [stops](#stopping) the program.
+- **A number in the source takes the type that is needed there**, also if it is calculated from such numbers alone: `let mask: UInt16 = 1 << 15`. One that does not
+  fit, such as `let red: UInt8 = 256`, is an error of the compiler. Where nothing asks for a type, it is an Int or a Float.
+- A Float32 is rounded after each step. It shows only the digits that it has: `0.1 + 0.2` is `0.3` with this type.
+- Positions in a List, lengths and the numbers of `for i in 0..n` are always Ints.
+- In a List, a Map or a struct, each still takes 8 bytes of memory, like an Int. So they save nothing there.
+
+| | Gives |
+|---|---|
+| `to_uint8(n)`, `to_int32(n)` and so on, for each type | the same number in this type. It can come from any whole number, Float or Float32, whose fraction is dropped. If it does not fit, the program stops |
+| `to_float32(n)` | the nearest Float32, from the same types |
+| `UInt8.low(n)`, `Int32.low(n)` and so on, also `Int.low(n)` | only the lowest bits of a whole number, so `UInt8.low(300)` is 44. This always works |
+| `a.wrapping_add(b)`, `wrapping_sub`, `wrapping_mul` | the same as `+`, `-` and `*`, but it goes around at the end: 250 and 10 give 4 in a UInt8. This is for checksums and random numbers. Int has it too |
+
+`to_int`, `to_float`, `to_decimal` and `to_string` take them as well.
+
+They can be in [JSON](#json-from-structs-and-back) and in [columns](#rows), can be patterns in a `match`, and the whole ones can be keys of a Map. Everything that is there for
+[`T: Number`](#generic-functions-and-types) works with them too.
+
+### Bits
+
+These are for all whole numbers, also Int:
+
+| | Gives |
+|---|---|
+| `a & b` | the bits that are in both |
+| <code>a &#124; b</code> | the bits that are in one of them, or in both |
+| `a ^ b` | the bits that are in only one of them |
+| `~a` | all bits that are not in `a` |
+| `a << n` | moves the bits up by `n`. Those that leave at the top are gone |
+| `a >> n` | moves them down. A type with a sign keeps it, so `-8 >> 1` is `-4` |
+
+```
+fn packed(red: UInt8, green: UInt8, blue: UInt8) -> UInt32 {
+    return (to_uint32(red) << 16) | (to_uint32(green) << 8) | to_uint32(blue)
+}
+
+let green = UInt8.low(color >> 8)
+```
+
+- Both sides have the same type. Only `n` is always an Int. If it is not from 0 to the number of bits in the type, the program stops.
+- **Next to other operators, they need parentheses**, and also next to each other: `(flags & 4) == 0`. Without them, C and Python understand this differently, so it is an error here.
+  Only a row of the same one needs none, as in `a | b | c`.
+- `&=`, `|=`, `^=`, `<<=` and `>>=` change a variable, like `+=`.
 
 ## Built-in functions
 
-`print(value)`, `to_string(value)`, `to_int(Float or Decimal)`,
-`to_float(Int or Decimal)`, `to_decimal(Int)`, `copy(value)`, `sleep(Duration)`, `assert(condition)`,
+`print(value)`, `to_string(value)`, `to_int(number)`,
+`to_float(number)`, `to_decimal(whole number)`, [`to_uint8(number)`](#small-numbers) and others like it, `copy(value)`, `sleep(Duration)`, `assert(condition)`,
 `to_json(value)`, `from_json(json)`
 
 The last two are for [JSON](#json-from-structs-and-back).
@@ -1995,7 +2064,8 @@ A struct with `sql.Row` takes each field from the column with the same name. The
 | Type | In SQLite | In PostgreSQL | In MySQL | When reading |
 |---|---|---|---|---|
 | Int | `int` | `bigint`, and the smaller ones | `bigint`, and the smaller ones | |
-| Float | `real` | `float8`, `real` | `double`, `float` | an Int is fine too |
+| [small whole numbers](#small-numbers), but no UInt64 | the same | the same | the same | a number that does not fit is an error |
+| Float, Float32 | `real` | `float8`, `real` | `double`, `float` | an Int is fine too |
 | String | `text` | `text`, and [some others](#postgresql) | `text`, `varchar`, and [some others](#mysql) | |
 | Bool | `int` | `boolean` | `boolean` | in SQLite and MySQL, 0 or 1 |
 | Decimal | `text` with all digits | `numeric` | `decimal(20, 2)` | an Int is fine too, but not a Float, as this can have lost digits |
@@ -2544,10 +2614,10 @@ These stop the program and show the active calls:
 
 | Code | Cause |
 |---|---|
-| R0001 | Int or Duration out of range |
-| R0002 | Int or Decimal division by zero |
+| R0001 | A whole number or Duration out of range |
+| R0002 | Division of a whole number or Decimal by zero |
 | R0003 | Too many nested calls |
-| R0004 | `to_int` of a number that does not fit |
+| R0004 | `to_int`, `to_uint8` or another one like it, of a number that does not fit |
 | R0005 | String longer than 64 MiB |
 | R0006 | Budget from `--budget` spent, also by a query that takes too long |
 | R0007 | Output could not be written |
@@ -2569,6 +2639,7 @@ These stop the program and show the active calls:
 | R0023 | `to_json` of a Float that a Json cannot hold |
 | R0024 | `?` in a [test](#tests), if there is an error or None |
 | R0025 | An [exit code](#programs) that is not from 0 to 255 |
+| R0026 | Moving [bits](#bits) by less than 0, or by more than there are |
 
 The limits on nested calls, on memory and on the budget count for all tasks together.
 

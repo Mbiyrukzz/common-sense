@@ -82,6 +82,11 @@ pub fn append_float(value: f64, out: &mut String) {
     let _ = write!(out, "{value:?}");
 }
 
+/// The same for a Float32, which has fewer digits.
+pub fn append_float32(value: f64, out: &mut String) {
+    let _ = write!(out, "{:?}", value as f32);
+}
+
 impl From<i64> for Word {
     #[inline(always)]
     fn from(n: i64) -> Word {

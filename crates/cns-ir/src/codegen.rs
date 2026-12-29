@@ -367,8 +367,9 @@ impl Emitter<'_> {
                     task: self.reg(*task),
                     results: self.arg_list(results),
                 },
-                StmtKind::Sort(list) => Instr::Sort {
+                StmtKind::Sort { list, unsigned } => Instr::Sort {
                     list: self.reg(*list),
+                    unsigned: *unsigned,
                 },
                 StmtKind::Native {
                     func,
@@ -528,6 +529,17 @@ impl Emitter<'_> {
                 dst,
                 map: self.reg(*map),
             },
+            Rvalue::Calc(op, a, b) => Instr::Calc {
+                dst,
+                a: self.reg(*a),
+                b: self.reg(*b),
+                op: *op,
+            },
+            Rvalue::Convert(op, src) => Instr::Convert {
+                dst,
+                src: self.reg(*src),
+                op: *op,
+            },
             Rvalue::Unary(op, src) => {
                 let float = self.body.locals[*src] == Ty::Float;
                 let src = self.reg(*src);
@@ -535,6 +547,7 @@ impl Emitter<'_> {
                     UnOp::Not => Instr::Not { dst, src },
                     UnOp::Neg if float => Instr::NegFloat { dst, src },
                     UnOp::Neg => Instr::NegInt { dst, src },
+                    UnOp::BitNot => unreachable!("lowering makes a `Convert` of it"),
                 }
             }
             Rvalue::Binary(op, a, b) => {

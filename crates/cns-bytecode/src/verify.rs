@@ -358,6 +358,14 @@ impl<'m> Checker<'m> {
             | DivInt { dst, a, b }
             | RemInt { dst, a, b } => all(&[(dst, Ty::Int), (a, Ty::Int), (b, Ty::Int)]),
             NegInt { dst, src } => all(&[(dst, Ty::Int), (src, Ty::Int)]),
+            Calc { dst, a, b, op } => {
+                let result = if op.compares() { Ty::Bool } else { Ty::Int };
+                all(&[(dst, result), (a, Ty::Int), (b, Ty::Int)])
+            }
+            Convert { dst, src, op } => {
+                let (from, to) = op.op().types();
+                all(&[(dst, to), (src, from)])
+            }
             AddFloat { dst, a, b }
             | SubFloat { dst, a, b }
             | MulFloat { dst, a, b }
@@ -506,11 +514,13 @@ impl<'m> Checker<'m> {
                 let [_, value] = self.expect_map(map)?;
                 self.expect_same(dst, self.expect_list_type(dst)?, value)
             }
-            Sort { list } => {
+            Sort { list, unsigned } => {
                 let parts = self.expect_list_type(list)?;
                 match (&parts.words[..], &parts.objects[..]) {
+                    ([Ty::Int], []) => Ok(()),
+                    _ if unsigned => Err(format!("{list} is not a List of Ints")),
                     // Two Ints are a Decimal.
-                    ([Ty::Int | Ty::Float] | [Ty::Int, Ty::Int], []) => Ok(()),
+                    ([Ty::Float] | [Ty::Int, Ty::Int], []) => Ok(()),
                     ([], [Ty::Str]) => Ok(()),
                     _ => Err(format!("{list} is a List that has no order")),
                 }
@@ -672,6 +682,7 @@ impl<'m> Checker<'m> {
             Copy { dst, src }
             | Share { dst, src }
             | NegInt { dst, src }
+            | Convert { dst, src, .. }
             | NegFloat { dst, src }
             | Not { dst, src }
             | IntToFloat { dst, src }
@@ -684,6 +695,7 @@ impl<'m> Checker<'m> {
             | MulInt { dst, a, b }
             | DivInt { dst, a, b }
             | RemInt { dst, a, b }
+            | Calc { dst, a, b, .. }
             | AddFloat { dst, a, b }
             | SubFloat { dst, a, b }
             | MulFloat { dst, a, b }
@@ -780,7 +792,7 @@ impl<'m> Checker<'m> {
             Return { values } => {
                 access(list(values, self.func.results.count().total()), Regs::None)
             }
-            Print { src } | Sort { list: src } => access(Regs::One([src]), Regs::None),
+            Print { src } | Sort { list: src, .. } => access(Regs::One([src]), Regs::None),
             Native {
                 func,
                 args,
@@ -1480,7 +1492,14 @@ mod tests {
     #[test]
     fn only_lists_of_plain_values_can_be_sorted() {
         let sort = |parts: &[Ty]| {
-            let code = vec![Instr::New { dst: O0 }, Instr::Sort { list: O0 }, RET];
+            let code = vec![
+                Instr::New { dst: O0 },
+                Instr::Sort {
+                    list: O0,
+                    unsigned: false,
+                },
+                RET,
+            ];
             let mut module = module(vec![func(vec![Ty::Collection(CollectionIdx(2))], code)]);
             let parts = Files::sort(parts.iter().copied());
             module.collections.push(Collection::List(parts));
@@ -1498,7 +1517,14 @@ mod tests {
             rejects(sort(parts), "has no order");
         }
         let map = Ty::Collection(CollectionIdx(1));
-        let code = vec![Instr::New { dst: O0 }, Instr::Sort { list: O0 }, RET];
+        let code = vec![
+            Instr::New { dst: O0 },
+            Instr::Sort {
+                list: O0,
+                unsigned: false,
+            },
+            RET,
+        ];
         rejects_code(vec![map], code, "expected a List");
     }
 
@@ -1691,7 +1717,13 @@ mod tests {
             (limited(O0), "expected Int"),
             (part, "o0 is a Task, expected a List or Map"),
             (Instr::Len { dst: R0, src: O0 }, "o0 is a Task"),
-            (Instr::Sort { list: O0 }, "o0 is a Task"),
+            (
+                Instr::Sort {
+                    list: O0,
+                    unsigned: false,
+                },
+                "o0 is a Task",
+            ),
             (Instr::Print { src: O0 }, "expected"),
         ] {
             rejects(with_tasks(vec![OPEN, instr, JOIN, RET]), message);

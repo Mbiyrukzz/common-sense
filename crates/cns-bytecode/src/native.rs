@@ -112,6 +112,12 @@ natives! {
     0x11 ParseDate(Str) -> (Int, Int)
     /// As in `2026-12-24T09:30:00Z`, or with an offset such as `+03:00`.
     0x12 ParseTime(Str) -> (Int, Int)
+    /// The digits of an Int whose highest bit is no sign.
+    0x13 UIntToString(Int) -> (Str)
+    /// The fewest digits that say which Float with 32 bits it is.
+    0x14 Float32ToString(Float) -> (Str)
+    /// As the first one.
+    0x15 UIntToDecimal(Int) -> (Int, Int)
 
     // These stop the program if the result has too many digits before the point,
     // and when dividing by 0.

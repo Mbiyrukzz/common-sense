@@ -1,0 +1,6 @@
+fn main() {
+    let flags: UInt8 = 255
+    for i in 7..10 { print(flags >> i) }    // expect-trap: R0026
+    // expect: 1
+    // expect: 0
+}

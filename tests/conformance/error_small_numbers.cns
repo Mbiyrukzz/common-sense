@@ -1,0 +1,62 @@
+import std/sql
+
+struct Counter: sql.Row { all: UInt64 }            // expect-error: E0355
+
+const TOO_LARGE: UInt8 = 200 + 100                 // expect-error: E0361
+const TOO_FAR = 1 << 65                            // expect-error: E0361
+const NONE = to_uint8(-1)                          // expect-error: E0103
+const NEITHER: Int8 = to_int8(1000.5)              // expect-error: E0361
+
+fn twice<T: Number>(value: T) -> T {
+    let bits = value & value                       // expect-error: E0313
+    return value + value
+}
+
+fn main() {
+    // A number that does not fit.
+    let red: UInt8 = 256                           // expect-error: E0103
+    let less: UInt16 = -1                          // expect-error: E0103
+    let low: Int8 = -129                           // expect-error: E0103
+    let large = 9223372036854775808                // expect-error: E0103
+    let huge: Float32 = 1.0e39                     // expect-error: E0103
+    let list: List<Int8> = [1, 200]                // expect-error: E0103
+    let green: UInt8 = 1
+    let sum = green + 256                               // expect-error: E0103
+    let is_more = green > 300                           // expect-error: E0103
+    let none = match green { 0 => 1, 256 => 2, _ => 3 } // expect-error: E0103
+    let made = to_uint8(300)                            // expect-error: E0103
+
+    // One type does not become another by itself.
+    let number = 5
+    let short: Int8 = 5
+    let wrong: UInt8 = number                      // expect-error: E0310
+    let int: Int = green                           // expect-error: E0310
+    let float: Float32 = 1                         // expect-error: E0310
+    let longer: Float32 = to_float(1)              // expect-error: E0310
+    let both = green + number                      // expect-error: E0313
+    let signs = green + short                      // expect-error: E0313
+    let point = green + 1.5                        // expect-error: E0313
+    let text = "a" + green                         // expect-error: E0313
+    let same = to_uint8(green)                     // expect-error: E0310
+    let exact = to_uint8(1.5d)                     // expect-error: E0310
+    let read = to_uint8("1")                       // expect-error: E0310
+    let part = [1, 2][green]                       // expect-error: E0310
+    let time = Duration.seconds(1) * green         // expect-error: E0313
+
+    // Bits.
+    let floats = 1.5 & 2.5                         // expect-error: E0313
+    let bools = true & false                       // expect-error: E0313
+    let other = ~true                              // expect-error: E0313
+    let mixed = green | number                     // expect-error: E0313
+    let far = green << green                       // expect-error: E0310
+    let minus = -green                             // expect-error: E0313
+    let lowest = UInt8.low(1.5)                    // expect-error: E0310
+    let which = UInt8.low                          // expect-error: E0311
+    let high = UInt8.high(1)                       // expect-error: E0316
+    let around = green.wrapping_div(1)             // expect-error: E0316
+    let method = number.double()                   // expect-error: E0206
+
+    let key: Map<Float32, Int> = [:]               // expect-error: E0333
+    let byte: Byte = 1                             // expect-error: E0304
+    let long: Int64 = 1                            // expect-error: E0304
+}

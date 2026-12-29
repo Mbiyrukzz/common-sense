@@ -45,8 +45,9 @@ impl Checker<'_, '_> {
         span: Span,
     ) -> Expr {
         let value = self.value(value, None);
-        let known = [Type::Int, Type::Bool, Type::String, Type::Error];
-        if !known.contains(&value.ty) && !matches!(value.ty, Type::Enum(_)) {
+        let known = [Type::Bool, Type::String, Type::Error];
+        let is_known = known.contains(&value.ty) || value.ty.whole().is_some();
+        if !is_known && !matches!(value.ty, Type::Enum(_)) {
             let message = "`match` only works on enums, Int, String and Bool";
             self.cannot_match(&value, message, "use `if` to compare values");
         }
@@ -97,7 +98,7 @@ impl Checker<'_, '_> {
                 },
                 "add the missing cases, or `_ => ...` for all others",
             ),
-            None if [Type::Int, Type::String].contains(&ty) && !is_done => (
+            None if (ty == Type::String || ty.whole().is_some()) && !is_done => (
                 format!("not every {} is handled", self.types.name(ty)),
                 "there are always others",
                 "add `_ => ...` for all others",
@@ -334,7 +335,7 @@ impl Checker<'_, '_> {
         let name = match pattern {
             Pattern::Variant { name, .. } if name.name == "_" => return Some(Fits::All),
             Pattern::Variant { name, bindings } => {
-                let is_plain = matches!(ty, Type::Int | Type::Bool | Type::String);
+                let is_plain = matches!(ty, Type::Bool | Type::String) || ty.whole().is_some();
                 if is_plain
                     && bindings.is_empty()
                     && let Some(value) = self.own_constant(name)
@@ -348,18 +349,18 @@ impl Checker<'_, '_> {
                     self.diags.push(only_the_variant(base.span));
                     return None;
                 }
-                let value = self.value(value, None);
+                let value = self.value(value, Some(ty));
                 return self.fits_value(value, ty);
             }
         };
         match ty {
             Type::Enum(id) => self.variant_index(id, name).map(Fits::Variant),
-            Type::Int | Type::Bool | Type::String => {
+            Type::Int | Type::Small(_) | Type::Bool | Type::String => {
                 let own = self.types.name(ty);
                 let label = match ty {
-                    Type::Int => "a pattern here is a number or `_`",
                     Type::Bool => "a pattern here is `true`, `false` or `_`",
-                    _ => "a pattern here is a text such as `\"a\"`, or `_`",
+                    Type::String => "a pattern here is a text such as `\"a\"`, or `_`",
+                    _ => "a pattern here is a number or `_`",
                 };
                 let message = format!("`{}` is no pattern for {own}", name.name);
                 self.diags.push(

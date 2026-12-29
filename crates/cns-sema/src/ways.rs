@@ -1030,9 +1030,17 @@ impl<'a> Follower<'a> {
                 let parts = entries.iter().flat_map(|(key, value)| [key, value]);
                 ("Map".to_string(), parts.collect())
             }
-            ExprKind::Unary(UnOp::Neg, inner) => ("Neg".to_string(), vec![inner]),
-            ExprKind::ToInt(inner) => ("ToInt".to_string(), vec![inner]),
-            ExprKind::ToFloat(inner) => ("ToFloat".to_string(), vec![inner]),
+            // Which type a number has makes a difference here.
+            ExprKind::Unary(op, inner) => (format!("{op:?} {:?}", expr.ty), vec![inner]),
+            ExprKind::ToInt(inner) => (format!("ToInt {:?} {:?}", inner.ty, expr.ty), vec![inner]),
+            ExprKind::ToFloat(inner) => {
+                (format!("ToFloat {:?} {:?}", inner.ty, expr.ty), vec![inner])
+            }
+            ExprKind::Low(inner) => (format!("Low {:?}", expr.ty), vec![inner]),
+            ExprKind::Wrapping(op, first, second) => (
+                format!("Wrapping {op:?} {:?}", expr.ty),
+                vec![first, second],
+            ),
             ExprKind::Format(parts) => ("Format".to_string(), parts.iter().collect()),
             // Something new each time.
             ExprKind::Old | ExprKind::Failure => (String::new(), Vec::new()),
@@ -1326,7 +1334,17 @@ impl<'a> Follower<'a> {
     /// `ty` is the type of both sides.
     fn binary(&mut self, op: BinOp, first: &Value, second: &Value, ty: Type) -> Value {
         use BinOp::*;
-        let is_float = ty == Type::Float;
+        let is_float = matches!(ty, Type::Float | Type::Float32);
+        // What does not fit into one of these is not known here, and neither is their order, if the highest bit
+        // is no sign.
+        if let Type::Small(of) = ty
+            && (!op.is_question() || of == Whole::UInt64 && !matches!(op, Eq | Ne))
+        {
+            return self.made(
+                format!("{op:?} {ty:?}"),
+                vec![first.clone(), second.clone()],
+            );
+        }
         match op {
             Ne => return not(&self.binary(Eq, first, second, ty)),
             Gt => return self.binary(Lt, second, first, ty),

@@ -58,6 +58,15 @@ impl Decimal {
     }
 }
 
+impl From<u64> for Decimal {
+    fn from(n: u64) -> Decimal {
+        Decimal {
+            coefficient: n.into(),
+            scale: 0,
+        }
+    }
+}
+
 impl From<i64> for Decimal {
     fn from(n: i64) -> Decimal {
         Decimal {

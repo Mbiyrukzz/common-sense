@@ -28,7 +28,8 @@ use std::process::exit;
 use std::sync::LazyLock;
 use std::sync::atomic::{AtomicU8, Ordering};
 
-use cns_bytecode::Decimal;
+use cns_bytecode::whole::Wrong;
+use cns_bytecode::{Decimal, Whole};
 use cns_system::say;
 use cns_vm::decimal::compare;
 use cns_vm::text::MakeText;
@@ -245,6 +246,29 @@ pub extern "C-unwind" fn cns_not_an_int() -> ! {
     stop(TrapKind::NotAnInt)
 }
 
+/// The type with this number.
+fn whole(id: i64) -> Whole {
+    Whole::ALL[id as usize]
+}
+
+/// The result of a calculation does not fit into this type.
+#[unsafe(no_mangle)]
+pub extern "C-unwind" fn cns_does_not_fit(id: i64) -> ! {
+    stop(Wrong::Result(whole(id)).into())
+}
+
+/// A number is none of this type.
+#[unsafe(no_mangle)]
+pub extern "C-unwind" fn cns_is_none(id: i64) -> ! {
+    stop(Wrong::Number(whole(id)).into())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C-unwind" fn cns_not_moved(by: i64, id: i64) -> ! {
+    let of = whole(id);
+    stop(Wrong::Moved { by, of }.into())
+}
+
 #[unsafe(no_mangle)]
 pub extern "C-unwind" fn cns_no_memory() -> ! {
     stop(TrapKind::OutOfMemory)
@@ -370,6 +394,14 @@ unsafe fn items<'a, T>(items: *mut T, count: usize) -> &'a mut [T] {
 /// As for `items`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C-unwind" fn cns_sort_ints(list: *mut i64, count: usize) {
+    // SAFETY: the caller promises this.
+    unsafe { items(list, count) }.sort_unstable();
+}
+
+/// # Safety
+/// As for `items`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C-unwind" fn cns_sort_uints(list: *mut u64, count: usize) {
     // SAFETY: the caller promises this.
     unsafe { items(list, count) }.sort_unstable();
 }

@@ -6,7 +6,6 @@ use cns_syntax::{Diagnostic, PROGRAM, Span};
 
 use crate::check::{Checker, error};
 use crate::effects::What;
-use crate::functions::PASS_ON;
 use crate::hir::*;
 use crate::names::closest;
 use crate::types::{ENV, FILE, INPUT, Types};
@@ -34,6 +33,8 @@ enum Does {
     Times(i64),
     /// Divides the value it is called on, dropping the fraction.
     Per(i64),
+    /// Calculates with the lowest bits only.
+    Around(BinOp),
 }
 
 #[derive(Clone, Copy)]
@@ -96,6 +97,51 @@ const DAY: i64 = 24 * HOUR;
 
 use Gives::{Many, Maybe, MaybeJson, MaybeList, MaybeMap, Read, Tried, TriedMany, Value};
 use Type::{Bool, Date, Decimal, Duration, Float, Int, String as Text, Time, Unit};
+
+/// The methods of a type of whole numbers.
+macro_rules! around {
+    ($ty:expr) => {
+        &[
+            (
+                "wrapping_add",
+                Usage {
+                    does: Does::Around(BinOp::Add),
+                    params: &[$ty],
+                    gives: Value($ty),
+                },
+            ),
+            (
+                "wrapping_sub",
+                Usage {
+                    does: Does::Around(BinOp::Sub),
+                    params: &[$ty],
+                    gives: Value($ty),
+                },
+            ),
+            (
+                "wrapping_mul",
+                Usage {
+                    does: Does::Around(BinOp::Mul),
+                    params: &[$ty],
+                    gives: Value($ty),
+                },
+            ),
+        ]
+    };
+}
+
+fn around(of: Whole) -> &'static [Known] {
+    match of {
+        Whole::Int => around!(Int),
+        Whole::Int8 => around!(Type::Small(Whole::Int8)),
+        Whole::Int16 => around!(Type::Small(Whole::Int16)),
+        Whole::Int32 => around!(Type::Small(Whole::Int32)),
+        Whole::UInt8 => around!(Type::Small(Whole::UInt8)),
+        Whole::UInt16 => around!(Type::Small(Whole::UInt16)),
+        Whole::UInt32 => around!(Type::Small(Whole::UInt32)),
+        Whole::UInt64 => around!(Type::Small(Whole::UInt64)),
+    }
+}
 
 const TEXT: &[Known] = &[
     method("len", Native::Length, &[], Value(Int)),
@@ -277,6 +323,8 @@ fn methods(ty: Type, types: &Types) -> Option<&'static [Known]> {
         Type::Date => Some(DATE),
         Type::Time => Some(TIME),
         Type::Duration => Some(DURATION),
+        Type::Int => Some(around(Whole::Int)),
+        Type::Small(of) => Some(around(of)),
         _ => None,
     }
 }
@@ -323,7 +371,7 @@ pub fn time_help(op: BinOp, left: Type, right: Type) -> Option<&'static str> {
         (Add | Sub, Time | Duration, Int) | (Add | Sub, Int, Duration) => {
             "say what the number counts, as in `Duration.seconds(5)`"
         }
-        (Mul | Div, Duration, Float | Decimal) => {
+        (Mul | Div, Duration, Float | Decimal | Type::Float32 | Type::Small(_)) => {
             "a Duration can only be multiplied with and divided by an Int"
         }
         (Div, Duration, Duration) => "divide numbers, such as those that `in_seconds()` gives",
@@ -344,6 +392,10 @@ impl Checker<'_, '_> {
         let Some(methods) = methods(base.ty, self.types) else {
             return Err(base);
         };
+        // Most programs do not need these, so only who looks for one gets to know of them.
+        if base.ty == Int && !name.name.starts_with("wrap") {
+            return Err(base);
+        }
         let Some(usage) = self.known_method(base.ty, methods, name, args) else {
             return Ok(error(span));
         };
@@ -384,6 +436,11 @@ impl Checker<'_, '_> {
         args: Option<&[ast::Arg]>,
         span: Span,
     ) -> Expr {
+        if let Some(of) = ty.whole()
+            && let Some(low) = self.low(of, name, args, span)
+        {
+            return low;
+        }
         let base = self.types.name(ty);
         let method = method_call(ty, &name.name, self.types);
         self.known_function(&base, functions(ty), method, name, args, span)
@@ -411,14 +468,8 @@ impl Checker<'_, '_> {
         for arg in args.unwrap_or(&[]) {
             self.value(&arg.expr, None);
         }
-        let full = format!("{base}.{}", name.name);
         if let Some((_, usage)) = found {
-            let call = usage.call(&name.name);
-            let message = format!("`{full}` is a function, not a value");
-            self.diags.push(
-                Diagnostic::new("E0311", name.span, message, "cannot be used here")
-                    .help(format!("to call it, write `{base}.{call}`; {PASS_ON}")),
-            );
+            self.not_a_value(base, name, &usage.call(&name.name));
             return error(span);
         }
         let names = || functions.iter().map(|&(known, _)| known);
@@ -478,6 +529,10 @@ impl Checker<'_, '_> {
         let kind = match usage.does {
             Does::Times(count) => with(BinOp::Mul, count),
             Does::Per(count) => with(BinOp::Div, count),
+            Does::Around(op) => {
+                let other = Box::new(args.remove(1));
+                ExprKind::Wrapping(op, Box::new(args.remove(0)), other)
+            }
             Does::Call(func) => {
                 self.note_effect(func, span);
                 ExprKind::Native(func, args)

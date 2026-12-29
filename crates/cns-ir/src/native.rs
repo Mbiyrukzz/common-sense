@@ -16,13 +16,37 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write;
 use std::path::Path;
 
-use cns_bytecode::{CollectionIdx, Effect, Kind as Form, Native, Pos, Ty};
+use cns_bytecode::whole::{Calc, CalcOp, Convert, ConvertOp};
+use cns_bytecode::{CollectionIdx, Effect, Kind as Form, Native, Pos, Ty, Whole};
 use cns_sema::hir::{BinOp, FuncId, LocalId, UnOp};
 use cns_syntax::{Diagnostic, HIDDEN, Sources, Span, is_std};
 
 use crate::codegen::{Lines, reachable, redirect, skip_empty};
 use crate::layout::{Contents, Kind};
 use crate::mir::*;
+
+/// What C calls a type of whole numbers.
+fn c_type(of: Whole) -> &'static str {
+    match of {
+        Whole::Int => "int64_t",
+        Whole::Int8 => "int8_t",
+        Whole::Int16 => "int16_t",
+        Whole::Int32 => "int32_t",
+        Whole::UInt8 => "uint8_t",
+        Whole::UInt16 => "uint16_t",
+        Whole::UInt32 => "uint32_t",
+        Whole::UInt64 => "uint64_t",
+    }
+}
+
+/// The lowest number of a type.
+fn lowest(of: Whole) -> String {
+    match of {
+        // C has no way to write this one.
+        Whole::Int => "INT64_MIN".to_string(),
+        of => of.limits().0.to_string(),
+    }
+}
 
 /// Appends a line. Writing to a String cannot fail.
 macro_rules! line {
@@ -335,7 +359,7 @@ fn is_for_tasks(stmt: &StmtKind) -> bool {
 /// it does in the VM, so both take turns in the same order.
 fn takes_steps_in(body: &Body) -> bool {
     let takes_steps = |stmt: &Stmt| match &stmt.kind {
-        StmtKind::Call { .. } | StmtKind::Sort(_) => true,
+        StmtKind::Call { .. } | StmtKind::Sort { .. } => true,
         StmtKind::Native { func, .. } => func.can_wait() || !func.effects().is_empty(),
         kind => is_for_tasks(kind),
     };
@@ -1144,9 +1168,10 @@ impl Emitter<'_, '_> {
                     "    v{from} = (void *)cns_remove_entry(&v{from}->map, v{at});"
                 );
             }
-            StmtKind::Sort(list) => {
+            StmtKind::Sort { list, unsigned } => {
                 let (_, parts) = self.parts(*list);
                 let (form, items) = match parts[..] {
+                    [Ty::Int] if *unsigned => ("uints", "(uint64_t *)&"),
                     [Ty::Int] => ("ints", "&"),
                     [Ty::Float] => ("floats", "&"),
                     [Ty::Str] => ("texts", "&"),
@@ -1614,6 +1639,12 @@ impl Emitter<'_, '_> {
                 }
             }
             Rvalue::Unary(UnOp::Not, src) => format!("!v{src}"),
+            Rvalue::Unary(UnOp::BitNot, _) => unreachable!("lowering makes a `Convert` of it"),
+            Rvalue::Calc(op, a, b) => match self.calculate(dst, *op, *a, *b, span) {
+                Some(value) => value,
+                None => return,
+            },
+            Rvalue::Convert(op, src) => self.convert(*op, *src, span),
             Rvalue::Unary(UnOp::Neg, src) => match self.body.locals[*src] {
                 Ty::Float => format!("-v{src}"),
                 _ => return self.checked(dst, "sub", "INT64_C(0)", *src, span),
@@ -1663,6 +1694,141 @@ impl Emitter<'_, '_> {
             Ty::Collection(_) => unreachable!("collections have no text form"),
         };
         format!("{{CNS_{kind}, .{field} = v{local}}}")
+    }
+
+    /// Stops the program if this is so, because a number does not fit into this type.
+    fn stop_if(&mut self, wrong: &str, why: &str, of: Whole, span: Span) {
+        let place = self.place(span);
+        let id = of as u8;
+        line!(
+            self.out,
+            "    if (cns_rare({wrong})) cns_stop({place}, cns_{why}({id}));"
+        );
+    }
+
+    /// See `cns_bytecode::whole` for what each of these does. Gives the result, unless this has already
+    /// written it.
+    fn calculate(
+        &mut self,
+        dst: LocalId,
+        calc: Calc,
+        a: LocalId,
+        b: LocalId,
+        span: Span,
+    ) -> Option<String> {
+        let of = calc.of();
+        let c = c_type(of);
+        let (bits, is_long) = (of.bits(), of.bits() == 64);
+        Some(match calc.op() {
+            op @ (CalcOp::Add | CalcOp::Sub | CalcOp::Mul) => {
+                let op = match op {
+                    CalcOp::Add => "add",
+                    CalcOp::Sub => "sub",
+                    _ => "mul",
+                };
+                // This looks whether the result fits into the type of the variable.
+                let place = self.place(span);
+                let id = of as u8;
+                line!(
+                    self.out,
+                    "    {{ {c} n; \
+                     if (cns_rare(__builtin_{op}_overflow(({c})v{a}, ({c})v{b}, &n))) \
+                     cns_stop({place}, cns_does_not_fit({id})); v{dst} = n; }}"
+                );
+                return None;
+            }
+            CalcOp::Div => {
+                self.not_zero(b, span);
+                if of.has_sign() {
+                    let lowest = lowest(of);
+                    let wrong = format!("v{b} == -1 && v{a} == {lowest}");
+                    self.stop_if(&wrong, "does_not_fit", of, span);
+                }
+                format!("(int64_t)(({c})v{a} / ({c})v{b})")
+            }
+            CalcOp::Rem => {
+                self.not_zero(b, span);
+                match of.has_sign() {
+                    true => format!("v{b} == -1 ? 0 : v{a} % v{b}"),
+                    false => format!("(int64_t)(({c})v{a} % ({c})v{b})"),
+                }
+            }
+            CalcOp::AddAround => format!("(int64_t)({c})((uint64_t)v{a} + (uint64_t)v{b})"),
+            CalcOp::SubAround => format!("(int64_t)({c})((uint64_t)v{a} - (uint64_t)v{b})"),
+            CalcOp::MulAround => format!("(int64_t)({c})((uint64_t)v{a} * (uint64_t)v{b})"),
+            CalcOp::And => format!("v{a} & v{b}"),
+            CalcOp::Or => format!("v{a} | v{b}"),
+            CalcOp::Xor => format!("v{a} ^ v{b}"),
+            CalcOp::Left | CalcOp::Right => {
+                let place = self.place(span);
+                let id = of as u8;
+                line!(
+                    self.out,
+                    "    if (cns_rare((uint64_t)v{b} > {bits})) cns_stop({place}, cns_not_moved(v{b}, {id}));"
+                );
+                // C leaves open what happens with all 64 bits.
+                match (calc.op(), of) {
+                    (CalcOp::Left, _) if is_long => {
+                        format!("v{b} == 64 ? 0 : (int64_t)((uint64_t)v{a} << v{b})")
+                    }
+                    (CalcOp::Left, _) => format!("(int64_t)({c})((uint64_t)v{a} << v{b})"),
+                    (_, Whole::UInt64) => {
+                        format!("v{b} == 64 ? 0 : (int64_t)((uint64_t)v{a} >> v{b})")
+                    }
+                    (_, Whole::Int) => format!("v{a} >> (v{b} == 64 ? 63 : v{b})"),
+                    _ => format!("v{a} >> v{b}"),
+                }
+            }
+            CalcOp::Lt => format!("({c})v{a} < ({c})v{b}"),
+            CalcOp::Le => format!("({c})v{a} <= ({c})v{b}"),
+        })
+    }
+
+    fn convert(&mut self, convert: Convert, src: LocalId, span: Span) -> String {
+        let of = convert.of();
+        let c = c_type(of);
+        match convert.op() {
+            ConvertOp::Neg => {
+                let wrong = match of.has_sign() {
+                    true => format!("v{src} == {}", lowest(of)),
+                    false => format!("v{src} != 0"),
+                };
+                self.stop_if(&wrong, "does_not_fit", of, span);
+                format!("-v{src}")
+            }
+            ConvertOp::Not => format!("(int64_t)({c})~v{src}"),
+            op @ (ConvertOp::FromInt | ConvertOp::FromUInt) => {
+                let wrong = match (op, of) {
+                    (ConvertOp::FromInt, Whole::Int) | (ConvertOp::FromUInt, Whole::UInt64) => {
+                        return format!("v{src}");
+                    }
+                    (_, Whole::Int | Whole::UInt64) => format!("v{src} < 0"),
+                    (ConvertOp::FromInt, _) => format!("({c})v{src} != v{src}"),
+                    _ => format!("v{src} < 0 || ({c})v{src} != v{src}"),
+                };
+                self.stop_if(&wrong, "is_none", of, span);
+                format!("v{src}")
+            }
+            ConvertOp::Low => format!("(int64_t)({c})v{src}"),
+            ConvertOp::FromFloat => {
+                let (from, to) = match of {
+                    Whole::Int => ("-0x1p63".to_string(), "< 0x1p63".to_string()),
+                    Whole::UInt64 => ("0.0".to_string(), "< 0x1p64".to_string()),
+                    _ => {
+                        let (lowest, highest) = of.limits();
+                        (format!("{lowest}.0"), format!("<= {highest}.0"))
+                    }
+                };
+                // NaN is not between them.
+                let wrong = format!("!(trunc(v{src}) >= {from} && trunc(v{src}) {to})");
+                self.stop_if(&wrong, "is_none", of, span);
+                format!("(int64_t)({c})v{src}")
+            }
+            ConvertOp::Round => format!("(double)(float)v{src}"),
+            ConvertOp::IntToFloat32 => format!("(double)(float)v{src}"),
+            ConvertOp::UIntToFloat => format!("(double)(uint64_t)v{src}"),
+            ConvertOp::UIntToFloat32 => format!("(double)(float)(uint64_t)v{src}"),
+        }
     }
 
     /// The result, unless this has already written it.

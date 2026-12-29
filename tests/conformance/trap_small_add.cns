@@ -1,0 +1,5 @@
+fn main() {
+    let red: UInt8 = 200
+    print(red + 55)     // expect: 255
+    print(red + 56)     // expect-trap: R0001
+}

@@ -2,6 +2,7 @@ use std::fmt;
 
 use crate::format::{DecodeError, Reader};
 use crate::native::Native;
+use crate::whole::{Calc, Convert};
 
 macro_rules! index {
     ($(#[$doc:meta])* $name:ident($int:ty), $prefix:literal) => {
@@ -204,6 +205,12 @@ instructions! {
     0x13 DivInt { dst: Reg, a: Reg, b: Reg }
     0x14 RemInt { dst: Reg, a: Reg, b: Reg }
     0x15 NegInt { dst: Reg, src: Reg }
+    /// What an Int has no instruction for: all other whole numbers, and bits. It stops the
+    /// program where Ints would, and if the bits cannot be moved this far.
+    0x16 Calc { dst: Reg, a: Reg, b: Reg, op: Calc }
+    /// The same for a single number, and what turns one type into another. A Float32 is a Float
+    /// that was rounded.
+    0x17 Convert { dst: Reg, src: Reg, op: Convert }
 
     0x20 AddFloat { dst: Reg, a: Reg, b: Reg }
     0x21 SubFloat { dst: Reg, a: Reg, b: Reg }
@@ -325,7 +332,9 @@ instructions! {
     0x7e Values { dst: Reg, map: Reg }
     /// Puts a List of Ints, Floats, Strings or Decimals in order, the lowest
     /// first. NaN goes last.
-    0x7f Sort { list: Reg }
+    ///
+    /// With `unsigned`, the highest bit of an Int is no sign.
+    0x7f Sort { list: Reg, unsigned: bool }
 }
 
 impl Instr {

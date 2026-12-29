@@ -133,6 +133,18 @@ fn text(db: sql.Database, what: String, query: Sql) {
     show(what, found)
 }
 
+struct Small: sql.Row { small: Int16, share: Float32, level: UInt8 }
+
+fn small(db: sql.Database) -> Result<Int, sql.Error> {
+    let kept = Small { small: 300, share: 1.0 / 3.0, level: 200 }
+    db.run(sql"insert into every (`int`, small, `real`) values (${kept.level}, ${kept.small}, ${kept.share})")?
+    let found: Option<Small> = db.first(sql"select small, `real` as share, `int` as level from every where small = ${kept.small}")?
+    if let Some(row) = found { print("${row.small} ${row.share} ${row.share == kept.share} ${row.level}") }
+    let wrong: Result<Option<UInt8>, sql.Error> = db.first(sql"select small from every where small = ${kept.small}")
+    match wrong { Ok(_) => print("fits"), Err(error) => print("too large for a UInt8: ${kind(error)} ${error}") }
+    return db.run(sql"delete from every where small = ${kept.small}")
+}
+
 fn main() {
     let db = sql.connect(url("DATABASE_URL"), [
         sql"create table every (`int` bigint, small smallint, tiny tinyint, large bigint unsigned, `float` double, `real` float, yes boolean, text text,
@@ -142,6 +154,7 @@ fn main() {
         Err(error) => print("cannot open: ${error}")
         Ok(db) => {
             match work(db) { Ok(_) => {}, Err(error) => print("${kind(error)} ${error}") }
+            match small(db) { Ok(_) => {}, Err(error) => print("${kind(error)} ${error}") }
             day(db, "no day", sql"select day from old")
             time_of(db, "no time", sql"select at from old")
             time_of(db, "duration", sql"select time'25:00:00'")
@@ -186,6 +199,8 @@ true
 1
 -9223372036854775808 0.1 true -7.50 2026-12-24 2026-12-24T09:30:00.123456Z ["a\"b","\\","ü😀"] 18:30
 [2,3]
+300 0.33333334 true 200
+too large for a UInt8: Failed expected a number from 0 to 255, found another
 no day: Failed expected a date such as 2026-12-24, found another text
 no time: Failed expected a time such as 2026-12-24T09:30:00Z, found another text
 duration: Failed expected a time such as 2026-12-24T09:30:00Z, found another text

@@ -378,11 +378,12 @@ impl List {
     /// Puts elements in order that are one Int, Float, String or Decimal. The
     /// types are those of the values that make up an element. Only equal Decimals
     /// can be told apart, like 1.0 and 1.00, and those keep their order.
-    pub fn sort(&mut self, types: &Files<Vec<Ty>>) {
+    pub fn sort(&mut self, types: &Files<Vec<Ty>>, unsigned: bool) {
         let Parts { words, objects, .. } = &mut self.parts;
         match types.words[..] {
             [] => objects.sort_unstable_by(|a, b| object(a).str().cmp(object(b).str())),
             [Ty::Float] => words.sort_unstable_by(|a, b| float_order(a.float(), b.float())),
+            [_] if unsigned => words.sort_unstable_by_key(|word| word.int() as u64),
             [_] => words.sort_unstable_by_key(|word| word.int()),
             _ => {
                 let decimal = |pair: &[Word; 2]| Decimal::from_words(pair.map(Word::int));

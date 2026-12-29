@@ -16,6 +16,7 @@ use crate::hir::*;
 use crate::methods::{TO_STRING, check_traits, declare_traits};
 use crate::names::closest;
 use crate::natives::{in_std, method_call, time_arithmetic, time_help};
+use crate::numbers::{conversion, is_open, number_help, sides_help};
 use crate::types::{Found, Types, name_taken, private, twice};
 
 const BUILTINS: &[&str] = &[
@@ -24,6 +25,14 @@ const BUILTINS: &[&str] = &[
     "to_int",
     "to_float",
     "to_decimal",
+    "to_int8",
+    "to_int16",
+    "to_int32",
+    "to_uint8",
+    "to_uint16",
+    "to_uint32",
+    "to_uint64",
+    "to_float32",
     TO_JSON,
     FROM_JSON,
     "copy",
@@ -902,8 +911,12 @@ impl<'a> Checker<'a, '_> {
             }
             ast::StmtKind::Assign { target, op, value } => {
                 let target = self.expr(target, None);
-                let want = op.is_none().then_some(target.ty);
-                let value = self.value(value, want);
+                let want = match op {
+                    None => true,
+                    // As in `both_sides`.
+                    Some(op) => is_open(value) && !op.is_shift(),
+                };
+                let value = self.value(value, want.then_some(target.ty));
                 let Some(place) = target.root().cloned() else {
                     // Anything else is an unknown name, which was just reported.
                     if target.ty != Type::Error {
@@ -1329,8 +1342,9 @@ impl<'a> Checker<'a, '_> {
     pub fn expr(&mut self, expr: &ast::Expr, want: Option<Type>) -> Expr {
         let span = expr.span;
         let (kind, ty) = match &expr.kind {
-            ast::ExprKind::Int(n) => (ExprKind::Int(*n), Type::Int),
-            ast::ExprKind::Float(f) => (ExprKind::Float(*f), Type::Float),
+            ast::ExprKind::Int(n) => return self.whole_number((*n).into(), want, span),
+            ast::ExprKind::LargeInt(n) => return self.whole_number((*n).into(), want, span),
+            ast::ExprKind::Float(f) => return self.float_number(*f, want, span),
             ast::ExprKind::Decimal(d) => (ExprKind::Decimal(*d), Type::Decimal),
             ast::ExprKind::Bool(b) => (ExprKind::Bool(*b), Type::Bool),
             ast::ExprKind::Str(parts) => (self.string(parts, span), Type::String),
@@ -1354,8 +1368,27 @@ impl<'a> Checker<'a, '_> {
                 }
             }
             ast::ExprKind::Unary(op, operand) => {
-                let operand = self.value(operand, None);
+                let want = want.filter(|_| *op != UnOp::Not && is_open(operand));
+                let operand = self.value(operand, want);
+                if *op == UnOp::BitNot && operand.ty.whole().is_none() {
+                    self.no_bits(op.symbol(), &operand);
+                    return error(span);
+                }
+                if let (UnOp::Neg, Type::Small(of)) = (op, operand.ty)
+                    && !of.has_sign()
+                {
+                    let message = format!(
+                        "the opposite of {} does not fit into one",
+                        of.with_article()
+                    );
+                    let label = "this is never below 0";
+                    let help = "convert it first, as in `-to_int(...)`";
+                    let diag = Diagnostic::new("E0313", operand.span, message, label);
+                    self.diags.push(diag.help(help));
+                    return error(span);
+                }
                 let valid = match op {
+                    UnOp::BitNot => true,
                     UnOp::Neg => {
                         operand.ty == Type::Duration
                             || self.types.allows(operand.ty, Constraint::Number)
@@ -1364,9 +1397,10 @@ impl<'a> Checker<'a, '_> {
                 };
                 if !valid {
                     if operand.ty != Type::Error {
-                        let (symbol, wants) = match op {
-                            UnOp::Neg => ("-", "a number"),
-                            UnOp::Not => ("!", "a Bool"),
+                        let symbol = op.symbol();
+                        let wants = match op {
+                            UnOp::Not => "a Bool",
+                            _ => "a number",
                         };
                         let mut diag = Diagnostic::new(
                             "E0313",
@@ -1386,8 +1420,7 @@ impl<'a> Checker<'a, '_> {
                 (ExprKind::Unary(*op, Box::new(operand)), ty)
             }
             ast::ExprKind::Binary(op, left, right) => {
-                let left = self.value(left, None);
-                let right = self.value(right, None);
+                let (left, right) = self.both_sides(*op, left, right, want);
                 return self.binary(*op, left, right, span);
             }
             ast::ExprKind::Call { name, args } if self.is_builtin_variant(name) => {
@@ -1514,9 +1547,22 @@ impl<'a> Checker<'a, '_> {
             }
             None => {}
         }
+        if op.is_bits() {
+            let mut sides = [&left, &right].into_iter();
+            if let Some(side) = sides.find(|side| side.ty.whole().is_none()) {
+                self.no_bits(op.symbol(), side);
+                return error(span);
+            }
+        }
+        if op.is_shift() && right.ty != Type::Int {
+            self.expect_type(&right, Type::Int, |diag| diag);
+            return error(span);
+        }
         let is_number = self.types.allows(ty, Constraint::Number);
         let result = match op {
+            _ if op.is_shift() => Some(ty),
             _ if ty != right.ty => None,
+            BitAnd | BitOr | BitXor => Some(ty),
             Add if ty == Type::String => {
                 return Expr {
                     kind: ExprKind::Format(vec![left, right]),
@@ -1583,13 +1629,7 @@ impl<'a> Checker<'a, '_> {
             } else if matches!(ty, Type::List(_) | Type::Map(_)) && ty == right.ty {
                 Some("lists and maps have no operators; use a loop".to_string())
             } else {
-                // Never one that loses digits: from Int, then towards Decimal.
-                let help = |from: &Expr, to: &Expr| {
-                    let exact = to.ty == Type::Decimal || to.ty == Type::Float;
-                    let exact = exact && from.ty != Type::Decimal;
-                    exact.then(|| conversion_help(from, to.ty)).flatten()
-                };
-                help(&left, &right).or_else(|| help(&right, &left))
+                sides_help(&left, &right)
             };
             if let Some(help) = help {
                 diag = diag.help(help);
@@ -2184,6 +2224,9 @@ impl<'a> Checker<'a, '_> {
     }
 
     fn builtin(&mut self, name: &str, arg: Expr, span: Span) -> Expr {
+        if let Some(to) = conversion(name) {
+            return self.number_as(to, arg, span);
+        }
         let (kind, ty) = match name {
             "print" => {
                 let arg = self.printable(arg);
@@ -2192,31 +2235,6 @@ impl<'a> Checker<'a, '_> {
             "to_string" => {
                 let arg = self.printable(arg);
                 (ExprKind::Format(vec![arg]), Type::String)
-            }
-            "to_int" => {
-                if arg.ty != Type::Decimal {
-                    self.expect_type(&arg, Type::Float, |d| d);
-                }
-                (ExprKind::ToInt(Box::new(arg)), Type::Int)
-            }
-            "to_float" => {
-                if arg.ty != Type::Decimal {
-                    self.expect_type(&arg, Type::Int, |d| d);
-                }
-                (ExprKind::ToFloat(Box::new(arg)), Type::Float)
-            }
-            "to_decimal" => {
-                if let (Type::Float | Type::String, Some(help)) =
-                    (arg.ty, conversion_help(&arg, Type::Decimal))
-                {
-                    self.expect_type(&arg, Type::Int, |d| d.help(help));
-                } else {
-                    self.expect_type(&arg, Type::Int, |d| d);
-                }
-                (
-                    ExprKind::Native(Native::IntToDecimal, vec![arg]),
-                    Type::Decimal,
-                )
             }
             "copy" => {
                 let ty = arg.ty;
@@ -2381,57 +2399,41 @@ pub fn error(span: Span) -> Expr {
     }
 }
 
-fn conversion_help(expr: &Expr, want: Type) -> Option<String> {
-    Some(match (expr.ty, want, &expr.kind) {
-        (Type::Int, Type::Float, ExprKind::Int(n)) => format!("write `{n}.0`"),
-        (Type::Int, Type::Float, _) => "convert it with `to_float(...)`".to_string(),
-        (Type::Int, Type::Decimal, ExprKind::Int(n)) => format!("write `{n}d`"),
-        (Type::Int, Type::Decimal, _) => "convert it with `to_decimal(...)`".to_string(),
-        (Type::Float, Type::Decimal, ExprKind::Float(f)) if (1e-5..1e16).contains(f) => {
-            format!("write `{f:?}d`")
-        }
-        (Type::Float, Type::Decimal, _) => {
-            "a Float is not exact, so it is better to use Decimal from the start; \
-             `to_string(...).parse_decimal()` takes the digits that `print` shows"
-                .to_string()
-        }
-        (Type::Decimal, Type::Float, _) => {
-            "`to_float(...)` gives the nearest Float, which is not exact".to_string()
-        }
-        (Type::Float | Type::Decimal, Type::Int, _) => {
-            "`to_int(...)` converts it, dropping the fraction".to_string()
-        }
+/// What to do if a value has another type than the one that is needed.
+pub fn conversion_help(expr: &Expr, want: Type) -> Option<String> {
+    if let Some(help) = number_help(expr, want) {
+        return Some(help);
+    }
+    Some(match (expr.ty, want) {
         (
             Type::Int
+            | Type::Small(_)
             | Type::Float
+            | Type::Float32
             | Type::Decimal
             | Type::Bool
             | Type::Date
             | Type::Time
             | Type::Duration,
             Type::String,
-            _,
         ) => "convert it with `to_string(...)`".to_string(),
-        (Type::String, Type::Int, _) => {
-            "`.parse_int()` reads a number, and gives an Option".to_string()
-        }
-        (Type::String, Type::Float, _) => {
+        (Type::String, Type::Float) => {
             "`.parse_float()` reads a number, and gives an Option".to_string()
         }
-        (Type::String, Type::Decimal, _) => {
+        (Type::String, Type::Decimal) => {
             "`.parse_decimal()` reads a number, and gives an Option".to_string()
         }
-        (Type::String, Type::Date, _) => {
+        (Type::String, Type::Date) => {
             "`.parse_date()` reads a date, and gives an Option".to_string()
         }
-        (Type::String, Type::Time, _) => {
+        (Type::String, Type::Time) => {
             "`.parse_time()` reads a time, and gives an Option".to_string()
         }
-        (Type::Time, Type::Date, _) => "`.date()` gives its date, in UTC".to_string(),
-        (Type::Date, Type::Time, _) => {
+        (Type::Time, Type::Date) => "`.date()` gives its date, in UTC".to_string(),
+        (Type::Date, Type::Time) => {
             "`.start()` gives the time at which it starts, in UTC".to_string()
         }
-        (Type::Int, Type::Duration, _) => {
+        (Type::Int, Type::Duration) => {
             "say what the number counts, as in `Duration.seconds(5)`".to_string()
         }
         _ => return None,

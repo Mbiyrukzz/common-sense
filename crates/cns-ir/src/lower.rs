@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 
-use cns_bytecode::{Decimal, Native, Ty};
+use cns_bytecode::whole::{Calc, Convert, ConvertOp};
+use cns_bytecode::{Decimal, Native, Ty, Whole};
 use cns_sema::hir::{
     self, Action, AliasId, Arg, ArmBody, BinOp, Binding, Expr, ExprKind, Fits, LocalId, Method,
     Mode, Place, Type, UnOp,
@@ -644,11 +645,64 @@ impl Lower<'_> {
             BinOp::Eq | BinOp::Ne => (Native::DecimalEq, Type::Bool),
             BinOp::Lt | BinOp::Gt => (Native::DecimalLt, Type::Bool),
             BinOp::Le | BinOp::Ge => (Native::DecimalLe, Type::Bool),
-            BinOp::And | BinOp::Or => unreachable!("only on Bools"),
+            _ => unreachable!("only on Bools and whole numbers"),
         };
         self.native(func, &args, result, dst, span);
         if op == BinOp::Ne {
             self.assign(dst, Rvalue::Unary(UnOp::Not, dst), span);
+        }
+    }
+
+    /// What an operator gives for two numbers, Bools or Strings. It can already use `dst` for something.
+    fn calculated(
+        &mut self,
+        op: BinOp,
+        (a, b): (LocalId, LocalId),
+        ty: Type,
+        dst: LocalId,
+        span: Span,
+    ) -> Rvalue {
+        let (op, a, b) = match op {
+            BinOp::Gt => (BinOp::Lt, b, a),
+            BinOp::Ge => (BinOp::Le, b, a),
+            BinOp::Ne => {
+                self.assign(dst, Rvalue::Binary(BinOp::Eq, a, b), span);
+                return Rvalue::Unary(UnOp::Not, dst);
+            }
+            op => (op, a, b),
+        };
+        // The others work as with Ints.
+        let has_own = |of: Whole| match op {
+            BinOp::Eq => false,
+            BinOp::Lt | BinOp::Le => of == Whole::UInt64,
+            _ => of != Whole::Int || op.is_bits(),
+        };
+        if let (Some(of), Some(op)) = (ty.whole().filter(|&of| has_own(of)), hir::calculation(op)) {
+            return Rvalue::Calc(Calc::new(op, of), a, b);
+        }
+        if ty == Type::Float32 && !op.is_question() {
+            self.assign(dst, Rvalue::Binary(op, a, b), span);
+            return Rvalue::Convert(Convert::new(ConvertOp::Round, Whole::Int), dst);
+        }
+        Rvalue::Binary(op, a, b)
+    }
+
+    /// Makes a number of type `to` of another one that is no Decimal.
+    fn number(&mut self, value: &Expr, to: Type) -> Rvalue {
+        let from = value.ty;
+        let value = self.operand(value).first;
+        let convert = |op, of| Rvalue::Convert(Convert::new(op, of), value);
+        match (from.whole(), to.whole()) {
+            (Some(from), Some(to)) if to.holds(from) => Rvalue::Copy(value),
+            (Some(from), Some(to)) => convert(ConvertOp::from_whole(from), to),
+            (Some(from), None) => match ConvertOp::to_float(from, to == Type::Float32) {
+                Some(op) => convert(op, Whole::Int),
+                None => Rvalue::IntToFloat(value),
+            },
+            (None, Some(Whole::Int)) => Rvalue::FloatToInt(value),
+            (None, Some(to)) => convert(ConvertOp::FromFloat, to),
+            (None, None) if to == Type::Float32 => convert(ConvertOp::Round, Whole::Int),
+            (None, None) => Rvalue::Copy(value),
         }
     }
 
@@ -660,6 +714,8 @@ impl Lower<'_> {
             Type::Date => Native::DateToString,
             Type::Time => Native::TimeToString,
             Type::Duration => Native::DurationToString,
+            Type::Small(Whole::UInt64) => Native::UIntToString,
+            Type::Float32 => Native::Float32ToString,
             _ => return value.first,
         };
         let text = self.temp(Type::String).first;
@@ -1021,7 +1077,19 @@ impl Lower<'_> {
                 self.native(Native::DecimalNeg, &[operand], expr.ty, dst, span);
                 return self.reuse_temps(outer_temps, span);
             }
-            ExprKind::Unary(op, operand) => Rvalue::Unary(*op, self.operand(operand).first),
+            ExprKind::Unary(op, operand) => {
+                let value = self.operand(operand).first;
+                match (op, operand.ty) {
+                    (UnOp::BitNot, ty) => {
+                        let of = ty.whole().expect("checked to be a whole number");
+                        Rvalue::Convert(Convert::new(ConvertOp::Not, of), value)
+                    }
+                    (UnOp::Neg, Type::Small(of)) => {
+                        Rvalue::Convert(Convert::new(ConvertOp::Neg, of), value)
+                    }
+                    _ => Rvalue::Unary(*op, value),
+                }
+            }
             ExprKind::Binary(op, a, _)
                 if matches!(op, BinOp::And | BinOp::Or) || matches!(a.ty, Type::Struct(_)) =>
             {
@@ -1040,16 +1108,19 @@ impl Lower<'_> {
                 return self.reuse_temps(outer_temps, span);
             }
             ExprKind::Binary(op, a, b) => {
-                let (a, b) = self.pair(a, b);
-                match op {
-                    BinOp::Ne => {
-                        self.assign(dst, Rvalue::Binary(BinOp::Eq, a, b), span);
-                        Rvalue::Unary(UnOp::Not, dst)
-                    }
-                    BinOp::Gt => Rvalue::Binary(BinOp::Lt, b, a),
-                    BinOp::Ge => Rvalue::Binary(BinOp::Le, b, a),
-                    _ => Rvalue::Binary(*op, a, b),
-                }
+                let ty = a.ty;
+                let sides = self.pair(a, b);
+                self.calculated(*op, sides, ty, dst, span)
+            }
+            ExprKind::Wrapping(op, a, b) => {
+                let (first, second) = self.pair(a, b);
+                let of = a.ty.whole().expect("checked to be a whole number");
+                Rvalue::Calc(Calc::new(hir::wrapping(*op), of), first, second)
+            }
+            ExprKind::Low(value) => {
+                let of = expr.ty.whole().expect("checked to be a whole number");
+                let value = self.operand(value).first;
+                Rvalue::Convert(Convert::new(ConvertOp::Low, of), value)
             }
             ExprKind::Call(func, args) => {
                 let count = self.layouts.slots(expr.ty).len();
@@ -1115,8 +1186,7 @@ impl Lower<'_> {
                 self.native(*func, &args, expr.ty, dst, span);
                 return self.reuse_temps(outer_temps, span);
             }
-            ExprKind::ToInt(value) => Rvalue::FloatToInt(self.operand(value).first),
-            ExprKind::ToFloat(value) => Rvalue::IntToFloat(self.operand(value).first),
+            ExprKind::ToInt(value) | ExprKind::ToFloat(value) => self.number(value, expr.ty),
             ExprKind::Format(parts) => {
                 let slots = self.operands(&parts.iter().collect::<Vec<_>>());
                 let slots = slots.into_iter().zip(parts);

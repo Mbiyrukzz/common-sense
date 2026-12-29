@@ -90,6 +90,14 @@ fn sql_to(value: Sql) -> Sql { return copy(value) }
 fn int_to(value: Int) -> Sql { return one(Cell { kind: 1, int: value, float: 0.0, text: "" }) }
 fn float_to(value: Float) -> Sql { return one(Cell { kind: 2, int: 0, float: value, text: "" }) }
 
+fn int8_to(value: Int8) -> Sql { return int_to(to_int(value)) }
+fn int16_to(value: Int16) -> Sql { return int_to(to_int(value)) }
+fn int32_to(value: Int32) -> Sql { return int_to(to_int(value)) }
+fn uint8_to(value: UInt8) -> Sql { return int_to(to_int(value)) }
+fn uint16_to(value: UInt16) -> Sql { return int_to(to_int(value)) }
+fn uint32_to(value: UInt32) -> Sql { return int_to(to_int(value)) }
+fn float32_to(value: Float32) -> Sql { return float_to(to_float(value)) }
+
 fn bool_to(value: Bool) -> Sql {
     var int = 0
     if value { int = 1 }
@@ -193,6 +201,25 @@ fn int_from(cell: Cell) -> Result<Int, String> {
     }
     return Err(not_a("a whole number", cell))
 }
+
+// The same for one that has to be from `lowest` to `highest`.
+fn part_from(cell: Cell, lowest: Int, highest: Int) -> Result<Int, String> {
+    let value = int_from(cell)?
+    if value < lowest || value > highest { return Err("expected a number from ${lowest} to ${highest}, found another") }
+    return Ok(value)
+}
+
+fn int8_from(cell: Cell) -> Result<Int8, String> { return Ok(to_int8(part_from(cell, -128, 127)?)) }
+fn int16_from(cell: Cell) -> Result<Int16, String> { return Ok(to_int16(part_from(cell, -32768, 32767)?)) }
+fn uint8_from(cell: Cell) -> Result<UInt8, String> { return Ok(to_uint8(part_from(cell, 0, 255)?)) }
+fn uint16_from(cell: Cell) -> Result<UInt16, String> { return Ok(to_uint16(part_from(cell, 0, 65535)?)) }
+fn uint32_from(cell: Cell) -> Result<UInt32, String> { return Ok(to_uint32(part_from(cell, 0, 4294967295)?)) }
+
+fn int32_from(cell: Cell) -> Result<Int32, String> {
+    return Ok(to_int32(part_from(cell, -2147483648, 2147483647)?))
+}
+
+fn float32_from(cell: Cell) -> Result<Float32, String> { return Ok(to_float32(float_from(cell)?)) }
 
 fn float_from(cell: Cell) -> Result<Float, String> {
     if cell.kind == 2 { return Ok(cell.float) }

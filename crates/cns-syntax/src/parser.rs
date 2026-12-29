@@ -192,7 +192,11 @@ impl<'t> Parser<'t, '_> {
             diag = diag.help("to compare two values, use `==`");
         } else if self.peek() == &Tok::Take && wanted == "an expression" {
             diag = diag.help("only the function says `take`; pass the value as usual");
-        } else if self.peek() == &Tok::Fn && wanted == "an expression" {
+        } else if self.peek() == &Tok::Amp {
+            diag = diag.help("there are no references, see `mut` and `take` parameters");
+        } else if matches!(self.peek(), Tok::Fn | Tok::Pipe | Tok::OrOr)
+            && wanted == "an expression"
+        {
             diag = diag.help(
                 "every function has a name: declare it next to the others, and write its name here",
             );
@@ -1061,6 +1065,11 @@ impl<'t> Parser<'t, '_> {
             Tok::StarAssign => Some(BinOp::Mul),
             Tok::SlashAssign => Some(BinOp::Div),
             Tok::PercentAssign => Some(BinOp::Rem),
+            Tok::AmpAssign => Some(BinOp::BitAnd),
+            Tok::PipeAssign => Some(BinOp::BitOr),
+            Tok::CaretAssign => Some(BinOp::BitXor),
+            Tok::ShlAssign => Some(BinOp::Shl),
+            Tok::Gt if self.touches(&Tok::Ge) => Some(BinOp::Shr),
             _ => return Ok(StmtKind::Expr(target)),
         };
         let mut root = &target;
@@ -1077,6 +1086,9 @@ impl<'t> Parser<'t, '_> {
             return self.fail(diag);
         }
         self.advance();
+        if op == Some(BinOp::Shr) {
+            self.advance();
+        }
         let value = self.expr()?;
         Ok(StmtKind::Assign { target, op, value })
     }
@@ -1113,24 +1125,61 @@ impl<'t> Parser<'t, '_> {
     }
 
     fn expr(&mut self) -> Parse<Expr> {
-        self.nested(|p| p.binary(0))
+        self.nested(|p| Ok(p.binary(0)?.0))
     }
 
-    fn binary(&mut self, min_power: u8) -> Parse<Expr> {
+    /// Whether the next token is this one, and nothing is between it and the current one.
+    fn touches(&self, tok: &Tok) -> bool {
+        let next = self.tokens.get(self.pos + 1);
+        next.is_some_and(|next| next.tok == *tok && next.span.start == self.span().end)
+    }
+
+    /// The operator at this place, how strongly it binds, and how many tokens it has.
+    fn operator(&self) -> Option<(BinOp, u8, usize)> {
+        if self.peek() == &Tok::Gt {
+            if self.touches(&Tok::Gt) {
+                return Some((BinOp::Shr, BITS, 2));
+            }
+            // `>>=`
+            if self.touches(&Tok::Ge) {
+                return None;
+            }
+        }
+        binary_op(self.peek()).map(|(op, power)| (op, power, 1))
+    }
+
+    /// Also gives the last operator in it that is not in parentheses.
+    fn binary(&mut self, min_power: u8) -> Parse<(Expr, Option<BinOp>)> {
         let mut left = self.unary()?;
+        let mut last = None;
         loop {
             let token = self.token();
-            let Some((op, power)) = binary_op(&token.tok) else {
-                return Ok(left);
+            let Some((op, power, tokens)) = self.operator() else {
+                return Ok((left, last));
             };
             if token.newline && self.parens == 0 && op == BinOp::Sub {
-                return Ok(left);
+                return Ok((left, last));
             }
             if power < min_power {
-                return Ok(left);
+                return Ok((left, last));
             }
-            self.advance();
-            let right = self.binary(power + 1)?;
+            let mut sign = self.advance().span;
+            for _ in 1..tokens {
+                sign = sign.to(self.advance().span);
+            }
+            if let Some(last) = last
+                && last != op
+                && (last.is_bits() || op.is_bits())
+            {
+                return self.fail(mixed(sign, last, op));
+            }
+            let (right, inner) = self.binary(power + 1)?;
+            if let Some(inner) = inner
+                && inner.is_bits()
+            {
+                return self.fail(mixed(sign, op, inner));
+            }
+            last = Some(op);
             let span = left.span.to(right.span);
             let height = 1 + left.height.max(right.height);
             left = self.node(
@@ -1171,6 +1220,7 @@ impl<'t> Parser<'t, '_> {
         let op = match self.peek() {
             Tok::Minus => UnOp::Neg,
             Tok::Bang => UnOp::Not,
+            Tok::Tilde => UnOp::BitNot,
             Tok::Spawn => {
                 self.advance();
                 if self.peek() == &Tok::LBrace {
@@ -1267,18 +1317,10 @@ impl<'t> Parser<'t, '_> {
     fn primary(&mut self) -> Parse<Expr> {
         let span = self.span();
         let kind = match self.peek() {
-            &Tok::Int(n) => {
-                let Ok(n) = i64::try_from(n) else {
-                    let diag = Diagnostic::new(
-                        "E0103",
-                        span,
-                        "number is too large for Int",
-                        "the largest Int is 9223372036854775807",
-                    );
-                    return self.fail(diag);
-                };
-                ExprKind::Int(n)
-            }
+            &Tok::Int(n) => match i64::try_from(n) {
+                Ok(n) => ExprKind::Int(n),
+                Err(_) => ExprKind::LargeInt(n),
+            },
             &Tok::Float(f) => ExprKind::Float(f),
             &Tok::Decimal(d) => ExprKind::Decimal(d),
             Tok::True => ExprKind::Bool(true),
@@ -1520,7 +1562,7 @@ impl<'t> Parser<'t, '_> {
         if let Tok::Int(_) | Tok::Minus | Tok::True | Tok::False | Tok::Str(_) = self.peek() {
             let value = self.unary()?;
             let is_fixed = match &value.kind {
-                ExprKind::Int(_) | ExprKind::Bool(_) => true,
+                ExprKind::Int(_) | ExprKind::LargeInt(_) | ExprKind::Bool(_) => true,
                 ExprKind::Str(parts) => {
                     let mut parts = parts.iter();
                     parts.all(|part| matches!(part, StrPart::Text(_)))
@@ -1607,6 +1649,8 @@ impl<'t> Parser<'t, '_> {
 
 const EQUALITY: u8 = 3;
 const ORDERING: u8 = 4;
+/// They cannot stand next to others without parentheses, so this only has to be the highest.
+const BITS: u8 = 7;
 
 fn binary_op(tok: &Tok) -> Option<(BinOp, u8)> {
     Some(match tok {
@@ -1623,8 +1667,27 @@ fn binary_op(tok: &Tok) -> Option<(BinOp, u8)> {
         Tok::Star => (BinOp::Mul, 6),
         Tok::Slash => (BinOp::Div, 6),
         Tok::Percent => (BinOp::Rem, 6),
+        Tok::Amp => (BinOp::BitAnd, BITS),
+        Tok::Pipe => (BinOp::BitOr, BITS),
+        Tok::Caret => (BinOp::BitXor, BITS),
+        Tok::Shl => (BinOp::Shl, BITS),
         _ => return None,
     })
+}
+
+/// The error for `a & b == c`, where `sign` is one of the operators.
+fn mixed(sign: Span, first: BinOp, second: BinOp) -> Diagnostic {
+    let (one, two) = (first.symbol(), second.symbol());
+    let message = format!("`{one}` and `{two}` next to each other need parentheses");
+    let label = "it is easy to be wrong about what is calculated first";
+    let left = format!("`(a {one} b) {two} c`");
+    let right = format!("`a {one} (b {two} c)`");
+    let help = match (first.is_question(), second.is_question()) {
+        (_, true) => format!("write {left}"),
+        (true, _) => format!("write {right}"),
+        _ => format!("write {left} or {right}"),
+    };
+    Diagnostic::new("E0213", sign, message, label).help(help)
 }
 
 /// The error for `Payment.Paid` as a pattern, where `span` is `Payment`.
@@ -1706,6 +1769,10 @@ fn describe(tok: &Tok) -> String {
         Tok::StarAssign => "`*=`",
         Tok::SlashAssign => "`/=`",
         Tok::PercentAssign => "`%=`",
+        Tok::AmpAssign => "`&=`",
+        Tok::PipeAssign => "`|=`",
+        Tok::CaretAssign => "`^=`",
+        Tok::ShlAssign => "`<<=`",
         Tok::Plus => "`+`",
         Tok::Minus => "`-`",
         Tok::Star => "`*`",
@@ -1720,6 +1787,11 @@ fn describe(tok: &Tok) -> String {
         Tok::AndAnd => "`&&`",
         Tok::OrOr => "`||`",
         Tok::Bang => "`!`",
+        Tok::Amp => "`&`",
+        Tok::Pipe => "`|`",
+        Tok::Caret => "`^`",
+        Tok::Tilde => "`~`",
+        Tok::Shl => "`<<`",
     };
     text.to_string()
 }

@@ -98,6 +98,10 @@ _Noreturn void cns_overflow(void);
 _Noreturn void cns_divided_by_zero(void);
 _Noreturn void cns_too_deep(void);
 _Noreturn void cns_not_an_int(void);
+/* These get the number of a type, see `Whole` in `whole.rs`. */
+_Noreturn void cns_does_not_fit(int64_t type);
+_Noreturn void cns_is_none(int64_t type);
+_Noreturn void cns_not_moved(int64_t by, int64_t type);
 _Noreturn void cns_no_memory(void);
 /* The same if the system has none. This always stops the program. */
 _Noreturn void cns_no_memory_at_all(void);
@@ -113,6 +117,7 @@ cns_text *cns_format(const cns_part *parts, size_t count);
 uint32_t cns_hash_text(const cns_text *text);
 
 void cns_sort_ints(int64_t *items, size_t count);
+void cns_sort_uints(uint64_t *items, size_t count);
 void cns_sort_floats(double *items, size_t count);
 void cns_sort_decimals(int64_t (*items)[2], size_t count);
 void cns_sort_texts(cns_text **items, size_t count);

@@ -58,6 +58,10 @@ pub enum Tok {
     StarAssign,
     SlashAssign,
     PercentAssign,
+    AmpAssign,
+    PipeAssign,
+    CaretAssign,
+    ShlAssign,
     Plus,
     Minus,
     Star,
@@ -72,6 +76,12 @@ pub enum Tok {
     AndAnd,
     OrOr,
     Bang,
+    Amp,
+    Pipe,
+    Caret,
+    Tilde,
+    /// `<<`. There is none for `>>`, as `List<List<Int>>` has two that belong to different things.
+    Shl,
     Eof,
 }
 
@@ -240,6 +250,10 @@ impl Lexer<'_, '_> {
             return Some(if is_query { self.query() } else { word });
         }
 
+        if self.src[self.pos..].starts_with("<<=") {
+            self.pos += 3;
+            return Some(Tok::ShlAssign);
+        }
         let two = match (self.byte(0), self.byte(1)) {
             (b'-', b'>') => Some(Tok::Arrow),
             (b'=', b'>') => Some(Tok::FatArrow),
@@ -255,6 +269,10 @@ impl Lexer<'_, '_> {
             (b'>', b'=') => Some(Tok::Ge),
             (b'&', b'&') => Some(Tok::AndAnd),
             (b'|', b'|') => Some(Tok::OrOr),
+            (b'&', b'=') => Some(Tok::AmpAssign),
+            (b'|', b'=') => Some(Tok::PipeAssign),
+            (b'^', b'=') => Some(Tok::CaretAssign),
+            (b'<', b'<') => Some(Tok::Shl),
             _ => None,
         };
         if two.is_some() {
@@ -285,6 +303,10 @@ impl Lexer<'_, '_> {
             '<' => Tok::Lt,
             '>' => Tok::Gt,
             '!' => Tok::Bang,
+            '&' => Tok::Amp,
+            '|' => Tok::Pipe,
+            '^' => Tok::Caret,
+            '~' => Tok::Tilde,
             _ => {
                 let mut diag = Diagnostic::new(
                     "E0101",
@@ -292,14 +314,7 @@ impl Lexer<'_, '_> {
                     format!("unexpected character `{}`", c.escape_debug()),
                     "not part of the language",
                 );
-                if c == '&' {
-                    diag = diag.help(
-                        "for logical and, write `&&`; there are no references, \
-                         see `mut` and `take` parameters",
-                    );
-                } else if c == '|' {
-                    diag = diag.help("for logical or, write `||`");
-                } else if c == '\'' {
+                if c == '\'' {
                     diag = diag.help("strings use double quotes");
                 }
                 self.diags.push(diag);

@@ -161,6 +161,14 @@ impl<'p> Layouts<'p> {
         (slots, starts)
     }
 
+    /// What a List holds.
+    pub fn item(&self, list: Type) -> Type {
+        match list {
+            Type::List(id) => self.lists[id],
+            _ => unreachable!("checked to be a List"),
+        }
+    }
+
     /// The slots a value of this type takes up.
     pub fn slots(&self, ty: Type) -> &[Ty] {
         match ty {
@@ -168,7 +176,9 @@ impl<'p> Layouts<'p> {
             Type::Int | Type::Func(_) => &[Ty::Int],
             // See `cns_bytecode::Native` for what they count.
             Type::Date | Type::Time | Type::Duration => &[Ty::Int],
-            Type::Float => &[Ty::Float],
+            // See `cns_bytecode::whole`.
+            Type::Small(_) => &[Ty::Int],
+            Type::Float | Type::Float32 => &[Ty::Float],
             // See `cns_bytecode::Decimal`.
             Type::Decimal => &[Ty::Int, Ty::Int],
             Type::Bool => &[Ty::Bool],

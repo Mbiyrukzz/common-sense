@@ -1,9 +1,9 @@
 //! Decimals. In C, each of them is the two Ints that `cns_bytecode::Decimal` consists of.
 
 use cns_bytecode::Decimal;
-use cns_vm::TrapKind;
 use cns_vm::decimal::{self, Rounding};
 use cns_vm::text::MakeText;
+use cns_vm::{TrapKind, append_float32};
 
 use crate::objects::{New, Str, Text, for_c};
 use crate::or_stop;
@@ -86,6 +86,20 @@ for_c! {
 
     fn cns_int_to_decimal(value: i64, high: &mut i64, low: &mut i64) {
         give(Some(value.into()), high, low);
+    }
+
+    fn cns_u_int_to_decimal(value: i64, high: &mut i64, low: &mut i64) {
+        give(Some((value as u64).into()), high, low);
+    }
+
+    fn cns_u_int_to_string(value: i64) -> *mut Text {
+        or_stop(New.copy(&(value as u64).to_string()))
+    }
+
+    fn cns_float32_to_string(value: f64) -> *mut Text {
+        let mut text = String::new();
+        append_float32(value, &mut text);
+        or_stop(New.copy(&text))
     }
 
     fn cns_float_digits(value: f64, high: &mut i64, low: &mut i64) {

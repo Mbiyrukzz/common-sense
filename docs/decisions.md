@@ -606,6 +606,27 @@ the methods of an open type. So a package that sorts or repeats something stays 
 **There are no functions without a name.** One that remembers variables has to say whether it copies, reads or owns them, and until when it may be used. That is a large part of what makes
 Rust hard to learn. A name also says in the report of an error where it happened. The price is that some functions get a parameter more.
 
+**Small numbers are Ints and Floats while the program runs, and only the compiler knows more.** A UInt8 in a register or a List has 64 bits, as an Int has. So Lists, Maps and channels
+needed nothing new, and each calculation only has to look whether the result fits. The price is that a `List<UInt8>` takes 8 bytes for each. What has to be small is for `Bytes`
+and arrays. In the VM, a calculation takes about 5 ns more than with an Int, and natively there was no difference.
+
+**A Float32 is calculated with 64 bits and then rounded.** For `+`, `-`, `*` and `/`, this gives exactly what a processor gives with 32 bits, and a test compares it with Rust. Natively, it takes 3 ns
+more for each step than a Float. If a game ever needs that, C can calculate with its `float`, with the same results.
+
+**One place says how each type calculates.** `whole.rs` is used by the VM and by the compiler for constants, and C does the same with its own types. A test with random calculations of all types compares
+the three with Rust's own numbers. It found two mistakes, which the compiler reported twice.
+
+**A number in the source fits itself to what is around it, and a variable does not.** `red + 55` has only one meaning, and `to_uint8(55)` each time would hide what the code is about. A variable
+has a type that somebody chose, so mixing two is a question that the compiler does not answer.
+
+**`&` next to `==` or `+` is an error.** In C, `flags & 4 == 0` compares first, and in Python it does not. Both are right for those who grew up with them. With parentheses, nobody has to know.
+
+**How far bits are moved is always an Int, and can be all of them.** `1 << 64` is 0, as all bits have left. C leaves open what happens then, and processors do different things. Anything beyond that is
+a mistake, so it stops the program.
+
+**A UInt64 cannot be in a column.** SQLite and PostgreSQL have nothing that is large enough. Half of the numbers would come back below 0, or as an error on the day of the first large
+one. `Int.low(n)` says that somebody knows this.
+
 **The tutorial has a comment in front of each block of code.** Readers do not see it. It says whether the block is a file, a change or a command, so a test can follow the tutorial as
 they do, and compare each output. Without that, the first change of a message or a function would make it wrong, and those who notice are the ones who know the language least.
 
@@ -623,5 +644,5 @@ there. The commands for each day are done too: `cns new`, `cns test` and `cns fm
 Marketplace. Queries are checked against the tables when compiling, for PostgreSQL and MySQL with a server for tests. Three programs of 500 to 700 lines
 are in `examples`. They found a bug, and what is missing in the language. The five steps for [what they need most](programs.md) are done: arguments, exit codes, input and new
 folders, errors of another type, more ways to choose, more for Lists, and small structs. The [tutorial](tutorial.md) is written, and people have to
-try it. 0.5 has started with constants, as the size of an array will be one, and with functions as values. Next are small numbers, `Float32` and
-operations on bits.
+try it. 0.5 has started with constants, as the size of an array will be one, with functions as values, and with small numbers, `Float32` and
+operations on bits. Next are `Bytes`.

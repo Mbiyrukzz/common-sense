@@ -1,0 +1,6 @@
+fn main() {
+    let lowest: Int8 = -128
+    for by in [to_int8(2), -2, -1] { print(lowest / by) }    // expect-trap: R0001
+    // expect: -64
+    // expect: 64
+}

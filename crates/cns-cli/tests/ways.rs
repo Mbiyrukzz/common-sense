@@ -583,7 +583,7 @@ fn one_for_each_list(texts: Vec<String>, values: &[Value]) -> Made {
 
 fn as_made(text: &Text) -> Made {
     let kinds = text.values.iter().map(|kind| match kind {
-        Kind::Int => "int",
+        Kind::Int(_) => "int",
         Kind::Text => "text",
         _ => "other",
     });
