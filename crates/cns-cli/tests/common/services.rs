@@ -569,9 +569,10 @@ struct Other: http.Service {
     text: String
 
     fn answer(self, request: http.Request) -> http.Response {
-        if request.is("GET", "/headers") { return http.Response { status: 200, headers: copy(self.headers), body: "" } }
-        if request.is("GET", "/text") { return http.Response { status: 200, headers: [], body: self.text } }
-        return http.Response { status: 200, headers: [], body: "" }
+        var response = http.Response.new(200)
+        if request.is("GET", "/headers") { response.headers = copy(self.headers) }
+        if request.is("GET", "/text") { response.body = self.text }
+        return response
     }
 }
 

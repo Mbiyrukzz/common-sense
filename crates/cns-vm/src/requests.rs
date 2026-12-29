@@ -157,10 +157,10 @@ fn strings(count: usize) -> usize {
     count * (OBJECT + 2 * SLOT)
 }
 
-/// About how much memory a program needs for a request or an answer with these texts.
-pub fn size<'a>(texts: impl Iterator<Item = &'a str>) -> usize {
+/// About how much memory a program needs for a request or an answer with these texts and this body.
+pub fn size<'a>(texts: impl Iterator<Item = &'a str>, body: &[u8]) -> usize {
     let sizes = texts.map(|text| strings(1) + text.len());
-    sizes.fold(strings(1), usize::saturating_add)
+    sizes.fold(strings(2) + body.len(), usize::saturating_add)
 }
 
 fn texts(headers: &Headers) -> impl Iterator<Item = &str> {
@@ -169,7 +169,7 @@ fn texts(headers: &Headers) -> impl Iterator<Item = &str> {
 
 /// What a program gets of an answer: whether there is one, its status, and which kind of error there
 /// is. Then come the headers, the body, and the reason.
-pub fn answer_parts(answer: Answer) -> ([i64; 3], Headers, String, String) {
+pub fn answer_parts(answer: Answer) -> ([i64; 3], Headers, Vec<u8>, String) {
     match answer {
         Ok(response) => {
             let words = [0, response.status.into(), 0];
@@ -178,7 +178,7 @@ pub fn answer_parts(answer: Answer) -> ([i64; 3], Headers, String, String) {
         Err(error) => {
             let (variant, why) = error.parts();
             let words = [1, 0, variant];
-            (words, Headers::new(), String::new(), why.to_string())
+            (words, Headers::new(), Vec::new(), why.to_string())
         }
     }
 }
@@ -662,12 +662,15 @@ fn leave_line<T>(schedule: &mut Schedule<T>) {
 impl Request {
     /// About how much memory a program needs for it.
     fn size(&self) -> usize {
-        size(texts(&self.headers).chain([&*self.method, &self.url, &self.body]))
+        size(
+            texts(&self.headers).chain([&*self.method, &self.url]),
+            &self.body,
+        )
     }
 }
 
 impl Response {
     fn size(&self) -> usize {
-        size(texts(&self.headers).chain([&*self.body]))
+        size(texts(&self.headers), &self.body)
     }
 }

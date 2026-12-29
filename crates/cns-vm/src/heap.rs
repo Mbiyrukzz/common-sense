@@ -75,6 +75,7 @@ impl Meter {
 #[derive(Debug)]
 pub enum Object {
     Text(Text),
+    Bytes(Blob),
     List(List),
     /// Much larger than the others, which would have to be as large otherwise.
     Map(Box<Map>),
@@ -107,7 +108,7 @@ pub fn object(slot: &Slot) -> &Object {
 #[inline(always)]
 pub fn give(slot: &mut Slot) -> Slot {
     match object(slot) {
-        Object::Text(_) => slot.clone(),
+        Object::Text(_) | Object::Bytes(_) => slot.clone(),
         _ => slot.take(),
     }
 }
@@ -172,6 +173,27 @@ impl Text {
 impl Drop for Text {
     fn drop(&mut self) {
         self.meter.refund(OBJECT + self.text.len());
+    }
+}
+
+/// Bytes, which never change either.
+#[derive(Debug)]
+pub struct Blob {
+    bytes: Vec<u8>,
+    meter: Rc<Meter>,
+}
+
+impl Blob {
+    pub fn new(bytes: Vec<u8>, meter: &Rc<Meter>) -> Result<Self> {
+        meter.charge(OBJECT + bytes.len())?;
+        let meter = Rc::clone(meter);
+        Ok(Blob { bytes, meter })
+    }
+}
+
+impl Drop for Blob {
+    fn drop(&mut self) {
+        self.meter.refund(OBJECT + self.bytes.len());
     }
 }
 
@@ -444,6 +466,7 @@ impl Drop for List {
 #[derive(Clone, Debug)]
 pub enum Key {
     Word(Word),
+    /// A string or bytes.
     Text(Rc<Object>),
     /// The values in a struct, the words first.
     Several(Rc<Vec<Key>>),
@@ -470,7 +493,7 @@ impl PartialEq for Key {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
             (Key::Word(a), Key::Word(b)) => a == b,
-            (Key::Text(a), Key::Text(b)) => a.str() == b.str(),
+            (Key::Text(a), Key::Text(b)) => a.bytes() == b.bytes(),
             (Key::Several(a), Key::Several(b)) => a == b,
             _ => false,
         }
@@ -483,7 +506,7 @@ impl std::hash::Hash for Key {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
         match self {
             Key::Word(word) => word.hash(state),
-            Key::Text(text) => text.str().hash(state),
+            Key::Text(text) => text.bytes().hash(state),
             Key::Several(all) => all.iter().for_each(|key| key.hash(state)),
         }
     }
@@ -629,7 +652,12 @@ impl Drop for Map {
 /// Frees objects without recursion: lists can be nested deeper than the native
 /// stack can go.
 pub fn release(mut objects: Vec<Slot>) {
-    let nested = |slot: &Slot| !matches!(slot.as_deref(), Some(Object::Text(_)) | None);
+    let nested = |slot: &Slot| {
+        !matches!(
+            slot.as_deref(),
+            Some(Object::Text(_) | Object::Bytes(_)) | None
+        )
+    };
     if !objects.iter().any(nested) {
         return;
     }
@@ -644,7 +672,7 @@ pub fn release(mut objects: Vec<Slot>) {
                 objects.extend(task.take().into_iter().flat_map(|given| given.objects));
             }
             Some(Object::Channel(mut channel)) => objects.extend(channel.take_objects()),
-            Some(Object::Text(_) | Object::Link(_)) | None => {}
+            Some(Object::Text(_) | Object::Bytes(_) | Object::Link(_)) | None => {}
         }
     }
 }
@@ -696,6 +724,15 @@ impl Object {
 
     pub fn str(&self) -> &str {
         &self.text().text
+    }
+
+    /// What is in Bytes, or in a string.
+    pub fn bytes(&self) -> &[u8] {
+        match self {
+            Object::Text(text) => text.text.as_bytes(),
+            Object::Bytes(blob) => &blob.bytes,
+            _ => wrong_object(),
+        }
     }
 
     /// The objects of all elements.
@@ -835,7 +872,11 @@ fn copy(object: &Object) -> Result<Object> {
                 meter: Rc::clone(&map.meter),
             }))
         }
-        Object::Text(_) | Object::Task(_) | Object::Channel(_) | Object::Link(_) => {
+        Object::Text(_)
+        | Object::Bytes(_)
+        | Object::Task(_)
+        | Object::Channel(_)
+        | Object::Link(_) => {
             unreachable!("these are never changed as a copy")
         }
     })

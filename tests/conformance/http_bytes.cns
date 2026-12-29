@@ -1,0 +1,83 @@
+// Bodies that are no text go through a service in both directions.
+
+import std/http
+
+fn every() -> Bytes {
+    var list: List<UInt8> = []
+    for i in 0..256 { list.push(to_uint8(i)) }
+    return list.to_bytes()
+}
+
+struct Images: http.Service {
+    logo: Bytes
+
+    fn answer(self, request: http.Request) -> http.Response {
+        if request.is("GET", "/logo") { return http.bytes(200, "image/png", self.logo) }
+        if request.is("GET", "/text") { return http.bytes(200, "text/plain", "Größe".to_bytes()) }
+        if request.is("GET", "/broken") { return http.bytes(200, "text/plain", self.logo) }
+        if request.is("POST", "/back") {
+            let kind = match request.header("content-type") { Some(kind) => kind, None => "none" }
+            return http.bytes(200, kind, request.bytes() + request.bytes())
+        }
+        if request.is("POST", "/about") {
+            return http.text(200, "${request.bytes().len()} ${request.body.len()} ${request.bytes() == self.logo}")
+        }
+        return http.Response.new(404)
+    }
+}
+
+fn show(answer: Result<http.Response, http.Error>) -> Bytes {
+    match answer {
+        Ok(answer) => {
+            let kind = match answer.header("content-type") { Some(kind) => kind, None => "none" }
+            print("${answer.status} ${kind}: ${answer.bytes().len()} bytes, a text of ${answer.body.len()}")
+            return answer.bytes()
+        }
+        Err(error) => {
+            print(error)
+            return "".to_bytes()
+        }
+    }
+}
+
+fn send(method: String, path: String, kind: String, bytes: Bytes) -> Result<http.Response, http.Error> {
+    let request = http.Request.new(method, "http://127.0.0.1:8080${path}")
+    return http.send(request.with_bytes(kind, bytes), Duration.seconds(5))
+}
+
+fn main() {
+    let all = every()
+    scope {
+        let server = spawn http.serve(8080, Images { logo: all })
+        sleep(Duration.milliseconds(1))
+        let nothing = "".to_bytes()
+        print(show(http.get("http://127.0.0.1:8080/logo")) == all)
+        // expect: 200 image/png: 256 bytes, a text of 0
+        // expect: true
+        print(show(http.get("http://127.0.0.1:8080/text")) == "Größe".to_bytes())
+        // expect: 200 text/plain: 7 bytes, a text of 5
+        // expect: true
+        // This says that it is a text, but it is none.
+        show(http.get("http://127.0.0.1:8080/broken")) // expect: the body of the answer is not UTF-8
+        print(show(send("POST", "/back", "image/png", all)) == all + all)
+        // expect: 200 image/png: 512 bytes, a text of 0
+        // expect: true
+        show(send("POST", "/back", "application/json", all)) // expect: 400 none: 0 bytes, a text of 0
+        show(send("POST", "/back", "text/plain; charset=latin1", all))
+        // expect: 200 text/plain; charset=latin1: 512 bytes, a text of 0
+        show(send("POST", "/back", "image/svg+xml", "<svg/>".to_bytes()))
+        // expect: 200 image/svg+xml: 12 bytes, a text of 12
+        show(send("GET", "/nothing", "image/png", nothing)) // expect: 404 none: 0 bytes, a text of 0
+        match send("POST", "/about", "image/png", all) {
+            Ok(answer) => print(answer.body) // expect: 256 0 true
+            Err(error) => print(error)
+        }
+
+        // The last one counts.
+        var request = http.Request.new("POST", "/about").with_bytes("image/png", all).with_json([1, 2])
+        print("${request.body} ${request.bytes().len()}") // expect: [1,2] 5
+        request = request.with_bytes("image/png", all)
+        print("${request.body.len()} ${request.bytes().len()}") // expect: 0 256
+        server.cancel()
+    }
+}

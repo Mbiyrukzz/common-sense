@@ -11,6 +11,8 @@ mod alike;
 mod certificates;
 #[allow(dead_code)]
 mod common;
+#[path = "common/images.rs"]
+mod images;
 #[allow(dead_code)]
 #[path = "common/queries.rs"]
 mod queries;
@@ -48,6 +50,14 @@ fn random_programs_do_the_same_with_sqlite() {
 fn a_value_can_be_the_same_as_null() {
     let Some(server) = server() else { return };
     alike::check_is(server);
+}
+
+#[test]
+fn an_image_goes_through_a_service() {
+    let Some(server) = server() else { return };
+    let database = server.database("image");
+    let open = format!("sql.connect({:?}, tables())", database.url());
+    images::check("image", &open, "mediumblob", &[]);
 }
 
 // Values and errors.
@@ -213,8 +223,8 @@ year: 2026
 real: 0.1
 float: 1.5
 nothing: Failed expected a text, found null
-bytes: Failed x'00ff': bytes cannot be read yet
-place: Failed point(1, 2): bytes cannot be read yet
+bytes: Failed expected a text, found bytes
+place: Failed expected a text, found bytes
 too many digits: Failed MySQL can only keep 30 digits after the point
 "#;
     assert_eq!(printed.trim(), expected.trim());

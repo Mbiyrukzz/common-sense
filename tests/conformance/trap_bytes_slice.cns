@@ -1,0 +1,7 @@
+fn main() {
+    // A part of a text would end between two of its characters here, but not one of its bytes.
+    let bytes = "añ".to_bytes()
+    print(bytes.slice(0, 2).len())  // expect: 2
+    print(bytes.slice(3, 3).len())  // expect: 0
+    print(bytes.slice(2, 1).len())  // expect-trap: R0011
+}

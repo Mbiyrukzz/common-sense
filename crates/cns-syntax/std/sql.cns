@@ -31,11 +31,13 @@ pub struct Sql {
 //     7   a Time
 //     8   a Json
 //     9   a List without values, which would have been of the kind in `int`
+//     10  Bytes, in `bytes`
 struct Cell {
     kind: Int
     int: Int
     float: Float
     text: String
+    bytes: Bytes
 }
 
 // Queries.
@@ -80,15 +82,17 @@ fn finished(query: Sql) -> List<String> {
 // What `+` does.
 fn join(first: Sql, second: Sql) -> Sql { return new(["", "", ""], [copy(first), copy(second)]) }
 
+fn no_bytes() -> Bytes { return "".to_bytes() }
+
 fn one(cell: take Cell) -> Sql { return Sql { texts: ["", ""], values: [cell], marks: [0] } }
 
 fn in_text(kind: Int, text: String) -> Sql {
-    return one(Cell { kind: kind, int: 0, float: 0.0, text: text })
+    return one(Cell { kind: kind, int: 0, float: 0.0, text: text, bytes: no_bytes() })
 }
 
 fn sql_to(value: Sql) -> Sql { return copy(value) }
-fn int_to(value: Int) -> Sql { return one(Cell { kind: 1, int: value, float: 0.0, text: "" }) }
-fn float_to(value: Float) -> Sql { return one(Cell { kind: 2, int: 0, float: value, text: "" }) }
+fn int_to(value: Int) -> Sql { return one(Cell { kind: 1, int: value, float: 0.0, text: "", bytes: no_bytes() }) }
+fn float_to(value: Float) -> Sql { return one(Cell { kind: 2, int: 0, float: value, text: "", bytes: no_bytes() }) }
 
 fn int8_to(value: Int8) -> Sql { return int_to(to_int(value)) }
 fn int16_to(value: Int16) -> Sql { return int_to(to_int(value)) }
@@ -101,11 +105,15 @@ fn float32_to(value: Float32) -> Sql { return float_to(to_float(value)) }
 fn bool_to(value: Bool) -> Sql {
     var int = 0
     if value { int = 1 }
-    return one(Cell { kind: 3, int: int, float: 0.0, text: "" })
+    return one(Cell { kind: 3, int: int, float: 0.0, text: "", bytes: no_bytes() })
 }
 
 fn decimal_to(value: Decimal) -> Sql { return in_text(4, "${value}") }
 fn string_to(value: String) -> Sql { return in_text(5, value) }
+fn bytes_to(value: Bytes) -> Sql {
+    return one(Cell { kind: 10, int: 0, float: 0.0, text: "", bytes: value })
+}
+
 fn date_to(value: Date) -> Sql { return in_text(6, "${value}") }
 fn time_to(value: Time) -> Sql { return in_text(7, "${value}") }
 fn json_to(value: Json) -> Sql { return in_text(8, "${value}") }
@@ -126,7 +134,7 @@ fn list_to<T: Column>(list: List<T>, kind: Int) -> Sql {
         if i > 0 { texts.push(", ") }
     }
     if list.len() == 0 {
-        values.push(Cell { kind: 9, int: kind, float: 0.0, text: "" })
+        values.push(Cell { kind: 9, int: kind, float: 0.0, text: "", bytes: no_bytes() })
         marks.push(0)
     }
     texts.push("")
@@ -250,6 +258,11 @@ fn string_from(cell: Cell) -> Result<String, String> {
     return Err(not_a("a text", cell))
 }
 
+fn bytes_from(cell: Cell) -> Result<Bytes, String> {
+    if cell.kind == 10 { return Ok(cell.bytes) }
+    return Err(not_a("bytes", cell))
+}
+
 fn date_from(cell: Cell) -> Result<Date, String> {
     if cell.kind == 6 || cell.kind == 5 {
         match cell.text.parse_date() { Some(value) => return Ok(value), None => {} }
@@ -291,7 +304,7 @@ fn none_of(names: List<String>) -> String {
 fn not_a(wanted: String, cell: Cell) -> String {
     let all = [
         "null", "another whole number", "a number with a point", "a boolean", "another exact number",
-        "another text", "a date", "a time", "JSON",
+        "another text", "a date", "a time", "JSON", "nothing", "bytes",
     ]
     var found = all[cell.kind]
     if cell.kind == 1 && !wanted.contains(" 1") { found = "a whole number" }

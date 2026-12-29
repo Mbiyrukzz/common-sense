@@ -70,7 +70,7 @@ impl Word {
                 Ok(())
             }
             Ty::Bool => write!(out, "{}", self.bool()),
-            Ty::Str | Ty::Collection(_) => unreachable!("verified to be a word"),
+            Ty::Str | Ty::Bytes | Ty::Collection(_) => unreachable!("verified to be a word"),
         };
     }
 }

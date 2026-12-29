@@ -618,17 +618,19 @@ fn wrong_numbers_do_no_harm() {
     ];
     let pairs = Ty::Collection(CollectionIdx(0));
     let task = Ty::Collection(CollectionIdx(1));
-    // Six words, the texts, one more for results, headers and a task.
+    // Six words, the texts, one more for results, headers, a task and Bytes.
     let words: Vec<Reg> = (0..6).map(Reg::word).collect();
     let strings: Vec<Reg> = (0..texts.len() as u16).map(Reg::object).collect();
     let spare = Reg::object(texts.len() as u16);
     let headers = Reg::object(texts.len() as u16 + 1);
     let handle = Reg::object(texts.len() as u16 + 2);
+    let bytes = Reg::object(texts.len() as u16 + 3);
     let consts = texts.map(|text| cns_bytecode::Const::Str(text.to_string()));
     let ended = for_many(6_000, |mut random| {
         let mut funcs = Vec::new();
         for index in 0..FUNCS {
-            let mut args = Vec::new();
+            // The first two are for making the Bytes.
+            let mut args = vec![strings[0], bytes];
             let mut code: Vec<Instr> = Vec::new();
             for (i, &dst) in words.iter().enumerate() {
                 let value = i as i32;
@@ -638,6 +640,11 @@ fn wrong_numbers_do_no_harm() {
                 let value = cns_bytecode::ConstIdx((i % texts.len()) as u32);
                 code.push(Instr::LoadStr { dst, value });
             }
+            code.push(Instr::Native {
+                func: Native::StringToBytes,
+                args: ArgsIdx(0),
+                results: ArgsIdx(1),
+            });
             code.push(Instr::New { dst: headers });
             code.push(Instr::OpenScope {});
             for _ in 0..3 + random.below(12) {
@@ -668,6 +675,7 @@ fn wrong_numbers_do_no_harm() {
                             cns_bytecode::Kind::Int => random.pick(&words),
                             cns_bytecode::Kind::Str => random.pick(&strings),
                             cns_bytecode::Kind::Pairs => headers,
+                            cns_bytecode::Kind::Bytes => bytes,
                             _ => unreachable!("not in these functions"),
                         });
                     }
@@ -684,6 +692,7 @@ fn wrong_numbers_do_no_harm() {
                             words[word]
                         }
                         cns_bytecode::Kind::Pairs => headers,
+                        cns_bytecode::Kind::Bytes => bytes,
                         _ => {
                             text -= 1;
                             strings[text]
@@ -702,7 +711,7 @@ fn wrong_numbers_do_no_harm() {
             });
             let values = ArgsIdx(0);
             code.push(Instr::Return { values });
-            let objects = [vec![Ty::Str; texts.len() + 1], vec![pairs, task]].concat();
+            let objects = [vec![Ty::Str; texts.len() + 1], vec![pairs, task, Ty::Bytes]].concat();
             funcs.push(Function {
                 name: format!("f{index}"),
                 source: 0,

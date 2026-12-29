@@ -804,7 +804,7 @@ fn said(dir: &Path, args: &[&str]) -> String {
 fn places_and_what_helps() {
     /// The call, the code, and a part of what helps, for PostgreSQL and for MySQL. The marks say where.
     type Case = (&'static str, &'static str, &'static str, &'static str);
-    const CASES: [Case; 34] = [
+    const CASES: [Case; 36] = [
         // Names.
         (
             r#"all<Item>(sql"select name, «cuont» as count from items")"#,
@@ -950,8 +950,20 @@ fn places_and_what_helps() {
         (
             r#"first<String>(«sql"select raw from orders"»)"#,
             "E0802",
-            "bytes cannot be read yet",
+            "this column is made of bytes, but it has to be a String",
             "=",
+        ),
+        (
+            r#"first<Bytes>(sql"select raw from orders where raw = ${"x".to_bytes()}")"#,
+            "ok",
+            "",
+            "=",
+        ),
+        (
+            r#"first<Bytes>(«sql"select name from orders"»)"#,
+            "E0802",
+            "`bytea`",
+            "`varbinary` or `blob`",
         ),
         // `null`.
         (

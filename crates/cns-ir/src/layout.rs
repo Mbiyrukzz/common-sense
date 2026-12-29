@@ -183,6 +183,7 @@ impl<'p> Layouts<'p> {
             Type::Decimal => &[Ty::Int, Ty::Int],
             Type::Bool => &[Ty::Bool],
             Type::String => &[Ty::Str],
+            Type::Bytes => &[Ty::Bytes],
             Type::Struct(id) => &self.structs[id].as_ref().expect("laid out").slots,
             Type::Enum(id) => &self.enums[id].as_ref().expect("laid out").slots,
             Type::List(id) => &self.slots[id..=id],

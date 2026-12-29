@@ -45,19 +45,19 @@ impl<F: Fn(&str) -> Result<(), FileError>> Disk for RealDisk<F> {
         read(Path::new(path), max)
     }
 
-    fn write(&self, path: &str, text: &str) -> Result<u64, FileError> {
+    fn write(&self, path: &str, bytes: &[u8]) -> Result<u64, FileError> {
         (self.check)(path)?;
         writable(look(path)?, path)?;
-        fs::write(path, text).map_err(problem)?;
-        Ok(text.len() as u64)
+        fs::write(path, bytes).map_err(problem)?;
+        Ok(bytes.len() as u64)
     }
 
-    fn append(&self, path: &str, text: &str) -> Result<u64, FileError> {
+    fn append(&self, path: &str, bytes: &[u8]) -> Result<u64, FileError> {
         (self.check)(path)?;
         writable(look(path)?, path)?;
         let file = OpenOptions::new().append(true).create(true).open(path);
         let mut file = file.map_err(problem)?;
-        file.write_all(text.as_bytes()).map_err(problem)?;
+        file.write_all(bytes).map_err(problem)?;
         Ok(file.metadata().map_err(problem)?.len())
     }
 

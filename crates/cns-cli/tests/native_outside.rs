@@ -245,9 +245,9 @@ fn memory_can_run_out_anywhere() {
     let dir = scratch("full");
     let program = watched(&dir, FULL, &["--memory", "1"]);
     let all = Mutex::new((0, BTreeSet::new()));
-    in_parallel(800, |i| {
+    in_parallel(1_600, |i| {
         let simulated = Simulated {
-            now: 930_000 + i as i64 * 83,
+            now: 930_000 + i as i64 * 41,
             seed: Some(i as u64),
             goes_on: true,
             ..Simulated::default()

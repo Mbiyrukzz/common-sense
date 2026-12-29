@@ -31,7 +31,7 @@ pub struct Table {
 
 pub struct Column {
     pub name: String,
-    /// Nothing for columns that can have anything in them, or bytes. They are always `null` here.
+    /// Nothing for columns that can have anything in them. They are always `null` here.
     pub ty: Option<Stored>,
     pub can_be_null: bool,
     /// Whether it is in the primary key.
@@ -261,12 +261,14 @@ impl Table {
             "B",
             "",
         ];
+        // As long as those that keys, hashes and the like often have.
+        let bytes = [0, 1, 16, 20, 32, 64].map(|size| Value::Bytes(vec![7; size]));
         let known = self.literals.iter().flat_map(|value| match value {
             Value::Int(n) => vec![value.clone(), Value::Int(n - 1), Value::Int(n + 1)],
             _ => vec![value.clone()],
         });
         let texts = texts.map(|text| Value::Text(text.to_string()));
-        let all = known.chain(numbers).chain(texts);
+        let all = known.chain(numbers).chain(texts).chain(bytes);
         let mut all: Vec<Value> = all.filter_map(|value| in_column(&value, ty)).collect();
         if column.can_be_null {
             all.push(Value::Null);
@@ -349,6 +351,7 @@ fn usual(ty: Stored) -> Value {
         Stored::Int => Value::Int(INT),
         Stored::Float => Value::Float(INT as f64),
         Stored::Text => Value::Text(TEXT.to_string()),
+        Stored::Bytes => Value::Bytes(TEXT.into()),
     }
 }
 
@@ -367,6 +370,7 @@ pub fn in_column(value: &Value, ty: Stored) -> Option<Value> {
             Stored::Text,
             Value::Date(_) | Value::Time(_) | Value::Decimal(_) | Value::Json(_) | Value::Text(_),
         ) => value.clone(),
+        (Stored::Bytes, Value::Bytes(_)) => value.clone(),
         _ => return None,
     })
 }

@@ -166,6 +166,7 @@ impl<'a, 'p> Forms<'a, 'p> {
             Type::Decimal => "decimal",
             Type::Bool => "bool",
             Type::String => "string",
+            Type::Bytes => "bytes",
             Type::Date => "date",
             Type::Time => "time",
             Type::List(_) => "list",
@@ -329,6 +330,7 @@ impl Checker<'_, '_> {
             Type::String => 5,
             Type::Date => 6,
             Type::Time => 7,
+            Type::Bytes => 10,
             Type::Param(_) => 0,
             _ if self.types.is_json(ty) => 8,
             _ => match (self.enum_kind(ty), self.payload(ty, 0)) {

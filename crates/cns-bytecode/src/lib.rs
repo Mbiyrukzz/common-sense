@@ -70,6 +70,7 @@ pub enum Ty {
     Float,
     Bool,
     Str,
+    Bytes,
     /// A List, Map, Task, Channel or Link. Two of them are the same type if the index is
     /// the same.
     Collection(CollectionIdx),
@@ -77,7 +78,7 @@ pub enum Ty {
 
 impl Ty {
     pub fn is_object(self) -> bool {
-        matches!(self, Ty::Str | Ty::Collection(_))
+        matches!(self, Ty::Str | Ty::Bytes | Ty::Collection(_))
     }
 }
 
@@ -96,7 +97,7 @@ impl fmt::Display for Ty {
 pub enum Collection {
     List(Files<Vec<Ty>>),
     Map {
-        /// Ints, Bools and Strings. There are several if the key is a struct.
+        /// Ints, Bools, Strings and Bytes. There are several if the key is a struct.
         key: Files<Vec<Ty>>,
         value: Files<Vec<Ty>>,
     },

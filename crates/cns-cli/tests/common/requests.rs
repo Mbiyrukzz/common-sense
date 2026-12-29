@@ -89,7 +89,7 @@ pub fn request(random: &mut Random) -> Request {
             "x".repeat(16_500 + random.below(4_000)),
         ));
     }
-    let body = body(random);
+    let body = body(&mut headers, random);
     Request {
         method: random.pick(&methods).to_string(),
         url,
@@ -125,7 +125,55 @@ fn some_headers(random: &mut Random) -> Headers {
         .collect()
 }
 
-fn body(random: &mut Random) -> String {
+/// The kinds of content that have to be text in UTF-8.
+const TEXTS: [&str; 3] = [
+    "text/html",
+    "application/json; charset=UTF-8",
+    "application/x-www-form-urlencoded",
+];
+
+/// Whether the headers promise a text, and the body is none. Nobody has to accept that.
+pub fn is_no_text(headers: &Headers, body: &[u8]) -> bool {
+    let is_kind =
+        |(name, kind): &(String, String)| name == "content-type" && TEXTS.contains(&&**kind);
+    headers.iter().any(is_kind) && str::from_utf8(body).is_err()
+}
+
+#[allow(dead_code)]
+/// How the programs in the tests show a body: as a text if it is one.
+pub fn shown(body: &[u8]) -> String {
+    match str::from_utf8(body) {
+        Ok(text) => text.to_string(),
+        Err(_) => body
+            .iter()
+            .fold("bytes".to_string(), |all, byte| format!("{all} {byte}")),
+    }
+}
+
+/// Some bodies are any bytes. Then a header can say what they are.
+fn body(headers: &mut Headers, random: &mut Random) -> Vec<u8> {
+    if random.percent(80) {
+        return text(random).into_bytes();
+    }
+    if random.percent(80) {
+        let others = [
+            "image/png",
+            "application/octet-stream",
+            "text/plain; charset=latin1",
+            "a",
+        ];
+        let kind = match random.percent(20) {
+            true => random.pick(&TEXTS),
+            false => random.pick(&others),
+        };
+        headers.push(("content-type".to_string(), kind.to_string()));
+    }
+    let size = random.pick(&[1, 4, 60, MAX_BODY]);
+    let size = random.below(size + 1);
+    (0..size).map(|_| random.below(256) as u8).collect()
+}
+
+fn text(random: &mut Random) -> String {
     let bodies = [
         "x",
         "{\"a\": [1, 2.50]}",
@@ -158,7 +206,7 @@ pub fn answer(random: &mut Random) -> Response {
             .push(("x-long".to_string(), "x".repeat(size)));
     }
     if ![204, 304].contains(&response.status) {
-        response.body = body(random);
+        response.body = body(&mut response.headers, random);
     }
     response
 }
@@ -224,7 +272,7 @@ pub fn written_answer(response: &Response, only_head: bool, random: &mut Random)
     match is_chunked {
         true => write_chunks(&mut out, &response.body, random),
         false if has_none => {}
-        false => out.extend(response.body.bytes()),
+        false => out.extend(&response.body),
     }
     WrittenAnswer {
         bytes: out,
@@ -261,7 +309,7 @@ pub fn written(request: &Request, random: &mut Random) -> Vec<u8> {
     write_headers(&mut out, &request.headers, about_the_message, random);
     match is_chunked {
         true => write_chunks(&mut out, &request.body, random),
-        false => out.extend(request.body.bytes()),
+        false => out.extend(&request.body),
     }
     out
 }
@@ -299,8 +347,8 @@ fn write_headers(
     out.extend(b"\r\n");
 }
 
-fn write_chunks(out: &mut Vec<u8>, body: &str, random: &mut Random) {
-    let mut rest = body.as_bytes();
+fn write_chunks(out: &mut Vec<u8>, body: &[u8], random: &mut Random) {
+    let mut rest = body;
     while !rest.is_empty() {
         let most = random.pick(&[1, 20, 5_000]);
         let (piece, after) = rest.split_at((1 + random.below(most)).min(rest.len()));

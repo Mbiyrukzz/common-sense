@@ -126,6 +126,7 @@ struct Response {
 |---|---|
 | `http.text(status, text)` | a response with text |
 | `http.json(status, value)` | a response with JSON |
+| `http.bytes(status, kind, bytes)` | a response with an image, or anything else that is no text |
 | `http.Response.new(status)` | a response without a body |
 | `is_ok()` | whether the status is from 200 to 299 |
 | `header(name)` `with_header(name, value)` | the same as for a request |
@@ -136,7 +137,7 @@ struct Response {
 
 | Status | If the request |
 |---|---|
-| 400 | is not valid HTTP/1.1, leaves open where it ends, or has a body that is not UTF-8 |
+| 400 | is not valid HTTP/1.1, leaves open where it ends, or says that its body is a text, which is not UTF-8 |
 | 408 | takes longer than 10 seconds until its headers are there, or longer than `at_most` until all of it is |
 | 413 | has a body that is larger than the settings allow |
 | 431 | has more than 16 KiB before the body |
@@ -275,7 +276,7 @@ the first payment arrived, hear that it did not, and pay again. After a run, `cn
 
 ## What this does not do
 
-- Bodies are text. Images and other files need a type for bytes, which does not exist yet.
+- Forms with files in them (`multipart/form-data`) arrive as [Bytes](language.md#bytes), and the program has to take them apart. A file that is sent alone needs nothing.
 - The server speaks HTTP/1.1 without TLS. For the internet, it belongs behind a proxy such as Caddy or nginx, which
   adds TLS and HTTP/2.
 - Bodies are sent and received as a whole. There are no streams and no WebSockets.
@@ -333,7 +334,7 @@ one in it. So a request with two lengths, or with a length and chunks, is an err
 in JSON.
 
 **Text only, at first.** Most backends speak JSON. Bytes are useful for files as well, and deserve their own type instead
-of a second kind of body.
+of a second kind of body. This type is [there](language.md#bytes) by now. `body` has stayed a String, as most programs want one, and `bytes()` gives what is no text.
 
 **The VM stays in one thread.** Routing, reading JSON, and making the answer took 6 µs for each request, in a task of
 its own. So the VM is not what limits a service that mostly waits. Several VMs can come later, but could not share
@@ -399,6 +400,6 @@ Each is finished with its tests and a part in the language reference before the 
 4. `--faults`. *Test:* a program that pays twice after a lost answer is found, and its seed repeats it. One that does it
    right passes. *Done.*
 
-Left for later: bytes, uploads and streams, WebSockets, several VMs, containing errors in other
+Left for later: streams, forms with files, WebSockets, several VMs, containing errors in other
 tasks, and limiting `net` to addresses. Databases and making JSON from structs get
 designs of their own.

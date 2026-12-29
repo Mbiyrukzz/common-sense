@@ -450,7 +450,7 @@ fn declare(func: Native) -> String {
         Form::Int => "int64_t ",
         Form::Float => "double ",
         Form::Bool => "bool ",
-        Form::Str => "cns_text *",
+        Form::Str | Form::Bytes => "cns_text *",
         _ => "void *",
     };
     let results = func.results();
@@ -474,7 +474,7 @@ fn declare(func: Native) -> String {
 }
 
 fn is_collection(form: Form) -> bool {
-    form.is_object() && form != Form::Str
+    form.is_object() && ![Form::Str, Form::Bytes].contains(&form)
 }
 
 /// A text of C, with the quotes. Everything that could mean something there is written as a
@@ -602,7 +602,8 @@ impl<'a> File<'a> {
             Ty::Int => "int64_t ".to_string(),
             Ty::Float => "double ".to_string(),
             Ty::Bool => "bool ".to_string(),
-            Ty::Str => "cns_text *".to_string(),
+            // Both are the same in C.
+            Ty::Str | Ty::Bytes => "cns_text *".to_string(),
             Ty::Collection(idx) => format!("L{} *", self.number(idx)),
         }
     }
@@ -675,7 +676,7 @@ impl<'a> File<'a> {
             let objects = parts.iter().enumerate().filter(|(_, ty)| ty.is_object());
             let objects: Vec<(usize, Ty)> = objects.map(|(i, ty)| (i, *ty)).collect();
             let texts = key.iter().flat_map(|key| key.iter().enumerate());
-            let texts = texts.filter(|(_, ty)| **ty == Ty::Str);
+            let texts = texts.filter(|(_, ty)| is_text(**ty));
             let texts: Vec<String> = texts.map(|(i, ty)| key_part(i, *ty)).collect();
             let has_objects = !objects.is_empty() || !texts.is_empty();
             // Nobody makes a copy of the others.
@@ -708,7 +709,7 @@ impl<'a> File<'a> {
                     line!(out, "        cns_{verb}_text(item->{text});");
                 }
                 for &(i, ty) in &objects {
-                    let kind = if ty == Ty::Str { "_text" } else { "" };
+                    let kind = if is_text(ty) { "_text" } else { "" };
                     line!(out, "        cns_{verb}{kind}(item->p{i});");
                 }
                 line!(out, "    }}");
@@ -719,7 +720,7 @@ impl<'a> File<'a> {
                 (true, false) => format!("0, drop{id}"),
                 (false, _) => "0, 0".to_string(),
             };
-            let nests = objects.iter().any(|(_, ty)| *ty != Ty::Str);
+            let nests = objects.iter().any(|(_, ty)| !is_text(*ty));
             let form = match kind {
                 Kind::List => "LIST",
                 Kind::Link => "LINK",
@@ -755,7 +756,7 @@ impl<'a> File<'a> {
         let same = key.iter().enumerate().map(|(i, &ty)| {
             let part = format!("all->items[at].{}", key_part(i, ty));
             match ty {
-                Ty::Str => format!("cns_same_text({part}, k{i})"),
+                Ty::Str | Ty::Bytes => format!("cns_same_text({part}, k{i})"),
                 _ => format!("{part} == k{i}"),
             }
         });
@@ -815,10 +816,15 @@ impl<'a> File<'a> {
     }
 }
 
+/// Whether these are bytes in a row, as in a String. In C, both are a `cns_text`.
+fn is_text(ty: Ty) -> bool {
+    matches!(ty, Ty::Str | Ty::Bytes)
+}
+
 /// Where an entry of a Map has a value of its key.
 fn key_part(index: usize, ty: Ty) -> String {
     match (index, ty) {
-        (0, Ty::Str) => "entry.key.text".to_string(),
+        (0, Ty::Str | Ty::Bytes) => "entry.key.text".to_string(),
         (0, _) => "entry.key.number".to_string(),
         _ => format!("k{index}"),
     }
@@ -889,7 +895,7 @@ impl Emitter<'_, '_> {
     /// The hash of a key, and the position of its entry in a Map, or -1.
     fn search(&self, map: LocalId, key: &[LocalId]) -> (String, String) {
         let form = |key: LocalId| match self.body.locals[key] {
-            Ty::Str => "text",
+            Ty::Str | Ty::Bytes => "text",
             _ => "number",
         };
         let hash = |key: LocalId| format!("cns_hash_{}(v{key})", form(key));
@@ -915,7 +921,7 @@ impl Emitter<'_, '_> {
     /// `moved` gets the C that has to come afterwards. Until then, nothing may stop the program.
     fn give(&self, local: LocalId, moved: &mut String) -> String {
         match self.body.locals[local] {
-            Ty::Str => format!("cns_share_text(v{local})"),
+            Ty::Str | Ty::Bytes => format!("cns_share_text(v{local})"),
             Ty::Collection(_) => {
                 let _ = write!(moved, " v{local} = 0;");
                 format!("v{local}")
@@ -1017,7 +1023,9 @@ impl Emitter<'_, '_> {
             let again = values[i + 1..].contains(&value);
             let ty = self.body.locals[value];
             match (ty, again) {
-                (Ty::Str, true) => line!(self.out, "    {to} = cns_share_text(v{value});"),
+                (Ty::Str | Ty::Bytes, true) => {
+                    line!(self.out, "    {to} = cns_share_text(v{value});")
+                }
                 (Ty::Collection(_), true) => line!(self.out, "    {to} = cns_share(v{value});"),
                 _ => line!(self.out, "    {to} = v{value};"),
             }
@@ -1073,7 +1081,7 @@ impl Emitter<'_, '_> {
                     Ty::Float => "float",
                     Ty::Bool => "bool",
                     Ty::Str => "text",
-                    Ty::Collection(_) => unreachable!("collections have no text form"),
+                    Ty::Bytes | Ty::Collection(_) => unreachable!("these have no text form"),
                 };
                 line!(self.out, "    cns_print_{form}(v{src});");
             }
@@ -1094,7 +1102,7 @@ impl Emitter<'_, '_> {
                 line!(self.out, "    int64_t at = {search}hash);");
                 line!(self.out, "    if (at < 0) {{");
                 let form = match self.body.locals[key[0]] {
-                    Ty::Str => "text",
+                    Ty::Str | Ty::Bytes => "text",
                     _ => "number",
                 };
                 line!(
@@ -1109,7 +1117,7 @@ impl Emitter<'_, '_> {
                         line!(self.out, "    v{map}->items[at].k{i} = v{part};");
                     }
                     // Only once it is there.
-                    if self.body.locals[*part] == Ty::Str {
+                    if is_text(self.body.locals[*part]) {
                         line!(self.out, "    cns_share_text(v{part});");
                     }
                 }
@@ -1158,7 +1166,7 @@ impl Emitter<'_, '_> {
                     line!(self.out, "    cns_shift(v{from}, v{at} + 1, -1);");
                     return;
                 };
-                for (i, ty) in key.into_iter().enumerate().filter(|(_, ty)| *ty == Ty::Str) {
+                for (i, ty) in key.into_iter().enumerate().filter(|(_, ty)| is_text(*ty)) {
                     let part = format!("v{from}->items[v{at}].{}", key_part(i, ty));
                     line!(self.out, "    {}", drop(ty, &part));
                 }
@@ -1281,7 +1289,7 @@ impl Emitter<'_, '_> {
             };
             let value = format!("v{map}->items[from].{place}");
             let value = match ty {
-                Ty::Str => format!("cns_share_text({value})"),
+                Ty::Str | Ty::Bytes => format!("cns_share_text({value})"),
                 Ty::Collection(_) => format!("cns_share({value})"),
                 _ => value,
             };
@@ -1384,7 +1392,7 @@ impl Emitter<'_, '_> {
         for (i, &value) in values.iter().enumerate() {
             let ty = self.body.locals[value];
             let from = match ty {
-                Ty::Str => {
+                Ty::Str | Ty::Bytes => {
                     let held = held(ty);
                     line!(
                         self.out,
@@ -1428,7 +1436,7 @@ impl Emitter<'_, '_> {
         line!(self.out, "    v{tag} = 1;");
         for &to in values {
             let nothing = match self.body.locals[to] {
-                Ty::Str => format!("cns_share_text({})", self.file.text("")),
+                Ty::Str | Ty::Bytes => format!("cns_share_text({})", self.file.text("")),
                 Ty::Collection(idx) => format!("cns_share(&empty{})", self.file.number(idx)),
                 _ => "0".to_string(),
             };
@@ -1502,6 +1510,20 @@ impl Emitter<'_, '_> {
             locals
         };
         let (args, results) = (in_order(args), in_order(results));
+        match (func, &args[..], &results[..]) {
+            // A loop calls these for every byte.
+            (Native::ByteCount, [bytes], &[to]) => return self.set(to, &format!("v{bytes}->size")),
+            (Native::ByteAt, [at, bytes], &[to]) => {
+                let place = self.place(span);
+                line!(
+                    self.out,
+                    "    if (cns_rare((uint64_t)v{at} >= (uint64_t)v{bytes}->size)) \
+                     cns_stop({place}, cns_no_byte(v{at}, v{bytes}->size));"
+                );
+                return self.set(to, &format!("(uint8_t)v{bytes}->bytes[v{at}]"));
+            }
+            _ => {}
+        }
         let name = native_name(func);
         let known = self.file.natives.entry(name.clone());
         known.or_insert_with(|| declare(func));
@@ -1579,7 +1601,7 @@ impl Emitter<'_, '_> {
                 format!("cns_share_text({text})")
             }
             Rvalue::Copy(src) => match self.body.locals[*src] {
-                Ty::Str => format!("cns_share_text(v{src})"),
+                Ty::Str | Ty::Bytes => format!("cns_share_text(v{src})"),
                 Ty::Collection(_) => format!("cns_share(v{src})"),
                 _ => format!("v{src}"),
             },
@@ -1626,7 +1648,7 @@ impl Emitter<'_, '_> {
                 self.check(*from, *at, span);
                 let place = format!("v{from}->items[v{at}].p{part}");
                 match (self.body.locals[dst], take) {
-                    (Ty::Str, _) => format!("cns_share_text({place})"),
+                    (Ty::Str | Ty::Bytes, _) => format!("cns_share_text({place})"),
                     (Ty::Collection(_), false) => format!("cns_share({place})"),
                     (Ty::Collection(idx), true) => {
                         self.own(*from, span);
@@ -1691,7 +1713,7 @@ impl Emitter<'_, '_> {
             Ty::Float => ("FLOAT", 'f'),
             Ty::Bool => ("BOOL", 'b'),
             Ty::Str => ("TEXT", 't'),
-            Ty::Collection(_) => unreachable!("collections have no text form"),
+            Ty::Bytes | Ty::Collection(_) => unreachable!("these have no text form"),
         };
         format!("{{CNS_{kind}, .{field} = v{local}}}")
     }
@@ -1877,7 +1899,7 @@ impl Emitter<'_, '_> {
                 format!("v{b} == -1 ? 0 : v{a} % v{b}")
             }
             (Ty::Float, BinOp::Rem) => format!("fmod(v{a}, v{b})"),
-            (Ty::Str, BinOp::Eq) => format!("cns_same_text(v{a}, v{b})"),
+            (Ty::Str | Ty::Bytes, BinOp::Eq) => format!("cns_same_text(v{a}, v{b})"),
             (Ty::Str, _) => format!("cns_compare_texts(v{a}, v{b}) {sign} 0"),
             _ => format!("v{a} {sign} v{b}"),
         };
@@ -1962,7 +1984,7 @@ impl Emitter<'_, '_> {
 /// What makes C free the object in a variable when it is no longer there.
 fn held(ty: Ty) -> &'static str {
     match ty {
-        Ty::Str => "CNS_HELD_TEXT ",
+        Ty::Str | Ty::Bytes => "CNS_HELD_TEXT ",
         Ty::Collection(_) => "CNS_HELD ",
         _ => "",
     }
@@ -1971,7 +1993,7 @@ fn held(ty: Ty) -> &'static str {
 /// The C that frees the object in a place.
 fn drop(ty: Ty, place: &str) -> String {
     match ty {
-        Ty::Str => format!("cns_drop_text({place});"),
+        Ty::Str | Ty::Bytes => format!("cns_drop_text({place});"),
         _ => format!("cns_drop({place});"),
     }
 }

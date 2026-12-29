@@ -627,7 +627,7 @@ fn wrong_on_server(
         // What is always `null` is a text for PostgreSQL.
         let is_known = given.is_own || !is_option || given.gives != Some(Gives::Text);
         if let Some(gives) = given.gives.filter(|gives| is_known && !fits(kind, *gives)) {
-            let help = help_for_server(kind, gives, tables);
+            let help = help_for_server(kind, tables);
             return Some(wrong_type(query, used, described(gives), help));
         }
         let null = given.null.as_ref().filter(|_| !is_option)?;
@@ -643,6 +643,7 @@ fn fits(kind: &Kind, gives: Gives) -> bool {
         Kind::Float | Kind::Float32 => matches!(gives, Gives::Float | Gives::Int | Gives::Decimal),
         Kind::Bool => matches!(gives, Gives::Bool | Gives::Int),
         Kind::Decimal => matches!(gives, Gives::Decimal | Gives::Int | Gives::Text),
+        Kind::Bytes => gives == Gives::Bytes,
         Kind::Text | Kind::Enum(_) => matches!(gives, Gives::Text | Gives::OtherText),
         Kind::Date => matches!(gives, Gives::Date | Gives::Text),
         Kind::Time => matches!(gives, Gives::Time | Gives::Text),
@@ -664,25 +665,23 @@ fn described(gives: Gives) -> &'static str {
     }
 }
 
-fn help_for_server(kind: &Kind, gives: Gives, tables: &ServerTables) -> String {
+fn help_for_server(kind: &Kind, tables: &ServerTables) -> String {
     let (name, is_mysql) = (tables.name(), tables.is_mysql());
     let pick = |postgres, mysql| if is_mysql { mysql } else { postgres };
-    if gives == Gives::Bytes {
-        return "bytes cannot be read yet".to_string();
-    }
     let ty = match kind {
         Kind::Int(_) => "`int` or `bigint`",
         Kind::Float | Kind::Float32 => pick("`real` or `double precision`", "`float` or `double`"),
         Kind::Bool => "`boolean`",
         Kind::Decimal => pick("`numeric`", "`decimal`"),
         Kind::Text | Kind::Enum(_) => pick("`text`", "`varchar` or `text`"),
+        Kind::Bytes => pick("`bytea`", "`varbinary` or `blob`"),
         Kind::Date => "`date`",
         Kind::Time => pick("`timestamptz`", "`datetime(6)`"),
         Kind::Json => pick("`jsonb`", "`json`"),
     };
     format!(
-        "in {name}, {} comes from a column with the type {ty}",
-        with_article(kind)
+        "in {name}, {} from a column with the type {ty}",
+        comes(kind)
     )
 }
 
@@ -763,14 +762,18 @@ fn does_not_fit(query: &Query, used: &Used, seen: &Seen) -> Option<Diagnostic> {
             Stored::Int => "a whole number",
             Stored::Float => "a number with a point",
             Stored::Text => "a text",
+            Stored::Bytes => "made of bytes",
         };
         let stored = match field.kind {
             Kind::Int(_) | Kind::Bool => "`int`",
             Kind::Float | Kind::Float32 => "`real`",
+            Kind::Bytes => "`blob`",
             _ => "`text`",
         };
-        let is = with_article(&field.kind);
-        let help = format!("in SQLite, {is} comes from a column with the type {stored}");
+        let help = format!(
+            "in SQLite, {} from a column with the type {stored}",
+            comes(&field.kind)
+        );
         return Some(wrong_type(query, used, other, help));
     }
     let null = seen.null.as_ref().filter(|_| !field.is_option)?;
@@ -830,6 +833,7 @@ fn fitting(kind: &Kind) -> &'static [Stored] {
         Kind::Int(_) | Kind::Bool => &[Stored::Int],
         Kind::Float | Kind::Float32 => &[Stored::Float, Stored::Int],
         Kind::Decimal => &[Stored::Text, Stored::Int],
+        Kind::Bytes => &[Stored::Bytes],
         Kind::Text | Kind::Date | Kind::Time | Kind::Json | Kind::Enum(_) => &[Stored::Text],
     }
 }
@@ -842,6 +846,7 @@ fn type_name(kind: &Kind) -> &'static str {
         Kind::Bool => "Bool",
         Kind::Decimal => "Decimal",
         Kind::Text => "String",
+        Kind::Bytes => "Bytes",
         Kind::Date => "Date",
         Kind::Time => "Time",
         Kind::Json => "Json",
@@ -851,12 +856,26 @@ fn type_name(kind: &Kind) -> &'static str {
 
 fn with_article(kind: &Kind) -> String {
     let name = type_name(kind);
+    // There are always several.
+    if *kind == Kind::Bytes {
+        return name.to_string();
+    }
     let article = if name.starts_with(['I', 'e']) {
         "an"
     } else {
         "a"
     };
     format!("{article} {name}")
+}
+
+/// The start of a sentence about where a value comes from.
+fn comes(kind: &Kind) -> String {
+    let verb = if *kind == Kind::Bytes {
+        "come"
+    } else {
+        "comes"
+    };
+    format!("{} {verb}", with_article(kind))
 }
 
 /// Values of this kind. The first one is what is in the columns of the rows that are made up. `same` is the first
@@ -873,6 +892,7 @@ fn example(kind: &Kind, same: usize) -> Example {
         Kind::Decimal => [INT, INT - 1, INT + 1].map(decimal),
         // The last letter is the one before, and the one after.
         Kind::Text => [TEXT, "cnr", "cnt"].map(text),
+        Kind::Bytes => [TEXT, "cnr", "cnt"].map(|text| Value::Bytes(text.into())),
         Kind::Date => ["2000-01-01", "1999-12-31", "2000-01-02"].map(date),
         Kind::Time => [0, -DAY, DAY].map(|by| Value::Time(SEED_TIME + by)),
         Kind::Json => [(); 3].map(|()| Value::Json("{}".to_string())),

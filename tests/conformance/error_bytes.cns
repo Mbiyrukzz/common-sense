@@ -1,0 +1,33 @@
+struct Logo: ToJson { data: Bytes }            // expect-error: E0352
+
+const NOTHING = "".to_bytes()                  // expect-error: E0360
+
+fn largest<T: Sortable>(a: T, b: T) -> T {
+    if a > b { return a }
+    return b
+}
+
+fn main() {
+    let bytes = "abc".to_bytes()
+    print(bytes)                               // expect-error: E0322
+    print("${bytes}")                          // expect-error: E0322
+    print(bytes < bytes)                       // expect-error: E0313
+    print(largest(bytes, bytes).len())         // expect-error: E0334
+    print(bytes == "abc")                      // expect-error: E0313
+    let more = bytes + "d"                     // expect-error: E0313
+    let text: String = bytes                   // expect-error: E0310
+    let other: Bytes = "abc"                   // expect-error: E0310
+    let list: List<UInt8> = bytes              // expect-error: E0310
+    let back: Bytes = [to_uint8(1)]            // expect-error: E0310
+    bytes[0] = 5                               // expect-error: E0306
+    print(bytes[0].len())                      // expect-error: E0206
+    print(bytes["a"])                          // expect-error: E0310
+    print([1, 2].to_bytes().len())             // expect-error: E0345
+    print([to_uint8(1)].to_bytes(2).len())     // expect-error: E0315
+    print(bytes.trim().len())                  // expect-error: E0316
+    print(bytes.slice(1).len())                // expect-error: E0315
+    let at = bytes.find("a")                   // expect-error: E0310
+    print(bytes.len)                           // expect-error: E0316
+    match bytes { _ => print("any") }          // expect-error: E0327
+    print("${to_json(bytes)}")                 // expect-error: E0352
+}

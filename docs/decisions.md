@@ -627,6 +627,31 @@ a mistake, so it stops the program.
 **A UInt64 cannot be in a column.** SQLite and PostgreSQL have nothing that is large enough. Half of the numbers would come back below 0, or as an error on the day of the first large
 one. `Int.low(n)` says that somebody knows this.
 
+**`Bytes` is a type of its own, and not a `List<UInt8>`.** A List belongs to somebody and can change, so an image that ten requests want would be copied ten times. It also takes 8 bytes for each
+in the VM. Bytes are like a String: shared, never changed, and as large as the file. Who wants to change some goes through `to_list()`, and sees what that costs.
+
+**In the VM, each byte is a call of a native function.** A loop over Bytes takes 33 ns for each, and one over a List 21 ns. Natively, it is less than 1 ns, as C reads them directly. An instruction of its own could make the VM
+as fast as with a List, but whoever goes through millions of bytes wants a native program anyway.
+
+**`bytes[0]` is an Int, but `to_list()` gives UInt8.** The first is for reading, where `bytes[0] * 256 + bytes[1]` has to work. The second is for writing, where anything above 255 is a mistake.
+
+**Bytes have no text form.** `[137, 80, 78, ...]` helps nobody, and a million of them in a log harm. `print(bytes.len())` is what most people want. An `assert` that compares two of them only says that they differ.
+
+**A body over HTTP stays a String, with `bytes()` next to it.** Two kinds of bodies, or a body that is always Bytes, would make each service with JSON longer for the few that take images. So a body that is no text
+is an empty String, and `bytes()` always has everything. The price is a rule that one has to know once: who takes files asks for `bytes()`.
+
+**The header decides whether a body has to be a text.** Until now, everything that was no UTF-8 got a 400, so no service had to think about it. This stays for what says that it is a text. If that were dropped,
+a broken JSON would arrive as an empty body, and the error would be about something else.
+
+**Requests and responses are only made by functions.** Their Bytes are a private field, so `http.Response { ... }` does not work any more. With an open field, there would be two bodies to
+set, and nobody would know which one counts.
+
+**A text from a database is no Bytes.** An image that somebody has stored as base64 or as hexadecimal digits would arrive as these digits, and the browser would show nothing. An error says what it is on the first
+day, and `to_bytes()` is there for whoever wants the text.
+
+**Bytes go to PostgreSQL as they are, and come back as hexadecimal digits.** Answers are texts for all other types, and one form for all of them is simpler. For an image of 1 MB, it is 2 MB over a connection that is
+usually within one house. If that is ever too slow, answers can have the other form too.
+
 **The tutorial has a comment in front of each block of code.** Readers do not see it. It says whether the block is a file, a change or a command, so a test can follow the tutorial as
 they do, and compare each output. Without that, the first change of a message or a function would make it wrong, and those who notice are the ones who know the language least.
 
@@ -645,4 +670,4 @@ Marketplace. Queries are checked against the tables when compiling, for PostgreS
 are in `examples`. They found a bug, and what is missing in the language. The five steps for [what they need most](programs.md) are done: arguments, exit codes, input and new
 folders, errors of another type, more ways to choose, more for Lists, and small structs. The [tutorial](tutorial.md) is written, and people have to
 try it. 0.5 has started with constants, as the size of an array will be one, with functions as values, and with small numbers, `Float32` and
-operations on bits. Next are `Bytes`.
+operations on bits. `Bytes` came next, for files, HTTP and databases. Next are arrays, and structs whose layout in memory is fixed.

@@ -36,6 +36,7 @@ pub enum Stored {
     Int,
     Float,
     Text,
+    Bytes,
 }
 
 impl Stored {
@@ -44,6 +45,7 @@ impl Stored {
             Value::Null | Value::Empty(_) => return None,
             Value::Int(_) | Value::Bool(_) => Stored::Int,
             Value::Float(_) => Stored::Float,
+            Value::Bytes(_) => Stored::Bytes,
             _ => Stored::Text,
         })
     }
@@ -54,6 +56,7 @@ impl Stored {
             "INT" | "INTEGER" => Some(Stored::Int),
             "REAL" => Some(Stored::Float),
             "TEXT" => Some(Stored::Text),
+            "BLOB" => Some(Stored::Bytes),
             _ => None,
         }
     }

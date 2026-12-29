@@ -799,6 +799,10 @@ impl Lower<'_> {
             }
             // Bytecode cannot copy a register that was never written.
             let empty = match slot {
+                Ty::Bytes => {
+                    self.no_bytes(dst + i, span);
+                    continue;
+                }
                 Ty::Int => Rvalue::Int(0),
                 Ty::Float => Rvalue::Float(0.0),
                 Ty::Bool => Rvalue::Bool(false),
@@ -807,6 +811,15 @@ impl Lower<'_> {
             };
             self.assign(dst + i, empty, span);
         }
+    }
+
+    /// Writes Bytes of which there are none.
+    fn no_bytes(&mut self, dst: LocalId, span: Span) {
+        let outer_temps = self.used_temps.len();
+        let text = self.temp(Type::String);
+        self.assign(text.first, Rvalue::Str(String::new()), span);
+        self.native(Native::StringToBytes, &[text], Type::Bytes, dst, span);
+        self.reuse_temps(outer_temps, span);
     }
 
     /// Goes to `yes` if the enum starting at `tag` is the given variant.

@@ -76,15 +76,15 @@ impl Disk for Memory {
         Ok(bytes.iter().copied().take(max + 1).collect())
     }
 
-    fn write(&self, path: &str, text: &str) -> Result<u64, FileError> {
-        self.0.borrow_mut().insert(path.to_string(), text.into());
-        Ok(text.len() as u64)
+    fn write(&self, path: &str, bytes: &[u8]) -> Result<u64, FileError> {
+        self.0.borrow_mut().insert(path.to_string(), bytes.to_vec());
+        Ok(bytes.len() as u64)
     }
 
-    fn append(&self, path: &str, text: &str) -> Result<u64, FileError> {
+    fn append(&self, path: &str, added: &[u8]) -> Result<u64, FileError> {
         let mut files = self.0.borrow_mut();
         let bytes = files.entry(path.to_string()).or_default();
-        bytes.extend_from_slice(text.as_bytes());
+        bytes.extend_from_slice(added);
         Ok(bytes.len() as u64)
     }
 
@@ -199,6 +199,7 @@ impl Parrot {
             Value::Null,
             Value::Int(now),
             Value::Time(now),
+            Value::Bytes(text.bytes().map(|byte| byte ^ 0x80).collect()),
             Value::Text(text),
         ];
         let values = own.iter().chain(query.values).cycle().skip(asked);

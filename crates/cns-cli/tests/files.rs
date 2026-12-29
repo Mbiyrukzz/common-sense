@@ -49,14 +49,18 @@ fn native(dir: &Path, options: &[&str], program: &str) -> (i32, String, String) 
     (output.status.code().unwrap(), out, err)
 }
 
-/// The names of the files in `dir`, and what is in them.
+/// The names of the files in `dir`, and what is in them. If it is no text, these are its bytes.
 fn content(dir: &Path) -> Vec<(String, String)> {
     let entries = std::fs::read_dir(dir).unwrap();
     let mut files: Vec<(String, String)> = entries
         .map(|entry| entry.unwrap())
         .map(|entry| {
             let name = entry.file_name().into_string().unwrap();
-            (name, std::fs::read_to_string(entry.path()).unwrap())
+            let text = String::from_utf8(std::fs::read(entry.path()).unwrap());
+            (
+                name,
+                text.unwrap_or_else(|no| format!("{:?}", no.as_bytes())),
+            )
         })
         .collect();
     files.sort();
@@ -115,19 +119,24 @@ fn programs_change_files_on_the_disk() {
     }
 }
 
-/// This program does everything that there is for files. As a conformance test it only runs with
+/// These programs do everything that there is for files. As conformance tests they only run with
 /// a simulated disk.
 #[test]
 fn native_programs_use_files_like_others() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/conformance/files.cns");
-    let source = std::fs::read_to_string(path).unwrap();
-    let files = [("files.cns", source.as_str())];
-    let (here, there) = (folder("same", &files), folder("same_native", &files));
-    let result = cns(&here, &["run", "files.cns"]);
-    assert_eq!((result.0, result.2.as_str()), (0, ""));
-    assert!(result.1.lines().count() > 10, "{}", result.1);
-    assert_eq!(native(&there, &[], "files.cns"), result);
-    assert_eq!(content(&there), content(&here));
+    for name in ["files.cns", "files_bytes.cns"] {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/conformance");
+        let source = std::fs::read_to_string(path.join(name)).unwrap();
+        let expected = source
+            .lines()
+            .filter_map(|line| line.split_once("// expect: "));
+        let expected: String = expected.map(|(_, text)| format!("{text}\n")).collect();
+        let files = [(name, source.as_str())];
+        let (here, there) = (folder("same", &files), folder("same_native", &files));
+        let result = cns(&here, &["run", name]);
+        assert_eq!(result, (0, expected, String::new()));
+        assert_eq!(native(&there, &[], name), result);
+        assert_eq!(content(&there), content(&here));
+    }
 }
 
 #[test]

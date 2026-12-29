@@ -13,14 +13,14 @@ pub struct Request {
     /// All of it where a program sends it, and from the path on where it arrives.
     pub url: String,
     pub headers: Headers,
-    pub body: String,
+    pub body: Vec<u8>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Response {
     pub status: u16,
     pub headers: Headers,
-    pub body: String,
+    pub body: Vec<u8>,
 }
 
 /// Where a request goes.
@@ -58,6 +58,11 @@ impl SendError {
         let most = MAX_ANSWER_HEAD >> 10;
         let why = format!("the answer has more than {most} KiB before the body");
         SendError::BadAnswer(why)
+    }
+
+    /// For an answer that is not `is_what_it_says`.
+    pub fn not_text() -> SendError {
+        SendError::BadAnswer("the body of the answer is not UTF-8".to_string())
     }
 }
 
@@ -122,7 +127,7 @@ impl Response {
         Response {
             status,
             headers: Headers::new(),
-            body: String::new(),
+            body: Vec::new(),
         }
     }
 
@@ -132,7 +137,7 @@ impl Response {
     }
 
     /// Checks what a program wants to answer.
-    pub fn new(status: i64, mut headers: Headers, body: String) -> Result<Response, String> {
+    pub fn new(status: i64, mut headers: Headers, body: Vec<u8>) -> Result<Response, String> {
         // Those below 200 announce another response.
         let known = u16::try_from(status).ok();
         let known = known.filter(|status| (200..=599).contains(status));
@@ -147,6 +152,33 @@ impl Response {
             body,
         })
     }
+}
+
+/// False if the headers say that the body is text in UTF-8, and it is not. A program gets anything else as
+/// it is, as Bytes. Names of headers are in small letters here.
+pub fn is_what_it_says(headers: &Headers, body: &[u8]) -> bool {
+    let kind = headers.iter().find(|(name, _)| name == "content-type");
+    !kind.is_some_and(|(_, kind)| is_utf8(kind)) || str::from_utf8(body).is_ok()
+}
+
+/// Whether a `content-type` stands for text in UTF-8. Most say nothing about how it is written, as nearly
+/// all of it is.
+fn is_utf8(kind: &str) -> bool {
+    let kind = kind.to_ascii_lowercase();
+    let mut parts = kind.split(';').map(str::trim);
+    let name = parts.next().unwrap_or_default();
+    let is_text = name.starts_with("text/")
+        || ["+json", "+xml"].iter().any(|end| name.ends_with(end))
+        || [
+            "application/json",
+            "application/xml",
+            "application/javascript",
+            "application/x-www-form-urlencoded",
+        ]
+        .contains(&name);
+    let written = parts.find_map(|part| part.strip_prefix("charset="));
+    let written = written.map_or("utf-8", |name| name.trim_matches('"'));
+    is_text && ["utf-8", "utf8", "us-ascii"].contains(&written)
 }
 
 /// Whether a request can have this method.
@@ -417,7 +449,7 @@ mod tests {
             method: "GET".to_string(),
             url: url.to_string(),
             headers: Vec::new(),
-            body: String::new(),
+            body: Vec::new(),
         };
         let address = request.prepare()?;
         Ok((address.secure, address.host, address.port, request.url))
@@ -560,7 +592,7 @@ mod tests {
     fn responses_are_checked() {
         let response = |status, name: &str, value: &str, body: &str| {
             let headers = vec![(name.to_string(), value.to_string())];
-            Response::new(status, headers, body.to_string())
+            Response::new(status, headers, body.as_bytes().to_vec())
         };
         let good = response(200, "X-Kind", " a\tb\u{e9} ", "body").unwrap();
         assert_eq!(good.headers, [("x-kind".into(), "a\tb\u{e9}".into())]);

@@ -8,7 +8,7 @@ use crate::{Collection, CollectionIdx, Const, Files, FuncIdx, Function, Instr, M
 
 pub const MAGIC: [u8; 4] = *b"CSBC";
 /// Changes whenever the encoding or an instruction's meaning changes.
-pub const VERSION: u16 = 18;
+pub const VERSION: u16 = 19;
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct DecodeError {
@@ -157,6 +157,7 @@ fn write_ty(out: &mut Vec<u8>, ty: &Ty) {
             out.push(5);
             idx.write(out);
         }
+        Ty::Bytes => out.push(6),
     }
 }
 
@@ -167,6 +168,7 @@ fn read_ty(r: &mut Reader<'_>) -> Result<Ty, DecodeError> {
         3 => Ty::Bool,
         4 => Ty::Str,
         5 => Ty::Collection(CollectionIdx::read(r)?),
+        6 => Ty::Bytes,
         _ => return Err(r.error("unknown type")),
     })
 }

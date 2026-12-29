@@ -119,6 +119,7 @@ fn place_in_mysql(value: &Value, before: &str, after: &str) -> Cow<'static, str>
         Value::Date(_) => "cast(? as date)",
         Value::Time(_) => "cast(? as datetime(6))",
         Value::Json(_) => "cast(? as json)",
+        Value::Bytes(_) => "cast(? as binary)",
         Value::Decimal(text) => {
             let digits = text.split_once('.').map_or(0, |(_, after)| after.len());
             return Cow::Owned(format!("cast(? as decimal(65, {digits}))"));
@@ -203,6 +204,12 @@ fn is_in_name(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '_' || c == '$' || !c.is_ascii()
 }
 
+/// What is wrong with a value that no String can have.
+pub const TEXT_TOO_LONG: &str = "this text is longer than a String can be";
+
+/// The same for Bytes.
+pub const TOO_MANY_BYTES: &str = "these are more bytes than Bytes can have";
+
 pub fn failed(why: impl Into<String>) -> SqlError {
     SqlError::Failed(why.into())
 }
@@ -219,6 +226,7 @@ fn nothing(dialect: Dialect, kind: &Value) -> String {
         (Dialect::Postgres, Value::Date(_)) => "null::date",
         (Dialect::Postgres, Value::Time(_)) => "null::timestamptz",
         (Dialect::Postgres, Value::Json(_)) => "null::jsonb",
+        (Dialect::Postgres, Value::Bytes(_)) => "null::bytea",
         _ => "null",
     };
     let from = match dialect {

@@ -6,7 +6,9 @@ use cns_vm::{Headers, MAX_ANSWER_HEAD, MAX_HEAD, Request, Response};
 mod requests;
 
 use cns_system::http1::{self, Answer, Answers, Message, Reader, Step, Wrong};
-use requests::{MAX_BODY, Random, answer, broken, pieces, request, written, written_answer};
+use requests::{
+    MAX_BODY, Random, answer, broken, is_no_text, pieces, request, written, written_answer,
+};
 
 /// Everything that a connection gets out of these pieces: the requests, and how it ends.
 #[derive(Debug, PartialEq, Eq)]
@@ -63,6 +65,30 @@ fn refused(text: &str) -> u16 {
     read.refused.unwrap_or_else(|| panic!("{text:?} {read:?}"))
 }
 
+/// What says that a body is text in UTF-8.
+const KINDS_OF_TEXT: [&str; 10] = [
+    "text/plain",
+    "TEXT/HTML ; charset=utf-8",
+    "text/css; a=b; Charset=\"UTF-8\"",
+    "text/plain; charset=us-ascii",
+    "application/json",
+    "application/problem+json",
+    "image/svg+xml",
+    "application/xml",
+    "application/javascript",
+    "application/x-www-form-urlencoded",
+];
+
+const OTHER_KINDS: [&str; 7] = [
+    "image/png",
+    "application/octet-stream",
+    "text/plain; charset=latin1",
+    "application/json; charset=\"utf-16\"",
+    "multipart/form-data; boundary=text/plain",
+    "text",
+    "",
+];
+
 #[test]
 fn whole_requests() {
     let message =
@@ -73,7 +99,7 @@ fn whole_requests() {
         method: "POST".to_string(),
         url: "/a?b=c".to_string(),
         headers: headers.to_vec(),
-        body: "abc".to_string(),
+        body: b"abc".to_vec(),
     };
     assert_eq!(message.request, wanted);
     assert!(!message.close && !message.only_head);
@@ -168,7 +194,7 @@ fn what_is_refused() {
         ("00A;x=y\r\n0123456789\r\n0\r\na: b\r\n\r\n", "0123456789"),
     ];
     for (text, body) in bodies {
-        assert_eq!(chunks(text).messages[0].request.body, body);
+        assert_eq!(chunks(text).messages[0].request.body, body.as_bytes());
     }
     let long = "0".repeat(300);
     let bad = [
@@ -207,12 +233,20 @@ fn what_is_refused() {
         None
     );
 
-    let body = |body: &[u8]| {
-        let head = b"POST / HTTP/1.1\r\nhost: a\r\ncontent-length: 2\r\n\r\n";
-        read(&[head, body], 10).refused
+    let body = |kind: &str, body: &[u8]| {
+        let head = format!("POST / HTTP/1.1\r\nhost: a\r\n{kind}content-length: 2\r\n\r\n");
+        read(&[head.as_bytes(), body], 10).refused
     };
-    assert_eq!(body("ü".as_bytes()), None);
-    assert_eq!(body(b"\xc3\xc3"), Some(400));
+    for kind in KINDS_OF_TEXT {
+        let kind = format!("Content-Type: {kind}\r\n");
+        assert_eq!(body(&kind, "ü".as_bytes()), None);
+        assert_eq!(body(&kind, b"\xc3\xc3"), Some(400), "{kind}");
+    }
+    for kind in OTHER_KINDS {
+        let kind = format!("Content-Type: {kind}\r\n");
+        assert_eq!(body(&kind, b"\xc3\xc3"), None, "{kind}");
+    }
+    assert_eq!(body("", b"\xc3\xc3"), None);
 }
 
 #[test]
@@ -252,7 +286,7 @@ fn a_client_can_ask_before_it_sends_the_body() {
 
 #[test]
 fn however_a_request_is_written() {
-    let (mut large, mut long) = (0, 0);
+    let (mut large, mut long, mut no_text) = (0, 0, 0);
     for number in 0..20_000 {
         let mut random = Random::new(number);
         let mut bytes = Vec::new();
@@ -268,6 +302,10 @@ fn however_a_request_is_written() {
             if is_long || request.body.len() > MAX_BODY {
                 refused = Some(if is_long { 431 } else { 413 });
                 (large, long) = (large + usize::from(!is_long), long + usize::from(is_long));
+                break;
+            }
+            if is_no_text(&request.headers, &request.body) {
+                (refused, no_text) = (Some(400), no_text + 1);
                 break;
             }
             let only_head = request.method == "HEAD";
@@ -288,7 +326,8 @@ fn however_a_request_is_written() {
         };
         assert_eq!(found, wanted, "{number} {}", bytes.escape_ascii());
     }
-    assert!(large > 100 && long > 100, "{large} {long}");
+    let all = [large, long, no_text];
+    assert!(all.iter().all(|count| *count > 100), "{all:?}");
 }
 
 /// What comes before the body.
@@ -374,7 +413,7 @@ fn broken_requests_are_the_same_in_any_pieces() {
         // Without chunks, the body is what comes next.
         if !headers.iter().any(|(name, _)| name == "transfer-encoding") {
             let body = &bytes[start + size..][..request.body.len()];
-            assert_eq!(body, request.body.as_bytes());
+            assert_eq!(body, request.body);
         }
     }
     assert!(
@@ -431,7 +470,7 @@ fn responses() {
         String::from_utf8(http1::response(response, close, only_head, 0)).unwrap()
     };
     let headers = vec![("x-a".to_string(), "b".to_string())];
-    let response = Response::new(200, headers, "ü".to_string()).unwrap();
+    let response = Response::new(200, headers, "ü".into()).unwrap();
     let start = "HTTP/1.1 200 OK\r\ndate: Thu, 01 Jan 1970 00:00:00 GMT\r\nx-a: b\r\n";
     assert_eq!(
         text(&response, false, false),
@@ -447,7 +486,7 @@ fn responses() {
     assert!(text(&Response::empty(404), false, false).contains("content-length: 0\r\n"));
     // A program can say what it knows better.
     let headers = vec![("date".to_string(), "x".to_string())];
-    let dated = Response::new(299, headers, String::new()).unwrap();
+    let dated = Response::new(299, headers, Vec::new()).unwrap();
     assert!(text(&dated, false, false).starts_with("HTTP/1.1 299 \r\ndate: x\r\ncontent-length"));
 }
 
@@ -489,7 +528,7 @@ fn whole_answers() {
     let wanted = Response {
         status: 201,
         headers: vec![("x-a".to_string(), "b c".to_string())],
-        body: "abc".to_string(),
+        body: b"abc".to_vec(),
     };
     assert_eq!(answer.response, wanted);
     assert!(!answer.close);
@@ -498,7 +537,7 @@ fn whole_answers() {
         let answer = one(&format!("HTTP/1.1 200 OK\r\n{rest}"));
         (answer.response.body, answer.close)
     };
-    let text = |text: &str, close| (text.to_string(), close);
+    let text = |text: &str, close| (text.as_bytes().to_vec(), close);
     assert_eq!(body("content-length: 0\r\n\r\n"), text("", false));
     assert_eq!(body("\r\nabc"), text("abc", true));
     assert_eq!(body("\r\n"), text("", true));
@@ -522,7 +561,7 @@ fn whole_answers() {
         let (answer, left) = read_answer(&[text.as_bytes()], only_head, 10)
             .unwrap()
             .unwrap();
-        assert_eq!((answer.response.body.as_str(), left), ("", 4));
+        assert_eq!((&answer.response.body[..], left), (&b""[..], 4));
         assert!(!answer.close);
     };
     none(200, true);
@@ -595,12 +634,21 @@ fn what_is_no_answer() {
     answers.feed(b"X");
     assert_eq!(answers.next(false), Err(Wrong::Form));
 
-    let body = |body: &[u8]| {
-        let head = b"HTTP/1.1 200 OK\r\n\r\n";
-        read_answer(&[head, body], false, 10).map(|_| ())
+    let body = |kind: &str, body: &[u8]| {
+        let head = format!("HTTP/1.1 200 OK\r\n{kind}\r\n");
+        let answer = read_answer(&[head.as_bytes(), body], false, 10);
+        answer.map(|found| found.expect("it is whole").0.response.body)
     };
-    assert_eq!(body("ü".as_bytes()), Ok(()));
-    assert_eq!(body(b"\xc3\xc3"), Err(Wrong::NoText));
+    for kind in KINDS_OF_TEXT {
+        let kind = format!("content-type: {kind}\r\n");
+        assert_eq!(body(&kind, "ü".as_bytes()), Ok("ü".into()));
+        assert_eq!(body(&kind, b"\xc3\xc3"), Err(Wrong::NoText));
+    }
+    for kind in OTHER_KINDS {
+        let kind = format!("content-type: {kind}\r\n");
+        assert_eq!(body(&kind, b"\xc3\xc3"), Ok(b"\xc3\xc3".to_vec()));
+    }
+    assert_eq!(body("", b"\xc3\xc3"), Ok(b"\xc3\xc3".to_vec()));
 
     let start = "HTTP/1.1 200 OK\r\nx: ";
     let most = MAX_ANSWER_HEAD - start.len() - "\r\n\r\n".len();
@@ -620,7 +668,7 @@ fn what_is_no_answer() {
 
 #[test]
 fn however_an_answer_is_written() {
-    let (mut large, mut long) = (0, 0);
+    let (mut large, mut long, mut no_text) = (0, 0, 0);
     for number in 0..40_000 {
         let mut random = Random::new(number);
         let only_head = random.percent(10);
@@ -640,13 +688,17 @@ fn however_an_answer_is_written() {
         } else if response.body.len() > MAX_BODY {
             large += 1;
             Err(Wrong::BodyTooLarge)
+        } else if is_no_text(&response.headers, &response.body) {
+            no_text += 1;
+            Err(Wrong::NoText)
         } else {
             let close = written.close;
             Ok(Some((Answer { response, close }, next)))
         };
         assert_eq!(found, wanted, "{number} {}", bytes.escape_ascii());
     }
-    assert!(large > 100 && long > 100, "{large} {long}");
+    let all = [large, long, no_text];
+    assert!(all.iter().all(|count| *count > 100), "{all:?}");
 }
 
 #[test]
@@ -689,7 +741,7 @@ fn broken_answers_are_the_same_in_any_pieces() {
         kept.retain(|(name, _)| !cns_vm::is_about_the_message(name));
         assert_eq!(kept, answer.response.headers, "{number}");
         // Without chunks, the body is what comes next.
-        let body = answer.response.body.as_bytes();
+        let body = &answer.response.body[..];
         if !headers.iter().any(|(name, _)| name == "transfer-encoding") {
             assert_eq!(&bytes[start..bytes.len() - left], body, "{number}");
         }
@@ -721,7 +773,7 @@ fn requests_go_out() {
             .headers
             .iter()
             .any(|(_, value)| value.len() > 15_000);
-        if is_long {
+        if is_long || is_no_text(&request.headers, &request.body) {
             continue;
         }
         let found = read(&pieces(&bytes, &mut random), 1_000_000);

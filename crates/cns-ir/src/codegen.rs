@@ -599,7 +599,7 @@ fn binary(op: BinOp, ty: Ty, dst: Reg, a: Reg, b: Reg) -> Instr {
         (BinOp::Lt, Ty::Float) => Instr::LtFloat { dst, a, b },
         (BinOp::Le, Ty::Float) => Instr::LeFloat { dst, a, b },
         (BinOp::Eq, Ty::Bool) => Instr::EqBool { dst, a, b },
-        (BinOp::Eq, Ty::Str) => Instr::EqStr { dst, a, b },
+        (BinOp::Eq, Ty::Str | Ty::Bytes) => Instr::EqStr { dst, a, b },
         (BinOp::Lt, Ty::Str) => Instr::LtStr { dst, a, b },
         (BinOp::Le, Ty::Str) => Instr::LeStr { dst, a, b },
         _ => unreachable!("lowering does not produce {op:?} on {ty:?}"),

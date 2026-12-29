@@ -3,6 +3,7 @@
 use std::fmt;
 
 use crate::TrapKind;
+use crate::bytes::MakeBytes;
 use crate::text::MakeText;
 
 /// The files that a program can use. Whoever runs it decides which these are.
@@ -15,10 +16,10 @@ pub trait Disk {
     fn read(&self, path: &str, max: usize) -> Result<Vec<u8>, FileError>;
 
     /// Makes a file or replaces what is in it. Gives its size.
-    fn write(&self, path: &str, text: &str) -> Result<u64, FileError>;
+    fn write(&self, path: &str, bytes: &[u8]) -> Result<u64, FileError>;
 
     /// The same, but keeps what is in it.
-    fn append(&self, path: &str, text: &str) -> Result<u64, FileError>;
+    fn append(&self, path: &str, bytes: &[u8]) -> Result<u64, FileError>;
 
     /// The names of everything in a folder, in the order of their bytes.
     fn list(&self, folder: &str) -> Result<Vec<String>, FileError>;
@@ -74,13 +75,14 @@ impl fmt::Display for FileError {
     }
 }
 
-/// The text in a file, unless it does not fit into a String.
-pub fn read_text<M: MakeText>(
+/// What is in a file, unless it does not fit into a String of `max` bytes, or into the memory that is `left`.
+fn read(
     disk: &dyn Disk,
     path: &str,
-    make: &M,
-) -> Result<Result<M::Text, FileError>, TrapKind> {
-    let (max, left) = (make.longest(), make.left());
+    max: usize,
+    left: usize,
+    what: &str,
+) -> Result<Result<Vec<u8>, FileError>, TrapKind> {
     let bytes = match disk.read(path, max.min(left)) {
         Ok(bytes) => bytes,
         Err(error) => return Ok(Err(error)),
@@ -88,15 +90,40 @@ pub fn read_text<M: MakeText>(
     // Unlike the text that a program makes, this one is not its own doing.
     if bytes.len() > max {
         let most = max >> 20;
-        let why = format!("the file is larger than a String can be, which is {most} MiB");
+        let why = format!("the file is larger than {what} can be, which is {most} MiB");
         return Ok(Err(FileError::Failed(why)));
     }
     if bytes.len() > left {
         return Err(TrapKind::OutOfMemory);
     }
+    Ok(Ok(bytes))
+}
+
+/// The text in a file, unless it does not fit into a String.
+pub fn read_text<M: MakeText>(
+    disk: &dyn Disk,
+    path: &str,
+    make: &M,
+) -> Result<Result<M::Text, FileError>, TrapKind> {
+    let bytes = match read(disk, path, make.longest(), make.left(), "a String")? {
+        Ok(bytes) => bytes,
+        Err(error) => return Ok(Err(error)),
+    };
     match String::from_utf8(bytes) {
         Ok(text) => make.text(text.len(), || text).map(Ok),
         Err(_) => Ok(Err(FileError::NotText)),
+    }
+}
+
+/// The bytes in a file. There can be as many as in a String.
+pub fn read_bytes<M: MakeText + MakeBytes>(
+    disk: &dyn Disk,
+    path: &str,
+    make: &M,
+) -> Result<Result<M::Bytes, FileError>, TrapKind> {
+    match read(disk, path, make.longest(), make.left(), "Bytes")? {
+        Ok(bytes) => make.bytes(&[&bytes]).map(Ok),
+        Err(error) => Ok(Err(error)),
     }
 }
 
@@ -108,11 +135,11 @@ impl Disk for NoDisk {
         Err(FileError::NotAllowed)
     }
 
-    fn write(&self, _: &str, _: &str) -> Result<u64, FileError> {
+    fn write(&self, _: &str, _: &[u8]) -> Result<u64, FileError> {
         Err(FileError::NotAllowed)
     }
 
-    fn append(&self, _: &str, _: &str) -> Result<u64, FileError> {
+    fn append(&self, _: &str, _: &[u8]) -> Result<u64, FileError> {
         Err(FileError::NotAllowed)
     }
 

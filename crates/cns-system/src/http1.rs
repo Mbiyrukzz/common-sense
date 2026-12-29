@@ -5,6 +5,7 @@
 //! front of the server sees another end, somebody could hide a second request in the
 //! first one.
 
+use cns_vm::http::is_what_it_says;
 use cns_vm::{Headers, MAX_ANSWER_HEAD, MAX_HEAD, Request, Response};
 
 /// Takes requests out of what arrives on a connection.
@@ -79,7 +80,7 @@ pub enum Wrong {
     Form,
     HeadTooLarge,
     BodyTooLarge,
-    /// The body is not UTF-8.
+    /// The body is not UTF-8, although the headers say so.
     NoText,
 }
 
@@ -160,6 +161,9 @@ impl Reader {
             return Ok(None);
         };
         let mut head = self.head.take().expect("it was there just now");
+        if !is_what_it_says(&head.request.headers, &body) {
+            return Err(Wrong::NoText);
+        }
         head.request.body = body;
         Ok(Some(Message {
             request: head.request,
@@ -263,6 +267,9 @@ impl Answers {
             return Ok(None);
         };
         let (mut answer, _) = self.head.take().expect("it was there just now");
+        if !is_what_it_says(&answer.response.headers, &body) {
+            return Err(Wrong::NoText);
+        }
         answer.response.body = body;
         Ok(Some(answer))
     }
@@ -287,7 +294,7 @@ fn end_of_head(bytes: &[u8], seen: &mut usize, max: usize) -> Result<Option<usiz
 
 impl Body {
     /// Takes all of it, once it is there.
-    fn read(&mut self, bytes: &mut Vec<u8>, max: usize) -> Result<Option<String>> {
+    fn read(&mut self, bytes: &mut Vec<u8>, max: usize) -> Result<Option<Vec<u8>>> {
         let body = match self {
             Body::Length(size) if *size > max => return Err(Wrong::BodyTooLarge),
             Body::Length(size) if bytes.len() < *size => return Ok(None),
@@ -304,7 +311,7 @@ impl Body {
             // Most connections wait for a long time after this.
             *bytes = Vec::new();
         }
-        String::from_utf8(body).map(Some).map_err(|_| Wrong::NoText)
+        Ok(Some(body))
     }
 }
 
@@ -465,7 +472,7 @@ impl Head {
                 method: method.to_string(),
                 url,
                 headers,
-                body: String::new(),
+                body: Vec::new(),
             },
             close,
             only_head,
@@ -598,8 +605,9 @@ pub fn request(request: &Request) -> Vec<u8> {
         text += &format!("content-length: {}\r\n", body.len());
     }
     text += "\r\n";
-    text += body;
-    text.into_bytes()
+    let mut bytes = text.into_bytes();
+    bytes.extend_from_slice(body);
+    bytes
 }
 
 /// The answer to a client that waits before it sends a body.
@@ -628,10 +636,11 @@ pub fn response(response: &Response, close: bool, only_head: bool, now: i64) -> 
         text += "connection: close\r\n";
     }
     text += "\r\n";
+    let mut bytes = text.into_bytes();
     if !only_head {
-        text += body;
+        bytes.extend_from_slice(body);
     }
-    text.into_bytes()
+    bytes
 }
 
 /// What people call a status. Programs do not look at this.

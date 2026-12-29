@@ -123,6 +123,7 @@ pub enum Kind {
     Bool,
     Decimal,
     Text,
+    Bytes,
     Date,
     Time,
     Json,
@@ -574,6 +575,7 @@ impl<'a> Finder<'a> {
             Type::Bool => Kind::Bool,
             Type::Decimal => Kind::Decimal,
             Type::String => Kind::Text,
+            Type::Bytes => Kind::Bytes,
             Type::Date => Kind::Date,
             Type::Time => Kind::Time,
             Type::Enum(id) => {

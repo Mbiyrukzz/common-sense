@@ -43,6 +43,7 @@ fn main() -> Result<Int, FileError> {
 | `Bool` | `true`, `false` |
 | `FileError` | why a file cannot be used, see [Files](#files) |
 | `String` | Immutable UTF-8 text, see [Strings](#strings) |
+| `Bytes` | what is in a file, whatever it is, see [Bytes](#bytes) |
 
 Types are never converted implicitly. Use `to_float`, `to_int` (drops the
 fraction), `to_decimal` and `to_string`.
@@ -181,6 +182,42 @@ them in a List and use [`join`](#lists).
 - `<`, `<=`, `>` and `>=` compare the first character that differs, by its Unicode number. So
   `"Z" < "a"`, and `"10" < "9"`.
 
+## Bytes
+
+`Bytes` is for what is not a text, such as an image. Like a String, it never changes, and is passed on without a copy.
+
+```
+let image = File.read_bytes("logo.png")?
+print("${image.len()} bytes, the first is ${image[0]}")    // 1482 bytes, the first is 137
+
+if image.slice(1, 4) == "PNG".to_bytes() { print("this is a PNG") }
+
+var pixels = image.to_list()        // to change something: a List<UInt8>
+pixels[0] = 0
+File.write_bytes("broken.png", pixels.to_bytes())?
+```
+
+| | Gives |
+|---|---|
+| `len()` | the number of bytes |
+| `bytes[i]` | an Int from 0 to 255 |
+| `for byte in bytes`, `for i, byte in bytes` | each of them, also as an Int |
+| `starts_with(part)` `ends_with(part)` | a Bool |
+| `find(part)` | `Some(position)` of the first `part`, or `None` |
+| `slice(start, end)` | the bytes from `start` up to `end`, which is left out |
+| `one + other` | both, one behind the other |
+| `to_text()` | `Some(text)`, or `None` if they are no UTF-8 |
+| `to_list()` | a `List<UInt8>` |
+| `text.to_bytes()` | the bytes of a String in UTF-8 |
+| `list.to_bytes()` | those of a `List<UInt8>` |
+
+They come from [files](#files), arrive and leave with [requests](#requests-and-responses), and fit into [columns](#rows) such as a `blob`.
+
+- `bytes[i]` and `slice` stop the program if there are no such positions. More than 64 MiB do too.
+- They can be compared with `==`, and be the key of a Map or in a [`Plain` struct](#plain-structs). There is no `<`.
+- They have no text form, as nobody could read it, and none in JSON. The program decides how to write them there.
+- `to_list` and `to_bytes` of a List copy everything. In a List, each of them takes 8 bytes of memory.
+
 ## Structs
 
 ```
@@ -223,7 +260,7 @@ print(names[Place { x: 1, y: 2 }])  // the door
 - It is copied when it is used, like an Int, so there is no need for `copy(...)`.
 - `==` and `!=` compare all its fields. There is no `<`.
 - It can be the [key of a Map](#maps) if each of its fields can be one. A Float, a Float32 or a Decimal cannot.
-- All its fields have to be `Plain` as well: numbers, Bool, String, dates and times, enums without values, and other
+- All its fields have to be `Plain` as well: numbers, Bool, String, Bytes, dates and times, enums without values, and other
   structs that say so. With a List in it, for example, copying could take long, so that has to be written out.
 - A generic struct needs parameters that are `Plain`, as in `struct Line<T: Plain>: Plain { from: T, to: T }`.
 
@@ -379,6 +416,7 @@ Positions count from 0. `list[i]` stops the program if there is no such element;
 | `slice(start, end)` | a new List with copies of the elements from `start` up to `end`, which is left out |
 | `sort()` | puts the elements in order, lowest first |
 | `join(separator)` | one String with all elements, and the separator between them |
+| `to_bytes()` | the [Bytes](#bytes) of a `List<UInt8>` |
 | `wait_all()` `wait_all_ok()` | wait for [many tasks](#many-tasks) |
 
 `contains` works on everything that is [`Equal`](#generic-functions-and-types), and `join` on String. `slice` stops the program
@@ -414,7 +452,7 @@ ages["Cy"] = 7               // adds or replaces
 ages["Ann"] += 1             // has to exist
 ```
 
-Keys are Int, Bool, String, dates and times, enums without values, or [`Plain` structs](#plain-structs) of
+Keys are Int, Bool, String, Bytes, dates and times, enums without values, or [`Plain` structs](#plain-structs) of
 these. Entries stay in the order in which they were added. `map[key]` stops the program if the key is missing;
 `map.get(key)` gives an Option instead.
 
@@ -529,7 +567,7 @@ String that says what is wrong. If nothing else names the type, `Order.from_json
 | a struct with the trait | an object with its fields, in their order | other fields in the JSON are ignored |
 | an enum with the trait | a text with the name of the variant | any other text is an error |
 
-- Nothing else has a form in JSON, such as a Duration, a Map with other keys, or an enum with values. If a field has such a
+- Nothing else has a form in JSON, such as Bytes, a Duration, a Map with other keys, or an enum with values. If a field has such a
   type, the struct needs functions of its own.
 - `Some(None)` and `Some(Json.Null)` become `null` too, so they are read as `None`.
 - A Json cannot hold a Float that is NaN, infinite, or 1e34 and more. `to_json` [stops](#stopping) the program then. Of tiny
@@ -605,6 +643,7 @@ fn count_visit() -> Result<Int, FileError> {
 | `File.read(path)` | the whole text |
 | `File.write(path, text)` | the size in bytes. Makes the file, or replaces what was in it |
 | `File.append(path, text)` | the size in bytes. Makes the file, or adds to its end |
+| `File.read_bytes(path)` `File.write_bytes(path, bytes)` `File.append_bytes(path, bytes)` | the same with [Bytes](#bytes), for files that are no text |
 | `File.list(folder)` | a List with the names of all files and folders in it, in the order of `sort` |
 | `File.remove(path)` | a Bool: whether there was such a file |
 | `File.make_folder(path)` | a Bool: whether it is new. Makes the folder, and all that are missing on the way to it |
@@ -615,7 +654,7 @@ All of them give a `Result<..., FileError>`:
 enum FileError {
     NotFound          // no such file, or no such folder to put it in
     NotAllowed        // by the system
-    NotText           // not valid UTF-8, also for a name that `list` finds
+    NotText           // not valid UTF-8, for `read` and for a name that `list` finds
     Failed(String)    // anything else, in the words of the system
 }
 ```
@@ -625,10 +664,10 @@ enum FileError {
 - A path starts at the folder in which the program was started, unless it starts with `/`. `"."` is that folder.
 - Only normal files can be used, or links to them. Folders cannot be removed yet.
 - If there is a file where `make_folder` needs a folder, that is a `Failed`.
-- A file with more than 64 MiB does not fit into a String, so reading it gives an error. If it needs more memory than
+- A file with more than 64 MiB does not fit into a String or Bytes, so reading it gives an error. If it needs more memory than
   there is, the program stops with R0010.
-- `Ok` means that the system has the text. If the power fails right afterwards, it can still be lost. After an `Err`,
-  part of the text may have been written.
+- `Ok` means that the system has all of it. If the power fails right afterwards, it can still be lost. After an `Err`,
+  a part may have been written.
 - While a file is used, all tasks wait. So a task that is stopped has either not started to write or is done.
 - If two tasks read the same file and then write it, one can undo what the other did.
   [`--seeds`](#finding-mistakes-in-the-order) finds such mistakes.
@@ -821,9 +860,9 @@ has to be able to do:
 
 | Constraint | Allows | Types |
 |---|---|---|
-| `T: Equal` | `==` `!=` | numbers, Bool, String, dates and times, enums without values, [`Plain` structs](#plain-structs) |
+| `T: Equal` | `==` `!=` | numbers, Bool, String, Bytes, dates and times, enums without values, [`Plain` structs](#plain-structs) |
 | `T: Plain` | values are copied when used, `==` `!=` | the same |
-| `T: Key` | keys of a Map, all of `Plain` | whole numbers, Bool, String, dates and times, enums without values, `Plain` structs of these |
+| `T: Key` | keys of a Map, all of `Plain` | whole numbers, Bool, String, Bytes, dates and times, enums without values, `Plain` structs of these |
 | `T: Sortable` | `<` `<=` `>` `>=`, `sort` on a List, all of `Plain` | numbers, String, dates and times. For others, it is only for [`sort`](#sorting) |
 | `T: Number` | `+` `-` `*` `/` `%`, all of `Sortable`, text | all numbers |
 | `T: Text` | `print`, `to_string`, `"${...}"` | numbers, Bool, String, dates and times, Json, types with a [text form](#text-forms) |
@@ -1297,7 +1336,7 @@ Others can use it with `pub`: `game.LONGEST_WAIT`.
 | [`Plain`](#plain-structs) structs, and enums, Options and Results that hold only what is in this table | other constants, also of other files, and their fields |
 | | `to_int`, `to_float` and the others like it, `to_string`, and what [small numbers](#small-numbers) have, such as `UInt8.low(n)` |
 
-Nothing else can be called, and there is no `if` or `match`. A List, a Map and all that belongs to somebody cannot be constants, as each use would have to copy them.
+Nothing else can be called, and there is no `if` or `match`. There are no constants of Bytes yet. A List, a Map and all that belongs to somebody cannot be constants, as each use would have to copy them.
 A function that returns one does the same, and shows that it makes a new one each time.
 
 A constant cannot change. A variable with the same name hides it, as in an inner block. By custom, constants are written in capitals, but `cns` does not ask for it.
@@ -1416,10 +1455,10 @@ From tightest to loosest:
 
 | Operators | On |
 |---|---|
-| `value.field` `value[key]` `value?` | structs; List and Map; Option and Result |
+| `value.field` `value[key]` `value?` | structs; List, Map and Bytes; Option and Result |
 | `-x` `!x` `~x` | numbers and Duration; Bool; [bits](#bits) of whole numbers |
 | `*` `/` `%` | two numbers of the same type; for Duration see [Dates and times](#dates-and-times) |
-| `+` `-` | the same; `+` also joins two Strings, or two Sql |
+| `+` `-` | the same; `+` also joins two Strings, two Bytes, or two Sql |
 | `<<` `>>` `&` `^` <code>&#124;</code> | [bits](#bits) of whole numbers, always with parentheses next to other operators |
 | `<` `<=` `>` `>=` | two numbers, Strings, Dates, Times or Durations of the same type |
 | `==` `!=` | two values of one type, except enums with values, lists, maps, and structs that are not [`Plain`](#plain-structs) |
@@ -1772,13 +1811,13 @@ struct Request {
     method: String            // "GET"
     url: String               // "/stock/tea?unit=kg", or all of it when sending
     headers: List<Header>     // each with a `name` in small letters, and a `value`
-    body: String
+    body: String              // empty if it is no text, see `bytes()`
 }
 
 struct Response {
     status: Int
     headers: List<Header>
-    body: String
+    body: String              // the same
 }
 ```
 
@@ -1791,16 +1830,27 @@ struct Response {
 | `header(name)` | the first header with this name, as an Option. Capitals make no difference |
 | `with_header(name, value)` | the request with this header instead of those with the same name |
 | `with_json(value)` | the request with this body, and the header that says what it is |
+| `bytes()` | the body as [Bytes](#bytes), whatever it is |
+| `with_bytes(kind, bytes)` | the request with this body, and the header that says what it is, such as `image/png` |
 
 | For a response | Gives |
 |---|---|
 | `http.text(status, text)` `http.json(status, value)` | a response with this body, and the header that says what it is |
+| `http.bytes(status, kind, bytes)` | the same for an image or anything else that is no text: `http.bytes(200, "image/png", image)` |
 | `http.Response.new(status)` | a response without a body |
 | `is_ok()` | whether the status is from 200 to 299 |
-| `header(name)` `with_header(name, value)` | the same as for a request |
+| `header(name)` `with_header(name, value)` `bytes()` | the same as for a request |
 
 - `http.json`, `http.post` and `with_json` take a Json and everything else with a [form in JSON](#json-from-structs-and-back),
   such as a List, or a struct with `ToJson`. `from_json(request.body.parse_json()?)?` reads a body.
+- **A body that is no text** is an empty String in `body`, and `bytes()` has all of it. `bytes()` also works for a text. So a service that takes
+  images uses only `bytes()`, and one that takes texts only `body`. If the program sets a `body` that is not empty, that one counts.
+- If the header `content-type` says that the body is a text, such as `text/plain` or `application/json`, it has to be UTF-8. Otherwise, the server
+  answers with a 400 by itself. With `curl`, a file needs `-H 'content-type: application/octet-stream'`, as `--data-binary` alone says
+  that it is a form.
+- A form with files in it, `multipart/form-data`, arrives as it was sent, and `cns` does not take it apart. In a browser, `fetch` sends a single file with
+  `body: file`.
+- `Request` and `Response` are made with `new` and the functions above, and not with `{ ... }`. All fields can be set afterwards.
 - `part` and `query` give the text that is meant, so `caf%C3%A9` is `café`. In `is`, the path is written like that too. `/`
   is only a separator where it was sent as one.
 - To send several headers with the same name, add them to the List `headers`.
@@ -1845,7 +1895,7 @@ The server answers some requests itself, and the service never sees them:
 
 | Status | If the request |
 |---|---|
-| 400 | is not valid HTTP/1.1, does not say clearly where it ends, or has a body that is not UTF-8 |
+| 400 | is not valid HTTP/1.1, does not say clearly where it ends, or has a body that should be a text and is not UTF-8 |
 | 408 | takes longer than 10 seconds until its headers are there, or longer than `at_most` until all of it is |
 | 413 | has a body that is larger than `max_body` |
 | 431 | has more than 16 KiB before the body |
@@ -1887,7 +1937,7 @@ value behind the `?`.
 enum Error {
     NotSent(String)      // the other side has not seen the request
     NoAnswer(String)     // it may have seen it, but there is no answer
-    BadAnswer(String)    // the answer is no HTTP, too large or no text
+    BadAnswer(String)    // the answer is no HTTP, too large, or says that it is a text and is none
 }
 ```
 
@@ -1901,7 +1951,7 @@ these. [`--faults`](#requests-that-go-wrong) shows whether a program does.
 - For `https`, the other side needs a certificate for its name from somebody whom the system trusts. To trust others, such as
   those of one's own company, start the program with a file that has them in the variable `SSL_CERT_FILE`.
 - Only `host` and the length of the body are added to the headers. Some services also want a `user-agent`.
-- An answer can have a body of 64 MiB, and 64 KiB before that. The body has to be UTF-8.
+- An answer can have a body of 64 MiB, and 64 KiB before that. If it is no text, `bytes()` has it.
 - If the task that waits is stopped, so is the request. The other side may have seen it.
 - Up to 10,000 requests can be on their way at once, or as many as the system allows. Others wait for them.
 - Connections are kept for a while, for the next request to the same place. If one turns out to be closed by then, a request that
@@ -2067,6 +2117,7 @@ A struct with `sql.Row` takes each field from the column with the same name. The
 | [small whole numbers](#small-numbers), but no UInt64 | the same | the same | the same | a number that does not fit is an error |
 | Float, Float32 | `real` | `float8`, `real` | `double`, `float` | an Int is fine too |
 | String | `text` | `text`, and [some others](#postgresql) | `text`, `varchar`, and [some others](#mysql) | |
+| [Bytes](#bytes) | `blob` | `bytea` | `blob`, `varbinary`, and the others like them | a text is an error |
 | Bool | `int` | `boolean` | `boolean` | in SQLite and MySQL, 0 or 1 |
 | Decimal | `text` with all digits | `numeric` | `decimal(20, 2)` | an Int is fine too, but not a Float, as this can have lost digits |
 | Date | `text`, `2026-12-24` | `date` | `date` | |
@@ -2428,7 +2479,7 @@ they get `Again`.
 
 - A String acts like a text in quotes. So it also fits for a `uuid`, `inet` or `interval` and is checked there. Where PostgreSQL cannot
   tell what it should be, write `${name}::text`. The other types are sent as those in the [table](#rows).
-- Columns of other types arrive as a String, such as `uuid`, `interval` or a list. Only `bytea` is an error.
+- Columns of other types arrive as a String, such as `uuid`, `interval` or a list.
 - A `timestamp` without a time zone does not say which moment is meant, so it cannot be a Time. Use `timestamptz` instead.
 - Dates before the year 1 or after 9999, `infinity`, and a `numeric` that is `NaN` are errors.
 - PostgreSQL cannot keep a text with the character `\0`.
@@ -2469,7 +2520,8 @@ sql"create table items (name varchar(100) primary key, count int not null) colla
 
 - A `datetime` has no time zone. Here it is always UTC. Without `(6)`, it is rounded to seconds, and a `decimal` without `(20, 2)` or the like
   to whole numbers.
-- Columns with an `enum`, a `set` or a `time` arrive as a String. Those with bytes, such as `blob` and `binary`, are errors.
+- Columns with an `enum`, a `set` or a `time` arrive as a String. Those with bytes, such as `blob`, `binary` and `point`, arrive as Bytes.
+- A `blob` has at most 64 KiB, and a `mediumblob` 16 MiB.
 - In a query, a String is a text, and the other types are sent as those in the [table](#rows). A Decimal can have up to 30 digits after
   the point.
 - A `bigint unsigned` that is too large for an Int can be read as a Decimal.
@@ -2618,13 +2670,13 @@ These stop the program and show the active calls:
 | R0002 | Division of a whole number or Decimal by zero |
 | R0003 | Too many nested calls |
 | R0004 | `to_int`, `to_uint8` or another one like it, of a number that does not fit |
-| R0005 | String longer than 64 MiB |
+| R0005 | String or Bytes longer than 64 MiB |
 | R0006 | Budget from `--budget` spent, also by a query that takes too long |
 | R0007 | Output could not be written |
-| R0008 | No element at this position of a List |
+| R0008 | No element at this position of a List, or no byte at this one of Bytes |
 | R0009 | Key missing from a Map |
-| R0010 | Strings, lists, maps, channels, rows of a database and requests on their way need more memory than allowed: 1 GiB, or what `--memory` says |
-| R0011 | No such positions in a String or List for `slice` |
+| R0010 | Strings, Bytes, lists, maps, channels, rows of a database and requests on their way need more memory than allowed: 1 GiB, or what `--memory` says |
+| R0011 | No such positions in a String, Bytes or List for `slice` |
 | R0012 | `split` or `replace` looking for an empty String |
 | R0013 | Decimal result with too many digits |
 | R0014 | Rounding to a number of digits that a Decimal cannot have |

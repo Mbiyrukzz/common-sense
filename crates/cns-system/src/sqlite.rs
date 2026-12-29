@@ -14,7 +14,9 @@ use rusqlite::types::{Value as Stored, ValueRef};
 use rusqlite::{Connection, Error, ErrorCode, Statement, params_from_iter};
 
 use crate::calls::Call;
-use crate::sql::{Dialect, PREFIX, failed, in_step, new_steps, render, time_text};
+use crate::sql::{
+    Dialect, PREFIX, TEXT_TOO_LONG, TOO_MANY_BYTES, failed, in_step, new_steps, render, time_text,
+};
 
 /// How many instructions of SQLite there are between two looks at the budget.
 const LOOK_AFTER: u16 = 1_000;
@@ -679,6 +681,7 @@ pub fn bind(statement: &mut Statement, i: usize, value: &Value) -> rusqlite::Res
         Value::Decimal(text) | Value::Text(text) | Value::Date(text) | Value::Json(text) => {
             statement.raw_bind_parameter(i, text)
         }
+        Value::Bytes(bytes) => statement.raw_bind_parameter(i, bytes),
     }
 }
 
@@ -689,7 +692,7 @@ fn read(value: ValueRef, query: &Query, room: usize) -> Result<Value, Refused> {
         ValueRef::Real(float) => Value::Float(float),
         ValueRef::Text(bytes) => {
             if bytes.len() > query.max_text {
-                return Err(failed("this text is longer than a String can be").into());
+                return Err(failed(TEXT_TOO_LONG).into());
             }
             if bytes.len() > room {
                 return Err(Refused::NoRoom);
@@ -700,7 +703,11 @@ fn read(value: ValueRef, query: &Query, room: usize) -> Result<Value, Refused> {
                     .to_string(),
             )
         }
-        ValueRef::Blob(_) => return Err(failed("bytes cannot be read yet").into()),
+        ValueRef::Blob(bytes) if bytes.len() > query.max_text => {
+            return Err(failed(TOO_MANY_BYTES).into());
+        }
+        ValueRef::Blob(bytes) if bytes.len() > room => return Err(Refused::NoRoom),
+        ValueRef::Blob(bytes) => Value::Bytes(bytes.to_vec()),
     })
 }
 

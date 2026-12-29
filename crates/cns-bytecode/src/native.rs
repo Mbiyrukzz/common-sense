@@ -12,6 +12,9 @@ pub enum Kind {
     Float,
     Bool,
     Str,
+    Bytes,
+    /// Any List with elements that are one Int each.
+    Ints,
     /// Any List with elements that are one String each.
     Strs,
     /// The same with two Strings each.
@@ -23,7 +26,7 @@ pub enum Kind {
     JsonMap,
     /// A database.
     Link,
-    /// A List of values for a database: two Ints, a Float and a String each. The first Int says
+    /// A List of values for a database: two Ints, a Float, a String and Bytes each. The first Int says
     /// where the value is, see `std/sql.cns`.
     Cells,
 }
@@ -118,6 +121,26 @@ natives! {
     0x14 Float32ToString(Float) -> (Str)
     /// As the first one.
     0x15 UIntToDecimal(Int) -> (Int, Int)
+
+    // Bytes. Their positions count bytes.
+    0x16 ByteCount(Bytes) -> (Int)
+    /// The one at a position, from 0 to 255. Stops the program if there is none.
+    0x17 ByteAt(Int, Bytes) -> (Int)
+    0x18 BytesStartWith(Bytes, Bytes) -> (Bool)
+    0x19 BytesEndWith(Bytes, Bytes) -> (Bool)
+    /// Where the second ones first appear in the first ones, if they do.
+    0x1a FindBytes(Bytes, Bytes) -> (Int, Int)
+    /// As `Slice`.
+    0x1b SliceBytes(Int, Int, Bytes) -> (Bytes)
+    /// The first ones, and then the second ones.
+    0x1c AddBytes(Bytes, Bytes) -> (Bytes)
+    /// Those of a String in UTF-8.
+    0x1d StringToBytes(Str) -> (Bytes)
+    /// The String that these are in UTF-8, if they are.
+    0x1e BytesToString(Bytes) -> (Int, Str)
+    0x1f BytesToList(Bytes) -> (Ints)
+    /// Only the lowest 8 bits of each Int count. The compiler allows no others.
+    0x5c ListToBytes(Ints) -> (Bytes)
 
     // These stop the program if the result has too many digits before the point,
     // and when dividing by 0.
@@ -228,6 +251,11 @@ natives! {
     /// Option, as there can be no more of them.
     0x69 ReadLine() -> (Int, Str)
 
+    // The same for files that do not have to be text.
+    0x6c ReadBytes(Str) -> (Int, Int, Bytes, Str)
+    0x6d WriteBytes(Str, Bytes) -> (Int, Int, Str)
+    0x6e AppendBytes(Str, Bytes) -> (Int, Int, Str)
+
     // How the program ends, for whoever has started it. The compiler calls these for a `main` with a
     // result.
     /// Stops the program if there is no such exit code.
@@ -235,7 +263,8 @@ natives! {
     /// Shows what went wrong.
     0x6b ExitWithError(Str) -> ()
 
-    // HTTP. Headers are Pairs of a name and a value.
+    // HTTP. Headers are Pairs of a name and a value. A body is a String, or it is Bytes if it is no
+    // text. The other one is empty.
     /// Takes requests from now on. This gets the port, how many bytes a body can have,
     /// how long an answer can take, and the host. Gives a Result: 0 and a number for
     /// this server, or 1 and what went wrong.
@@ -244,14 +273,14 @@ natives! {
     0x71 NextRequest(Int) -> (Int, Int)
     /// Gives an Option with the method, the URL, the headers and the body of a request.
     /// Until it has a response, an error in this task ends only the request.
-    0x72 TakeRequest(Int) -> (Int, Str, Str, Pairs, Str)
+    0x72 TakeRequest(Int) -> (Int, Str, Str, Pairs, Str, Bytes)
     /// Answers a request with a status, headers and a body.
-    0x73 GiveResponse(Int, Int, Pairs, Str) -> ()
+    0x73 GiveResponse(Int, Int, Pairs, Str, Bytes) -> ()
     /// Sends a request and waits for the answer. This gets how long to wait, and then
     /// the same parts as above. Gives a Result: 0 with the status, headers and body, or
     /// 1 and what went wrong. That is an enum with the variants not sent, no answer
     /// and bad answer, which all have a String.
-    0x74 Exchange(Int, Str, Str, Pairs, Str) -> (Int, Int, Int, Pairs, Str, Str)
+    0x74 Exchange(Int, Str, Str, Pairs, Str, Bytes) -> (Int, Int, Int, Pairs, Str, Bytes, Str)
     /// Makes a String fit for a part of a URL.
     0x75 UrlEncode(Str) -> (Str)
     /// Whether a request with this method and URL is for this method and path.
@@ -319,9 +348,8 @@ impl Native {
     pub fn effects(self) -> &'static [Effect] {
         use Native::*;
         match self {
-            ReadFile | WriteFile | AppendFile | ListFolder | RemoveFile | MakeFolder => {
-                &[Effect::Files]
-            }
+            ReadFile | WriteFile | AppendFile | ReadBytes | WriteBytes | AppendBytes
+            | ListFolder | RemoveFile | MakeFolder => &[Effect::Files],
             Listen | NextRequest | TakeRequest | GiveResponse | Exchange => &[Effect::Network],
             OpenDatabase => &[Effect::Files, Effect::Databases],
             ConnectDatabase => &[Effect::Network, Effect::Databases],

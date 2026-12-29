@@ -30,7 +30,9 @@ if sqlite3.sqlite_version_info < (3, 45, 0): sys.exit()
 def shown(value): return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
 
 # JSON has no negative zero.
-def plain(value): return value + 0.0 if isinstance(value, float) else value
+def plain(value):
+    if isinstance(value, bytes): return list(value)
+    return value + 0.0 if isinstance(value, float) else value
 
 def ask(db, sql, params, how, names, is_plain):
     cursor = db.execute(sql, params)
@@ -217,6 +219,14 @@ fn kinds() -> Vec<(&'static str, Vec<(String, cns_vm::Value)>)> {
         ),
         ("String", strings.to_vec()),
         (
+            "Bytes",
+            vec![
+                (text("\"a\\0b\".to_bytes()"), Bytes(b"a\0b".to_vec())),
+                (text("[to_uint8(255)].to_bytes()"), Bytes(vec![255])),
+                (text("\"\".to_bytes()"), Bytes(Vec::new())),
+            ],
+        ),
+        (
             "Date",
             vec![(text("Date.new(2026, 12, 24)"), Date(text("2026-12-24")))],
         ),
@@ -389,6 +399,7 @@ fn queries_are_put_together_right() {
                                 cns_vm::Value::Date(_) => cns_vm::Value::Date(String::new()),
                                 cns_vm::Value::Time(_) => cns_vm::Value::Time(0),
                                 cns_vm::Value::Json(_) => cns_vm::Value::Json(String::new()),
+                                cns_vm::Value::Bytes(_) => cns_vm::Value::Bytes(Vec::new()),
                                 _ => cns_vm::Value::Text(String::new()),
                             };
                             values.push(cns_vm::Value::Empty(Box::new(value)));

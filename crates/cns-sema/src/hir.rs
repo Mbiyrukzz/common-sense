@@ -41,6 +41,8 @@ pub enum Type {
     Decimal,
     Bool,
     String,
+    /// What is in a file: texts, images and all others.
+    Bytes,
     Date,
     Time,
     Duration,

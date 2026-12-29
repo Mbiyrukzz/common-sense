@@ -4,13 +4,16 @@
 //! done nothing else, and are called again after that.
 
 use cns_system::network::RealNetwork;
+use cns_vm::bytes::{MakeBytes, text_or_bytes};
 use cns_vm::requests::{Memory, NewServer, answer_parts, size};
 use cns_vm::schedule::Waits;
 use cns_vm::text::{MakeList, MakeText};
 use cns_vm::{Headers, Request, Response, SimulatedNetwork, TrapKind, http};
 
 use crate::clock::{is_simulated, seed, with_clock};
-use crate::objects::{Item, Items, List, ListKind, MAX_TEXT, New, NewList, Own, Str, Text, for_c};
+use crate::objects::{
+    Blob, Item, Items, List, ListKind, MAX_TEXT, New, NewList, Own, Str, Text, for_c,
+};
 use crate::or_stop;
 use crate::tasks::{use_events, with};
 
@@ -61,6 +64,21 @@ fn pairs(lists: *const ListKind, headers: &Headers) -> *mut List {
 
 fn text(text: &str) -> *mut Text {
     or_stop(New.copy(text))
+}
+
+/// Gives a body to the program: as a String, or as Bytes if it is no text.
+fn give_body(body: &[u8], as_text: &mut *mut Text, as_bytes: &mut *mut Text) {
+    let (body, bytes) = text_or_bytes(body);
+    *as_text = text(body);
+    *as_bytes = or_stop(New.bytes(&[bytes]));
+}
+
+/// The other way round. A program sets only one of them, and otherwise the text counts.
+fn given_body<'a>(text: Str<'a>, bytes: Blob<'a>) -> &'a [u8] {
+    match text.str() {
+        "" => bytes.bytes(),
+        text => text.as_bytes(),
+    }
 }
 
 fn now() -> i64 {
@@ -116,7 +134,8 @@ for_c! {
 
     fn cns_take_request(
         lists: *const ListKind, id: i64, is_none: &mut i64,
-        method: &mut *mut Text, url: &mut *mut Text, headers: &mut *mut List, body: &mut *mut Text,
+        method: &mut *mut Text, url: &mut *mut Text, headers: &mut *mut List,
+        body: &mut *mut Text, bytes: &mut *mut Text,
     ) -> bool {
         let _ = now();
         let request = with(|tasks| tasks.requests.take(id as u64, &mut tasks.schedule));
@@ -125,15 +144,15 @@ for_c! {
         *method = text(&request.method);
         *url = text(&request.url);
         *headers = pairs(lists, &request.headers);
-        *body = text(&request.body);
+        give_body(&request.body, body, bytes);
         false
     }
 
-    fn cns_give_response(id: i64, status: i64, headers: Pairs, body: Str) -> bool {
+    fn cns_give_response(id: i64, status: i64, headers: Pairs, body: Str, bytes: Blob) -> bool {
         let now = now();
-        let texts = headers.iter().flatten().chain([body.str()]);
-        let _charge = or_stop(New.hold(size(texts)));
-        let response = Response::new(status, headers.headers(), body.str().to_string());
+        let body = given_body(body, bytes);
+        let _charge = or_stop(New.hold(size(headers.iter().flatten(), body)));
+        let response = Response::new(status, headers.headers(), body.to_vec());
         let response = or_stop(response.map_err(TrapKind::NotHttp));
         with(|tasks| {
             tasks.requests.respond(id as u64, response, &*tasks.network);
@@ -143,16 +162,18 @@ for_c! {
     }
 
     fn cns_exchange(
-        lists: *const ListKind, at_most: i64, method: Str, url: Str, headers: Pairs, body: Str,
-        failed: &mut i64, status: &mut i64, variant: &mut i64,
-        got_headers: &mut *mut List, got_body: &mut *mut Text, why: &mut *mut Text,
+        lists: *const ListKind,
+        at_most: i64, method: Str, url: Str, headers: Pairs, body: Str, bytes: Blob,
+        failed: &mut i64, status: &mut i64, variant: &mut i64, got_headers: &mut *mut List,
+        got_body: &mut *mut Text, got_bytes: &mut *mut Text, why: &mut *mut Text,
     ) -> bool {
         let now = now();
         let make = || {
-            let texts = [method, url, body].map(Str::str);
-            let charge = New.hold(size(headers.iter().flatten().chain(texts)))?;
-            let [method, url, body] = texts.map(str::to_string);
-            Ok((Request { method, url, headers: headers.headers(), body }, charge))
+            let texts = [method, url].map(Str::str);
+            let body = given_body(body, bytes);
+            let charge = New.hold(size(headers.iter().flatten().chain(texts), body))?;
+            let [method, url] = texts.map(str::to_string);
+            Ok((Request { method, url, headers: headers.headers(), body: body.to_vec() }, charge))
         };
         let answer = with(|tasks| {
             let schedule = &mut tasks.schedule;
@@ -167,7 +188,7 @@ for_c! {
         let (words, headers, body, reason) = answer_parts(answer);
         [*failed, *status, *variant] = words;
         *got_headers = pairs(lists, &headers);
-        *got_body = text(&body);
+        give_body(&body, got_body, got_bytes);
         *why = text(&reason);
         false
     }

@@ -69,6 +69,7 @@ extern char *cns_limit;
 
 /* The functions in Rust. */
 
+/* A String. Bytes are the same, but nobody asks for characters. */
 typedef struct {
     int64_t refs;
     /* In bytes. */
@@ -106,6 +107,7 @@ _Noreturn void cns_no_memory(void);
 /* The same if the system has none. This always stops the program. */
 _Noreturn void cns_no_memory_at_all(void);
 _Noreturn void cns_no_position(int64_t at, int64_t size);
+_Noreturn void cns_no_byte(int64_t at, int64_t size);
 _Noreturn void cns_no_key(void);
 _Noreturn void cns_not_true(const cns_text *condition);
 

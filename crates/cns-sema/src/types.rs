@@ -16,12 +16,13 @@ use crate::names::closest;
 pub mod traits;
 use traits::{Has, Requires};
 
-const PRIMITIVES: [(&str, Type); 16] = [
+const PRIMITIVES: [(&str, Type); 17] = [
     ("Int", Type::Int),
     ("Float", Type::Float),
     ("Decimal", Type::Decimal),
     ("Bool", Type::Bool),
     ("String", Type::String),
+    ("Bytes", Type::Bytes),
     ("Date", Type::Date),
     ("Time", Type::Time),
     ("Duration", Type::Duration),
@@ -1153,8 +1154,8 @@ impl<'a> Types<'a> {
                     _ if let Some((_, help)) = other => help.to_string(),
                     Some(similar) => format!("did you mean `{similar}`?"),
                     None => "define it with `struct` or `enum`; the built-in types are \
-                             Int, Float, Decimal, Bool, String, Date, Time, Duration, \
-                             Json, Sql, FileError, Option, Result, List, Map, Task and Channel"
+                             Int, Float, Decimal, Bool, String, Bytes, Date, Time, \
+                             Duration, Json, Sql, FileError, Option, Result, List, Map, Task and Channel"
                         .to_string(),
                 };
                 diags.push(
@@ -1685,6 +1686,7 @@ impl<'a> Types<'a> {
             Type::Int | Type::Small(_) => true,
             Type::Float | Type::Float32 | Type::Decimal => constraint != Key,
             Type::Bool => !matches!(constraint, Sortable | Number),
+            Type::Bytes => matches!(constraint, Equal | Plain | Key),
             Type::String | Type::Date | Type::Time | Type::Duration => constraint != Number,
             Type::Struct(_) | Type::Enum(_) if constraint == Text => {
                 if self.known_enum(ty).is_some() {
@@ -1724,6 +1726,8 @@ impl<'a> Types<'a> {
             | Type::String
             | Type::Date
             | Type::Time => true,
+            // JSON only has texts, and there are several ways to write bytes as one.
+            Type::Bytes => [row, column].contains(&constraint),
             // For an enum, `sql.Row` means that it can be a column.
             Type::Struct(_) if constraint == column => false,
             Type::List(_) | Type::Map(_) if [row, column].contains(&constraint) => false,
@@ -1809,6 +1813,10 @@ impl<'a> Types<'a> {
                 "there is no usual form for it; use a number, with a name that says what it \
                  counts, such as `seconds`"
             }
+            Type::Bytes => {
+                "send them on their own, as `http.bytes` does; or write them as a text, in a way that \
+                 whoever reads it knows"
+            }
             Type::Task(_) => "get the result first, with `.wait()`",
             Type::Enum(id) if self.enums[id].kind == EnumKind::Result => {
                 "get the value first, with `?` or `match`"
@@ -1819,7 +1827,7 @@ impl<'a> Types<'a> {
             }
             _ if is_for_sql => {
                 return format!(
-                    "numbers, Bool, String, Date, Time and Json can be there, and enums with \
+                    "numbers, Bool, String, Bytes, Date, Time and Json can be there, and enums with \
                      `{name}`"
                 );
             }

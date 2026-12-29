@@ -22,7 +22,7 @@ use crate::servers::{
     Connection, Described, Description, Gives, Place, Prepared, Target, Wrong, WrongKind,
     check_wants, dial, not_sent, our_query, why,
 };
-use crate::sql::{Dialect, failed, in_step, new_steps, time_text};
+use crate::sql::{Dialect, TEXT_TOO_LONG, TOO_MANY_BYTES, failed, in_step, new_steps, time_text};
 use crate::wire::{Broken, PIECE, Parts, Watch, Wire};
 
 /// A packet starts with three bytes that say how long it is, and one with its number.
@@ -298,6 +298,7 @@ mod kind {
     pub const VECTOR: u8 = 242;
     pub const JSON: u8 = 245;
     pub const DECIMAL: u8 = 246;
+    pub const BLOB: u8 = 252;
     pub const VAR_STRING: u8 = 253;
     pub const GEOMETRY: u8 = 255;
 }
@@ -311,6 +312,7 @@ fn type_of(value: &Value) -> u8 {
         Value::Decimal(_) => kind::DECIMAL,
         // The query says what it is.
         Value::Json(_) | Value::Text(_) => kind::VAR_STRING,
+        Value::Bytes(_) => kind::BLOB,
         Value::Null | Value::Empty(_) => kind::NULL,
     }
 }
@@ -323,6 +325,7 @@ fn add_value(bytes: &mut Vec<u8>, value: &Value) {
         Value::Decimal(text) | Value::Text(text) | Value::Json(text) => {
             add_sized(bytes, text.as_bytes());
         }
+        Value::Bytes(all) => add_sized(bytes, all),
         Value::Date(text) => add_moment(bytes, text),
         Value::Time(time) => add_moment(bytes, &time_text(*time)),
         Value::Null | Value::Empty(_) => unreachable!("these are in the query itself"),
@@ -485,10 +488,13 @@ impl Column {
         }
         let is_text = !self.is_binary || matches!(self.kind, kind::JSON | kind::DECIMAL);
         if !is_text || matches!(self.kind, kind::GEOMETRY | kind::VECTOR) {
-            return Some(Err("bytes cannot be read yet"));
+            return Some(match bytes.len() > max_text {
+                true => Err(TOO_MANY_BYTES),
+                false => Ok(Value::Bytes(bytes.to_vec())),
+            });
         }
         if bytes.len() > max_text {
-            return Some(Err("this text is longer than a String can be"));
+            return Some(Err(TEXT_TOO_LONG));
         }
         let Ok(text) = String::from_utf8(bytes.to_vec()) else {
             return Some(Err("this text is not UTF-8"));
@@ -1994,8 +2000,10 @@ mod tests {
         assert_eq!(text(varchar, b"hello"), Ok(Value::Text("hello".into())));
         assert!(text(varchar, b"longer").is_err_and(|why| why.contains("longer")));
         assert!(text(varchar, &[0xff]).is_err_and(|why| why.contains("UTF-8")));
-        assert!(text(bytes, b"hello").is_err_and(|why| why.contains("bytes")));
-        assert!(text(column(kind::GEOMETRY), b"a").is_err());
+        for column in [bytes, column(kind::GEOMETRY), column(kind::VECTOR)] {
+            assert_eq!(text(column, &[0, 0xff]), Ok(Value::Bytes(vec![0, 0xff])));
+            assert!(text(column, b"longer").is_err_and(|why| why.contains("more bytes")));
+        }
         // The server says that these are bytes as well.
         let json = Column {
             kind: kind::JSON,

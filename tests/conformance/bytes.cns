@@ -1,0 +1,134 @@
+// Bytes: what is in a file, whatever it is. They never change.
+
+struct Picture: Plain {
+    name: String
+    data: Bytes
+}
+
+fn show(bytes: Bytes) -> String {
+    var text = ""
+    for i, byte in bytes {
+        if i > 0 { text += " " }
+        text += "${byte}"
+    }
+    return "[${text}]"
+}
+
+fn all_of_them() -> Bytes {
+    var list: List<UInt8> = []
+    for i in 0..256 { list.push(to_uint8(i)) }
+    return list.to_bytes()
+}
+
+fn text_of(text: Option<String>) -> String {
+    return match text { Some(text) => "text ${text}", None => "no text" }
+}
+
+fn place(at: Option<Int>) -> String {
+    return match at { Some(at) => "at ${at}", None => "nowhere" }
+}
+
+fn first_or(bytes: Option<Bytes>, other: Bytes) -> Bytes {
+    return match bytes { Some(bytes) => bytes, None => other }
+}
+
+fn main() {
+    let text = "Größe"
+    let bytes = text.to_bytes()
+    print(show(bytes))
+    // expect: [71 114 195 182 195 159 101]
+    print("${text.len()} ${bytes.len()} ${bytes[2]} ${bytes[bytes.len() - 1]}")
+    // expect: 5 7 195 101
+    print(text_of(bytes.to_text()))
+    // expect: text Größe
+    print(text_of(bytes.slice(0, 3).to_text()))
+    // expect: no text
+    print(show(bytes.slice(2, 4)))
+    // expect: [195 182]
+    let all = all_of_them()
+    print("${all.len()} ${all[0]} ${all[255]}")
+    // expect: 256 0 255
+    var sum = 0
+    for byte in all { sum += byte }
+    print(sum)
+    // expect: 32640
+    print(all == all.to_list().to_bytes())
+    // expect: true
+    print(all.slice(1, 256) == all)
+    // expect: false
+    print("${all.starts_with(all.slice(0, 5))} ${all.ends_with(all.slice(0, 5))} ${all.ends_with(all.slice(250, 256))}")
+    // expect: true false true
+    print(place(all.find(all.slice(100, 103))))
+    // expect: at 100
+    print(place(all.find(all + all)))
+    // expect: nowhere
+    print((all + bytes).len())
+    // expect: 263
+    var more = bytes
+    more += "!".to_bytes()
+    more += more
+    print("${more.len()} ${bytes.len()} ${text_of(more.slice(0, 8).to_text())}")
+    // expect: 16 7 text Größe!
+    let pictures = [Picture { name: "a", data: all }, Picture { name: "b", data: bytes }]
+    print("${pictures.contains(Picture { name: "b", data: "Größe".to_bytes() })} ${pictures[0] == pictures[1]}")
+    // expect: true false
+    var names: Map<Bytes, String> = [:]
+    names[bytes] = "size"
+    names[all] = "all"
+    names["Größe".to_bytes()] += "!"
+    for key, name in names { print("${key.len()} ${name}") }
+    // expect: 7 size!
+    // expect: 256 all
+    print(show(first_or(None, "ab".to_bytes())))
+    // expect: [97 98]
+    print(show("".to_bytes() + "".to_bytes()))
+    // expect: []
+    let list = bytes.to_list()
+    print("${list[0]} ${list.len()}")
+    // expect: 71 7
+
+    // An empty one is what is left if there is no value.
+    let none: Result<Bytes, String> = Err("nothing is there")
+    print(match none { Ok(bytes) => "${bytes.len()}", Err(why) => why })
+    // expect: nothing is there
+
+    // On the way through a channel and out of a task.
+    let ways: Channel<Bytes> = Channel.new(2)
+    scope {
+        spawn send(ways, bytes)
+        for part in ways { print(show(part)) }
+    }
+    // expect: [71]
+    // expect: [114 195 182 195 159 101]
+
+    // A copy inside of a List is the same as the one outside.
+    var kept: List<Bytes> = [bytes, all, "".to_bytes()]
+    kept[1] = kept[0] + kept[2]
+    print("${kept[1] == bytes} ${kept.contains(all)}")
+    // expect: true false
+
+    // Every one of them comes back from a list, and only its lowest bits are there.
+    var same = 0
+    for i, byte in all { if to_int(all.to_list()[i]) == byte && byte == i { same += 1 } }
+    print(same)
+    // expect: 256
+    print(largest(all, 7, "x"))
+    // expect: 255 7 x
+    print(largest("".to_bytes(), 7, "x"))
+    // expect: -1 7 x
+}
+
+fn send(ways: Channel<Bytes>, bytes: Bytes) {
+    ways.send(bytes.slice(0, 1))
+    ways.send(bytes.slice(1, bytes.len()))
+    ways.close()
+}
+
+// More values of another kind next to them.
+fn largest(bytes: Bytes, number: Int, text: String) -> String {
+    var most = -1
+    for byte in bytes {
+        if byte > most { most = byte }
+    }
+    return "${most} ${number} ${text}"
+}

@@ -9,6 +9,8 @@
 mod certificates;
 #[allow(dead_code)]
 mod common;
+#[path = "common/images.rs"]
+mod images;
 #[allow(dead_code)]
 #[path = "common/payments.rs"]
 mod payments;
@@ -129,6 +131,16 @@ fn first() -> u64 {
 
 fn is_for(server: &Server) -> For {
     server.pick(For::Postgres, For::Mysql)
+}
+
+#[test]
+fn an_image_goes_through_a_service() {
+    with_each(|server| {
+        let open = format!("sql.connect({:?}, tables())", wanted(server));
+        let options = ["--seed", "1", "--database", &server.url()];
+        let column = server.pick("bytea", "mediumblob");
+        images::check(&name(server, "image"), &open, column, &options);
+    });
 }
 
 /// The transactions are like one after the other, and the seed alone decides which one comes first. This is

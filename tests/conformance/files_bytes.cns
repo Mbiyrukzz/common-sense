@@ -1,0 +1,34 @@
+// options: --now 2026-01-01T00:00:00Z
+// What is in a file, whether it is a text or not. All of it stays in memory, see `files.cns`.
+
+fn every() -> Bytes {
+    var list: List<UInt8> = []
+    for i in 0..256 { list.push(to_uint8(i)) }
+    return list.to_bytes()
+}
+
+fn main() -> Result<Int, FileError> {
+    let all = every()
+    print(File.write_bytes("every.bin", all)?) // expect: 256
+    let back = File.read_bytes("every.bin")?
+    print("${back.len()} ${back == all}")                                                 // expect: 256 true
+    match File.read("every.bin") { Ok(_) => print("a text"), Err(error) => print(error) } // expect: this is not text in UTF-8
+    print(File.append_bytes("every.bin", all.slice(200, 256))?)                           // expect: 312
+    let longer = File.read_bytes("every.bin")?
+    print(longer == all + all.slice(200, 256)) // expect: true
+
+    // A text can be read as both.
+    print(File.write("text.txt", "Größe\n")?)                                            // expect: 8
+    print(File.append_bytes("text.txt", "ä".to_bytes())?)                                // expect: 10
+    print(File.read("text.txt")?.len())                                                  // expect: 7
+    print(File.read_bytes("text.txt")? == "Größe\nä".to_bytes())                         // expect: true
+    print(File.append_bytes("text.txt", all.slice(255, 256))?)                           // expect: 11
+    match File.read("text.txt") { Ok(_) => print("a text"), Err(error) => print(error) } // expect: this is not text in UTF-8
+
+    print(File.write_bytes("empty.bin", "".to_bytes())?)                                     // expect: 0
+    print(File.read_bytes("empty.bin")?.len())                                               // expect: 0
+    match File.read_bytes("missing.bin") { Ok(_) => print("?"), Err(error) => print(error) } // expect: there is no such file or folder
+    match File.write_bytes("no/folder.bin", all) { Ok(_) => print("?"), Err(error) => print(error) }
+    // expect: there is no such file or folder
+    return Ok(File.read_bytes("every.bin")?.len() - 312)
+}

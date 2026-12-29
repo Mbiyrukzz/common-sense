@@ -652,6 +652,9 @@ import std/sql
 fn read() { let _ = File.read("a") }
 fn write() { let _ = File.write("a", "b") }
 fn append() { let _ = File.append("a", "b") }
+fn read_bytes() { let _ = File.read_bytes("a") }
+fn write_bytes() { let _ = File.write_bytes("a", "b".to_bytes()) }
+fn append_bytes() { let _ = File.append_bytes("a", "b".to_bytes()) }
 fn list() { let _ = File.list("a") }
 fn remove() { let _ = File.remove("a") }
 fn make_folder() { let _ = File.make_folder("a") }
@@ -710,6 +713,7 @@ fn others(shop: Shop) {
     let _ = Input.line()
     var list = ["b", "a"]
     list.sort()
+    let _ = "a".to_bytes().to_text()
     let query = sql"a ${1}" + sql"b ${list}" + sql"c ${Color.Red}"
 }
 
@@ -736,11 +740,14 @@ fn main() { }
         "env Env.args",
         "env Env.get",
         "fs File.append",
+        "fs File.append_bytes",
         "fs File.list",
         "fs File.make_folder",
         "fs File.read",
+        "fs File.read_bytes",
         "fs File.remove",
         "fs File.write",
+        "fs File.write_bytes",
         "fs sql.open",
         "net http.get",
         "net http.post",

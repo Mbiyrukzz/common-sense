@@ -12,7 +12,7 @@ use std::rc::{Rc, Weak};
 use cns_bytecode::{ArgsIdx, Files, Function, Instr, Ty};
 
 use crate::channel::Channel;
-use crate::heap::{Given, Handle, Object, Results, Slot, Text, give, object};
+use crate::heap::{Blob, Given, Handle, Object, Results, Slot, Text, give, object};
 use crate::schedule::{MAIN, SHOWN, Schedule, Stopping, TaskId, Waits};
 use crate::word::Word;
 use crate::{Call, Caller, Host, Stop, TrapKind, Vm};
@@ -583,9 +583,10 @@ impl<'m> Vm<'m, '_> {
                 Ty::Int => 0.into(),
                 Ty::Float => 0.0.into(),
                 Ty::Bool => false.into(),
-                Ty::Str | Ty::Collection(_) => {
+                Ty::Str | Ty::Bytes | Ty::Collection(_) => {
                     self.stack.objects[at.base.objects + reg.o()] = match ty {
                         Ty::Collection(ty) => self.empty[ty.idx()].clone(),
+                        Ty::Bytes => Object::Bytes(Blob::new(Vec::new(), &self.meter)?).into(),
                         _ => Object::Text(Text::new(String::new(), &self.meter)?).into(),
                     };
                     continue;

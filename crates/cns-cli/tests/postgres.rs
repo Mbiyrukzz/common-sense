@@ -11,6 +11,8 @@ mod alike;
 mod certificates;
 #[allow(dead_code)]
 mod common;
+#[path = "common/images.rs"]
+mod images;
 #[allow(dead_code)]
 #[path = "common/queries.rs"]
 mod queries;
@@ -47,6 +49,14 @@ fn random_programs_do_the_same_with_sqlite() {
 fn a_value_can_be_the_same_as_null() {
     let Some(server) = server() else { return };
     alike::check_is(server);
+}
+
+#[test]
+fn an_image_goes_through_a_service() {
+    let Some(server) = server() else { return };
+    let database = server.database("image");
+    let open = format!("sql.connect({:?}, tables())", database.url());
+    images::check("image", &open, "bytea", &[]);
 }
 
 // Values and errors.
@@ -206,7 +216,7 @@ no float: NaN
 float: 1.5
 zero: Failed PostgreSQL cannot keep a text with a NUL character
 nothing: Failed expected a text, found null
-bytes: Failed bytea: bytes cannot be read yet
+bytes: Failed expected a text, found bytes
 "#;
     assert_eq!(printed.trim(), expected.trim());
     // What is really there, in the words of the server.

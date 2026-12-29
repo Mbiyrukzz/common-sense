@@ -5,6 +5,7 @@
 //! `cns.h` says, as nothing can check that. The C comes from the compiler, and never from
 //! somebody else.
 
+mod bytes;
 mod calendar;
 mod clock;
 mod decimals;
@@ -286,6 +287,12 @@ pub extern "C-unwind" fn cns_no_memory_at_all() -> ! {
 pub extern "C-unwind" fn cns_no_position(at: i64, size: i64) -> ! {
     let len = size as usize;
     stop(TrapKind::NoSuchPosition { at, len })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C-unwind" fn cns_no_byte(at: i64, size: i64) -> ! {
+    let len = size as usize;
+    stop(TrapKind::NoSuchByte { at, len })
 }
 
 #[unsafe(no_mangle)]

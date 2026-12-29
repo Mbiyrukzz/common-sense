@@ -4,6 +4,7 @@
 use std::marker::PhantomData;
 
 use cns_vm::TrapKind;
+use cns_vm::bytes::MakeBytes;
 use cns_vm::requests::Memory;
 use cns_vm::text::{Counted, MakeList, MakeText};
 
@@ -12,7 +13,7 @@ use crate::hash;
 /// The longest String, in bytes, as in the VM.
 pub const MAX_TEXT: usize = 64 << 20;
 
-/// A String. The bytes come right after it.
+/// A String, or Bytes. The bytes come right after it.
 #[repr(C)]
 pub struct Text {
     refs: i64,
@@ -232,16 +233,9 @@ impl<'a> Str<'a> {
     }
 
     pub fn str(self) -> &'a str {
-        // SAFETY: `new` was promised a String. Its bytes come right after it, `size` says how
-        // many there are, and they never change. They are UTF-8, as they are from the source,
-        // which is, or from a `str`.
-        unsafe {
-            let bytes = (&raw const (*self.text).bytes).cast::<u8>();
-            str::from_utf8_unchecked(std::slice::from_raw_parts(
-                bytes,
-                (*self.text).size as usize,
-            ))
-        }
+        // SAFETY: `new` was promised a String. The bytes of one are UTF-8, as they are from the
+        // source, which is, or from a `str`, or from Bytes that were checked.
+        unsafe { str::from_utf8_unchecked(content(self.text)) }
     }
 
     pub fn counted(self) -> Counted<'a> {
@@ -272,6 +266,56 @@ impl<'a> Str<'a> {
             true => Ok(self.share()),
             false => New.copy(part),
         }
+    }
+}
+
+/// What is in a String or in Bytes.
+///
+/// # Safety
+/// It has to be there, and nobody may free it as long as the result is used.
+unsafe fn content<'a>(text: *const Text) -> &'a [u8] {
+    // SAFETY: the bytes come right after it, `size` says how many there are, and they never change.
+    unsafe {
+        let bytes = (&raw const (*text).bytes).cast::<u8>();
+        std::slice::from_raw_parts(bytes, (*text).size as usize)
+    }
+}
+
+/// Bytes that C hands over.
+#[derive(Clone, Copy)]
+pub struct Blob<'a> {
+    bytes: *const Text,
+    held: PhantomData<&'a Text>,
+}
+
+// SAFETY: C has a pointer to a `cns_text`.
+unsafe impl FromC for Blob<'_> {
+    type Raw = *const Text;
+    unsafe fn from_c(raw: *const Text) -> Self {
+        // SAFETY: the caller promises the same.
+        unsafe { Blob::new(raw) }
+    }
+}
+
+impl<'a> Blob<'a> {
+    /// # Safety
+    /// These have to be Bytes that nobody frees as long as the result is used.
+    pub unsafe fn new(bytes: *const Text) -> Blob<'a> {
+        let held = PhantomData;
+        Blob { bytes, held }
+    }
+
+    pub fn bytes(self) -> &'a [u8] {
+        // SAFETY: `new` was promised that they are there.
+        unsafe { content(self.bytes) }
+    }
+
+    /// Another reference to the same Bytes. If they are UTF-8, it can be used as a String.
+    pub fn share(self) -> *mut Text {
+        let bytes = self.bytes.cast_mut();
+        // SAFETY: there is one thread, and nobody has a reference to the count.
+        unsafe { (*bytes).refs += 1 };
+        bytes
     }
 }
 
@@ -540,21 +584,62 @@ impl Drop for Charge {
     }
 }
 
-/// Makes Strings. The C allocates all objects, and counts them.
+// SAFETY: a List of whole numbers has 64 bits for each, of whatever type they are.
+unsafe impl Item for i64 {}
+
+/// Makes Strings and Bytes. The C allocates all objects, and counts them.
 pub struct New;
 
 impl New {
     /// A String of `size` bytes, which `write` puts there.
     fn with(self, size: usize, write: impl FnOnce(*mut u8)) -> Result<*mut Text, TrapKind> {
-        if size > MAX_TEXT {
-            return Err(TrapKind::StringTooLong);
+        match size > MAX_TEXT {
+            true => Err(TrapKind::StringTooLong),
+            false => Ok(self.room_for(size, write)),
         }
+    }
+
+    fn room_for(self, size: usize, write: impl FnOnce(*mut u8)) -> *mut Text {
         // SAFETY: C makes room for this many bytes, or stops the program. Nobody else knows of
         // them yet.
         let made = unsafe { cns_new_text(size) };
         // SAFETY: the bytes come right after it.
         write(unsafe { (&raw mut (*made).bytes).cast::<u8>() });
-        Ok(made)
+        made
+    }
+
+    /// Bytes for each of these numbers, of which only the lowest bits count.
+    pub fn of_numbers(self, numbers: &[i64]) -> Result<*mut Text, TrapKind> {
+        if numbers.len() > MAX_TEXT {
+            return Err(TrapKind::BytesTooLong);
+        }
+        Ok(self.room_for(numbers.len(), |bytes| {
+            for (i, &number) in numbers.iter().enumerate() {
+                // SAFETY: there is room for one for each.
+                unsafe { bytes.add(i).write(number as u8) };
+            }
+        }))
+    }
+}
+
+impl MakeBytes for New {
+    type Bytes = *mut Text;
+
+    fn bytes(&self, parts: &[&[u8]]) -> Result<*mut Text, TrapKind> {
+        let sizes = parts.iter().map(|part| part.len());
+        let size = sizes.fold(0, usize::saturating_add);
+        if size > MAX_TEXT {
+            return Err(TrapKind::BytesTooLong);
+        }
+        Ok(New.room_for(size, |mut to| {
+            for part in parts {
+                // SAFETY: there is room for all of them, one after the other.
+                unsafe {
+                    std::ptr::copy_nonoverlapping(part.as_ptr(), to, part.len());
+                    to = to.add(part.len());
+                }
+            }
+        }))
     }
 }
 

@@ -26,7 +26,7 @@ mod start;
 
 use certificates::{Certificate, Contents, GOOD, SIGNS, secure, server};
 use cns_system::http1::{Answers, Message, Reader, Step, Wrong};
-use requests::{Random, answer, broken, pieces, written_answer};
+use requests::{Random, answer, broken, is_no_text, pieces, shown, written_answer};
 
 /// What all programs here have.
 const FUNCTIONS: &str = r#"import std/http
@@ -53,7 +53,10 @@ fn show(result: Result<http.Response, http.Error>) -> String {
 fn shown(response: http.Response) -> String {
     var line = "${response.status} "
     for header in response.headers { line += "${header.name}: ${header.value} | " }
-    return to_string(Json.String(line + response.body))
+    if response.body != "" || response.bytes().len() == 0 { return to_string(Json.String(line + response.body)) }
+    var numbers = "bytes"
+    for byte in response.bytes() { numbers += " ${byte}" }
+    return to_string(Json.String(line + numbers))
 }
 
 fn post(url: String) -> String {
@@ -151,7 +154,11 @@ fn line(response: &Response) -> String {
     let headers = response.headers.iter();
     let headers = headers.map(|(name, value)| format!("{name}: {value} | "));
     let headers = headers.collect::<String>();
-    json(&format!("{} {headers}{}", response.status, response.body))
+    json(&format!(
+        "{} {headers}{}",
+        response.status,
+        shown(&response.body)
+    ))
 }
 
 fn ok(body: &str) -> String {
@@ -282,6 +289,9 @@ fn numbered(number: usize) -> (Vec<u8>, bool, String) {
             .any(|(_, value)| value.len() > 65_536);
         let wanted = match is_long {
             true => "BadAnswer: the answer has more than 64 KiB before the body".to_string(),
+            false if is_no_text(&response.headers, &response.body) => {
+                "BadAnswer: the body of the answer is not UTF-8".to_string()
+            }
             false => line(&response),
         };
         return (written.bytes, written.close, wanted);

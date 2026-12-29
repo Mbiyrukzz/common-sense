@@ -1,4 +1,4 @@
-# CSBC and CSVM, version 18
+# CSBC and CSVM, version 19
 
 The instruction set is defined in one table in
 `crates/cns-bytecode/src/instr.rs`. This document covers what the table does not.
@@ -7,8 +7,8 @@ The instruction set is defined in one table in
 
 - Each function has up to 4096 typed registers. A register's type never changes.
 - There are two files of registers, each numbered from 0. Words, `r0` and up, hold
-  an Int, Float or Bool as 64 plain bits. Objects, `o0` and up, refer to a String,
-  List or Map in memory. An instruction works on one file or the other, so the VM
+  an Int, Float or Bool as 64 plain bits. Objects, `o0` and up, refer to a String, Bytes, a
+  List or a Map in memory. An instruction works on one file or the other, so the VM
   never has to find out what a register holds, and overwriting a word frees
   nothing.
 - The first registers of each file hold the arguments.
@@ -101,11 +101,13 @@ The instruction set is defined in one table in
   which only leave a note for `Host`. Functions whose name starts with `%` are not in any report.
 - When all tasks wait and one of them needs the network, the VM waits there. Otherwise it waits with the clock. After
   each turn it looks whether something has arrived.
-- Functions for strings, decimals, dates, times, JSON, files, HTTP and databases are part of the VM, and
+- Functions for strings, Bytes, decimals, dates, times, JSON, files, HTTP and databases are part of the VM, and
   called with `Native`. The table in `crates/cns-bytecode/src/native.rs` lists them with their signatures. A new
   one needs an entry there, but no new instruction. Unlike `Call`, `Native` leaves its
   arguments where they are. A result that may be missing is an Option as described
   above: 0 and the value, or 1 and a zero.
+- Bytes are an object that never changes, like a String, and are shared like one. `==` and the instructions for Lists and Maps work on them as on a
+  String. All the rest is done by native functions, also `bytes[i]`. In a native program, both look the same in memory, so `to_bytes` only gives the text another type.
 - The functions for files give a Result: 0 and the value, or 1 and a FileError. That is an enum with the variants not
   found, not allowed, not text, and failed, which has a String.
 - The functions for the network belong to the task that calls them. `NextRequest` and `Exchange` wait like `Receive`, and
@@ -115,6 +117,8 @@ The instruction set is defined in one table in
   tasks that all wait concern everybody, so these errors always stop the program.
 - What a program sends is copied, and counts as memory until the answer is there or its task is gone. What arrives consists of
   objects of the program from the start.
+- A request or response has its body twice: as a String and as Bytes, and one of them is empty. If what arrives is valid UTF-8, it is the String. When sending, the
+  Bytes only count if the String is empty.
 - A Decimal is two Ints: the upper and lower half of `digits * 64 + places`, where `digits` is the
   number without its point. Any two Ints can be used as one. Those that stand for no
   Decimal count as 0. Arithmetic with Decimals is done by native functions.
@@ -126,8 +130,8 @@ The instruction set is defined in one table in
   collections have these same parts. The verifier checks that for functions that take or
   give one.
 - The VM knows nothing of `sql"..."`. An `Sql` is a struct with a List of texts and one of values, and the functions that put
-  it together are in `crates/cns-syntax/std/sql.cns`. A value there consists of three words and a String: its kind, an Int, a Float
-  and a text, of which one is used.
+  it together are in `crates/cns-syntax/std/sql.cns`. A value there consists of three words and two objects: its kind, an Int, a Float,
+  a text and Bytes, of which one is used.
 
 ## File format
 
@@ -152,7 +156,7 @@ Part, result and register types are two lists each: those of the words, then tho
 of the objects. A register is a u16, with the highest bit set for an object.
 
 Type bytes: 1 Int, 2 Float, 3 Bool, 4 String, 5 collection, followed by its
-index (u16).
+index (u16), 6 Bytes.
 
 A `cns` build reads only its own format version.
 

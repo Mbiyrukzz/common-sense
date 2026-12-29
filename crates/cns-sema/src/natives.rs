@@ -96,7 +96,9 @@ const HOUR: i64 = 60 * MINUTE;
 const DAY: i64 = 24 * HOUR;
 
 use Gives::{Many, Maybe, MaybeJson, MaybeList, MaybeMap, Read, Tried, TriedMany, Value};
-use Type::{Bool, Date, Decimal, Duration, Float, Int, String as Text, Time, Unit};
+use Type::{Bool, Bytes, Date, Decimal, Duration, Float, Int, String as Text, Time, Unit};
+
+const BYTE: Type = Type::Small(Whole::UInt8);
 
 /// The methods of a type of whole numbers.
 macro_rules! around {
@@ -162,6 +164,17 @@ const TEXT: &[Known] = &[
     method("parse_date", Native::ParseDate, &[], Maybe(Date)),
     method("parse_time", Native::ParseTime, &[], Maybe(Time)),
     method("parse_json", Native::ParseJson, &[], Read),
+    method("to_bytes", Native::StringToBytes, &[], Value(Bytes)),
+];
+
+const BYTES: &[Known] = &[
+    method("len", Native::ByteCount, &[], Value(Int)),
+    method("starts_with", Native::BytesStartWith, &[Bytes], Value(Bool)),
+    method("ends_with", Native::BytesEndWith, &[Bytes], Value(Bool)),
+    method("find", Native::FindBytes, &[Bytes], Maybe(Int)),
+    method("slice", Native::SliceBytes, &[Int, Int], Value(Bytes)),
+    method("to_text", Native::BytesToString, &[], Maybe(Text)),
+    method("to_list", Native::BytesToList, &[], Many(BYTE)),
 ];
 
 const DECIMAL: &[Known] = &[
@@ -247,6 +260,19 @@ const ON_FILE: &[Known] = &[
     method("read", Native::ReadFile, &[Text], Tried(Text)),
     method("write", Native::WriteFile, &[Text, Text], Tried(Int)),
     method("append", Native::AppendFile, &[Text, Text], Tried(Int)),
+    method("read_bytes", Native::ReadBytes, &[Text], Tried(Bytes)),
+    method(
+        "write_bytes",
+        Native::WriteBytes,
+        &[Text, Bytes],
+        Tried(Int),
+    ),
+    method(
+        "append_bytes",
+        Native::AppendBytes,
+        &[Text, Bytes],
+        Tried(Int),
+    ),
     method("list", Native::ListFolder, &[Text], TriedMany(Text)),
     method("remove", Native::RemoveFile, &[Text], Tried(Bool)),
     method("make_folder", Native::MakeFolder, &[Text], Tried(Bool)),
@@ -319,6 +345,7 @@ fn methods(ty: Type, types: &Types) -> Option<&'static [Known]> {
     match ty {
         _ if types.is_json(ty) => Some(JSON),
         Type::String => Some(TEXT),
+        Type::Bytes => Some(BYTES),
         Type::Decimal => Some(DECIMAL),
         Type::Date => Some(DATE),
         Type::Time => Some(TIME),

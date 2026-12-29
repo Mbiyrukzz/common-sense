@@ -9,6 +9,7 @@ pub enum Type {
     Int,
     Float,
     Text,
+    Bytes,
 }
 
 /// A value on its way to the database.
@@ -17,6 +18,7 @@ pub enum Value {
     Int(i64),
     Float(f64),
     Text(String),
+    Bytes(Vec<u8>),
     Bool(bool),
     Nothing(Type),
 }
@@ -104,6 +106,7 @@ impl Type {
             Type::Int => "Int",
             Type::Float => "Float",
             Type::Text => "String",
+            Type::Bytes => "Bytes",
         }
     }
 }
@@ -124,8 +127,9 @@ pub struct Program {
 
 impl Program {
     fn any_type(&mut self) -> Type {
+        use Type::*;
         self.random
-            .pick(&[Type::Int, Type::Int, Type::Text, Type::Text, Type::Float])
+            .pick(&[Int, Int, Int, Text, Text, Text, Float, Float, Bytes])
     }
 
     fn value(&mut self, ty: Type) -> Value {
@@ -146,6 +150,15 @@ impl Program {
                 Value::Text(chars.take(length).collect())
             }
             Type::Text => Value::Text(self.random.pick(&TEXTS).to_string()),
+            Type::Bytes if self.random.percent(50) => Value::Bytes(
+                self.random
+                    .pick(&[&[], &[0][..], b"a", b"tea", &[255, 0, 254]])
+                    .to_vec(),
+            ),
+            Type::Bytes => {
+                let length = self.random.below(20);
+                Value::Bytes((0..length).map(|_| self.random.next() as u8).collect())
+            }
         }
     }
 
@@ -175,6 +188,7 @@ impl Program {
                 ("coalesce($, $)", &[Type::Int, Type::Int]),
                 ("instr($, $)", &[Type::Text, Type::Text]),
                 ("($ is null)", &[Type::Float]),
+                ("length($)", &[Type::Bytes]),
                 ("cast($ as int)", &[Type::Float]),
             ],
             Type::Float => &[
@@ -190,6 +204,14 @@ impl Program {
                 ("coalesce($, 'it''s')", &[Type::Text]),
                 ("quote($)", &[Type::Int]),
                 ("hex($)", &[Type::Text]),
+                ("hex($)", &[Type::Bytes]),
+            ],
+            Type::Bytes => &[
+                ("cast($ as blob)", &[Type::Text]),
+                ("substr($, 1, 2)", &[Type::Bytes]),
+                ("coalesce($, x'00Ff')", &[Type::Bytes]),
+                ("nullif($, $)", &[Type::Bytes, Type::Bytes]),
+                ("max($, $)", &[Type::Bytes, Type::Bytes]),
             ],
         };
         let (form, types) = self.random.pick(forms);
@@ -382,14 +404,30 @@ impl Program {
                 let mut fields: Vec<usize> = (0..types.len()).collect();
                 fields.rotate_left(self.random.below(types.len()));
                 fields.truncate(1 + self.random.below(types.len()));
-                let ty = if let [ty] = types {
+                let ty = if let [ty @ (Type::Int | Type::Float | Type::Text)] = types {
                     format!("Option<{}>", ty.name())
                 } else {
                     let list = fields
                         .iter()
                         .map(|&i| format!("r{i}: Option<{}>", types[i].name()));
                     let list = list.collect::<Vec<_>>().join(", ");
-                    writeln!(self.source, "struct R{n}: sql.Row + ToJson {{ {list} }}").unwrap();
+                    // Bytes have no form in JSON, so this has to say what it is.
+                    let of = |&i: &usize| match types[i] {
+                        Type::Bytes => format!("\"r{i}\": numbers(self.r{i})"),
+                        _ => format!("\"r{i}\": to_json(self.r{i})"),
+                    };
+                    let all = fields.iter().map(of).collect::<Vec<_>>().join(", ");
+                    let own = match types.contains(&Type::Bytes) {
+                        true => format!(
+                            "\n fn to_json(self) -> Json {{ return Json.Object([{all}]) }}\n"
+                        ),
+                        false => String::new(),
+                    };
+                    writeln!(
+                        self.source,
+                        "struct R{n}: sql.Row + ToJson {{ {list}{own} }}"
+                    )
+                    .unwrap();
                     format!("R{n}")
                 };
                 let names = fields.iter().map(|i| format!("r{i}")).collect();
@@ -408,12 +446,12 @@ impl Program {
             self.source,
             "fn q{n}(db: sql.Database) {{\n    \
                  let no_Int: List<Int> = []\n    let no_Float: List<Float> = []\n    \
-                 let no_String: List<String> = []\n    \
+                 let no_String: List<String> = []\n    let no_Bytes: List<Bytes> = []\n    \
                  let result: Result<{call}, sql.Error> = db.{func}({source})\n    \
                  match result {{ Ok(found) => print({shown}), Err(error) => print(error) }}\n}}"
         )
         .unwrap();
-        let is_plain = row.is_some_and(|types| types.len() == 1);
+        let is_plain = row.is_some_and(|types| types.len() == 1 && types != [Type::Bytes]);
         let names = names.iter().map(|name: &String| python_text(name));
         let names = names.collect::<Vec<_>>().join(", ");
         self.script.push(format!(
@@ -438,7 +476,14 @@ impl Program {
         program.source += "import std/sql\n\n";
         // The compiler does not know the queries that come from here.
         program.source += "fn unseen(query: take Sql) -> Sql { return query }\n";
-        for ty in ["Int", "Float", "String"] {
+        program.source += "fn numbers(bytes: Option<Bytes>) -> Json {
+    let bytes = match bytes { Some(bytes) => bytes, None => return Json.Null }
+    var all: List<Json> = []
+    for byte in bytes { all.push(to_json(byte)) }
+    return Json.Array(all)
+}
+";
+        for ty in ["Int", "Float", "String", "Bytes"] {
             writeln!(
                 program.source,
                 "fn nothing_{ty}() -> Option<{ty}> {{ return None }}"
@@ -455,6 +500,7 @@ impl Program {
                     Type::Int => "int",
                     Type::Float => "real",
                     Type::Text => "text",
+                    Type::Bytes => "blob",
                 };
                 let rule = match (program.random.below(10), ty) {
                     (0 | 1, _) => " unique".to_string(),
@@ -575,6 +621,14 @@ fn plain_source(value: &Value, ty: Type) -> String {
         Value::Int(int) => int.to_string(),
         Value::Float(float) => format!("{float:?}"),
         Value::Text(text) => format!("\"{}\"", escaped(text)),
+        Value::Bytes(bytes) => {
+            let all = bytes.iter().map(|byte| format!("to_uint8({byte})"));
+            let all = all.collect::<Vec<_>>().join(", ");
+            match bytes.is_empty() {
+                true => "\"\".to_bytes()".to_string(),
+                false => format!("[{all}].to_bytes()"),
+            }
+        }
         Value::Nothing(_) => unreachable!("handled before"),
     }
 }
@@ -598,6 +652,7 @@ fn for_python(query: &Query) -> (String, String) {
             Value::Bool(true) => "True".to_string(),
             Value::Bool(false) => "False".to_string(),
             Value::Text(text) => python_text(text),
+            Value::Bytes(bytes) => format!("bytes({bytes:?})"),
             Value::Nothing(_) => "None".to_string(),
         };
         params += ", ";

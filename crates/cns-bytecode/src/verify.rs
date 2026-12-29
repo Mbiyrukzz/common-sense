@@ -107,7 +107,7 @@ fn check_collections(module: &Module) -> Result<(), &'static str> {
             if !(1..=MAX_PARTS).contains(&key.count().total()) {
                 return Err("key with a wrong number of parts");
             }
-            let is_key = |ty| matches!(ty, Ty::Int | Ty::Bool | Ty::Str);
+            let is_key = |ty| matches!(ty, Ty::Int | Ty::Bool | Ty::Str | Ty::Bytes);
             if !key.iter().all(is_key) || !sorted(module, key) {
                 return Err("this type cannot be the key of a map");
             }
@@ -379,6 +379,9 @@ impl<'m> Checker<'m> {
                 all(&[(dst, Ty::Bool), (a, Ty::Float), (b, Ty::Float)])
             }
             EqBool { dst, a, b } => all(&[(dst, Ty::Bool), (a, Ty::Bool), (b, Ty::Bool)]),
+            EqStr { dst, a, b } if self.reg(a)? == Ty::Bytes => {
+                all(&[(dst, Ty::Bool), (b, Ty::Bytes)])
+            }
             EqStr { dst, a, b } | LtStr { dst, a, b } | LeStr { dst, a, b } => {
                 all(&[(dst, Ty::Bool), (a, Ty::Str), (b, Ty::Str)])
             }
@@ -543,10 +546,11 @@ impl<'m> Checker<'m> {
         Ok(callee)
     }
 
-    /// Collections have no text form.
+    /// Collections and Bytes have no text form.
     fn expect_text(&self, reg: Reg) -> Result<(), String> {
         match self.reg(reg)? {
             Ty::Collection(_) => Err(format!("{reg} is a collection, expected a plain value")),
+            Ty::Bytes => Err(format!("{reg} has no text form")),
             _ => Ok(()),
         }
     }
@@ -615,6 +619,11 @@ impl<'m> Checker<'m> {
                 Kind::Float => Ty::Float,
                 Kind::Bool => Ty::Bool,
                 Kind::Str => Ty::Str,
+                Kind::Bytes => Ty::Bytes,
+                Kind::Ints => {
+                    let parts = self.expect_list_type(reg)?;
+                    return self.expect_same(reg, parts, &Files::sort([Ty::Int]));
+                }
                 Kind::Strs => {
                     let parts = self.expect_list_type(reg)?;
                     return self.expect_same(reg, parts, &Files::sort([Ty::Str]));
@@ -632,7 +641,8 @@ impl<'m> Checker<'m> {
                 }
                 Kind::Cells => {
                     let parts = self.expect_list_type(reg)?;
-                    let wanted = Files::sort([Ty::Int, Ty::Int, Ty::Float, Ty::Str]);
+                    let wanted = [Ty::Int, Ty::Int, Ty::Float, Ty::Str, Ty::Bytes];
+                    let wanted = Files::sort(wanted);
                     return self.expect_same(reg, parts, &wanted);
                 }
             };

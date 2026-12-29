@@ -302,13 +302,13 @@ impl Disk for SimulatedDisk {
         Ok(bytes)
     }
 
-    fn write(&self, path: &str, text: &str) -> Result<u64, FileError> {
+    fn write(&self, path: &str, added: &[u8]) -> Result<u64, FileError> {
         let at = self.own_target(path)?;
-        self.change(at, path, Now::Only(text.as_bytes().to_vec()))?;
-        Ok(text.len() as u64)
+        self.change(at, path, Now::Only(added.to_vec()))?;
+        Ok(added.len() as u64)
     }
 
-    fn append(&self, path: &str, text: &str) -> Result<u64, FileError> {
+    fn append(&self, path: &str, added: &[u8]) -> Result<u64, FileError> {
         let at = self.own_target(path)?;
         let database = match self.changes.borrow().get(&at).map(|change| &change.now) {
             Some(Now::Database(copied)) => Some(Rc::clone(copied)),
@@ -316,12 +316,12 @@ impl Disk for SimulatedDisk {
         };
         if let Some(copied) = database {
             let mut bytes = fs::read(&copied.at).map_err(problem)?;
-            bytes.extend_from_slice(text.as_bytes());
+            bytes.extend_from_slice(added);
             let size = bytes.len() as u64;
             self.change(at, path, Now::Only(bytes))?;
             return Ok(size);
         }
-        self.hold(self.held.get() + text.len())?;
+        self.hold(self.held.get() + added.len())?;
         let size = fs::metadata(&at).ok().map(|about| about.len());
         let mut changes = self.changes.borrow_mut();
         let change = changes.entry(at).or_insert_with(|| Change {
@@ -336,12 +336,12 @@ impl Disk for SimulatedDisk {
             Now::With(bytes) => (size.unwrap_or(0), bytes),
             Now::Only(bytes) => (0, bytes),
             now @ Now::Gone => {
-                *now = Now::Only(text.as_bytes().to_vec());
-                return Ok(text.len() as u64);
+                *now = Now::Only(added.to_vec());
+                return Ok(added.len() as u64);
             }
             Now::Database(_) | Now::Folder => unreachable!("they were handled before"),
         };
-        bytes.extend_from_slice(text.as_bytes());
+        bytes.extend_from_slice(added);
         Ok(before + bytes.len() as u64)
     }
 
@@ -525,8 +525,12 @@ mod tests {
                     let path = format!("{}/{path}", dir.display());
                     match what {
                         0 => disk.read(&path, max).map(|bytes| format!("{bytes:?}")),
-                        1 => disk.write(&path, &text).map(|size| size.to_string()),
-                        2 => disk.append(&path, &text).map(|size| size.to_string()),
+                        1 => disk
+                            .write(&path, text.as_bytes())
+                            .map(|size| size.to_string()),
+                        2 => disk
+                            .append(&path, text.as_bytes())
+                            .map(|size| size.to_string()),
                         3 => disk.list(&path).map(|names| names.join(" ")),
                         4 => disk.make_folder(&path).map(|is_new| is_new.to_string()),
                         _ => disk.remove(&path).map(|there| there.to_string()),
@@ -583,11 +587,11 @@ mod tests {
         let path = std::env::temp_dir().join("cns-disk-full");
         let path = path.to_str().unwrap();
         let full = Err(failed("no space left on the simulated disk"));
-        assert_eq!(disk.write(path, "four"), full);
-        assert_eq!(disk.write(path, "two"), Ok(3));
-        assert_eq!(disk.append(path, "!"), full);
-        assert_eq!(disk.write(path, "1"), Ok(1));
-        assert_eq!(disk.append(path, "23"), Ok(3));
+        assert_eq!(disk.write(path, b"four"), full);
+        assert_eq!(disk.write(path, b"two"), Ok(3));
+        assert_eq!(disk.append(path, b"!"), full);
+        assert_eq!(disk.write(path, b"1"), Ok(1));
+        assert_eq!(disk.append(path, b"23"), Ok(3));
         assert_eq!(disk.remove(path), Ok(true));
         assert_eq!(disk.held.get(), ROOM - 3);
     }

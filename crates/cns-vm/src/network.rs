@@ -5,7 +5,9 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use crate::clock::Clock;
 use crate::faults::{Fault, Faults, Line};
-use crate::http::{Address, MAX_ANSWER_HEAD, MAX_HEAD, Request, Response, SendError};
+use crate::http::{
+    Address, MAX_ANSWER_HEAD, MAX_HEAD, Request, Response, SendError, is_what_it_says,
+};
 
 /// Where a server listens, and what it accepts.
 #[derive(Clone, Debug)]
@@ -189,7 +191,10 @@ impl Listen {
         if request.head_size() > MAX_HEAD {
             return Some(431);
         }
-        (request.body.len() > self.max_body).then_some(413)
+        if request.body.len() > self.max_body {
+            return Some(413);
+        }
+        (!is_what_it_says(&request.headers, &request.body)).then_some(400)
     }
 }
 
@@ -343,9 +348,12 @@ impl Network for SimulatedNetwork {
             if open.only_head {
                 response.body.clear();
             }
-            let result = match response.head_size() > MAX_ANSWER_HEAD {
-                true => Err(SendError::head_too_large()),
-                false => Ok(response),
+            let result = if response.head_size() > MAX_ANSWER_HEAD {
+                Err(SendError::head_too_large())
+            } else if !is_what_it_says(&response.headers, &response.body) {
+                Err(SendError::not_text())
+            } else {
+                Ok(response)
             };
             state.answer(id, result, open.fault);
         }

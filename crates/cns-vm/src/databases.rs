@@ -203,6 +203,7 @@ pub enum Value {
     Bool(bool),
     Decimal(String),
     Text(String),
+    Bytes(Vec<u8>),
     /// As in `2026-12-24`.
     Date(String),
     /// In microseconds since the start of 1970, in UTC.
@@ -293,11 +294,12 @@ pub fn outcome(
 /// A value as a program has it, see `Cell` in `std/sql.cns`: its kind, and then the parts that a
 /// value of any kind could have.
 #[derive(Clone, Copy, Debug)]
-pub struct Cell<T> {
+pub struct Cell<T, B> {
     pub kind: i64,
     pub int: i64,
     pub float: f64,
     pub text: T,
+    pub bytes: B,
 }
 
 impl Value {
@@ -307,16 +309,17 @@ impl Value {
             Value::Decimal(text) | Value::Text(text) | Value::Date(text) | Value::Json(text) => {
                 OBJECT + text.len()
             }
+            Value::Bytes(bytes) => OBJECT + bytes.len(),
             Value::Time(_) => OBJECT + calendar::time_text(0).len(),
             _ => 0,
         };
-        // Three words and an object.
-        4 * SLOT + text
+        // Three words and two objects.
+        5 * SLOT + text
     }
 
     /// From the parts that a program has. These can be anything if it was not made by the
     /// compiler.
-    pub fn from_cell(cell: Cell<&str>) -> Value {
+    pub fn from_cell(cell: Cell<&str, &[u8]>) -> Value {
         let text = || cell.text.to_string();
         match cell.kind {
             1 => Value::Int(cell.int),
@@ -329,17 +332,19 @@ impl Value {
             8 => Value::Json(text()),
             // One in another is not worth a thought.
             9 => Value::Empty(Box::new(Value::from_cell(Cell {
-                kind: cell.int.min(8),
+                kind: if cell.int == 9 { 0 } else { cell.int },
                 int: 0,
                 float: 0.0,
                 text: "",
+                bytes: &[],
             }))),
+            10 => Value::Bytes(cell.bytes.to_vec()),
             _ => Value::Null,
         }
     }
 
-    /// The other way round. Has no text if a program should have an empty one there.
-    pub fn cell(&self) -> Cell<Option<Cow<'_, str>>> {
+    /// The other way round. Has no text and no bytes if a program should have empty ones there.
+    pub fn cell(&self) -> Cell<Option<Cow<'_, str>>, Option<&[u8]>> {
         let (kind, int, float) = match self {
             Value::Null | Value::Empty(_) => (0, 0, 0.0),
             Value::Int(int) => (1, *int, 0.0),
@@ -350,6 +355,7 @@ impl Value {
             Value::Date(_) => (6, 0, 0.0),
             Value::Time(_) => (7, 0, 0.0),
             Value::Json(_) => (8, 0, 0.0),
+            Value::Bytes(_) => (10, 0, 0.0),
         };
         let text = match self {
             Value::Decimal(text) | Value::Text(text) | Value::Date(text) | Value::Json(text) => {
@@ -358,11 +364,16 @@ impl Value {
             Value::Time(time) => Some(Cow::Owned(calendar::time_text(*time))),
             _ => None,
         };
+        let bytes = match self {
+            Value::Bytes(bytes) => Some(&**bytes),
+            _ => None,
+        };
         Cell {
             kind,
             int,
             float,
             text,
+            bytes,
         }
     }
 }

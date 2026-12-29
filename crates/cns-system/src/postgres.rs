@@ -20,7 +20,7 @@ use crate::servers::{
     Connection, Described, Description, Gives, Place, Prepared, Target, Wrong, WrongKind,
     check_wants, dial, not_sent, our_query, why,
 };
-use crate::sql::{Dialect, failed, in_step, new_steps};
+use crate::sql::{Dialect, TEXT_TOO_LONG, TOO_MANY_BYTES, failed, in_step, new_steps};
 use crate::wire::{Broken, PIECE, Parts, Watch, Wire};
 
 const VERSION: i32 = 3 << 16;
@@ -53,6 +53,7 @@ const SETTINGS: &str = "\
     set standard_conforming_strings = on; \
     set datestyle = 'ISO, YMD'; \
     set intervalstyle = 'postgres'; \
+    set bytea_output = 'hex'; \
     set timezone = 'UTC'; \
     set extra_float_digits = 3; \
     set client_min_messages = 'warning'; \
@@ -165,11 +166,24 @@ impl Batch {
     fn query(&mut self, text: &str, values: &[Cow<Value>], most: i32) {
         self.parse(text, values);
         self.add(b'B', |bytes| {
-            // No names, and everything as text.
-            bytes.extend([0, 0, 0, 0]);
-            bytes.extend((values.len() as u16).to_be_bytes());
+            // No names.
+            bytes.extend([0, 0]);
+            // Everything as text, except Bytes.
+            let count = (values.len() as u16).to_be_bytes();
+            let is_bytes = |value: &Cow<Value>| matches!(**value, Value::Bytes(_));
+            match values.iter().any(is_bytes) {
+                true => {
+                    bytes.extend(count);
+                    bytes.extend(values.iter().flat_map(|value| [0, is_bytes(value).into()]));
+                }
+                false => bytes.extend([0, 0]),
+            }
+            bytes.extend(count);
             for value in values {
-                add_sized(bytes, false, |bytes| bytes.extend(in_text(value).bytes()));
+                add_sized(bytes, false, |bytes| match &**value {
+                    Value::Bytes(value) => bytes.extend(value),
+                    value => bytes.extend(in_text(value).bytes()),
+                });
             }
             bytes.extend([0, 0]);
         });
@@ -206,11 +220,15 @@ impl Batch {
     }
 }
 
+/// The number of the type `bytea`.
+const BYTES: u32 = 17;
+
 /// The number of a type. For a text, there is none: the server then does the same as if it was
 /// in the query in quotes. So it also fits for a `uuid` or an enum.
 fn type_of(value: &Value) -> u32 {
     match value {
         Value::Bool(_) => 16,
+        Value::Bytes(_) => BYTES,
         Value::Int(_) => 20,
         Value::Float(_) => 701,
         Value::Date(_) => 1082,
@@ -231,13 +249,34 @@ fn in_text(value: &Value) -> Cow<'_, str> {
             Cow::Borrowed(text)
         }
         Value::Null | Value::Empty(_) => unreachable!("these are in the query itself"),
+        Value::Bytes(_) => unreachable!("these are never sent as text"),
     }
 }
 
+/// Reads bytes as in `\x00ff`.
+fn from_hex(text: &[u8]) -> Option<Vec<u8>> {
+    let digit = |digit: u8| char::from(digit).to_digit(16);
+    let (pairs, rest) = text.strip_prefix(b"\\x")?.as_chunks();
+    let bytes = pairs.iter().map(|&[first, second]| {
+        // Two digits always fit.
+        Some((digit(first)? << 4 | digit(second)?) as u8)
+    });
+    bytes.collect::<Option<_>>().filter(|_| rest.is_empty())
+}
+
 /// What a value is, as the server has written it.
-fn read_value(kind: u32, bytes: &[u8]) -> Result<Value, &'static str> {
-    if kind == 17 {
-        return Err("bytes cannot be read yet");
+fn read_value(kind: u32, bytes: &[u8], max: usize) -> Result<Value, &'static str> {
+    if kind == BYTES {
+        // Each of them has two digits, after the `\x`.
+        return match bytes.len() / 2 > max.saturating_add(1) {
+            true => Err(TOO_MANY_BYTES),
+            false => from_hex(bytes)
+                .map(Value::Bytes)
+                .ok_or("these bytes are written in an unknown way"),
+        };
+    }
+    if bytes.len() > max {
+        return Err(TEXT_TOO_LONG);
     }
     let text = std::str::from_utf8(bytes).map_err(|_| "this text is not UTF-8")?;
     let owned = || text.to_string();
@@ -259,7 +298,7 @@ fn read_value(kind: u32, bytes: &[u8]) -> Result<Value, &'static str> {
 fn gives(kind: u32) -> Gives {
     match kind {
         16 => Gives::Bool,
-        17 => Gives::Bytes,
+        BYTES => Gives::Bytes,
         20 | 21 | 23 | 26 => Gives::Int,
         700 | 701 => Gives::Float,
         1082 => Gives::Date,
@@ -469,13 +508,7 @@ impl Outcome {
         for (i, &kind) in self.kinds.iter().take(count).enumerate() {
             let value = match parts.long()? {
                 u32::MAX => Ok(Value::Null),
-                size => {
-                    let bytes = parts.take(size as usize)?;
-                    match bytes.len() > query.max_text {
-                        true => Err("this text is longer than a String can be"),
-                        false => read_value(kind, bytes),
-                    }
-                }
+                size => read_value(kind, parts.take(size as usize)?, query.max_text),
             };
             match value {
                 Ok(value) => {
@@ -1299,6 +1332,17 @@ mod tests {
         assert!(!scram.is_right);
         assert!(scram.check("v=6rriTRBi23WpRR/wtup+mMhUZUn/dB5nLTJRsjl95G4="));
         assert!(scram.is_right);
+    }
+
+    #[test]
+    fn bytes_are_read_from_their_digits() {
+        let every: Vec<u8> = (0..=u8::MAX).collect();
+        let digits: String = every.iter().map(|byte| format!("{byte:02x}")).collect();
+        assert_eq!(from_hex(format!("\\x{digits}").as_bytes()), Some(every));
+        assert_eq!(from_hex(b"\\x"), Some(vec![]));
+        for wrong in ["", "00", "\\x0", "\\x001", "\\x0g", "\\x+1", "\\000"] {
+            assert_eq!(from_hex(wrong.as_bytes()), None, "{wrong}");
+        }
     }
 
     #[test]

@@ -297,7 +297,7 @@ Each is finished with its tests and a part in the language reference before the 
 
 1. **[Functions as values](language.md#functions-as-values).** *Done.* *Test:* random programs that call through values do the same in the VM and natively, and effects are found through them.
 2. **[Small numbers, `Float32` and bits](language.md#small-numbers).** *Done.* *Test:* random calculations of all types are the same as constants, in the VM, natively, and in Rust.
-3. **Bytes:** files, HTTP and databases, in real and simulated runs. *Test:* all 256 bytes arrive as they were, everywhere. An image goes through a service and SQLite, PostgreSQL and MySQL.
+3. **[Bytes](language.md#bytes):** files, HTTP and databases, in real and simulated runs. *Done.* *Test:* all 256 bytes arrive as they were, everywhere. An image goes through a service and SQLite, PostgreSQL and MySQL.
 4. **Arrays and `Layout`.** *Test:* random structs have the same size and places as in C, as GCC sees them.
 5. **Calls to C, `unsafe`, the effect `raw`, and `cns run --native`.** *Test:* a C file gets and gives back values of all types. **The game:** its rules run with 1,000 seeds, and SDL draws it
    without a screen, so that its pictures can be compared. A change to it shows in less than a second.

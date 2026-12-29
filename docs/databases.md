@@ -316,7 +316,6 @@ for effects](effects.md) says, where databases are a part of `net`.
 
 - It does not make objects out of tables, and writes no queries. SQL is a good language for that already.
 - Queries for a server are only [checked when compiling](queries.md#postgresql-and-mysql) if `--database` names one for tests. Otherwise, a wrong name in one is a `Failed` when it runs.
-- Images and other bytes need a type that does not exist yet.
 - Rows arrive all at once, not as a stream.
 - `current_timestamp` in SQLite is a text that a Time does not read, `2026-12-24 09:30:00`. The program can give the Time.
 - With SQLite, only one computer can use the database.
@@ -449,5 +448,5 @@ JSON](json.md#steps) comes before them.
 From the first step on, the types, errors and `Sql` are made for all three, and the tests of step 1 already compare what each of
 them would be sent.
 
-Checking queries when compiling has [its own design](queries.md). Left for later: bytes, streams of rows, transactions that only read, MariaDB, and a program
+Checking queries when compiling has [its own design](queries.md). [Bytes](language.md#bytes) came later. Left for later: streams of rows, transactions that only read, MariaDB, and a program
 that ends at a random moment in a simulated run and starts again.

@@ -22,7 +22,7 @@ mod requests;
 mod start;
 
 use cns_system::http1::{Reader, Step};
-use requests::{MAX_BODY, Random, STATUSES, broken, pieces, request, written};
+use requests::{MAX_BODY, Random, STATUSES, broken, pieces, request, shown, written};
 
 /// A folder with a program in it.
 fn folder(name: &str, source: &str) -> PathBuf {
@@ -217,7 +217,7 @@ impl Answers {
         while self.bytes.len() < end {
             assert!(self.read(), "the body is not all there");
         }
-        answer.body = String::from_utf8(self.bytes[start..end].to_vec()).unwrap();
+        answer.body = shown(&self.bytes[start..end]);
         self.bytes.drain(..end);
         Some(answer)
     }
@@ -267,6 +267,9 @@ struct Echo: http.Service {
             }
         }
         if status == 204 || status == 304 { return http.Response.new(status).with_header("X-None", "ü") }
+        if request.body == "" && request.bytes().len() > 0 {
+            return http.bytes(status, "image/x-back", request.bytes()).with_header("X-Size", "${request.bytes().len()}")
+        }
         var headers: List<Json> = []
         for header in request.headers {
             headers.push(Json.Array([Json.String(header.name), Json.String(header.value)]))
@@ -328,7 +331,15 @@ fn ask(json: Json) -> String {
         let header = list(header)
         request.headers.push(http.Header { name: text(header[0]), value: text(header[1]) })
     }
-    request.body = text(parts[3])
+    match parts[3] {
+        Array(numbers) => {
+            var bytes: List<UInt8> = []
+            for number in numbers { bytes.push(match number.int() { Some(n) => to_uint8(n), None => to_uint8(0) }) }
+            let kind = match request.header("content-type") { Some(kind) => kind, None => "?" }
+            request = request.with_bytes(kind, bytes.to_bytes())
+        }
+        _ => request.body = text(parts[3])
+    }
     match http.send(request, Duration.seconds(5)) {
         Ok(response) => {
             var line = "${response.status} "
@@ -336,7 +347,10 @@ fn ask(json: Json) -> String {
                 // Only real servers add this.
                 if header.name != "date" { line += "${header.name}: ${header.value} | " }
             }
-            return line + response.body
+            if response.body != "" || response.bytes().len() == 0 { return line + response.body }
+            line += "bytes"
+            for byte in response.bytes() { line += " ${byte}" }
+            return line
         }
         Err(error) => return "${error}"
     }
@@ -385,7 +399,11 @@ fn sent(requests: &[Request], flags: &[&str], port: u16) -> Vec<String> {
         let headers = headers.map(|(name, value)| format!("[{}, {}]", json(name), json(value)));
         let headers = headers.collect::<Vec<_>>().join(", ");
         let (method, url) = (json(&request.method), json(&request.url));
-        format!("[{method}, {url}, [{headers}], {}]", json(&request.body))
+        let body = match str::from_utf8(&request.body) {
+            Ok(text) => json(text),
+            Err(_) => format!("{:?}", request.body),
+        };
+        format!("[{method}, {url}, [{headers}], {body}]")
     });
     let requests = requests.collect::<Vec<_>>().join(",\n");
     let source = echo(SEND).replace("PORT", &port.to_string());
@@ -414,6 +432,9 @@ fn for_many(count: usize, test: impl Fn(usize) + Sync) {
     });
 }
 
+/// The answers that the server gives without the program.
+const REFUSED: [&str; 3] = ["400", "413", "431"];
+
 #[test]
 fn the_answers_are_the_same_as_in_a_simulated_run() {
     const ALL: usize = 4_000;
@@ -422,7 +443,7 @@ fn the_answers_are_the_same_as_in_a_simulated_run() {
     assert_eq!(wanted.len(), ALL);
     let refused = wanted
         .iter()
-        .filter(|line| *line == "413 " || *line == "431 ");
+        .filter(|line| REFUSED.contains(&line.trim_end()));
     let refused = refused.count();
     assert!(refused > 100 && refused < ALL / 5, "{refused}");
     for code in STATUSES {
@@ -452,7 +473,7 @@ fn the_answers_are_the_same_as_in_a_simulated_run() {
                 let line = answer.line();
                 assert_eq!(line.trim_end(), wanted.trim_end(), "{request:?}");
                 next += 1;
-                let is_refused = [413, 431].contains(&answer.status);
+                let is_refused = REFUSED.contains(&line.trim_end());
                 assert_eq!(answer.header("connection"), is_refused.then_some("close"));
                 if is_refused {
                     answers.end();

@@ -4,6 +4,7 @@
 //! objects to be of the right kind, but verification guarantees that this never
 //! fails. What a word is does not even get checked, see [`Word`].
 
+pub mod bytes;
 pub mod calendar;
 mod channel;
 mod clock;
@@ -46,7 +47,7 @@ pub use cns_bytecode::Pos;
 pub use database_faults::DatabasesWithFaults;
 use databases::Link;
 pub use databases::{Answer, Databases, Done, NoDatabases, Query, Refused, SqlError, Value, Wants};
-pub use disk::{Disk, FileError, NoDisk, read_text};
+pub use disk::{Disk, FileError, NoDisk, read_bytes, read_text};
 pub use faults::Line;
 use heap::{Given, Handle, Key, List, Map, Meter, Object, Slot, Text, give, object};
 pub use heap::{float_order, part_of_list};
@@ -128,6 +129,7 @@ pub enum TrapKind {
     StackOverflow,
     NotAnInt,
     StringTooLong,
+    BytesTooLong,
     BudgetSpent,
     Output(io::Error),
     NoSuchPosition {
@@ -146,6 +148,16 @@ pub enum TrapKind {
         start: i64,
         end: i64,
         len: i64,
+    },
+    /// The same for Bytes, and for one of them.
+    NoSuchBytes {
+        start: i64,
+        end: i64,
+        len: usize,
+    },
+    NoSuchByte {
+        at: i64,
+        len: usize,
     },
     EmptyPattern,
     DecimalOverflow,
@@ -202,13 +214,15 @@ impl TrapKind {
             TrapKind::DivideByZero => "R0002",
             TrapKind::StackOverflow => "R0003",
             TrapKind::NotAnInt => "R0004",
-            TrapKind::StringTooLong => "R0005",
+            TrapKind::StringTooLong | TrapKind::BytesTooLong => "R0005",
             TrapKind::BudgetSpent => "R0006",
             TrapKind::Output(_) => "R0007",
-            TrapKind::NoSuchPosition { .. } => "R0008",
+            TrapKind::NoSuchPosition { .. } | TrapKind::NoSuchByte { .. } => "R0008",
             TrapKind::NoSuchKey => "R0009",
             TrapKind::OutOfMemory => "R0010",
-            TrapKind::NoSuchSlice { .. } | TrapKind::NoSuchPart { .. } => "R0011",
+            TrapKind::NoSuchSlice { .. }
+            | TrapKind::NoSuchPart { .. }
+            | TrapKind::NoSuchBytes { .. } => "R0011",
             TrapKind::EmptyPattern => "R0012",
             TrapKind::DecimalOverflow => "R0013",
             TrapKind::NoSuchPlaces { .. } => "R0014",
@@ -239,6 +253,7 @@ impl fmt::Display for TrapKind {
             TrapKind::StackOverflow => "too many nested calls",
             TrapKind::NotAnInt => "this number does not fit in an Int",
             TrapKind::StringTooLong => "string is too long",
+            TrapKind::BytesTooLong => "these are too many bytes",
             TrapKind::BudgetSpent => "execution budget is spent",
             TrapKind::Output(error) => return write!(f, "cannot write output: {error}"),
             TrapKind::NoSuchPosition { at, len } => {
@@ -260,6 +275,14 @@ impl fmt::Display for TrapKind {
                     f,
                     "cannot take {start} to {end} out of a List of {len} element{plural}"
                 );
+            }
+            TrapKind::NoSuchByte { at, len } => {
+                let plural = if *len == 1 { "" } else { "s" };
+                return write!(f, "no byte {at} in {len} byte{plural}");
+            }
+            TrapKind::NoSuchBytes { start, end, len } => {
+                let plural = if *len == 1 { "" } else { "s" };
+                return write!(f, "cannot take {start} to {end} out of {len} byte{plural}");
             }
             TrapKind::EmptyPattern => "the String to look for is empty",
             TrapKind::DecimalOverflow => "the result has too many digits for a Decimal",
@@ -679,7 +702,7 @@ impl<'m> Vm<'m, '_> {
                 Instr::LeFloat { dst, a, b } => binary!(dst, a, b, float, |a, b| a <= b),
                 Instr::EqBool { dst, a, b } => binary!(dst, a, b, bool, |a, b| a == b),
                 Instr::EqStr { dst, a, b } => {
-                    let same = object(&objs[a.o()]).str() == object(&objs[b.o()]).str();
+                    let same = object(&objs[a.o()]).bytes() == object(&objs[b.o()]).bytes();
                     regs[dst.w()] = same.into();
                 }
                 Instr::LtStr { dst, a, b } => {

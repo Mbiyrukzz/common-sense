@@ -268,6 +268,9 @@ impl Hints {
                 (Value::Int(value), Some(Value::Int(int))) => *value = int.saturating_add(by),
                 (Value::Float(value), Some(Value::Float(float))) => *value = float + by as f64,
                 (Value::Text(value), Some(Value::Text(text))) if by == 0 => value.clone_from(text),
+                (Value::Bytes(value), Some(Value::Bytes(bytes))) if by == 0 => {
+                    value.clone_from(bytes);
+                }
                 _ => {}
             }
         }
@@ -397,6 +400,17 @@ impl Token {
     }
 }
 
+/// What `x'00ff'` stands for.
+fn from_hex(digits: &str) -> Vec<u8> {
+    let (pairs, _) = digits.as_bytes().as_chunks();
+    let digit = |digit: u8| char::from(digit).to_digit(16).unwrap_or(0);
+    let bytes = pairs.iter();
+    // Two digits always fit.
+    bytes
+        .map(|&[a, b]| (digit(a) << 4 | digit(b)) as u8)
+        .collect()
+}
+
 /// Takes the texts of a query apart. Between two of them is a `${...}`, and none of these is in a text or comment.
 pub fn tokens(texts: &[&str]) -> Vec<Token> {
     let mut tokens = Vec::new();
@@ -438,6 +452,11 @@ pub fn tokens(texts: &[&str]) -> Vec<Token> {
                         tokens.push(Token::Value(value));
                     }
                     length
+                }
+                'x' | 'X' if rest[1..].starts_with('\'') => {
+                    let digits = rest[2..].split('\'').next().unwrap_or_default();
+                    tokens.push(Token::Value(Value::Bytes(from_hex(digits))));
+                    (digits.len() + 3).min(rest.len())
                 }
                 c if c.is_alphanumeric() || c == '_' => {
                     let is_in = |c: char| c.is_alphanumeric() || c == '_';

@@ -72,7 +72,7 @@ fn work() -> Result<Int, sql.Error> {
     failure(db, sql"select 1, 2", int)     // expect: this needs a struct with `sql.Row`, as there are 2 columns
     failure(db, sql"select 1.5", int)      // expect: expected a whole number, found a number with a point
     failure(db, sql"select 'secret'", int) // expect: expected a whole number, found a text
-    failure(db, sql"select x'00'", int)    // expect: x'00': bytes cannot be read yet
+    failure(db, sql"select x'00'", int)    // expect: expected a whole number, found bytes
     let text: Option<String> = None
     failure(db, sql"select 1", text) // expect: expected a text, found a whole number
     let truth: Option<Bool> = None

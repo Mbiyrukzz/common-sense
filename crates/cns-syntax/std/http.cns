@@ -11,10 +11,13 @@ pub struct Request {
     method: String
     url: String
     headers: List<Header>
+    // Empty if what came is no text. `bytes` always gives what is there.
     body: String
+    // Only used if `body` is empty.
+    private others: Bytes
 
     pub fn new(method: String, url: String) -> Request {
-        return Request { method: method, url: url, headers: [], body: "" }
+        return Request { method: method, url: url, headers: [], body: "", others: "".to_bytes() }
     }
 
     // In the path, `_` stands for any one part.
@@ -40,9 +43,20 @@ pub struct Request {
         return request
     }
 
+    // The body as it came.
+    pub fn bytes(self) -> Bytes { return all_of(self.body, self.others) }
+
     pub fn with_json<T: ToJson>(take self, value: T) -> Request {
         var request = self.with_header("content-type", "application/json")
         request.body = to_string(to_json(value))
+        return request
+    }
+
+    // `kind` says what they are, such as `image/png`.
+    pub fn with_bytes(take self, kind: String, bytes: Bytes) -> Request {
+        var request = self.with_header("content-type", kind)
+        request.body = ""
+        request.others = bytes
         return request
     }
 }
@@ -50,11 +64,15 @@ pub struct Request {
 pub struct Response {
     status: Int
     headers: List<Header>
+    // These are as in a request.
     body: String
+    private others: Bytes
 
     pub fn new(status: Int) -> Response {
-        return Response { status: status, headers: [], body: "" }
+        return Response { status: status, headers: [], body: "", others: "".to_bytes() }
     }
+
+    pub fn bytes(self) -> Bytes { return all_of(self.body, self.others) }
 
     pub fn is_ok(self) -> Bool {
         return self.status >= 200 && self.status <= 299
@@ -79,9 +97,21 @@ pub fn json<T: ToJson>(status: Int, value: T) -> Response {
     return with_body(status, "application/json", to_string(to_json(value)))
 }
 
+// `kind` says what they are, such as `image/png`.
+pub fn bytes(status: Int, kind: String, bytes: Bytes) -> Response {
+    var response = with_body(status, kind, "")
+    response.others = bytes
+    return response
+}
+
 fn with_body(status: Int, kind: String, body: String) -> Response {
     let headers = [Header { name: "content-type", value: kind }]
-    return Response { status: status, headers: headers, body: body }
+    return Response { status: status, headers: headers, body: body, others: "".to_bytes() }
+}
+
+fn all_of(body: String, others: Bytes) -> Bytes {
+    if body == "" { return others }
+    return body.to_bytes()
 }
 
 fn find(headers: List<Header>, name: String) -> Option<String> {
@@ -151,7 +181,7 @@ fn handle<S: Service>(service: S, id: Int) {
     match take_request(id) {
         Some(request) => {
             let response = service.answer(request)
-            give_response(id, response.status, response.headers, response.body)
+            give_response(id, response.status, response.headers, response.body, response.others)
         }
         // It had to wait for too long, and was answered without the program.
         None => {}
@@ -168,7 +198,7 @@ fn next_request(server: Int) -> Option<Int>
 // task, or in those it starts, ends only the request.
 fn take_request(id: Int) -> Option<Request>
 
-fn give_response(id: Int, status: Int, headers: List<Header>, body: String)
+fn give_response(id: Int, status: Int, headers: List<Header>, body: String, others: Bytes)
 
 // Sending requests
 
@@ -195,10 +225,10 @@ pub fn post<T: ToJson>(url: String, value: T) -> Result<Response, Error> {
 }
 
 pub fn send(request: Request, at_most: Duration) -> Result<Response, Error> {
-    return exchange(request.method, request.url, request.headers, request.body, at_most)
+    return exchange(request.method, request.url, request.headers, request.body, request.others, at_most)
 }
 
-fn exchange(method: String, url: String, headers: List<Header>, body: String, at_most: Duration) -> Result<Response, Error>
+fn exchange(method: String, url: String, headers: List<Header>, body: String, others: Bytes, at_most: Duration) -> Result<Response, Error>
 
 // URLs
 

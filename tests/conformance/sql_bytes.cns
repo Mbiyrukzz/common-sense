@@ -1,0 +1,55 @@
+// Bytes in a database.
+
+import std/sql
+
+struct Picture: sql.Row {
+    name: String
+    data: Bytes
+    small: Option<Bytes>
+}
+
+fn every() -> Bytes {
+    var list: List<UInt8> = []
+    for i in 0..256 { list.push(to_uint8(i)) }
+    return list.to_bytes()
+}
+
+fn failure<T: sql.Row>(db: sql.Database, query: Sql, like: Option<T>) {
+    let found: Result<List<T>, sql.Error> = db.all(query)
+    match found { Ok(_) => print("?"), Err(error) => print(error) }
+}
+
+fn main() -> Result<Int, sql.Error> {
+    let db = sql.memory([sql"create table pictures (name text primary key, data blob not null, small blob) strict"])?
+    let all = every()
+    let nobody: Option<Bytes> = None
+    db.run(sql"insert into pictures (name, data, small) values (${"all"}, ${all}, ${Some(all.slice(254, 256))})")?
+    db.run(sql"insert into pictures (name, data, small) values (${"none"}, ${"".to_bytes()}, ${nobody})")?
+    db.run(sql"insert into pictures (name, data) values (${"text"}, ${"Größe".to_bytes()})")?
+    let pictures: List<Picture> = db.all(sql"select * from pictures order by name")?
+    for picture in pictures {
+        let small = match picture.small { Some(bytes) => "${bytes.len()}", None => "no" }
+        print("${picture.name} ${picture.data.len()} ${small}")
+    }
+    // expect: all 256 2
+    // expect: none 0 no
+    // expect: text 7 no
+    print(pictures[0].data == all) // expect: true
+    let wanted = [all, "x".to_bytes()]
+    let names: List<String> = db.all(sql"select name from pictures where data in ${wanted}")?
+    print(names.join(" ")) // expect: all
+    let nothing: List<Bytes> = []
+    let count: Option<Int> = db.first(sql"select count(*) from pictures where data in ${nothing}")?
+    match count { Some(count) => print(count), None => print("?") } // expect: 0
+    let size: Option<Int> = db.first(sql"select length(data) from pictures where data = ${all}")?
+    match size { Some(size) => print(size), None => print("?") } // expect: 256
+    let written: Option<Bytes> = db.first(sql"select x'00ff7f'")?
+    match written { Some(bytes) => print("${bytes[0]} ${bytes[1]} ${bytes[2]}"), None => print("?") } // expect: 0 255 127
+    let none: Option<Bytes> = None
+    failure(db, sql"select 'a text'", none) // expect: expected bytes, found a text
+    let word: Option<String> = None
+    failure(db, sql"select x'41'", word) // expect: expected a text, found bytes
+    let day: Option<Date> = None
+    failure(db, sql"select x'41'", day) // expect: expected a date such as 2026-12-24, found bytes
+    return Ok(0)
+}

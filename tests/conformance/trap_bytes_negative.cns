@@ -1,0 +1,7 @@
+fn main() {
+    let bytes = "abc".to_bytes()
+    var last = -1
+    for i in 0..bytes.len() { last = i }
+    print(bytes[last])     // expect: 99
+    print(bytes[last - 3]) // expect-trap: R0008
+}

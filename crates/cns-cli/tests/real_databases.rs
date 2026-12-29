@@ -5,6 +5,8 @@
 
 #[allow(dead_code)]
 mod common;
+#[path = "common/images.rs"]
+mod images;
 #[path = "common/start.rs"]
 mod start;
 
@@ -796,6 +798,13 @@ fn main() {
                     / 200 1 true\n205\n";
     assert_eq!((code, out.as_str()), (0, expected), "{err}");
     assert_eq!(files(&dir), ["a.db"]);
+}
+
+#[test]
+fn an_image_goes_through_a_service() {
+    let open = r#"sql.open("a.db", tables())"#;
+    images::check("image", open, "blob", &[]);
+    images::check("image_simulated", open, "blob", &["--seed", "1"]);
 }
 
 /// SQLite can only use the log again if nobody reads for a moment. Here, somebody always does.

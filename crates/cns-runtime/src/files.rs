@@ -5,10 +5,11 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use cns_system::files::RealDisk;
+use cns_vm::bytes::MakeBytes;
 use cns_vm::text::{MakeList, MakeText};
-use cns_vm::{Disk, FileError, read_text};
+use cns_vm::{Disk, FileError, read_bytes, read_text};
 
-use crate::objects::{List, ListKind, New, NewList, Str, Text, for_c};
+use crate::objects::{Blob, List, ListKind, New, NewList, Str, Text, for_c};
 use crate::or_stop;
 
 thread_local! {
@@ -78,13 +79,33 @@ for_c! {
     fn cns_write_file(
         path: Str, text: Str, is_error: &mut i64, size: &mut i64, why: &mut *mut Text,
     ) {
-        give_size(disk().write(path.str(), text.str()), is_error, size, why);
+        give_size(disk().write(path.str(), text.str().as_bytes()), is_error, size, why);
     }
 
     fn cns_append_file(
         path: Str, text: Str, is_error: &mut i64, size: &mut i64, why: &mut *mut Text,
     ) {
-        give_size(disk().append(path.str(), text.str()), is_error, size, why);
+        give_size(disk().append(path.str(), text.str().as_bytes()), is_error, size, why);
+    }
+
+    fn cns_read_bytes(
+        path: Str, is_error: &mut i64, kind: &mut i64, bytes: &mut *mut Text, why: &mut *mut Text,
+    ) {
+        let found = or_stop(read_bytes(&*disk(), path.str(), &New));
+        let found = give_error(found, is_error, kind, why);
+        *bytes = found.unwrap_or_else(|| or_stop(New.bytes(&[])));
+    }
+
+    fn cns_write_bytes(
+        path: Str, bytes: Blob, is_error: &mut i64, size: &mut i64, why: &mut *mut Text,
+    ) {
+        give_size(disk().write(path.str(), bytes.bytes()), is_error, size, why);
+    }
+
+    fn cns_append_bytes(
+        path: Str, bytes: Blob, is_error: &mut i64, size: &mut i64, why: &mut *mut Text,
+    ) {
+        give_size(disk().append(path.str(), bytes.bytes()), is_error, size, why);
     }
 
     fn cns_list_folder(

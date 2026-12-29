@@ -496,7 +496,11 @@ impl Lower<'_> {
         let mut held: Vec<(Slots, LocalId)> = Vec::new();
         let length = self.new_slots(Type::Int).first;
         let mut counter = None;
-        self.assign(length, Rvalue::Len(from), items.span);
+        if items.ty == Type::Bytes {
+            self.native(Native::ByteCount, &[source], Type::Int, length, items.span);
+        } else {
+            self.assign(length, Rvalue::Len(from), items.span);
+        }
         match items.ty {
             Type::Map(_) => {
                 let (keys, values) = self.layouts.entries(items.ty);
@@ -528,6 +532,16 @@ impl Lower<'_> {
                 lower.assign(variable.first, Rvalue::Copy(at), span);
             }
             for &(list, variable) in &held {
+                if items.ty == Type::Bytes {
+                    let variable = lower.variable(variable).first;
+                    let at = Slots {
+                        first: at,
+                        count: 1,
+                        owned: false,
+                    };
+                    lower.native(Native::ByteAt, &[list, at], Type::Int, variable, span);
+                    continue;
+                }
                 let part = Opened {
                     from: list.first,
                     at,

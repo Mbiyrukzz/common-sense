@@ -144,13 +144,15 @@ fn the_library_fits_the_table() {
             Kind::Int => "i64",
             Kind::Float => "f64",
             Kind::Bool => "bool",
-            Kind::Str => "*mut Text",
-            Kind::Strs | Kind::JsonList | Kind::Pairs | Kind::Cells => "*mut List",
+            Kind::Str | Kind::Bytes => "*mut Text",
+            Kind::Ints | Kind::Strs | Kind::JsonList | Kind::Pairs | Kind::Cells => "*mut List",
             Kind::JsonMap => "*mut Map",
             Kind::Link => "*mut Link",
         };
         let given = |kind: Kind| match kind {
             Kind::Str => "Str",
+            Kind::Bytes => "Blob",
+            Kind::Ints => "Items<i64>",
             Kind::Strs => "Strs",
             Kind::JsonList => "Jsons",
             Kind::JsonMap => "JsonFields",

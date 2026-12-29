@@ -6,10 +6,11 @@ use std::rc::Rc;
 
 use cns_bytecode::{ArgsIdx, Effect, Files, Native};
 
+use crate::bytes::MakeBytes;
 use crate::databases::{
     Cell, Done, Link, Query, Refused, SqlError, Value, Wants, no_such_database, outcome,
 };
-use crate::heap::{Charge, List, Meter, Object, Slot, Text, object};
+use crate::heap::{Blob, Charge, List, Meter, Object, Slot, Text, object};
 use crate::http::{Headers, Request, Response};
 use crate::native::{Registers, Room};
 use crate::requests::{Links, Memory, NewServer, Step, answer_parts, size};
@@ -47,6 +48,24 @@ fn headers(slot: &Slot) -> Headers {
 /// Text from outside, which belongs to the program from now on.
 fn text(text: String, meter: &Rc<Meter>) -> Result<Slot> {
     Ok(Object::Text(Text::new(text, meter)?).into())
+}
+
+/// The same for a body, which is a String, or Bytes if it is no text.
+fn body(body: Vec<u8>, meter: &Rc<Meter>) -> Result<[Slot; 2]> {
+    let (body, bytes) = match String::from_utf8(body) {
+        Ok(body) => (body, Vec::new()),
+        Err(error) => (String::new(), error.into_bytes()),
+    };
+    let bytes = Object::Bytes(Blob::new(bytes, meter)?);
+    Ok([text(body, meter)?, bytes.into()])
+}
+
+/// The other way round. A program sets only one of them, and otherwise the text counts.
+fn given_body<'a>(regs: &'a Registers, text: usize, bytes: usize) -> &'a [u8] {
+    match regs.bytes(text) {
+        [] => regs.bytes(bytes),
+        text => text,
+    }
 }
 
 fn pairs(headers: Headers, meter: &Rc<Meter>) -> Result<Slot> {
@@ -138,36 +157,38 @@ impl<'m> Vm<'m, '_> {
                 let request = requests.take(regs.int(0) as u64, schedule);
                 let missing = i64::from(request.is_none());
                 let request = request.unwrap_or_default();
+                let [body, bytes] = body(request.body, room.meter)?;
                 let objects = [
                     text(request.method, room.meter)?,
                     text(request.url, room.meter)?,
                     pairs(request.headers, room.meter)?,
-                    text(request.body, room.meter)?,
+                    body,
+                    bytes,
                 ];
                 regs.give_all([missing], objects);
             }
             Native::GiveResponse => {
                 let id = regs.int(0) as u64;
-                let body = regs.str(3);
-                let _charge = Charge::new(size(strings(regs.slot(2)).chain([body])), room.meter)?;
+                let body = given_body(&regs, 3, 4);
+                let _charge = Charge::new(size(strings(regs.slot(2)), body), room.meter)?;
                 let headers = headers(regs.slot(2));
-                let response = Response::new(regs.int(1), headers, body.to_string());
+                let response = Response::new(regs.int(1), headers, body.to_vec());
                 let response = response.map_err(TrapKind::NotHttp)?;
                 requests.respond(id, response, network);
                 self.take_events(now);
             }
             Native::Exchange => {
                 let make = || {
-                    let texts = [1, 2, 4].map(|i| regs.str(i));
-                    let size = size(strings(regs.slot(3)).chain(texts));
+                    let texts = [1, 2].map(|i| regs.str(i));
+                    let body = given_body(&regs, 4, 5);
+                    let size = size(strings(regs.slot(3)).chain(texts), body);
                     let charge = Charge::new(size, room.meter)?;
-                    let [method, url, body] = texts.map(str::to_string);
-                    let headers = headers(regs.slot(3));
+                    let [method, url] = texts.map(str::to_string);
                     let request = Request {
                         method,
                         url,
-                        headers,
-                        body,
+                        headers: headers(regs.slot(3)),
+                        body: body.to_vec(),
                     };
                     Ok((request, charge))
                 };
@@ -177,10 +198,12 @@ impl<'m> Vm<'m, '_> {
                 let Some(answer) = answer? else {
                     return self.wait(Waits::ForNetwork, at);
                 };
-                let (words, headers, body, why) = answer_parts(answer);
+                let (words, headers, given, why) = answer_parts(answer);
+                let [body, bytes] = body(given, room.meter)?;
                 let objects = [
                     pairs(headers, room.meter)?,
-                    text(body, room.meter)?,
+                    body,
+                    bytes,
                     text(why, room.meter)?,
                 ];
                 regs.give_all(words, objects);
@@ -292,13 +315,15 @@ impl<'m> Vm<'m, '_> {
             _ => {
                 let values = object(regs.slot(3));
                 let (words, _) = values.words().as_chunks();
-                let values = words.iter().zip(values.objects());
-                let values = values.map(|(&[kind, int, float], text)| {
+                let (objects, _) = values.objects().as_chunks();
+                let values = words.iter().zip(objects);
+                let values = values.map(|(&[kind, int, float], [text, bytes])| {
                     Value::from_cell(Cell {
                         kind: kind.int(),
                         int: int.int(),
                         float: float.float(),
                         text: object(text).str(),
+                        bytes: object(bytes).bytes(),
                     })
                 });
                 let values: Vec<Value> = values.collect();
@@ -349,9 +374,10 @@ impl<'m> Vm<'m, '_> {
                 let is_open = answer.open.is_some();
                 let change = link(answer.open)?;
                 let nothing = room.copy("")?;
+                let no_bytes = room.bytes(&[])?;
                 let width = Files {
                     words: 3,
-                    objects: 1,
+                    objects: 2,
                 };
                 let mut cells = List::new(width, room.meter)?;
                 for value in &answer.values {
@@ -360,13 +386,18 @@ impl<'m> Vm<'m, '_> {
                         int,
                         float,
                         text,
+                        bytes,
                     } = value.cell();
                     let text = match text {
                         Some(text) => room.copy(&text)?,
                         None => nothing.clone(),
                     };
+                    let bytes = match bytes {
+                        Some(bytes) => room.bytes(&[bytes])?,
+                        None => no_bytes.clone(),
+                    };
                     let words = [Word::from(kind), int.into(), float.into()];
-                    cells.push_parts(words, [text])?;
+                    cells.push_parts(words, [text, bytes])?;
                 }
                 let columns = room.list(answer.columns.iter())?;
                 let changed = i64::try_from(answer.changed).unwrap_or(i64::MAX);

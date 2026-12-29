@@ -1,0 +1,6 @@
+fn main() {
+    var bytes = "0123456789abcdef".to_bytes()
+    for i in 0..22 { bytes += bytes }
+    print(bytes.len())                    // expect: 67108864
+    print((bytes + "!".to_bytes()).len()) // expect-trap: R0005
+}

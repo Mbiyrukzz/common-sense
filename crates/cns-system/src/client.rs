@@ -875,7 +875,7 @@ impl Connection {
             Wrong::HeadTooLarge => return SendError::head_too_large(),
             Wrong::Form => "the answer is not valid HTTP/1.1".to_string(),
             Wrong::BodyTooLarge => format!("the answer has more than {} MiB", most >> 20),
-            Wrong::NoText => "the body of the answer is not UTF-8".to_string(),
+            Wrong::NoText => return SendError::not_text(),
         };
         SendError::BadAnswer(why)
     }

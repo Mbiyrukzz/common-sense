@@ -8,10 +8,11 @@ use std::rc::Rc;
 
 use cns_bytecode::{ArgsIdx, Decimal, Files, Function, Native, Reg};
 
+use crate::bytes::{self, MakeBytes};
 use crate::calendar::{self, Day};
 use crate::decimal::{self, Rounding};
-use crate::disk::read_text;
-use crate::heap::{List, Meter, Object, Slot, Text, object, part_of_list};
+use crate::disk::{read_bytes, read_text};
+use crate::heap::{Blob, List, Meter, Object, SLOT, Slot, Text, object, part_of_list};
 use crate::json;
 use crate::text::{Counted, MakeList, MakeText};
 use crate::values::{self, Json};
@@ -19,6 +20,12 @@ use crate::word::Word;
 use crate::{Clock, Disk, FileError, Host, Limits, TrapKind, append_float32, http, text};
 
 type Result<T> = std::result::Result<T, TrapKind>;
+
+/// An element that is one word.
+const ONE_WORD: Files<usize> = Files {
+    words: 1,
+    objects: 0,
+};
 
 /// What native functions can use: the memory for new strings, and what is outside of
 /// the VM.
@@ -87,6 +94,20 @@ impl MakeList for Room<'_> {
     }
 }
 
+impl MakeBytes for Room<'_> {
+    type Bytes = Slot;
+
+    fn bytes(&self, parts: &[&[u8]]) -> Result<Slot> {
+        let sizes = parts.iter().map(|part| part.len());
+        let size = sizes.fold(0, usize::saturating_add);
+        if size > self.max {
+            return Err(TrapKind::BytesTooLong);
+        }
+        self.meter.check(size)?;
+        Ok(Object::Bytes(Blob::new(parts.concat(), self.meter)?).into())
+    }
+}
+
 /// The arguments, by their position in the signature, and where the results go.
 pub struct Registers<'a> {
     args: &'a [Reg],
@@ -135,6 +156,10 @@ impl<'a> Registers<'a> {
 
     pub fn str(&self, i: usize) -> &str {
         object(self.slot(i)).str()
+    }
+
+    pub fn bytes(&self, i: usize) -> &[u8] {
+        object(self.slot(i)).bytes()
     }
 
     /// `part` of the string in an argument. If that is all of it, they share it.
@@ -334,6 +359,57 @@ pub fn call(
             regs.give_option(decimal::parse(regs.str(0)).map(Decimal::words), 0)
         }
 
+        Native::ByteCount => regs.give(regs.bytes(0).len() as i64),
+        Native::ByteAt => regs.give(bytes::at(regs.bytes(1), regs.int(0))?),
+        Native::BytesStartWith => regs.give(regs.bytes(0).starts_with(regs.bytes(1))),
+        Native::BytesEndWith => regs.give(regs.bytes(0).ends_with(regs.bytes(1))),
+        Native::FindBytes => {
+            let at = bytes::find(regs.bytes(0), regs.bytes(1));
+            regs.give_option(at.map(|at| [at]), 0)
+        }
+        Native::SliceBytes => {
+            let all = regs.bytes(2);
+            let part = bytes::slice(all, regs.int(0), regs.int(1))?;
+            // If that is all of it, they share it.
+            let part = match part.len() == all.len() {
+                true => regs.slot(2).clone(),
+                false => room.bytes(&[part])?,
+            };
+            regs.give_object(part)
+        }
+        Native::AddBytes => {
+            let [first, second] = [0, 1].map(|i| regs.bytes(i));
+            let all = match (first.is_empty(), second.is_empty()) {
+                (_, true) => regs.slot(0).clone(),
+                (true, _) => regs.slot(1).clone(),
+                _ => room.bytes(&[first, second])?,
+            };
+            regs.give_object(all)
+        }
+        Native::StringToBytes => regs.give_object(room.bytes(&[regs.str(0).as_bytes()])?),
+        Native::BytesToString => {
+            let text = str::from_utf8(regs.bytes(0));
+            let given = room.copy(text.unwrap_or_default())?;
+            let missing = i64::from(text.is_err());
+            regs.give_all([missing], [given]);
+            Ok(())
+        }
+        Native::BytesToList => {
+            let bytes = regs.bytes(0);
+            room.meter.check(bytes.len().saturating_mul(SLOT))?;
+            let mut list = List::new(ONE_WORD, room.meter)?;
+            for &byte in bytes {
+                list.push_parts([i64::from(byte).into()], [])?;
+            }
+            regs.give_object(Object::List(list).into())
+        }
+        Native::ListToBytes => {
+            let numbers = object(regs.slot(0)).words();
+            room.meter.check(numbers.len())?;
+            let bytes: Vec<u8> = numbers.iter().map(|n| n.int() as u8).collect();
+            regs.give_object(room.bytes(&[&bytes])?)
+        }
+
         Native::DecimalAdd => {
             let (a, b) = decimals(&regs);
             regs.give_decimal(decimal::add(a, b))
@@ -463,11 +539,23 @@ pub fn call(
             regs.give_from_disk(found, || room.copy(""), room)
         }
         Native::WriteFile => {
-            let size = room.disk.write(regs.str(0), regs.str(1));
+            let size = room.disk.write(regs.str(0), regs.str(1).as_bytes());
             regs.give_size(size, room)
         }
         Native::AppendFile => {
-            let size = room.disk.append(regs.str(0), regs.str(1));
+            let size = room.disk.append(regs.str(0), regs.str(1).as_bytes());
+            regs.give_size(size, room)
+        }
+        Native::ReadBytes => {
+            let found = read_bytes(room.disk, regs.str(0), room)?;
+            regs.give_from_disk(found, || room.bytes(&[]), room)
+        }
+        Native::WriteBytes => {
+            let size = room.disk.write(regs.str(0), regs.bytes(1));
+            regs.give_size(size, room)
+        }
+        Native::AppendBytes => {
+            let size = room.disk.append(regs.str(0), regs.bytes(1));
             regs.give_size(size, room)
         }
         Native::ListFolder => {

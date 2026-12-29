@@ -45,6 +45,7 @@ impl Checker<'_, '_> {
     /// What selects an element of a List or Map, and the type of the elements.
     fn element_types(&self, ty: Type) -> Option<(Type, Type)> {
         match ty {
+            Type::Bytes => Some((Type::Int, Type::Int)),
             Type::List(id) => Some((Type::Int, self.types.lists[id].item)),
             Type::Map(id) => {
                 let map = &self.types.maps[id];
@@ -182,7 +183,7 @@ impl Checker<'_, '_> {
                     "E0331",
                     base.span,
                     format!("{name} has no elements"),
-                    "`[...]` works on List and Map",
+                    "`[...]` works on List, Map and Bytes",
                 );
                 if base.ty == Type::String {
                     diag = diag.help("take a part with `.slice(start, end)`, or use `.chars()`");
@@ -194,6 +195,10 @@ impl Checker<'_, '_> {
         self.expect_type(&key, key_ty, |d| d);
         if ty == Type::Error {
             return error(span);
+        }
+        if base.ty == Type::Bytes {
+            let kind = ExprKind::Native(Native::ByteAt, vec![base, key]);
+            return Expr { kind, ty, span };
         }
         let element = Element {
             of: base,
@@ -225,6 +230,9 @@ impl Checker<'_, '_> {
             Ok(result) => return result,
             Err(base) => base,
         };
+        if let ("to_bytes", Type::List(id)) = (name.name.as_str(), base.ty) {
+            return self.bytes_of(base, self.types.lists[id].item, name, args, span);
+        }
         let methods = match base.ty {
             Type::List(_) if self.forms.lists == Some(self.types.module) => HIDDEN_METHODS,
             Type::List(_) => LIST_METHODS,
@@ -314,6 +322,35 @@ impl Checker<'_, '_> {
                 args: values,
             },
             ty,
+            span,
+        }
+    }
+
+    /// `list.to_bytes()`.
+    fn bytes_of(
+        &mut self,
+        base: Expr,
+        item: Type,
+        name: &Ident,
+        args: &[ast::Arg],
+        span: Span,
+    ) -> Expr {
+        self.method_args(name, args, &[]);
+        if ![Type::Small(Whole::UInt8), Type::Error].contains(&item) {
+            let message = format!("a List of {} is not made of bytes", self.types.name(item));
+            let label = "not for these elements";
+            self.diags.push(
+                Diagnostic::new("E0345", name.span, message, label)
+                    .help("this works on a List<UInt8>; `to_uint8(...)` makes one of an Int"),
+            );
+            return error(span);
+        }
+        if !self.check_arg_count(name, args.len(), 0, None) {
+            return error(span);
+        }
+        Expr {
+            kind: ExprKind::Native(Native::ListToBytes, vec![base]),
+            ty: Type::Bytes,
             span,
         }
     }
@@ -492,7 +529,7 @@ impl Checker<'_, '_> {
                 "E0332",
                 items.span,
                 format!("cannot loop over {}", self.types.name(items.ty)),
-                "`for` needs a List, a Map, a Channel or a range",
+                "`for` needs a List, a Map, a Channel, Bytes or a range",
             );
             if items.ty == Type::Int {
                 diag = diag.help("to count, write a range: `for i in 0..n`");

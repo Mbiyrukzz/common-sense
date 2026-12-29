@@ -22,9 +22,10 @@ enum Type {
     Int,
     Float,
     Text,
+    Blob,
 }
 
-use Type::{Float, Int, Text};
+use Type::{Blob, Float, Int, Text};
 
 impl Type {
     fn in_sql(self) -> &'static str {
@@ -32,6 +33,7 @@ impl Type {
             Int => "int",
             Float => "real",
             Text => "text",
+            Blob => "blob",
         }
     }
 
@@ -40,6 +42,7 @@ impl Type {
             Int => "Int",
             Float => "Float",
             Text => "String",
+            Blob => "Bytes",
         }
     }
 }
@@ -118,7 +121,9 @@ impl Writer {
         let mut names = vec!["a", "b", "count", "name", "price"];
         for i in 1..=2 + self.random.below(3) {
             let name = names.swap_remove(self.random.below(names.len()));
-            let mut ty = self.random.pick(&[Int, Int, Float, Text, Text]);
+            let mut ty = self
+                .random
+                .pick(&[Int, Int, Int, Float, Text, Text, Text, Blob]);
             let can_be_null = self.random.percent(50);
             let null = if can_be_null { "" } else { " not null" };
             let parent = self.random.below(self.tables.len() + 1);
@@ -146,6 +151,13 @@ impl Writer {
                         " check (length(@) = 1)",
                         " unique",
                         " default 'c'",
+                    ],
+                    Blob => &[
+                        "",
+                        "",
+                        " check (length(@) > 0)",
+                        " check (length(@) = 1)",
+                        " unique",
                     ],
                 };
                 self.random.pick(rules).replace('@', name)
@@ -217,6 +229,7 @@ impl Writer {
             Int => self.random.pick(&["0", "1", "2", "3"]),
             Float => self.random.pick(&["0.5", "1.0", "0.25"]),
             Text => self.random.pick(&["'a'", "'b'", "'c'", "''", "'ab'"]),
+            Blob => self.random.pick(&["x'61'", "X'62'", "x''", "x'00ff'"]),
         }
     }
 
@@ -225,6 +238,7 @@ impl Writer {
             Int => "${n}",
             Float => "${f}",
             Text => "${t}",
+            Blob => "${b}",
         }
     }
 
@@ -238,6 +252,8 @@ impl Writer {
             .into_iter()
             .map(|(ty, can_be_null)| match can_be_null {
                 true if self.random.percent(35) => "null",
+                // The compiler thinks of these as well, for conditions such as `id < 0`.
+                _ if ty == Int && self.random.percent(10) => self.random.pick(&["-1", "9"]),
                 _ => self.literal(ty),
             });
         values.collect::<Vec<_>>().join(", ")
@@ -254,7 +270,8 @@ impl Writer {
     }
 
     fn any_type(&mut self) -> Type {
-        self.random.pick(&[Int, Int, Float, Text, Text])
+        self.random
+            .pick(&[Int, Int, Int, Float, Text, Text, Text, Blob])
     }
 
     fn expr(&mut self, ty: Type, scope: &Scope, depth: usize) -> String {
@@ -282,6 +299,7 @@ impl Writer {
                 "(T is null)",
                 "I / I",
                 "max(I, I)",
+                "length(B)",
                 "(select max(@I) from @)",
                 "(select count(*) from @)",
                 "(select @I from @ where C order by 1 limit 1)",
@@ -304,6 +322,15 @@ impl Writer {
                 "case I when 1 then 'a' when 2 then 'b' end",
                 "case when C then T else T end",
                 "(select min(@T) from @)",
+                "hex(B)",
+            ],
+            Blob => &[
+                "cast(T as blob)",
+                "coalesce(B, x'00')",
+                "coalesce(B, B)",
+                "nullif(B, x'61')",
+                "case when C then B end",
+                "(select max(@B) from @)",
             ],
         };
         let form = self.random.pick(forms);
@@ -330,6 +357,7 @@ impl Writer {
                 'I' => self.expr(Int, scope, depth),
                 'F' => self.expr(Float, scope, depth),
                 'T' => self.expr(Text, scope, depth),
+                'B' => self.expr(Blob, scope, depth),
                 'C' => match form.contains("inside") || form.contains("where C") {
                     true => self.condition(&inner, 0),
                     false => self.condition(scope, 0),
@@ -356,6 +384,7 @@ impl Writer {
                     Int => "I",
                     Float => "F",
                     Text => "T",
+                    Blob => "B",
                 },
             )
         };
@@ -451,6 +480,7 @@ impl Writer {
                 Text => self
                     .random
                     .pick(&["max(T)", "group_concat(T)", "coalesce(min(T), '')"]),
+                Blob => self.random.pick(&["max(B)", "coalesce(min(B), x'')"]),
             };
             format!("{} as r{i}", self.fill(form, &scope, 1))
         });
@@ -556,7 +586,7 @@ impl Writer {
     fn row_for(&mut self, i: usize, gives: &[Type], types: &mut String) -> String {
         let field = |random: &mut Random, ty: Type| {
             let ty = match random.percent(6) {
-                true => random.pick(&[Int, Float, Text]),
+                true => random.pick(&[Int, Float, Text, Blob]),
                 false => ty,
             };
             match random.percent(50) {
@@ -597,7 +627,7 @@ fn rejected_for(mistake: &Shown) -> Option<Wrong> {
 
 const COUNT: usize = 120;
 
-const GIVEN: &str = "n: Int, f: Float, t: String";
+const GIVEN: &str = "n: Int, f: Float, t: String, b: Bytes";
 
 /// Asks everything with some rows, and says what goes wrong.
 const RUN: &str = r#"
@@ -709,17 +739,22 @@ impl Program {
                 }
             }
             rows += "    ]\n}\n";
-            let (n, f, t) = (
+            let (n, f, t, b) = (
                 writer.random.below(4),
                 writer.random.pick(&["0.5", "1.0", "0.25"]),
                 writer.random.pick(&["a", "b", "c", "", "ab"]),
+                writer.random.pick(&["a", "b", "", "\\0"]),
             );
-            writeln!(main, "    all(state(rows{i}())?, {n}, {f}, \"{t}\")").unwrap();
+            writeln!(
+                main,
+                "    all(state(rows{i}())?, {n}, {f}, \"{t}\", \"{b}\".to_bytes())"
+            )
+            .unwrap();
         }
         let functions: String = which.iter().map(|&i| self.unknown[i].as_str()).collect();
         let calls = which
             .iter()
-            .map(|i| format!("    show({i}, q{i}(db, n, f, t))\n"));
+            .map(|i| format!("    show({i}, q{i}(db, n, f, t, b))\n"));
         let calls: String = calls.collect();
         let source = format!(
             "import std/sql\n{}{RUN}{functions}{rows}fn all(db: sql.Database, {GIVEN}) {{\n{calls}}}\n\
@@ -790,6 +825,13 @@ fn random_rows_of(seed: u64) -> BTreeMap<String, usize> {
         outcomes.has_rows.extend(more.has_rows);
     }
 
+    // Whether the field that a mistake is about can be `null`.
+    let can_be_null = |i: usize, mistake: &Shown| {
+        let start = format!("struct Row{i}: ");
+        let row = known.lines().find(|line| line.starts_with(&start));
+        let column = mistake.text.split('`').nth(1);
+        column.is_some_and(|column| row.unwrap().contains(&format!("{column}: Option<")))
+    };
     let mut counts = BTreeMap::<String, usize>::new();
     for (i, query) in program.queries.iter().enumerate() {
         let text = &query.text;
@@ -799,6 +841,10 @@ fn random_rows_of(seed: u64) -> BTreeMap<String, usize> {
             // Its type is wrong, but it gives no rows.
             Some((Wrong::Type, _)) if !outcomes.has_rows.contains(&i) => {
                 "Type without rows".to_string()
+            }
+            // The same, but all rows have `null` there.
+            Some((Wrong::Type, mistake)) if can_be_null(i, mistake) => {
+                "Type without values".to_string()
             }
             Some((_, mistake)) => {
                 let steps = program.writer.steps.join("\n");
@@ -836,6 +882,12 @@ fn random_rows() {
     });
     println!("{counts:?}");
     assert!(!counts.contains_key("a wrong alarm"));
+    // It is rare that only `null` is there.
+    assert!(
+        !counts
+            .get("Type without values")
+            .is_some_and(|count| *count > 5)
+    );
     let found = ["Null", "Type", "Misfit"].map(|what| counts[what]);
     assert!(found.iter().all(|count| *count > 40), "{found:?}");
     // Nearly all of these compare things that nobody would.

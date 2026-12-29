@@ -920,9 +920,17 @@ impl<'a> Checker<'a, '_> {
                 let Some(place) = target.root().cloned() else {
                     // Anything else is an unknown name, which was just reported.
                     if target.ty != Type::Error {
-                        let message = "a constant cannot change";
+                        let (message, help) = match target.kind {
+                            ExprKind::Native(Native::ByteAt, _) => (
+                                "Bytes never change",
+                                "`.to_list()` gives a List<UInt8>, which can, and its `.to_bytes()` goes back",
+                            ),
+                            _ => (
+                                "a constant cannot change",
+                                "a variable that changes is declared in a function, with `var`",
+                            ),
+                        };
                         let diag = Diagnostic::new("E0306", target.span, message, "assigned here");
-                        let help = "a variable that changes is declared in a function, with `var`";
                         self.diags.push(diag.help(help));
                     }
                     return None;
@@ -1570,6 +1578,10 @@ impl<'a> Checker<'a, '_> {
                     span,
                 };
             }
+            Add if ty == Type::Bytes => {
+                let kind = ExprKind::Native(Native::AddBytes, vec![left, right]);
+                return Expr { kind, ty, span };
+            }
             Add if Some(ty) == self.types.query() => {
                 let kind = ExprKind::Call(
                     self.join_queries(span),
@@ -1609,6 +1621,10 @@ impl<'a> Checker<'a, '_> {
                 Some(help.to_string())
             } else if op == Add && [ty, right.ty].map(Some).contains(&self.types.query()) {
                 Some("a query can only be joined to another `sql\"...\"`, in which `${...}` stands for a value".to_string())
+            } else if let (Type::Bytes, Type::String) | (Type::String, Type::Bytes) = (ty, right.ty)
+                && matches!(op, Add | Eq | Ne)
+            {
+                Some("`.to_bytes()` gives the bytes of a text".to_string())
             } else if op == Add && (ty == Type::String || right.ty == Type::String) {
                 Some("to build text from other values, write \"${value}\"".to_string())
             } else if matches!((ty, right.ty), (Type::Struct(a), Type::Struct(b)) if a == b) {
@@ -1888,6 +1904,15 @@ impl<'a> Checker<'a, '_> {
             );
             return error(expr.span);
         }
+        if expr.ty == Type::Bytes {
+            let message = "Bytes have no text form".to_string();
+            self.diags.push(
+                Diagnostic::new("E0322", expr.span, message, "cannot be shown").help(
+                    "if they are a text, `.to_text()` gives it; `.len()` says how many they are",
+                ),
+            );
+            return error(expr.span);
+        }
         if let Type::Func(_) = expr.ty {
             let message = format!("{} has no text form", self.types.name(expr.ty));
             let diag = Diagnostic::new("E0322", expr.span, message, "cannot be shown");
@@ -1960,7 +1985,7 @@ impl<'a> Checker<'a, '_> {
                     diag = diag.help("get the result first, with `.wait()`");
                 }
                 let has_method = match base.ty {
-                    Type::List(_) | Type::Map(_) | Type::String => true,
+                    Type::List(_) | Type::Map(_) | Type::String | Type::Bytes => true,
                     Type::Channel(_) => is_channel_method(&name.name),
                     _ => false,
                 };
@@ -2429,6 +2454,12 @@ pub fn conversion_help(expr: &Expr, want: Type) -> Option<String> {
         (Type::String, Type::Time) => {
             "`.parse_time()` reads a time, and gives an Option".to_string()
         }
+        (Type::String, Type::Bytes) => "`.to_bytes()` gives the bytes of a text".to_string(),
+        (Type::Bytes, Type::String) => {
+            "`.to_text()` gives an Option, as not all bytes are a text".to_string()
+        }
+        (Type::Bytes, Type::List(_)) => "`.to_list()` gives a List<UInt8>".to_string(),
+        (Type::List(_), Type::Bytes) => "`.to_bytes()` makes them of a List<UInt8>".to_string(),
         (Type::Time, Type::Date) => "`.date()` gives its date, in UTC".to_string(),
         (Type::Date, Type::Time) => {
             "`.start()` gives the time at which it starts, in UTC".to_string()

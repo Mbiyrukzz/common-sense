@@ -7,6 +7,7 @@ use cns_system::databases::{SimulatedDatabases, TemporaryFolder};
 use cns_system::disk::SimulatedDisk;
 use cns_system::files::RealDisk;
 use cns_system::real_databases::{OpenFiles, OpenServer, RealDatabases, is_database};
+use cns_vm::bytes::MakeBytes;
 use cns_vm::databases::{Cell, no_such_database, outcome};
 use cns_vm::requests::Step;
 use cns_vm::text::{MakeList, MakeText};
@@ -15,7 +16,7 @@ use cns_vm::{Databases, Done, Query, Refused, SqlError, Value, Wants};
 use crate::clock::{is_simulated, seed, with_clock};
 use crate::files::use_disk;
 use crate::objects::{
-    Item, Items, Link, List, ListKind, MAX_TEXT, New, NewList, Own, Str, Strs, Text, for_c,
+    Blob, Item, Items, Link, List, ListKind, MAX_TEXT, New, NewList, Own, Str, Strs, Text, for_c,
 };
 use crate::or_stop;
 use crate::tasks::{events, with};
@@ -118,9 +119,10 @@ pub struct Parts {
     int: i64,
     float: f64,
     text: *mut Text,
+    bytes: *mut Text,
 }
 
-// SAFETY: C has the same types in the same order, and they are numbers and a pointer.
+// SAFETY: C has the same types in the same order, and they are numbers and pointers.
 unsafe impl Item for Parts {}
 
 type Cells<'a> = Items<'a, Parts>;
@@ -255,10 +257,12 @@ for_c! {
     ) -> bool {
         let result = call(|databases, now| {
             let values = values.slice().iter().map(|value| {
-                let Parts { kind, int, float, text } = *value;
+                let Parts { kind, int, float, text, bytes } = *value;
                 // SAFETY: it is a String, and stays as long as the List does.
                 let text = unsafe { Str::new(text) }.str();
-                Value::from_cell(Cell { kind, int, float, text })
+                // SAFETY: the same goes for these Bytes.
+                let bytes = unsafe { Blob::new(bytes) }.bytes();
+                Value::from_cell(Cell { kind, int, float, text, bytes })
             });
             let values: Vec<Value> = values.collect();
             let query = Query {
@@ -283,13 +287,19 @@ for_c! {
         // SAFETY: C hands over the kind of such a List.
         let mut list = unsafe { Own::new_list(cells) };
         for value in &answer.values {
-            let Cell { kind, int, float, text } = value.cell();
+            let Cell { kind, int, float, text, bytes } = value.cell();
             let added = list.add(|| {
                 let text = match text {
                     Some(text) => New.copy(&text)?,
                     None => nothing.share(),
                 };
-                Ok(Parts { kind, int, float, text })
+                // SAFETY: nobody else has it. So it is freed if there is no memory left for the other one.
+                let text = unsafe { Own::new(text) };
+                let bytes = match bytes {
+                    Some(bytes) => New.bytes(&[bytes])?,
+                    None => nothing.share(),
+                };
+                Ok(Parts { kind, int, float, text: text.give(), bytes })
             });
             or_stop(added);
         }
