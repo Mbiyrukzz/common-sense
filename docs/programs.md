@@ -145,7 +145,7 @@ The game of 0.5 will need this for every position and colour.
 
 ## Written down for later
 
-- **Functions as values.** They are planned for [0.5](roadmap.md#05-the-low-level-part). *[Constants](language.md#constants) are done:* `pub const LAST_LEVEL = 4`
+- **[Functions as values](language.md#functions-as-values).** *Done.* So are [constants](language.md#constants): `pub const LAST_LEVEL = 4`
   in `examples/caves` was a function before.
 - **Patterns in patterns, and one arm for two variants.** Without them, there were 4 times a `match` in a `match`, and 10 arms that say the same as the one before.
 - **Texts over several lines.** The frame of a page is one line with 250 characters.
@@ -164,4 +164,4 @@ The game of 0.5 will need this for every position and colour.
 
 **`Plain` has to be written.** If every struct with only numbers were copied by itself, adding a List to it would change what many lines mean.
 
-**No functions as values just for sorting.** They come in 0.5, for more than this. `is_before` works without them, and the order is in the type to which it belongs.
+**No functions as values just for sorting.** They came with 0.5, for more than this. `is_before` works without them, and the order is in the type to which it belongs.

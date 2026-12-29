@@ -341,7 +341,7 @@ get mixed up, and `"... ${name}"` still compiles. Here the safe way is the short
 price is that a program cannot get a query from a file. If somebody needs that, it can be added under a name that is
 easy to find.
 
-**A Transaction is a value.** Functions cannot be passed on, so a block such as `db.transaction { ... }` would need a new
+**A Transaction is a value.** There are no functions without a name, so a block such as `db.transaction { ... }` would need a new
 kind of statement, and the question what `return` and `?` do inside. With a value, the rules for ownership answer it.
 
 **Undone unless committed.** The opposite would commit half of a change whenever a `?` leaves the function. Forgetting

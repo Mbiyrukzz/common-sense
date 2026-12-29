@@ -10,7 +10,8 @@ use crate::channels::is_channel_method;
 use crate::constants::Constants;
 use crate::effects::{Effects, Use, What, Written};
 use crate::forms::{Does, Forms, wrong_form};
-use crate::generics::{Request, Versions};
+use crate::functions::{CALL, PASS_ON, chooses};
+use crate::generics::{CHOICE, Request, Versions};
 use crate::hir::*;
 use crate::methods::{TO_STRING, check_traits, declare_traits};
 use crate::names::closest;
@@ -398,6 +399,7 @@ pub fn check(program: &Source) -> Result<Program, Vec<Diagnostic>> {
     // checked again for each combination of types they are used with. That may
     // ask for more versions. The only thing that can go wrong is that there is
     // no end to them, or that a type gets too large.
+    let mut choices = Vec::new();
     while diags.is_empty()
         && let Some(request) = versions.work.pop_front()
     {
@@ -406,6 +408,12 @@ pub fn check(program: &Source) -> Result<Program, Vec<Diagnostic>> {
             types: given,
             origin,
         } = request;
+        if index == CHOICE {
+            // Which functions there are is only known at the end.
+            choices.push((funcs.len(), given[0], origin));
+            funcs.push(chooses(&types, given[0], origin, &[]));
+            continue;
+        }
         let (func, signature) = (all[index].func, &signatures[index]);
         types.module = signature.module;
         // Those of the type come before those of the function itself.
@@ -460,6 +468,12 @@ pub fn check(program: &Source) -> Result<Program, Vec<Diagnostic>> {
         }
     }
 
+    // What they are called should not depend on the last module that was looked at.
+    types.module = 0;
+    for (at, ty, origin) in choices {
+        funcs[at] = chooses(&types, ty, origin, &funcs);
+    }
+
     let effects = match diags.is_empty() {
         true => {
             // This can lead to types that no code has.
@@ -480,6 +494,7 @@ pub fn check(program: &Source) -> Result<Program, Vec<Diagnostic>> {
             maps: types.maps,
             tasks: types.tasks,
             channels: types.channels,
+            functions: types.functions,
             params: types.params,
             funcs,
             generic,
@@ -717,7 +732,7 @@ impl<'a> Checker<'a, '_> {
                 ),
                 None if func.is_some() => (
                     "is a function",
-                    Some(format!("to call it, write `{full}(...)`")),
+                    Some(format!("to call it, write `{full}(...)`; {PASS_ON}")),
                 ),
                 None if constant.is_some() => ("is a constant", None),
                 None => {
@@ -1079,7 +1094,10 @@ impl<'a> Checker<'a, '_> {
                     "this value is never used",
                     "computed and thrown away",
                 )
-                .help("store it with `let`, or `return` it"),
+                .help(match checked.ty {
+                    Type::Func(_) => CALL,
+                    _ => "store it with `let`, or `return` it",
+                }),
             );
         } else if self.origin.is_none() && self.gives_result(&checked) {
             // Whether a type parameter happens to be a Result does not matter.
@@ -1184,6 +1202,18 @@ impl<'a> Checker<'a, '_> {
             let shown = want == Type::String && self.types.allows(expr.ty, Constraint::Text);
             shown.then(|| "convert it with `to_string(...)`".to_string())
         });
+        let help = help.or_else(|| match (expr.ty, want) {
+            (Type::Func(found), Type::Func(want)) => {
+                let types = |id: FuncTypeId| {
+                    let FuncType { params, ret, .. } = &self.types.functions[id];
+                    params.iter().map(|&(_, ty)| ty).chain([*ret])
+                };
+                let same = types(found).eq(types(want));
+                same.then(|| "`mut` and `take` have to be the same, too".to_string())
+            }
+            (Type::Func(_), _) => Some(CALL.to_string()),
+            _ => None,
+        });
         let help = help.or_else(|| {
             matches!(want, Type::Param(_))
                 .then(|| format!("`{want_name}` can be a different type in each call"))
@@ -1202,7 +1232,7 @@ impl<'a> Checker<'a, '_> {
         self.diags.push(extra(diag));
     }
 
-    fn variable(&mut self, name: &Ident) -> Option<(Place, Type)> {
+    fn variable_named(&mut self, name: &Ident) -> Option<(Place, Type)> {
         let found = self.lookup(&name.name).map(|named| match named {
             Named::Alias(id) => {
                 let alias = &self.aliases[id];
@@ -1220,6 +1250,12 @@ impl<'a> Checker<'a, '_> {
         if let Some((place, _)) = &found {
             self.used.insert(place.local);
         }
+        found
+    }
+
+    /// The same, where it is a mistake if there is none.
+    fn variable(&mut self, name: &Ident) -> Option<(Place, Type)> {
+        let found = self.variable_named(name);
         if found.is_none() {
             let mut diag = Diagnostic::new(
                 "E0311",
@@ -1233,7 +1269,12 @@ impl<'a> Checker<'a, '_> {
                      as in `fn total(self)`",
                 );
             } else if self.is_function(&name.name) {
-                diag = diag.help(format!("to call the function, write `{}(...)`", name.name));
+                diag.message = format!("`{}` is a part of the language, not a value", name.name);
+                diag.label = "cannot be used here".to_string();
+                diag = diag.help(format!(
+                    "to call the function, write `{}(...)`; {PASS_ON}",
+                    name.name
+                ));
             } else if let Some(Type::Enum(_)) = self.types.declared(&name.name) {
                 diag = diag.help(format!("name one of its variants: `{}.Variant`", name.name));
             } else if self.types.imported(&name.name).is_some() {
@@ -1304,6 +1345,9 @@ impl<'a> Checker<'a, '_> {
                 if let Some(value) = self.own_constant(&name) {
                     return value;
                 }
+                if let Some(func) = self.function_named(expr) {
+                    return self.function_wanted(func, want, span);
+                }
                 match self.variable(&name) {
                     Some((place, ty)) => (ExprKind::Place(place), ty),
                     None => return error(span),
@@ -1350,6 +1394,11 @@ impl<'a> Checker<'a, '_> {
                 return self.builtin_variant(name, args, want, span);
             }
             ast::ExprKind::Call { name, args } => return self.call(name, args, want, span),
+            ast::ExprKind::CallValue { func, args } => {
+                let func = self.value(func, None);
+                let name = self.name_of_value(&func);
+                return self.call_value(func, &name, args, span);
+            }
             ast::ExprKind::MethodCall { base, name, args } => {
                 if self.names_channel(base) {
                     return self.on_channel(name, Some(args), want, span);
@@ -1364,6 +1413,12 @@ impl<'a> Checker<'a, '_> {
                     let func = self.signature_in(index, &name.name);
                     if let Some(func) = func.filter(|(_, func)| func.public) {
                         return self.call_declared(func, name, None, args, want, span);
+                    }
+                    let at = base.span.to(name.span);
+                    if let Some(func) = self.shared_constant(index, name, at)
+                        && let Type::Func(_) = func.ty
+                    {
+                        return self.call_value(func, name, args, span);
                     }
                     for arg in args {
                         self.value(&arg.expr, None);
@@ -1394,6 +1449,9 @@ impl<'a> Checker<'a, '_> {
                 }
                 if let Some(outside) = self.names_outside(base) {
                     return self.on_outside(outside, name, None, span);
+                }
+                if let Some(func) = self.function_named(expr) {
+                    return self.function_wanted(func, want, span);
                 }
                 if let Some(ty) = self.type_used(base) {
                     return self.on_type(ty, name, None, want, span);
@@ -1790,6 +1848,12 @@ impl<'a> Checker<'a, '_> {
             );
             return error(expr.span);
         }
+        if let Type::Func(_) = expr.ty {
+            let message = format!("{} has no text form", self.types.name(expr.ty));
+            let diag = Diagnostic::new("E0322", expr.span, message, "cannot be shown");
+            self.diags.push(diag.help(CALL));
+            return error(expr.span);
+        }
         if let Type::Task(_) = expr.ty {
             let message = format!("{} has no text form", self.types.name(expr.ty));
             self.diags.push(
@@ -1824,7 +1888,7 @@ impl<'a> Checker<'a, '_> {
         expr
     }
 
-    fn field(&mut self, base: Expr, name: &Ident, span: Span) -> Expr {
+    pub fn field(&mut self, base: Expr, name: &Ident, span: Span) -> Expr {
         let id = match base.ty {
             Type::Struct(id) => id,
             Type::Error => return error(span),
@@ -2057,6 +2121,19 @@ impl<'a> Checker<'a, '_> {
         if let Some(func) = self.signature(name) {
             return self.call_declared(func, name, None, args, want, span);
         }
+        let func = match self.variable_named(name) {
+            Some((place, ty)) => Some(Expr {
+                kind: ExprKind::Place(place),
+                ty,
+                span: name.span,
+            }),
+            None => self.own_constant(name),
+        };
+        if let Some(func) = func
+            && let Type::Func(_) | Type::Error = func.ty
+        {
+            return self.call_value(func, name, args, span);
+        }
         let values = args.iter().map(|arg| self.value(&arg.expr, None));
         let mut values: Vec<Expr> = values.collect();
 
@@ -2168,11 +2245,15 @@ impl<'a> Checker<'a, '_> {
         value: Expr,
         marked: bool,
         mode: Mode,
-        defined: Span,
+        defined: Option<Span>,
     ) -> Arg {
+        let noted = |diag: Diagnostic| match defined {
+            Some(defined) => diag.note(defined, "function defined here"),
+            None => diag,
+        };
         if mode != Mode::Mut {
             if marked {
-                self.not_changed(func, value.span, Some(defined));
+                self.not_changed(func, value.span, defined);
             }
             return Arg::Value(match mode {
                 Mode::Take => self.consume(value),
@@ -2181,16 +2262,15 @@ impl<'a> Checker<'a, '_> {
         }
         let Some(place) = value.root() else {
             if value.ty != Type::Error {
-                self.diags.push(
+                self.diags.push(noted(
                     Diagnostic::new(
                         "E0319",
                         value.span,
                         format!("`{}` needs a variable to change", func.name),
                         "this is only a value",
                     )
-                    .note(defined, "function defined here")
                     .help("store it with `var` first"),
-                );
+                ));
             }
             return Arg::Value(value);
         };
@@ -2198,16 +2278,15 @@ impl<'a> Checker<'a, '_> {
         if marked {
             self.check_mutable(place, &text, value.span, "may be changed by this call");
         } else {
-            self.diags.push(
+            self.diags.push(noted(
                 Diagnostic::new(
                     "E0319",
                     value.span,
                     format!("`{}` may change `{text}`", func.name),
                     "not marked with `mut`",
                 )
-                .note(defined, "function defined here")
                 .help(format!("write `mut {text}` to show that it can change")),
-            );
+            ));
         }
         Arg::Mut(value)
     }

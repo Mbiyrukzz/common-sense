@@ -1147,6 +1147,9 @@ pub fn retry<T: Job>(job: T, times: Int) -> Bool {
 `retry` has no effects, although it calls `run`. If `main` calls it with an `Export` whose `run` writes a file, it is
 `main` that has the effect. The same goes for the text form of an open type, as in `"${job}"`.
 
+A [function that is a value](#functions-as-values) counts for whoever names it, called or not. With `run_all([save, load])`, that is the function in which this line is, and `run_all` has
+no effects. So a package that is only given a function needs no `allow` for it. A constant with a function in it counts for whoever uses the constant.
+
 ### allow
 
 The project itself can do everything, and so can the standard library. A package has no effects, unless its line in
@@ -1289,7 +1292,8 @@ Others can use it with `pub`: `game.LONGEST_WAIT`.
 |---|---|
 | Int, Float, Decimal, Bool, String | literals, `"${...}"`, and all operators |
 | Duration, Date | `Duration.minutes(2)` and the others like it, `Date.new(2028, 2, 29)` |
-| [`Plain`](#plain-structs) structs, and enums, Options and Results that hold only these | other constants, also of other files, and their fields |
+| [functions](#functions-as-values) | their names |
+| [`Plain`](#plain-structs) structs, and enums, Options and Results that hold only what is in this table | other constants, also of other files, and their fields |
 | | `to_int`, `to_float`, `to_decimal` and `to_string` |
 
 Nothing else can be called, and there is no `if` or `match`. A List, a Map and all that belongs to somebody cannot be constants, as each use would have to copy them.
@@ -1325,6 +1329,52 @@ to right, so in `n + next(mut n)` the first `n` is the value before the call.
 
 A function with a return type must return on
 every path. Without one it returns nothing, and a call to it is not a value.
+
+### Functions as values
+
+The name of a function, without parentheses, is a value:
+
+```
+fn twice(n: Int) -> Int { return n * 2 }
+
+fn each(numbers: List<Int>, change: fn(Int) -> Int) -> List<Int> {
+    var all: List<Int> = []
+    for number in numbers { all.push(change(number)) }
+    return all
+}
+
+fn main() {
+    print(each([1, 2, 3], twice)[2])    // 6
+}
+```
+
+Its type says what it takes and gives, with `mut` and `take`: `fn(mut Game, Int) -> Bool`, or `fn()` for one that takes and gives nothing. Two functions fit in the same
+place only if their types are the same.
+
+Such a value is copied, like an Int. It can be in a variable, a List, a Map, an enum, a field or a [constant](#constants), and a function can return it. What is in a field is
+called like a method:
+
+```
+struct Action {
+    name: String
+    run: fn(mut Game, Int) -> Bool
+}
+
+let actions = [Action { name: "jump", run: jump }, Action { name: "rest", run: rest }]
+for action in actions {
+    if action.run(mut game, 1) { print(action.name) }
+}
+```
+
+- **A generic function** can be a value where its types follow from what is needed there, as in `map(numbers, show)`. Otherwise, a variable can say them:
+  `let same: fn(take String) -> String = identity`.
+- Functions of other files (`keys.jump`) and of types (`Point.new`) can be values too. A private one can as well, where its name can be used. Others can then call it, as in
+  `return run_far`.
+- **There are no functions without a name,** and none that remember variables from around them. What a function needs is passed to it.
+- There is no `==` for functions, and no text form. They are no keys, and cannot be in a `Plain` struct or in JSON.
+- Methods with `self`, and what is a part of the language such as `print`, are no values. A function that calls them is one.
+- What it does [counts for whoever names it](#effects).
+- `spawn run(1)` starts a [task](#tasks) with it.
 
 ## Statements
 

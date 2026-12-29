@@ -1,0 +1,17 @@
+pub struct World {
+    steps: Int
+
+    fn make() -> World { return World { steps: 0 } }
+}
+
+struct Secret { n: Int }
+
+pub fn jump(world: mut World) { world.steps += 1 }
+
+fn hidden(world: mut World) { world.steps += World.make().steps }
+
+pub fn show(secret: Int) { print(Secret { n: secret }.n) }
+
+pub fn give() -> fn(Secret) -> Int { return look }    // expect-error: E0339
+
+fn look(secret: Secret) -> Int { return secret.n }

@@ -1,0 +1,87 @@
+struct Key: Plain { f: fn(Int) -> Int }                     // expect-error: E0359
+struct Game { score: Int, on_key: fn(mut Game) }
+
+struct Point {
+    x: Int
+
+    fn get(self) -> Int { return self.x }
+}
+
+enum Shape { Circle(Int), Dot }
+
+const LIST = [double, double]                               // expect-error: E0360
+
+fn double(n: Int) -> Int { return n * 2 }
+fn add(list: mut List<Int>, n: Int) { list.push(n) }
+fn add_all(list: mut List<Int>, more: List<Int>) { list.push(more.len()) }
+fn size(list: take List<Int>) -> Int { return list.len() }
+fn identity<T>(value: take T) -> T { return value }
+fn largest<T: Sortable>(a: T, b: T) -> T { return if a < b { copy(b) } else { copy(a) } }
+fn unknown(f: fn(Missing) -> Int) {}                        // expect-error: E0304
+fn up(game: mut Game) { game.score += 1 }
+
+fn main() {
+    // Only functions can be called.
+    let n = 5
+    print(n(1))                                             // expect-error: E0314
+    print("a"(1))                                           // expect-error: E0314
+    print([1, 2][0](1))                                     // expect-error: E0314
+
+    // The arguments are checked as for the name of a function.
+    let f = double
+    print(f())                                              // expect-error: E0315
+    print(f(1, 2))                                          // expect-error: E0315
+    print(f("a"))                                           // expect-error: E0310
+    print(f(mut n))                                         // expect-error: E0319
+    var list = [1]
+    let more = add
+    more(list, 2)                                           // expect-error: E0319
+    let text: String = f(1)                                 // expect-error: E0310
+
+    // Everything in the type has to fit.
+    let a: fn(String) -> Int = double                       // expect-error: E0310
+    let b: fn(Int) -> String = double                       // expect-error: E0310
+    let c: fn(Int) = double                                 // expect-error: E0310
+    let d: fn(Int, Int) -> Int = double                     // expect-error: E0310
+    let e: fn(List<Int>) -> Int = size                      // expect-error: E0310
+    let g: fn(List<Int>, Int) = add                         // expect-error: E0310
+    let mixed = [double, size]                              // expect-error: E0310
+
+    // Somebody forgot to call it.
+    let number: Int = double                                // expect-error: E0310
+    double                                                  // expect-error: E0307
+    print(1 + double)                                       // expect-error: E0313
+    if double {}                                            // expect-error: E0310
+
+    // Functions cannot be compared or shown, and are no keys.
+    print(double == double)                                 // expect-error: E0313
+    print(f)                                                // expect-error: E0322
+    print("${f}")                                           // expect-error: E0322
+    let keys = [double: 1]                                  // expect-error: E0333
+
+    // A generic function needs its types.
+    let h = identity                                        // expect-error: E0323
+    let i: fn(Point, Point) -> Point = largest              // expect-error: E0334
+
+    // What belongs to the language, and what has `self`, is no value.
+    let j = print                                           // expect-error: E0311
+    let k = copy                                            // expect-error: E0311
+    let l = Time.now                                        // expect-error: E0311
+    let m = Point.get                                       // expect-error: E0340
+    let o = Shape.Circle                                    // expect-error: E0324
+    let p = missing                                         // expect-error: E0311
+
+    // A value that is changed cannot be used for something else at the same time.
+    var game = Game { score: 0, on_key: up }
+    game.on_key(game)                                       // expect-error: E0319
+    let both = add_all
+    both(mut list, list)                                    // expect-error: E0321
+    game.missing(1)                                         // expect-error: E0316
+}
+
+// One mistake is only reported once.
+fn wrong(f: fn(Missing) -> Int) -> Int {                    // expect-error: E0304
+    let g: fn(Missing) -> Int = identity                    // expect-error: E0304
+    print(f(identity) + g(1))
+    return g(missing)                                       // expect-error: E0311
+}

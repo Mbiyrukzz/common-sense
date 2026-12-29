@@ -1,0 +1,44 @@
+pub struct World {
+    steps: Int
+
+    pub fn new() -> World { return World { steps: 0 } }
+}
+
+pub struct Action {
+    name: String
+    run: fn(mut World) -> Bool
+}
+
+pub struct Handler {
+    all: List<fn(mut World) -> Bool>
+
+    /// How many of them gave true.
+    pub fn run_all(self, world: mut World) -> Int {
+        var count = 0
+        for run in self.all { if run(mut world) { count += 1 } }
+        return count
+    }
+}
+
+pub const FIRST = jump
+
+pub fn jump(world: mut World) -> Bool {
+    world.steps += 1
+    return true
+}
+
+pub fn stop(world: mut World) -> Bool {
+    world.steps = -1
+    return false
+}
+
+fn run_far(world: mut World) -> Bool {
+    world.steps += 100
+    return true
+}
+
+pub fn secret() -> fn(mut World) -> Bool { return run_far }
+
+pub fn actions() -> List<Action> {
+    return [Action { name: "jump", run: jump }, Action { name: "stop", run: stop }]
+}

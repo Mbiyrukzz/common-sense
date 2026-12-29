@@ -20,7 +20,7 @@ fn i(o: orders.Int) {}                   // expect-error: E0304
 fn main() {
     orders.secret()                      // expect-error: E0338
     orders.pai()                         // expect-error: E0311
-    let a = orders.pay                   // expect-error: E0311
+    let a = orders.pai                   // expect-error: E0311
     let b = orders                       // expect-error: E0311
     let c = orders.Status                // expect-error: E0311
     let d = orders.Statu.Open            // expect-error: E0311

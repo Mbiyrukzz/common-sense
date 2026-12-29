@@ -38,6 +38,8 @@ struct Seen {
     longest: usize,
     /// Programs that use the standard library.
     with_std: usize,
+    /// Types of functions that are values.
+    values: usize,
 }
 
 /// Compares the effects of functions as they are written with the finished code.
@@ -46,8 +48,9 @@ fn compare(compiled: &Compiled, effect: Effect, seen: &mut Seen) -> Result<(), S
     let with_std = compiled.tree.modules.iter().any(|m| m.package == STD);
     seen.with_std += usize::from(with_std);
     for (i, func) in compiled.checked.funcs.iter().enumerate() {
+        seen.values += usize::from(finished[i].chooses);
         let origin = finished[i].origin;
-        if effects.funcs[origin].in_std.is_some() {
+        if finished[i].chooses || effects.funcs[origin].in_std.is_some() {
             continue;
         }
         let found = effects.of(origin).any(|found| found == effect);
@@ -173,6 +176,8 @@ struct Programs {
     random: Random,
     structs: usize,
     kinds: Vec<Kind>,
+    /// How many variables there are with a function in them.
+    values: usize,
 }
 
 /// What parameters a generic function has.
@@ -207,6 +212,35 @@ impl Programs {
             all.insert(at, self.random.pick(&uses).to_string());
         }
         format!("{{\n{}\n}}\n", all.join("\n"))
+    }
+
+    /// Names a function as a value, and maybe calls it. In a function with a value `x`, that one can go into it.
+    fn named(&mut self, func: usize, has_x: bool) -> String {
+        let (first, second) = (
+            self.random.below(self.structs),
+            self.random.below(self.structs),
+        );
+        let kind = self.kinds[func];
+        let (ty, value) = match has_x && kind != Kind::Text && self.random.percent(50) {
+            // It depends on the version of the function around this which one it is.
+            true => ("T".to_string(), "x".to_string()),
+            false => (format!("S{first}"), format!("S{first} {{ n: 4 }}")),
+        };
+        self.values += 1;
+        let name = format!("v{}", self.values);
+        match (kind, self.random.below(5)) {
+            // This needs a type of its own, so it is only called.
+            (Kind::Holds, _) => format!("hand(f{func}, Box {{ inner: S{first} {{ n: 4 }} }})"),
+            (Kind::Two, 0) => format!("let {name} = P{func}\n{name}(S0 {{ n: 5 }}, S1 {{ n: 5 }})"),
+            (Kind::Two, 1) => format!("let {name}: fn({ty}, S{second}) = f{func}"),
+            (Kind::Two, _) => format!(
+                "let {name}: fn({ty}, S{second}) = f{func}\n{name}({value}, S{second} {{ n: 5 }})"
+            ),
+            (_, 0) => format!("P{func}(S0 {{ n: 5 }})"),
+            (_, 1) => format!("let {name} = P{func}"),
+            (_, 2) => format!("let {name}: List<fn({ty})> = [rest, f{func}]\n{name}[1]({value})"),
+            (_, _) => format!("hand(f{func}, {value})"),
+        }
     }
 
     fn one_of(&mut self, calls: &[&str]) -> Vec<String> {
@@ -260,6 +294,7 @@ impl Programs {
             random,
             structs,
             kinds,
+            values: 0,
         };
         programs.write()
     }
@@ -328,7 +363,10 @@ impl Programs {
                         let after = self.kinds.len() - i - 1;
                         if after > 0 {
                             let func = i + 1 + self.random.below(after);
-                            lines.push(self.call(func, &all));
+                            lines.push(match self.random.percent(25) {
+                                true => self.named(func, true),
+                                false => self.call(func, &all),
+                            });
                         }
                     }
                     if self.random.percent(20) {
@@ -352,12 +390,23 @@ impl Programs {
                 Kind::Text => "<T: Text>(x: T)",
             };
             out += &format!("fn f{i}{head} {}", self.body(10, lines));
+            let of = match kind {
+                Kind::One | Kind::Text => "S0",
+                Kind::Two => "S0, S1",
+                Kind::Holds => "Box<S0>",
+            };
+            out += &format!("const P{i}: fn({of}) = f{i}\n");
         }
+        // What these do depends on who calls them, and does not count for them.
+        out += "fn hand<W>(f: fn(W), x: W) { f(x) }\nfn rest<W>(x: W) { return }\n";
         for i in 0..4 {
             let mut lines = Vec::new();
             for _ in 0..1 + self.random.below(2) {
                 let (func, value) = (self.random.below(self.kinds.len()), self.value(0));
-                lines.push(self.call(func, &[&value]));
+                lines.push(match self.random.percent(25) {
+                    true => self.named(func, false),
+                    false => self.call(func, &[&value]),
+                });
             }
             if self.random.percent(30) {
                 let (func, value) = (self.random.below(self.kinds.len()), self.value(0));
@@ -384,7 +433,7 @@ fn effects_are_right_in_random_programs() {
     }
     println!("{seen:?}");
     assert!(seen.with > 2000 && seen.without > 2000);
-    assert!(seen.chosen > 500 && seen.longest > 5);
+    assert!(seen.chosen > 500 && seen.longest > 5 && seen.values > 500);
 }
 
 /// A program with this in its last function.

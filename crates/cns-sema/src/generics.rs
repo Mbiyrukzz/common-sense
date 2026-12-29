@@ -19,7 +19,8 @@ const MAX_LENGTH: usize = 8 << 20;
 
 /// A version of a generic function that still has to be checked.
 pub struct Request {
-    /// Which function, by position in the program.
+    /// Which function, by position in the program. Or `CHOICE`, for the function that calls all those
+    /// that are values of the only type in `types`.
     pub func: usize,
     /// What its parameters stand for.
     pub types: Vec<Type>,
@@ -27,9 +28,14 @@ pub struct Request {
     pub origin: Span,
 }
 
+/// See `Request::func`.
+pub const CHOICE: usize = usize::MAX;
+
 /// The versions of generic functions that are used.
 pub struct Versions {
     ids: HashMap<(usize, Vec<Type>), FuncId>,
+    /// All functions that are used as a value: by position in the program, and with which types.
+    pub named: HashMap<FuncId, (usize, Vec<Type>)>,
     pub work: VecDeque<Request>,
     length: usize,
     /// Functions that are not generic come first.
@@ -40,6 +46,7 @@ impl Versions {
     pub fn new(first: FuncId) -> Self {
         Versions {
             ids: HashMap::new(),
+            named: HashMap::new(),
             work: VecDeque::new(),
             length: 0,
             first,
@@ -79,6 +86,21 @@ impl Checker<'_, '_> {
             origin: self.origin.unwrap_or(name.span),
         });
         self.versions.ids.insert(key, id);
+        id
+    }
+
+    /// The function that calls values of the type `ty`.
+    pub fn choice(&mut self, ty: Type, span: Span) -> FuncId {
+        let key = (CHOICE, vec![ty]);
+        let next = self.versions.first + self.versions.ids.len();
+        let id = *self.versions.ids.entry(key).or_insert(next);
+        if id == next {
+            self.versions.work.push_back(Request {
+                func: CHOICE,
+                types: vec![ty],
+                origin: self.origin.unwrap_or(span),
+            });
+        }
         id
     }
 
@@ -129,7 +151,13 @@ impl Checker<'_, '_> {
     fn infer_from(&mut self, expr: &ast::Expr, pattern: Option<Type>, found: &mut Found) -> Expr {
         let known = pattern.filter(|&ty| self.types.is_known(ty, found));
         let want = known.map(|ty| self.types.replace(ty, found, expr.span, self.diags));
-        let value = self.value(expr, want);
+        let value = match (self.function_named(expr), pattern) {
+            // A generic function can follow from a part of the type, and then says the rest.
+            (Some(func), Some(pattern)) if want.is_none() => {
+                self.function_value(func, Some((pattern, found)), expr.span)
+            }
+            _ => self.value(expr, want),
+        };
         if let Some(pattern) = pattern {
             self.types.learn(pattern, value.ty, found);
         }
@@ -139,7 +167,8 @@ impl Checker<'_, '_> {
     /// True if an expression may need to be told its type.
     pub fn leaves_open(&self, expr: &ast::Expr) -> bool {
         match &expr.kind {
-            ast::ExprKind::Name(name) => name == "None" && self.lookup(name).is_none(),
+            ast::ExprKind::Name(name) if name == "None" => self.lookup(name).is_none(),
+            ast::ExprKind::Name(_) => self.names_generic(expr),
             ast::ExprKind::Call { name, args } => {
                 let args = args.iter().map(|arg| &arg.expr);
                 if self.is_builtin_variant(name) {
@@ -180,7 +209,9 @@ impl Checker<'_, '_> {
                 }
                 self.variant_leaves_open(base, name, args)
             }
-            ast::ExprKind::Field { base, name } => self.variant_leaves_open(base, name, &[]),
+            ast::ExprKind::Field { base, name } => {
+                self.names_generic(expr) || self.variant_leaves_open(base, name, &[])
+            }
             ast::ExprKind::Match { arms, .. } => arms.iter().any(|arm| match &arm.body {
                 ast::ArmBody::Value(value) => self.leaves_open(value),
                 ast::ArmBody::Block(_) => false,
@@ -198,6 +229,12 @@ impl Checker<'_, '_> {
             }
             _ => false,
         }
+    }
+
+    /// True for the name of a generic function, if it is used as a value.
+    fn names_generic(&self, expr: &ast::Expr) -> bool {
+        let func = self.function_named(expr);
+        func.is_some_and(|(_, func, _)| !func.own.is_empty())
     }
 
     fn call_leaves_open<'e>(
@@ -336,7 +373,7 @@ impl Checker<'_, '_> {
                 let want = self.types.replace(ty, &found, value.span, self.diags);
                 let label = self.definition_label(ty, &found);
                 self.expect_type(&value, want, |d| d.note(defined, label));
-                checked.push(self.arg(name, value, arg.mutable, mode, defined));
+                checked.push(self.arg(name, value, arg.mutable, mode, Some(defined)));
             }
             self.check_overlap(&checked);
         }

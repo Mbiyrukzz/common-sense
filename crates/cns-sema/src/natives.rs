@@ -6,6 +6,7 @@ use cns_syntax::{Diagnostic, PROGRAM, Span};
 
 use crate::check::{Checker, error};
 use crate::effects::What;
+use crate::functions::PASS_ON;
 use crate::hir::*;
 use crate::names::closest;
 use crate::types::{ENV, FILE, INPUT, Types};
@@ -416,7 +417,7 @@ impl Checker<'_, '_> {
             let message = format!("`{full}` is a function, not a value");
             self.diags.push(
                 Diagnostic::new("E0311", name.span, message, "cannot be used here")
-                    .help(format!("to call it, write `{base}.{call}`")),
+                    .help(format!("to call it, write `{base}.{call}`; {PASS_ON}")),
             );
             return error(span);
         }

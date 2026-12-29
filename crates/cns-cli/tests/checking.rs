@@ -1325,6 +1325,8 @@ fn same(part: take Sql) -> Sql { return part }
         ("query += more".to_string(), NotChecked(RUN)),
         ("query += same(sql\" where cuont = 1\")".to_string(), NotChecked(RUN)),
         ("if a { query += same(sql\"\") }".to_string(), NotChecked(RUN)),
+        // Through a value, it is the same.
+        ("let part = same\n    query += part(sql\" where cuont = 1\")".to_string(), NotChecked(RUN)),
     ];
     for (body, says) in tests {
         let end = "    return db.all(query)";

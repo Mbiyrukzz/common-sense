@@ -595,6 +595,17 @@ function can be calculated at the start of `main`.
 **A constant can be a pattern, though a variable cannot.** It is always the same, which is what `match` needs. A name that is no constant is an error there, so a
 typing mistake cannot turn it into something that matches everything.
 
+**A function as a value is a number, and the compiler writes the function that chooses.** For each type such as `fn(Int) -> Int`, it knows all functions that the program names as a value.
+The number is the position among them, and a hidden function finds the right one with a few comparisons. So a wrong address cannot exist, the VM and the check of a finished
+program needed nothing new, and C can put the calls into each other. In the VM, a call through a value took 72 ns instead of 44, with three functions to choose from. Natively, there was no
+difference. With hundreds of functions of the same type, a table of addresses would be faster. Then this can be changed without anybody noticing.
+
+**What a function does counts for whoever names it, and not for whoever calls the value.** The one that calls it cannot know what it gets, and the one that names it does. It is the same rule as for
+the methods of an open type. So a package that sorts or repeats something stays without effects.
+
+**There are no functions without a name.** One that remembers variables has to say whether it copies, reads or owns them, and until when it may be used. That is a large part of what makes
+Rust hard to learn. A name also says in the report of an error where it happened. The price is that some functions get a parameter more.
+
 **The tutorial has a comment in front of each block of code.** Readers do not see it. It says whether the block is a file, a change or a command, so a test can follow the tutorial as
 they do, and compare each output. Without that, the first change of a message or a function would make it wrong, and those who notice are the ones who know the language least.
 
@@ -612,4 +623,5 @@ there. The commands for each day are done too: `cns new`, `cns test` and `cns fm
 Marketplace. Queries are checked against the tables when compiling, for PostgreSQL and MySQL with a server for tests. Three programs of 500 to 700 lines
 are in `examples`. They found a bug, and what is missing in the language. The five steps for [what they need most](programs.md) are done: arguments, exit codes, input and new
 folders, errors of another type, more ways to choose, more for Lists, and small structs. The [tutorial](tutorial.md) is written, and people have to
-try it. 0.5 has started with constants, as the size of an array will be one.
+try it. 0.5 has started with constants, as the size of an array will be one, and with functions as values. Next are small numbers, `Float32` and
+operations on bits.

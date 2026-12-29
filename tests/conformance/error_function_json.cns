@@ -1,0 +1,4 @@
+struct Out: ToJson { f: fn(Int) -> Int }      // expect-error: E0352
+struct In: FromJson { f: fn(Int) -> Int }     // expect-error: E0352
+
+fn main() {}

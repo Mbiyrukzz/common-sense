@@ -35,6 +35,9 @@ enum Op {
     Use(Effect),
     /// Calls a function with values of these types.
     Call(usize, Vec<Ty>),
+    /// Hands the function to one of the last package, which calls it with these values. That package needs nothing
+    /// for this.
+    Hand(usize, Vec<Ty>),
     Method(Ty, Method),
 }
 
@@ -180,7 +183,10 @@ impl Packages {
                     let count = self.funcs[next].1;
                     let types = (0..count).map(|_| self.ty(package, params, 0, random));
                     if let Some(types) = types.collect() {
-                        ops.push(Op::Call(next, types));
+                        ops.push(match random.percent(30) {
+                            true => Op::Hand(next, types),
+                            false => Op::Call(next, types),
+                        });
                     }
                 }
             } else if let Some(ty) = self.ty(package, params, 0, random) {
@@ -259,11 +265,18 @@ impl Packages {
                 Op::Use(Effect::Network) => "let _ = http.get(\"x\")".to_string(),
                 Op::Use(Effect::Databases) => "let _ = sql.memory([])".to_string(),
                 Op::Use(Effect::Environment) => "let _ = Env.get(\"x\")".to_string(),
-                Op::Call(func, types) => {
+                Op::Call(func, types) | Op::Hand(func, types) => {
                     let name = Self::at(*package, self.funcs[*func].0, &format!("f{func}"));
                     let values = types.iter().map(|ty| self.value(*package, ty, params));
-                    let values: Vec<String> = values.collect();
-                    format!("{name}({})", values.join(", "))
+                    let mut values: Vec<String> = values.collect();
+                    if let Op::Call(..) = op {
+                        format!("{name}({})", values.join(", "))
+                    } else {
+                        let hand = format!("hand{}", values.len());
+                        let hand = Self::at(*package, self.lines.len() - 1, &hand);
+                        values.insert(0, name);
+                        format!("{hand}({})", values.join(", "))
+                    }
                 }
                 Op::Method(ty, method) => {
                     let method = match method {
@@ -309,6 +322,9 @@ impl Packages {
                 Place::Trait => {
                     let again = self.body(i, &["self"]);
                     text += &format!("pub trait Job {{\nfn run(self)\nfn again(self) {again}}}\n");
+                    text += "pub fn hand0(f: fn()) { f() }\n";
+                    text += "pub fn hand1<A>(f: fn(A), a: A) { f(a) }\n";
+                    text += "pub fn hand2<A, B>(f: fn(A, B), a: A, b: B) { f(a, b) }\n";
                 }
                 Place::Struct(of, method) => {
                     let is_generic = self.structs[of].1;
@@ -423,7 +439,7 @@ impl<'p> Rule<'p> {
                         Op::Method(ty, method) => {
                             rule.method(ty, *method, &mut has, &mut opens);
                         }
-                        Op::Call(func, types) => {
+                        Op::Call(func, types) | Op::Hand(func, types) => {
                             let (its, open) = rule.sums[rule.body(Place::Func(*func))].clone();
                             has |= its;
                             for (param, method) in open {
@@ -530,7 +546,7 @@ impl<'p> Rule<'p> {
                 match op {
                     Op::Use(_) => {}
                     Op::Method(ty, method) => self.chosen(ty, *method, &mut needs),
-                    Op::Call(func, types) => {
+                    Op::Call(func, types) | Op::Hand(func, types) => {
                         let (has, opens) = &self.sums[self.body(Place::Func(*func))];
                         needs.extend(has.then_some(self.packages.funcs[*func].0));
                         for &(param, method) in opens {

@@ -1,0 +1,5 @@
+fn named(f: fn(a: Int) -> Int) -> Int { return f(1) }       // expect-error: E0201
+
+fn main() {
+    let f = fn(n: Int) -> Int { return n }                  // expect-error: E0201
+}

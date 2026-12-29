@@ -132,6 +132,8 @@ fn role(tokens: &[Token], index: usize, is_type: bool, in_brackets: bool, in_pat
         }
         Tok::Ident(_) | Tok::Int(_) | Tok::Float(_) | Tok::Decimal(_) | Tok::Str(_) => Role::Word,
         Tok::Sql(_) | Tok::This | Tok::True | Tok::False | Tok::Eof => Role::Word,
+        // In a type, as in `fn(Int) -> Int`.
+        Tok::Fn if tokens[index + 1].tok == Tok::LParen => Role::Word,
         Tok::Fn
         | Tok::Struct
         | Tok::Enum
@@ -333,7 +335,7 @@ fn lines<'t>(text: &'t str, tokens: &[Token], types: &HashSet<usize>) -> Vec<Lin
         let indent = line.indent;
 
         let around = open.last_mut().expect("the file is around all");
-        if starts_header(&token.tok) {
+        if starts_header(&token.tok) && role == Role::Keyword {
             around.header.get_or_insert(indent);
         }
         match role {

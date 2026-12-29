@@ -9,6 +9,7 @@ mod constants;
 pub mod effects;
 mod enums;
 mod forms;
+mod functions;
 mod generics;
 pub mod hir;
 mod methods;

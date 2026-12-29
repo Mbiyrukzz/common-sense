@@ -192,6 +192,10 @@ impl<'t> Parser<'t, '_> {
             diag = diag.help("to compare two values, use `==`");
         } else if self.peek() == &Tok::Take && wanted == "an expression" {
             diag = diag.help("only the function says `take`; pass the value as usual");
+        } else if self.peek() == &Tok::Fn && wanted == "an expression" {
+            diag = diag.help(
+                "every function has a name: declare it next to the others, and write its name here",
+            );
         } else if matches!(self.peek(), Tok::Mut | Tok::Take) && wanted == "a parameter name" {
             diag = diag.help("this goes before the type, as in `user: mut User`");
         } else if self.peek() == &Tok::This && wanted == "a parameter name" {
@@ -618,6 +622,9 @@ impl<'t> Parser<'t, '_> {
     }
 
     fn ty(&mut self) -> Parse<TypeExpr> {
+        if self.peek() == &Tok::Fn {
+            return self.nested(Self::func_type);
+        }
         self.nested(|p| {
             let mut name = Path {
                 module: None,
@@ -640,8 +647,68 @@ impl<'t> Parser<'t, '_> {
                 p.type_brackets.extend([open, p.pos]);
                 span = span.to(p.expect(Tok::Gt)?);
             }
-            Ok(TypeExpr { name, args, span })
+            Ok(TypeExpr {
+                name,
+                args,
+                func: None,
+                span,
+            })
         })
+    }
+
+    /// `fn(User, mut Int) -> Bool`
+    fn func_type(&mut self) -> Parse<TypeExpr> {
+        let start = self.advance().span;
+        self.expect(Tok::LParen)?;
+        let (mut modes, mut args) = (Vec::new(), Vec::new());
+        while self.peek() != &Tok::RParen {
+            if let [name, colon, ..] = &self.tokens[self.pos..]
+                && let (Tok::Ident(_), Tok::Colon) = (&name.tok, &colon.tok)
+            {
+                let message = "the type of a function only has the types of its parameters";
+                let span = name.span.to(colon.span);
+                let diag = Diagnostic::new("E0201", span, message, "leave this out");
+                return self.fail(diag.help("for example `fn(Int, mut User) -> Bool`"));
+            }
+            modes.push(self.mode());
+            args.push(self.ty()?);
+            if !self.eat(&Tok::Comma) {
+                break;
+            }
+        }
+        let mut span = start.to(self.expect(Tok::RParen)?);
+        if self.eat(&Tok::Arrow) {
+            let ret = self.ty()?;
+            span = span.to(ret.span);
+            args.push(ret);
+        }
+        let name = Ident {
+            name: "fn".to_string(),
+            span: start,
+        };
+        Ok(TypeExpr {
+            name: Path { module: None, name },
+            args,
+            func: Some(modes),
+            span,
+        })
+    }
+
+    /// `mut` or `take` in front of the type of a parameter, if one is there.
+    fn mode(&mut self) -> Mode {
+        let mode = self.peek_mode();
+        if mode != Mode::Read {
+            self.advance();
+        }
+        mode
+    }
+
+    fn peek_mode(&self) -> Mode {
+        match self.peek() {
+            Tok::Mut => Mode::Mut,
+            Tok::Take => Mode::Take,
+            _ => Mode::Read,
+        }
     }
 
     /// `from` in front of the type of an error. Without a type after it, it is one itself.
@@ -717,14 +784,7 @@ impl<'t> Parser<'t, '_> {
         while more && self.peek() != &Tok::RParen {
             let name = self.ident("a parameter name")?;
             self.expect(Tok::Colon)?;
-            let mode = match self.peek() {
-                Tok::Mut => Mode::Mut,
-                Tok::Take => Mode::Take,
-                _ => Mode::Read,
-            };
-            if mode != Mode::Read {
-                self.advance();
-            }
+            let mode = self.mode();
             let ty = self.ty()?;
             params.push(Param { name, mode, ty });
             if !self.eat(&Tok::Comma) {
@@ -756,11 +816,7 @@ impl<'t> Parser<'t, '_> {
 
     /// `self`, `mut self` or `take self` at the start of the parameters.
     fn receiver(&mut self, inside: bool) -> Parse<Option<Receiver>> {
-        let mode = match self.peek() {
-            Tok::Mut => Mode::Mut,
-            Tok::Take => Mode::Take,
-            _ => Mode::Read,
-        };
+        let mode = self.peek_mode();
         let marked = usize::from(mode != Mode::Read);
         // After `mut` there is at least the end of the code.
         if self.tokens[self.pos + marked].tok != Tok::This {
@@ -1164,6 +1220,15 @@ impl<'t> Parser<'t, '_> {
                 let height = 1 + expr.height.max(key.height);
                 let base = Box::new(expr);
                 expr = self.node(ExprKind::Index { base, key }, span, height)?;
+                continue;
+            }
+            if self.peek() == &Tok::LParen && !self.token().newline {
+                self.advance();
+                let (args, args_height) = self.args()?;
+                let span = expr.span.to(self.prev_span());
+                let height = args_height.max(1 + expr.height);
+                let func = Box::new(expr);
+                expr = self.node(ExprKind::CallValue { func, args }, span, height)?;
                 continue;
             }
             if !self.eat(&Tok::Dot) {

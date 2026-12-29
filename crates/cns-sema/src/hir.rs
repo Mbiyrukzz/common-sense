@@ -21,6 +21,8 @@ pub type MapId = usize;
 pub type TaskId = usize;
 /// Index into `Program::channels`.
 pub type ChannelId = usize;
+/// Index into `Program::functions`.
+pub type FuncTypeId = usize;
 /// Index into `Program::params`.
 pub type ParamId = usize;
 /// The number of a trait, or of one with certain types in it.
@@ -42,6 +44,8 @@ pub enum Type {
     Map(MapId),
     Task(TaskId),
     Channel(ChannelId),
+    /// A function as a value. In an expression, that is an `Int`: its position in `FuncType::named`.
+    Func(FuncTypeId),
     /// What a program has of a database. Only the standard library can name this.
     Link,
     /// The same for a transaction. It has one owner.
@@ -71,6 +75,7 @@ pub struct Program {
     pub maps: Vec<Map>,
     pub tasks: Vec<Task>,
     pub channels: Vec<Channel>,
+    pub functions: Vec<FuncType>,
     pub params: Vec<Param>,
     /// A generic function is here once for each combination of types it is used
     /// with, so there is no `Param` in any of these.
@@ -171,6 +176,16 @@ pub struct Channel {
     pub item: Type,
     /// As in `List`.
     pub is_open: bool,
+}
+
+/// What functions have in common that can take the place of each other.
+#[derive(Debug)]
+pub struct FuncType {
+    pub params: Vec<(Mode, Type)>,
+    /// `Unit` if there is no result.
+    pub ret: Type,
+    /// All functions that the program uses as a value of this type.
+    pub named: Vec<FuncId>,
 }
 
 /// All types that are made from others.

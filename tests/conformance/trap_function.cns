@@ -1,0 +1,9 @@
+// The report has the functions that were named, and not how one of them was chosen.
+fn divide(a: Int, b: Int) -> Int { return a / b }   // expect-trap: R0002
+fn add(a: Int, b: Int) -> Int { return a + b }
+
+fn each(all: List<fn(Int, Int) -> Int>) {
+    for one in all { print(one(1, 0)) }             // expect: 1
+}
+
+fn main() { each([add, divide]) }

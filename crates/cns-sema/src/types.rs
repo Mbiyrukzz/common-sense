@@ -7,8 +7,8 @@ use cns_syntax::ast::{self, Ident, Path, TypeExpr};
 use cns_syntax::{Diagnostic, HIDDEN, Program, SQL, STD_LISTS, STD_SQL, Span};
 
 use crate::hir::{
-    Channel, Compound, Constraint, Enum, EnumId, EnumKind, Field, List, Map, OnlyOne, Param,
-    ParamId, Struct, StructId, Task, TraitId, Type, Variant,
+    Channel, Compound, Constraint, Enum, EnumId, EnumKind, Field, FuncType, List, Map, Mode,
+    OnlyOne, Param, ParamId, Struct, StructId, Task, TraitId, Type, Variant,
 };
 use crate::methods::TO_STRING;
 use crate::names::closest;
@@ -65,6 +65,9 @@ pub enum Generic {
     /// Contains `Unit` if there is no result. No other type can do that.
     Task,
     Channel,
+    /// A function that may do this with its arguments, by position in `Types::modes`. Contains the
+    /// types of these, and then that of the result, which is `Unit` if there is none.
+    Func(usize),
     /// A declared struct or enum. The id stands for the type with its own
     /// parameters in it, such as `Pair<A, B>`.
     Struct(StructId),
@@ -104,6 +107,9 @@ pub struct Types<'a> {
     pub maps: Vec<Map>,
     pub tasks: Vec<Task>,
     pub channels: Vec<Channel>,
+    pub functions: Vec<FuncType>,
+    /// All ways in which functions of these types treat their arguments.
+    modes: Vec<Vec<Mode>>,
     /// The parameters of all generic functions and types.
     pub params: Vec<Param>,
     /// The parameters of each declared struct or enum that has any.
@@ -295,6 +301,8 @@ impl<'a> Types<'a> {
             maps: Vec::new(),
             tasks: Vec::new(),
             channels: Vec::new(),
+            functions: Vec::new(),
+            modes: Vec::new(),
             params: Vec::new(),
             own_params: HashMap::new(),
             traits: traits.len(),
@@ -605,7 +613,7 @@ impl<'a> Types<'a> {
     }
 
     /// How many types there are of each kind that is made from others.
-    pub fn counts(&self) -> [usize; 6] {
+    pub fn counts(&self) -> [usize; 7] {
         [
             self.structs.len(),
             self.enums.len(),
@@ -613,18 +621,20 @@ impl<'a> Types<'a> {
             self.maps.len(),
             self.tasks.len(),
             self.channels.len(),
+            self.functions.len(),
         ]
     }
 
     /// Takes out what was added since then. Nothing may still use these types.
-    pub fn forget(&mut self, since: [usize; 6]) {
-        let [structs, enums, lists, maps, tasks, channels] = since;
+    pub fn forget(&mut self, since: [usize; 7]) {
+        let [structs, enums, lists, maps, tasks, channels, functions] = since;
         self.structs.truncate(structs);
         self.enums.truncate(enums);
         self.lists.truncate(lists);
         self.maps.truncate(maps);
         self.tasks.truncate(tasks);
         self.channels.truncate(channels);
+        self.functions.truncate(functions);
     }
 
     /// The module that a struct or enum is declared in.
@@ -1042,8 +1052,16 @@ impl<'a> Types<'a> {
     fn resolve_any(&mut self, ty: &TypeExpr, diags: &mut Vec<Diagnostic>) -> Type {
         let name = ty.name.to_string();
         let name = name.as_str();
-        let args: Vec<Type> = ty.args.iter().map(|arg| self.resolve(arg, diags)).collect();
+        let mut args: Vec<Type> = ty.args.iter().map(|arg| self.resolve(arg, diags)).collect();
 
+        if let Some(modes) = &ty.func {
+            let ret = match args.len() > modes.len() {
+                true => args.pop().unwrap_or(Type::Error),
+                false => Type::Unit,
+            };
+            let params = modes.iter().copied().zip(args).collect();
+            return self.function(params, ret, ty.span, diags);
+        }
         if let Some(module) = &ty.name.module
             && self.at_path(&ty.name).is_none()
         {
@@ -1183,6 +1201,24 @@ impl<'a> Types<'a> {
     /// The type of a task that runs a function with this result.
     pub fn task(&mut self, result: Type, span: Span, diags: &mut Vec<Diagnostic>) -> Type {
         self.apply(Generic::Task, vec![result], span, diags)
+    }
+
+    /// The type of functions with these parameters and this result.
+    pub fn function(
+        &mut self,
+        params: Vec<(Mode, Type)>,
+        ret: Type,
+        span: Span,
+        diags: &mut Vec<Diagnostic>,
+    ) -> Type {
+        let (modes, mut args): (Vec<Mode>, Vec<Type>) = params.into_iter().unzip();
+        let known = self.modes.iter().position(|known| *known == modes);
+        let modes = known.unwrap_or_else(|| {
+            self.modes.push(modes);
+            self.modes.len() - 1
+        });
+        args.push(ret);
+        self.apply(Generic::Func(modes), args, span, diags)
     }
 
     /// True if there can be a Task somewhere in a value of this type.
@@ -1359,6 +1395,16 @@ impl<'a> Types<'a> {
                 });
                 Type::Channel(self.channels.len() - 1)
             }
+            Generic::Func(modes) => {
+                let (&ret, params) = args.split_last().expect("there is always a result");
+                let modes = self.modes[modes].iter().copied();
+                self.functions.push(FuncType {
+                    params: modes.zip(params.iter().copied()).collect(),
+                    ret,
+                    named: Vec::new(),
+                });
+                Type::Func(self.functions.len() - 1)
+            }
             // The successful case comes first; `?` relies on it.
             Generic::Option => {
                 let variants = vec![("Some", vec![args[0]]), ("None", vec![])];
@@ -1387,7 +1433,7 @@ impl<'a> Types<'a> {
             }
         };
         match generic {
-            Generic::List | Generic::Task => {}
+            Generic::List | Generic::Task | Generic::Func(_) => {}
             Generic::Map => self.unchecked.push(Requirement::Key(args[0], span)),
             Generic::Channel => self.unchecked.push(Requirement::Carried(args[0], span)),
             Generic::Option | Generic::Result => self.unmeasured.push((ty, span)),
@@ -1918,6 +1964,20 @@ impl<'a> Types<'a> {
 
     /// A type as the current module would write it.
     pub fn name(&self, ty: Type) -> String {
+        if let Type::Func(id) = ty {
+            let FuncType { params, ret, .. } = &self.functions[id];
+            let params = params.iter().map(|&(mode, ty)| match mode {
+                Mode::Read => self.name(ty),
+                Mode::Mut => format!("mut {}", self.name(ty)),
+                Mode::Take => format!("take {}", self.name(ty)),
+            });
+            let params: Vec<String> = params.collect();
+            let ret = match *ret {
+                Type::Unit => String::new(),
+                ret => format!(" -> {}", self.name(ret)),
+            };
+            return format!("fn({}){ret}", params.join(", "));
+        }
         if let Some(instance) = self.generics.get(&ty) {
             // The compiler has given it the only type that it can have.
             let is_ordered = self.ordered.is_some() && self.declared_type(ty) == self.ordered;
@@ -1958,6 +2018,7 @@ impl<'a> Types<'a> {
             Generic::Struct(id) => self.home_name(Type::Struct(id)),
             Generic::Enum(id) => self.home_name(Type::Enum(id)),
             Generic::Trait(id) => self.home_name(Type::Trait(id)),
+            Generic::Func(_) => "fn".to_string(),
             _ => {
                 let builtin = GENERICS.iter().find(|(_, known, _)| *known == generic);
                 builtin.map_or(String::new(), |(name, ..)| name.to_string())

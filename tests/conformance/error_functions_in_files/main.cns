@@ -1,0 +1,11 @@
+import keys
+
+fn main() {
+    let a = keys.jump
+    let b = keys.hidden                 // expect-error: E0338
+    let c = keys.World.make             // expect-error: E0338
+    let d = keys.missing                // expect-error: E0311
+    let e: fn(Int) -> Int = keys.jump   // expect-error: E0310
+    let f: fn(keys.Secret) = keys.show  // expect-error: E0338
+    keys.jump                           // expect-error: E0307
+}

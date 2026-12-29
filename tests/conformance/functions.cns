@@ -1,0 +1,215 @@
+struct Game {
+    score: Int
+    on_key: fn(mut Game, String)
+    at_end: Option<fn(mut Game)>
+}
+
+struct Action {
+    name: String
+    run: fn(mut Game, Int) -> Bool
+}
+
+/// What holds functions can be generic, and a function can take its own type.
+struct Holder<T> {
+    value: T
+    change: fn(take T) -> T
+}
+
+struct Point {
+    x: Int
+
+    pub fn new(x: Int) -> Point { return Point { x: x } }
+}
+
+struct Num: Runs {
+    n: Int
+
+    fn run(self, with: fn(Int) -> Int) -> Int { return with(self.n) }
+}
+
+trait Runs {
+    fn run(self, with: fn(Int) -> Int) -> Int
+    fn twice(self, with: fn(Int) -> Int) -> Int { return self.run(with) + self.run(with) }
+}
+
+enum Step {
+    Change(fn(Int) -> Int)
+    Say(fn() -> String)
+    Rest
+}
+
+const FIRST = double
+const MAYBE: Option<fn(Int) -> Int> = Some(half)
+
+fn double(n: Int) -> Int { return n * 2 }
+fn half(n: Int) -> Int { return n / 2 }
+fn hello() -> String { return "hello" }
+fn nothing() { print("nothing") }
+fn shout(text: take String) -> String { return "${text}!" }
+fn size(list: take List<Int>) -> Int { return list.len() }
+fn identity<T>(value: take T) -> T { return value }
+fn show<T: Text>(value: T) -> String { return "<${value}>" }
+fn go_on<T: Runs>(value: T, with: fn(Int) -> Int) -> Int { return value.run(with) }
+
+fn up(game: mut Game, key: String) {
+    game.score += key.len()
+    game.on_key = down
+}
+
+fn down(game: mut Game, key: String) {
+    game.score -= key.len()
+    game.on_key = up
+}
+
+fn finish(game: mut Game) { game.score = 100 }
+
+fn jump(game: mut Game, by: Int) -> Bool {
+    game.score += by
+    return true
+}
+
+fn rest(game: mut Game, by: Int) -> Bool { return by > game.score }
+
+fn each(numbers: List<Int>, change: fn(Int) -> Int) -> List<Int> {
+    var all: List<Int> = []
+    for number in numbers { all.push(change(number)) }
+    return all
+}
+
+fn map<T, R>(items: List<T>, change: fn(T) -> R) -> List<R> {
+    var all: List<R> = []
+    for item in items { all.push(change(item)) }
+    return all
+}
+
+fn pick(n: Int) -> fn(Int) -> Int {
+    if n == 0 { return double }
+    return half
+}
+
+fn named(name: String) -> Option<fn(Int) -> Int> {
+    return match name { "double" => Some(double), "half" => Some(half), _ => None }
+}
+
+fn replace(f: mut fn(Int) -> Int) { f = half }
+
+fn apply(f: fn(Int) -> Int, n: Int) -> Int { return f(n) }
+
+/// Nothing is ever a value of this type.
+fn never(f: fn(String, Int) -> Int) -> Int { return f("a", 1) }
+
+fn count(n: Int, next: fn(Int) -> Int) -> Int {
+    if n == 0 { return next(21) }
+    return count(n - 1, next) + 1
+}
+
+fn check(n: Int) -> Result<Int, String> {
+    if n > 3 { return Err("${n} is too much") }
+    return Ok(n)
+}
+
+fn sum(numbers: List<Int>, check: fn(Int) -> Result<Int, String>) -> Result<Int, String> {
+    var sum = 0
+    for number in numbers { sum += check(number)? }
+    return Ok(sum)
+}
+
+fn main() {
+    // In a variable, a parameter, and as a result.
+    let change = double
+    print(change(4))                               // expect: 8
+    print(change(change(4)))                       // expect: 16
+    for number in each([10, 20], half) { print(number) }
+    // expect: 5
+    // expect: 10
+    print(pick(0)(21))                             // expect: 42
+    print(pick(1)(pick(0)(21)))                    // expect: 21
+    var other = change
+    print(other(8))                                // expect: 16
+    replace(mut other)
+    print(other(8))                                // expect: 4
+    let say: fn() -> String = hello
+    print(say())                                   // expect: hello
+    let quiet = nothing
+    quiet()                                        // expect: nothing
+    print(count(100, double))                      // expect: 142
+
+    // The type parameters of a generic function follow from the type that is needed.
+    for text in map([1, 2], show) { print(text) }
+    // expect: <1>
+    // expect: <2>
+    for text in map(["a"], show) { print(text) }   // expect: <a>
+    let same: fn(take String) -> String = identity
+    print(same("text"))                            // expect: text
+    let on: fn(Num, fn(Int) -> Int) -> Int = go_on
+    print(on(Num { n: 9 }, double))                // expect: 18
+    print(Num { n: 7 }.twice(half))                // expect: 6
+
+    // In fields. Calling one is like calling a method.
+    var game = Game { score: 0, on_key: up, at_end: Some(finish) }
+    game.on_key(mut game, "abc")
+    print(game.score)                              // expect: 3
+    game.on_key(mut game, "ab")
+    print(game.score)                              // expect: 1
+    let key = (game.on_key)
+    key(mut game, "abcd")
+    print(game.score)                              // expect: 5
+    let actions = [Action { name: "jump", run: jump }, Action { name: "rest", run: rest }]
+    for action in actions { print("${action.name} ${action.run(mut game, 6)} ${game.score}") }
+    // expect: jump true 11
+    // expect: rest false 11
+    if let Some(at_end) = game.at_end { at_end(mut game) }
+    print(game.score)                              // expect: 100
+    var holder = Holder { value: "hi", change: shout }
+    holder.value = holder.change(copy(holder.value))
+    print(holder.value)                            // expect: hi!
+
+    // In Lists, Maps and enums.
+    let list = [double, half, FIRST]
+    print(list[1](50))                             // expect: 25
+    var total = 0
+    for i in 0..1000 { total += list[i % 3](i) }
+    print(total)                                   // expect: 749666
+    let table = ["double": double, "half": half]
+    print(table["half"](9))                        // expect: 4
+    for step in [Step.Change(double), Step.Say(hello), Step.Rest] {
+        match step {
+            Change(run) => print(run(3))           // expect: 6
+            Say(run) => print(run())               // expect: hello
+            Rest => print("rest")                  // expect: rest
+        }
+    }
+    for name in ["half", "none"] {
+        if let Some(run) = named(name) { print(run(10)) } else { print("no ${name}") }
+    }
+    // expect: 5
+    // expect: no none
+
+    // In constants.
+    print(FIRST(4))                                // expect: 8
+    if let Some(run) = MAYBE { print(run(4)) }     // expect: 2
+
+    // A function that takes a function is one itself.
+    let deep: fn(fn(Int) -> Int, Int) -> Int = apply
+    print(deep(half, 9))                           // expect: 4
+    print(deep(FIRST, 9))                          // expect: 18
+
+    // What is given away is gone, as in every call.
+    let numbers = [1, 2, 3]
+    let taken = size
+    print(taken(numbers))                          // expect: 3
+    let make = Point.new
+    print(make(7).x)                               // expect: 7
+
+    match sum([1, 2, 3], check) { Ok(sum) => print(sum), Err(why) => print(why) }
+    // expect: 6
+    match sum([1, 4, 5], check) { Ok(sum) => print(sum), Err(why) => print(why) }
+    // expect: 4 is too much
+
+    scope {
+        let change = pick(0)
+        let task = spawn change(50)
+        let other = spawn list[1](50)
+        print(task.wait() + other.wait())          // expect: 125
+    }
+}

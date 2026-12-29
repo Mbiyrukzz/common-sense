@@ -591,6 +591,7 @@ impl Code {
                 name: self.ident(name),
             },
             args,
+            func: None,
             span: self.0,
         }
     }

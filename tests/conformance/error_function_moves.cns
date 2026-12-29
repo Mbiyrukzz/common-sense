@@ -1,0 +1,16 @@
+fn size(list: take List<Int>) -> Int { return list.len() }
+fn keep(names: List<String>, numbers: List<Int>) { print(names.len() + numbers.len()) }
+
+fn give(names: take List<String>) {}
+
+fn main() {
+    let list = [1]
+    let f = size
+    print(f(list))
+    print(list.len())        // expect-error: E0501
+    let g = keep
+    let names = ["a"]
+    let h = give
+    h(names)
+    g(names, [1])            // expect-error: E0501
+}

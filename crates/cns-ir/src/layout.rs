@@ -164,7 +164,8 @@ impl<'p> Layouts<'p> {
     /// The slots a value of this type takes up.
     pub fn slots(&self, ty: Type) -> &[Ty] {
         match ty {
-            Type::Int => &[Ty::Int],
+            // A function is the position among those that are values of its type.
+            Type::Int | Type::Func(_) => &[Ty::Int],
             // See `cns_bytecode::Native` for what they count.
             Type::Date | Type::Time | Type::Duration => &[Ty::Int],
             Type::Float => &[Ty::Float],

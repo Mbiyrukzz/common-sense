@@ -1,0 +1,15 @@
+import std/sql
+
+/// Only called through a value. Its query is checked like all others.
+fn clear(db: sql.Database) -> Result<Int, sql.Error> { return db.run(sql"delete from jobss") }   // expect-error: E0801
+
+fn all(db: sql.Database) -> Result<Int, sql.Error> { return db.run(sql"delete from jobs") }
+
+fn main() {
+    match sql.memory([sql"create table jobs (name text not null) strict"]) {
+        Ok(db) => {
+            for run in [clear, all] { if let Err(why) = run(db) { print(why) } }
+        }
+        Err(why) => print(why)
+    }
+}

@@ -8,6 +8,7 @@ use cns_syntax::{Diagnostic, Program as Source, Span};
 
 use crate::check::{Checker, Item, Signature, error};
 use crate::effects::What;
+use crate::functions::PASS_ON;
 use crate::hir::*;
 use crate::names::closest;
 use crate::types::traits::Has;
@@ -461,7 +462,7 @@ impl<'a> Checker<'a, '_> {
                 format!("`{full}` is a function, not a value"),
                 "cannot be used here",
             )
-            .help(format!("to call it, write `{full}(...)`")),
+            .help(format!("to call it, write `{full}(...)`; {PASS_ON}")),
             None => {
                 let message = format!("`{base}` has no function `{}`", name.name);
                 let diag = Diagnostic::new("E0316", name.span, message, "unknown function");
@@ -513,6 +514,13 @@ impl<'a> Checker<'a, '_> {
             let receiver = Some((base, ty));
             return self.call_declared(func, name, receiver, args, want, span);
         }
+        if let Some(field) = self.field_called(ty, &name.name)
+            && let Type::Func(_) = field
+        {
+            let at = base.span.to(name.span);
+            let func = self.field(base, name, at);
+            return self.call_value(func, name, args, span);
+        }
         for arg in args {
             self.value(&arg.expr, None);
         }
@@ -534,7 +542,7 @@ impl<'a> Checker<'a, '_> {
                 let message = format!("{ty} has no method `{}`", name.name);
                 let diag = Diagnostic::new("E0316", name.span, message, "unknown method");
                 let names = self.member_names(declared, true);
-                diag.help(if self.has_field(base.ty, &name.name) {
+                diag.help(if self.field_called(base.ty, &name.name).is_some() {
                     format!("this is a field: `.{}`, without `()`", name.name)
                 } else if let Some(similar) = closest(&name.name, names.iter().copied()) {
                     format!("did you mean `{similar}`?")
@@ -612,10 +620,12 @@ impl<'a> Checker<'a, '_> {
         error(span)
     }
 
-    fn has_field(&self, ty: Type, name: &str) -> bool {
-        let Type::Struct(id) = ty else { return false };
+    /// The type of the field with this name, if there is one that can be used here.
+    fn field_called(&self, ty: Type, name: &str) -> Option<Type> {
+        let Type::Struct(id) = ty else { return None };
         let mut fields = self.types.structs[id].fields.iter();
-        fields.any(|field| field.name == name && self.types.can_use(ty, field))
+        let found = fields.find(|field| field.name == name && self.types.can_use(ty, field));
+        found.map(|field| field.ty)
     }
 
     /// Checks the value that a method is called on. Changing it needs no mark,

@@ -121,7 +121,7 @@ Its [design](low-level.md) says what each of these looks like, and has the steps
 
 1. Small numbers with and without a sign, Floats with 32 bits, and operations on bits.
 2. Bytes, arrays with a fixed size, and structs whose layout in memory is fixed.
-3. [Constants](language.md#constants), and functions as values. *Constants are done.*
+3. [Constants](language.md#constants), and [functions as values](language.md#functions-as-values). *Done.*
 4. Calls to C, and from C.
 5. Raw memory, marked and allowed as above.
 6. Programs without an operating system: no files, no memory that is there by itself, and interrupts. In simulated runs, these come at random

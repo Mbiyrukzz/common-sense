@@ -83,6 +83,9 @@ impl std::fmt::Display for Path {
 pub struct TypeExpr {
     pub name: Path,
     pub args: Vec<TypeExpr>,
+    /// Set if this is `fn(User, mut Int) -> Bool`: what such a function may do with each argument. Then
+    /// `args` are the types of these, and of the result if there is one.
+    pub func: Option<Vec<Mode>>,
     pub span: Span,
 }
 
@@ -286,6 +289,11 @@ pub enum ExprKind {
     Binary(BinOp, Box<Expr>, Box<Expr>),
     Call {
         name: Ident,
+        args: Vec<Arg>,
+    },
+    /// `func(args)`, where `func` is more than a name, as in `actions[key](game)`.
+    CallValue {
+        func: Box<Expr>,
         args: Vec<Arg>,
     },
     /// `base.name(args)`. Also how a variant with values is written, in which

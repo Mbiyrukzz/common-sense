@@ -42,7 +42,7 @@ let doubled = each([1, 2, 3], twice)    // 2, 4 and 6
 - It is copied, like an Int. It can be in a List, in a field, or be a constant. There is no `==` for it.
 - **There are no functions without a name,** and none that remember variables from around them. What it needs is passed on.
 - What it does counts for whoever names it, as with the methods of a trait. A package that is only given a function needs no effect for it.
-- A query that is put together by such a function counts as not checked.
+- A query that is put together by such a function counts as not checked, as with any other function.
 
 ## Small numbers
 
@@ -295,7 +295,7 @@ moves a wall and looks again wants that. What is passed on to others always come
 
 Each is finished with its tests and a part in the language reference before the next one starts. 1 to 4 are useful for services too.
 
-1. **Functions as values.** *Test:* random programs that call through values do the same in the VM and natively, and effects are found through them.
+1. **[Functions as values](language.md#functions-as-values).** *Done.* *Test:* random programs that call through values do the same in the VM and natively, and effects are found through them.
 2. **Small numbers, `Float32` and bits.** *Test:* random calculations of all types are the same as constants, in the VM, natively, and in Rust.
 3. **Bytes:** files, HTTP and databases, in real and simulated runs. *Test:* all 256 bytes arrive as they were, everywhere. An image goes through a service and SQLite, PostgreSQL and MySQL.
 4. **Arrays and `Layout`.** *Test:* random structs have the same size and places as in C, as GCC sees them.

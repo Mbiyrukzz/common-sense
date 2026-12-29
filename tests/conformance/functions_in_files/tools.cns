@@ -1,0 +1,13 @@
+pub fn map<T, R>(items: List<T>, change: fn(T) -> R) -> List<R> {
+    var all: List<R> = []
+    for item in items { all.push(change(item)) }
+    return all
+}
+
+pub fn keep<T>(items: List<T>, is_wanted: fn(T) -> Bool) -> List<T> {
+    var all: List<T> = []
+    for item in items { if is_wanted(item) { all.push(copy(item)) } }
+    return all
+}
+
+pub fn is_even(n: Int) -> Bool { return n % 2 == 0 }

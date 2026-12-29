@@ -134,14 +134,20 @@ impl Checker<'_, '_> {
         }
         let key = (self.types.module, name.name.as_str());
         let id = *self.constants.ids.get(&key)?;
-        Some(self.value_of(id, name.span))
+        Some(self.use_of(id, name.span))
     }
 
     /// The value of a constant that another module shares.
     pub fn shared_constant(&mut self, module: usize, name: &Ident, span: Span) -> Option<Expr> {
         let id = *self.constants.ids.get(&(module, name.name.as_str()))?;
         let is_public = self.constants.all[id].declared.public;
-        is_public.then(|| self.value_of(id, span))
+        is_public.then(|| self.use_of(id, span))
+    }
+
+    fn use_of(&mut self, id: usize, span: Span) -> Expr {
+        let value = self.value_of(id, span);
+        self.note_functions(&value);
+        value
     }
 
     fn value_of(&mut self, id: usize, span: Span) -> Expr {

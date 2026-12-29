@@ -8,7 +8,7 @@ use std::process::Command;
 use cns_bytecode::{Effect, Instr, Module, Native};
 use cns_sema::effects::Way;
 use cns_sema::hir;
-use cns_syntax::{Diagnostic, Missing, Package, Sources, Span};
+use cns_syntax::{Diagnostic, HIDDEN, Missing, Package, Sources, Span};
 
 /// A small deterministic random generator (xorshift), so failures reproduce.
 pub struct Random(pub u64);
@@ -81,6 +81,23 @@ pub struct Finished {
     pub uses: Vec<(Native, Position)>,
     /// How many functions there are on the shortest way to one that does.
     pub length: Option<usize>,
+    /// Whether the compiler wrote it, to choose between functions that are values. What those do counts for
+    /// whoever names them, so nothing goes through this one.
+    pub chooses: bool,
+}
+
+/// The functions that this one names as values, and where.
+fn named(compiled: &Compiled, func: &hir::Func) -> Vec<(usize, Position)> {
+    let mut all = Vec::new();
+    hir::walk(&func.body, &mut |piece| {
+        if let hir::Piece::Expr(expr) = piece
+            && let (hir::ExprKind::Int(at), hir::Type::Func(id)) = (&expr.kind, expr.ty)
+        {
+            let func = compiled.checked.functions[id].named[*at as usize];
+            all.push((func, position(&compiled.tree.sources, expr.span)));
+        }
+    });
+    all
 }
 
 pub fn finished(compiled: &Compiled, effect: Effect) -> Vec<Finished> {
@@ -88,8 +105,16 @@ pub fn finished(compiled: &Compiled, effect: Effect) -> Vec<Finished> {
     let written: HashMap<u32, usize> = written.map(|(i, f)| (f.span.start, i)).collect();
     let mut all: Vec<Finished> = Vec::new();
     for (func, checked) in compiled.module.funcs.iter().zip(&compiled.checked.funcs) {
+        if checked.name.starts_with(HIDDEN) {
+            all.push(Finished {
+                chooses: true,
+                ..Finished::default()
+            });
+            continue;
+        }
         let mut found = Finished {
             origin: written[&checked.name_span.start],
+            calls: named(compiled, checked),
             ..Finished::default()
         };
         for (instr, pos) in func.code.iter().zip(&func.debug) {
@@ -156,7 +181,7 @@ pub fn follow(
     way: &Way,
 ) -> Result<(), String> {
     for (at, &(func, span)) in way.steps.iter().enumerate() {
-        now.retain(|&i| finished[i].origin == func);
+        now.retain(|&i| finished[i].origin == func && !finished[i].chooses);
         if now.is_empty() {
             return Err(format!("the way is broken at {at}: {way:?}"));
         }

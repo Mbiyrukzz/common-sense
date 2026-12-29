@@ -1,0 +1,42 @@
+import keys
+import tools
+
+const STOP = keys.stop
+
+fn stop(world: mut keys.World) -> Bool { return false }
+
+fn main() {
+    var world = keys.World.new()
+    // Functions of other files, also through their constants and types.
+    let jump = keys.jump
+    print(jump(mut world))                          // expect: true
+    print(keys.FIRST(mut world))                    // expect: true
+    print(world.steps)                              // expect: 2
+    print(STOP(mut world))                          // expect: false
+    print(stop(mut world))                          // expect: false
+    print(world.steps)                              // expect: -1
+    let make = keys.World.new
+    print(make().steps)                             // expect: 0
+
+    // This file does not see `run_far`, but the other one gives it away.
+    let secret = keys.secret()
+    print(secret(mut world))                        // expect: true
+    print(world.steps)                              // expect: 99
+    for action in keys.actions() { print("${action.name}: ${action.run(mut world)} ${world.steps}") }
+    // expect: jump: true 100
+    // expect: stop: false -1
+    let mine = keys.Action { name: "mine", run: stop }
+    print(mine.run(mut world))                      // expect: false
+    let handler = keys.Handler { all: [stop, keys.jump, keys.secret()] }
+    print(handler.run_all(mut world))               // expect: 2
+    print(world.steps)                              // expect: 100
+
+    // Generic functions of other files, with what this one has.
+    for text in tools.map([1, 2], label) { print(text) }
+    // expect: number 1
+    // expect: number 2
+    let keep: fn(List<Int>, fn(Int) -> Bool) -> List<Int> = tools.keep
+    print(keep([1, 2, 3, 4], tools.is_even).len())  // expect: 2
+}
+
+fn label(n: Int) -> String { return "number ${n}" }

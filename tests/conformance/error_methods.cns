@@ -47,7 +47,7 @@ fn main() {
     User.greet()                            // expect-error: E0340
     User.make()                             // expect-error: E0316
     User.nwe("Bo")                          // expect-error: E0316
-    print(User.new)                         // expect-error: E0311
+    print(User.new)                         // expect-error: E0322
     print(user.greet)                       // expect-error: E0316
     print(user.name())                      // expect-error: E0316
     user.graet()                            // expect-error: E0316
