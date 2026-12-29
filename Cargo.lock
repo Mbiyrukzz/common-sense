@@ -69,11 +69,11 @@ dependencies = [
 
 [[package]]
 name = "cns-bytecode"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "cns-cli"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ariadne",
  "aws-lc-rs",
@@ -93,7 +93,7 @@ dependencies = [
 
 [[package]]
 name = "cns-ir"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "cns-bytecode",
  "cns-sema",
@@ -102,7 +102,7 @@ dependencies = [
 
 [[package]]
 name = "cns-runtime"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "cns-bytecode",
  "cns-system",
@@ -111,7 +111,7 @@ dependencies = [
 
 [[package]]
 name = "cns-sema"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "cns-bytecode",
  "cns-syntax",
@@ -120,11 +120,11 @@ dependencies = [
 
 [[package]]
 name = "cns-syntax"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "cns-system"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "aws-lc-rs",
  "cns-vm",
@@ -138,7 +138,7 @@ dependencies = [
 
 [[package]]
 name = "cns-vm"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "cns-bytecode",
 ]

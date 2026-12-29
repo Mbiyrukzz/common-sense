@@ -1,7 +1,12 @@
 # cns-lang
 
-cns-lang, the Common Sense language, is a statically typed backend language with its own compiler, bytecode and virtual
-machine. This is version 0.1: a thin but complete path from source to execution.
+cns-lang, the Common Sense language, is for software that has to work. Its tests run a program in many orders, and with answers
+that get lost. So they find mistakes that hardly ever show while programming, and can repeat each of them.
+
+It is statically typed. A program starts at once in a virtual machine, or becomes a native program that is a single file. Today, this is
+for services and small games on Linux. Apps and operating systems are the goal.
+
+This is a preview, so anything can still change. The [roadmap](docs/roadmap.md) says what is there, and what comes next.
 
 ```
 fn fibonacci(n: Int) -> Int {
