@@ -39,7 +39,8 @@ trait Known: Layout {}                                        // expect-error: E
 enum Variants: Layout { X }                                   // expect-error: E0344
 struct Large: Layout { a: Array<Array<UInt8, 10000>, 10000> } // expect-error: E0365
 
-fn size_of<T: Layout>(value: T) {} // expect-error: E0344
+fn size_of<T: Layout>(value: T) {}
+fn wrong(text: String) { size_of(text) } // expect-error: E0334
 
 struct Header: Layout {
     kind: UInt16

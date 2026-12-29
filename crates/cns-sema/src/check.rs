@@ -17,6 +17,7 @@ use crate::methods::{TO_STRING, check_traits, declare_traits};
 use crate::names::closest;
 use crate::natives::{in_std, method_call, time_arithmetic, time_help};
 use crate::numbers::{conversion, is_open, number_help, sides_help};
+use crate::raw::in_raw;
 use crate::types::{Found, Types, name_taken, private, twice};
 
 const BUILTINS: &[&str] = &[
@@ -56,6 +57,14 @@ fn take_out(what: OnlyOne) -> String {
 /// Variants of the built-in enums, which are written without the enum's name.
 pub const BUILTIN_VARIANTS: &[&str] = &["Some", "None", "Ok", "Err"];
 
+/// What a function without a body stands for.
+#[derive(Clone, Copy)]
+pub enum Builtin {
+    /// It is part of the VM.
+    Native(Native),
+    Raw(RawOp),
+}
+
 pub struct Signature {
     pub module: usize,
     pub public: bool,
@@ -64,8 +73,8 @@ pub struct Signature {
     /// False for a function in a trait as seen by generic code, where it depends
     /// on the type what is called.
     pub has_body: bool,
-    /// Set for a function of the standard library that is part of the VM.
-    pub native: Option<Native>,
+    /// Set for a function of the standard library that has no body.
+    pub builtin: Option<Builtin>,
     /// True if it is in C.
     pub in_c: bool,
     /// True if the compiler wrote it.
@@ -110,7 +119,7 @@ pub fn check(program: &Source) -> Result<Program, Vec<Diagnostic>> {
         } else if let Some((ty, _)) = of {
             // Names that appear twice were reported with the type.
             members.entry((ty, &name.name)).or_insert(id);
-        } else if is_builtin_function(&name.name) {
+        } else if is_builtin_function(&name.name) && types.raw != Some(module) {
             diags.push(Diagnostic::new(
                 "E0301",
                 name.span,
@@ -185,12 +194,16 @@ pub fn check(program: &Source) -> Result<Program, Vec<Diagnostic>> {
         if func.library.is_some() {
             types.check_external(func, &params, ret, &mut diags);
         }
-        let native = match func.has_body || func.library.is_some() {
+        let path = &program.modules[module].path;
+        let builtin = match func.has_body || func.library.is_some() {
             true => None,
-            false => in_std(&program.modules[module].path, &name.name),
+            false => match in_raw(path, &name.name) {
+                Some(op) => Some(Builtin::Raw(op)),
+                None => in_std(path, &name.name).map(Builtin::Native),
+            },
         };
         let id = plain;
-        plain += usize::from(own.is_empty() && native.is_none());
+        plain += usize::from(own.is_empty() && builtin.is_none());
         // The text form goes where the type goes.
         let is_text = of.is_some() && name.name == TO_STRING;
         // So does what turns it into JSON or back, if the type says that it has this.
@@ -207,7 +220,7 @@ pub fn check(program: &Source) -> Result<Program, Vec<Diagnostic>> {
             },
             of: of.map(|(ty, _)| ty),
             has_body: true,
-            native,
+            builtin,
             in_c: func.library.is_some(),
             is_derived: func.is_derived,
             has_self: receiver.is_some(),
@@ -403,7 +416,7 @@ pub fn check(program: &Source) -> Result<Program, Vec<Diagnostic>> {
                 _ => format!("{std}.{name}"),
             }),
         });
-        if signature.native.is_some() || skips_derived && signature.is_derived {
+        if signature.builtin.is_some() || skips_derived && signature.is_derived {
             continue;
         }
         let checked = checker.func(item.func, &signature.params, name);
@@ -1144,6 +1157,8 @@ impl<'a> Checker<'a, '_> {
             ExprKind::Native(func, _) => {
                 !func.effects().is_empty() || func.can_wait() || checked.ty == Type::Unit
             }
+            // Some devices do something when they are read.
+            ExprKind::Raw(op, _) => op.reaches().is_some() && op != RawOp::Allocate,
             _ => false,
         };
         if !does_something && checked.ty != Type::Error {
@@ -1983,8 +1998,9 @@ impl<'a> Checker<'a, '_> {
         if let Type::Pointer(_) = expr.ty {
             let message = format!("{} has no text form", self.types.name(expr.ty));
             let diag = Diagnostic::new("E0322", expr.span, message, "cannot be shown");
-            self.diags
-                .push(diag.help("it is only the place of something that C has"));
+            self.diags.push(
+                diag.help("it is only the place of something; `.address()` gives the number"),
+            );
             return error(expr.span);
         }
         if let Type::Func(_) = expr.ty {

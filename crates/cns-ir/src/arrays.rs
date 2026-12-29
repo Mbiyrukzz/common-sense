@@ -129,7 +129,7 @@ impl Lower<'_> {
     }
 
     /// Does something for each position from 0 to below `count`.
-    fn repeat(&mut self, count: usize, span: Span, body: impl FnOnce(&mut Self, LocalId)) {
+    pub fn repeat(&mut self, count: usize, span: Span, body: impl FnOnce(&mut Self, LocalId)) {
         let outer_temps = self.used_temps.len();
         let at = self.int(0, span);
         let limit = self.int(count as i64, span);
@@ -142,7 +142,7 @@ impl Lower<'_> {
     }
 
     /// Reads an element of an Array.
-    fn element_at(&mut self, array: LocalId, at: LocalId, ty: Type, span: Span) -> Slots {
+    pub fn element_at(&mut self, array: LocalId, at: LocalId, ty: Type, span: Span) -> Slots {
         let slots = self.temp(ty);
         for (part, slot) in slots.iter().enumerate() {
             let value = Rvalue::Part {
@@ -326,6 +326,8 @@ pub fn number(ty: Type) -> Option<Number> {
     Some(match ty {
         Type::Float => Number::Float,
         Type::Float32 => Number::Float32,
+        // Code that leaves the type open is only here to find out who owns what.
+        Type::Param(_) => Number::Whole(Whole::Int),
         _ => Number::Whole(ty.whole()?),
     })
 }

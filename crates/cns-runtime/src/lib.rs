@@ -32,6 +32,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use cns_bytecode::whole::Wrong;
 use cns_bytecode::{Decimal, Whole};
 use cns_system::say;
+use cns_vm::bytes::MakeBytes;
 use cns_vm::decimal::compare;
 use cns_vm::text::MakeText;
 use cns_vm::{Exit, Pos, TrapKind, answering, append_float, call_lines, float_order, place};
@@ -294,6 +295,33 @@ pub unsafe extern "C-unwind" fn cns_text_from_c(text: *const c_char) -> *mut Tex
         stop(TrapKind::StringTooLong);
     }
     or_stop(New.copy(&text))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C-unwind" fn cns_no_address(is_zero: bool) -> ! {
+    stop(TrapKind::NoAddress { is_zero })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C-unwind" fn cns_no_count(count: i64) -> ! {
+    stop(TrapKind::NoSuchCount { count })
+}
+
+/// A copy of raw memory.
+///
+/// # Safety
+/// The program promises with `unsafe` that this many bytes are there.
+#[unsafe(no_mangle)]
+pub unsafe extern "C-unwind" fn cns_load_bytes(from: i64, count: i64) -> *mut Text {
+    let size = match usize::try_from(count) {
+        Ok(size) if size > MAX_TEXT => stop(TrapKind::BytesTooLong),
+        Ok(0) => return or_stop(New.bytes(&[])),
+        Ok(size) => size,
+        Err(_) => stop(TrapKind::NoSuchCount { count }),
+    };
+    let start = std::ptr::with_exposed_provenance::<u8>(from as usize);
+    // SAFETY: the caller promises this.
+    or_stop(New.bytes(&[unsafe { std::slice::from_raw_parts(start, size) }]))
 }
 
 /// The type with this number.

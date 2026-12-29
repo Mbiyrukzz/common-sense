@@ -6,7 +6,7 @@ use std::collections::{HashMap, VecDeque};
 use cns_syntax::ast::{self, Ident};
 use cns_syntax::{Diagnostic, Span};
 
-use crate::check::{Checker, Signature, error};
+use crate::check::{Builtin, Checker, Signature, error};
 use crate::effects::What;
 use crate::forms::Does;
 use crate::hir::*;
@@ -447,8 +447,9 @@ impl Checker<'_, '_> {
             return crate::check::error(span);
         }
         let ret = self.types.replace(signature.ret, &found, span, self.diags);
-        let kind = match signature.native {
-            Some(func) => self.native_call(func, checked, span),
+        let kind = match signature.builtin {
+            Some(Builtin::Native(func)) => self.native_call(func, checked, span),
+            Some(Builtin::Raw(op)) => self.raw_call(op, &name.name, checked, span),
             None => ExprKind::Call(self.function_for(index, types, name, span), checked),
         };
         Expr {

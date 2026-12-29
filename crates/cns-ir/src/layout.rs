@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use cns_bytecode::{CollectionIdx, Number, Ty, Whole};
-use cns_sema::hir::{Compound, Expr, OnlyOne, Place, Program, Step, Type};
+use cns_sema::hir::{Compound, Expr, OnlyOne, Place, PointerId, Program, Step, Type};
 
 use crate::arrays::number;
 use crate::mir::Table;
@@ -43,6 +43,8 @@ pub struct Layouts<'p> {
     tasks: Vec<Type>,
     /// What each channel carries.
     channels: Vec<Type>,
+    /// What is behind each pointer.
+    pointers: Vec<Type>,
     /// What the arrays in constants have become. Nothing if their values are not all known.
     pub tables: RefCell<HashMap<*const Expr, Option<Rc<Table>>>>,
 }
@@ -130,6 +132,7 @@ impl<'p> Layouts<'p> {
             maps: program.maps.iter().map(|m| (m.key, m.value)).collect(),
             tasks: program.tasks.iter().map(|task| task.result).collect(),
             channels: program.channels.iter().map(|c| c.item).collect(),
+            pointers: program.pointers.iter().map(|p| p.item).collect(),
             tables: RefCell::default(),
         };
         for id in 0..program.structs.len() {
@@ -202,6 +205,11 @@ impl<'p> Layouts<'p> {
             Type::Array(id) => self.arrays[id],
             _ => unreachable!("checked to be an Array"),
         }
+    }
+
+    /// What a Pointer refers to.
+    pub fn behind(&self, id: PointerId) -> Type {
+        self.pointers[id]
     }
 
     /// The type of the List with these, which the checker has added.

@@ -78,10 +78,7 @@ impl Types<'_> {
         for (param, &id) in params.iter().zip(ids) {
             let mut seen: Vec<Has> = Vec::new();
             for wanted in &param.constraints {
-                if let Some(constraint) = self.constraint(wanted) {
-                    if constraint == Constraint::Layout {
-                        diags.push(cannot_add(wanted, constraint));
-                    }
+                if self.constraint(wanted).is_some() {
                     continue;
                 }
                 if let Some(found) = self.resolve_trait(wanted, diags) {

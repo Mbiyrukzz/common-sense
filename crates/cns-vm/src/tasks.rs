@@ -191,6 +191,7 @@ impl<'m> Vm<'m, '_> {
                         self.let_go(links);
                         self.tasks.check_nothing_left();
                         assert!(self.requests.is_idle(), "some requests are left");
+                        self.memory.forget();
                         assert_eq!(self.meter.used(), used, "some memory was not freed");
                     }
                     return Ok(());

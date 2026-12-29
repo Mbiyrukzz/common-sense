@@ -20,7 +20,7 @@ Each has a way to tell whether it is reached.
 | Goal | Reached when | Today |
 |---|---|---|
 | **Mistakes show before they do harm** | For each kind in the [list](#mistakes-to-find), there is a program with it, and `cns run --seeds 1000 --faults` finds it in 10 seconds | 7 of 9 kinds |
-| **A package does only what it may** | No package can use files, the network, a database, the environment or raw memory without `allow` | all but raw memory, which does not exist yet |
+| **A package does only what it may** | No package can use files, the network, a database, the environment or raw memory without `allow` | yes |
 | **One language from server to kernel** | A service, a game on a phone, and a small kernel are written in it, with C and assembly only at the edges | only services |
 | **As fast as its uses need** | Programs that calculate take at most twice as long as the same in C, and a server answers 10,000 requests per second with a query each, on a laptop | [native programs](native.md#what-i-measured) with numbers and lists take 1 to 2 times as long as C. A native server answers 44,000 requests per second with a query each, and one in the VM 34,000 |
 | **It can be learned in an afternoon** | Four of five people who know another language build the service of the tutorial in 3 hours, without help | nobody has tried |
@@ -123,7 +123,7 @@ Its [design](low-level.md) says what each of these looks like, and has the steps
 2. [Bytes](language.md#bytes), [arrays](language.md#arrays) with a fixed size, and structs whose [layout](language.md#layout) in memory is fixed. *Done.*
 3. [Constants](language.md#constants), and [functions as values](language.md#functions-as-values). *Done.*
 4. [Calls to C](language.md#calls-to-c), and from C. *Done,* with `examples/blocks`, a game that SDL 3 draws.
-5. Raw memory, marked and allowed as above.
+5. [Raw memory](language.md#raw-memory), marked and allowed as above. *Done.* In the VM, each access is checked.
 6. Programs without an operating system: no files, no memory that is there by itself, and interrupts. In simulated runs, these come at random
    moments.
 

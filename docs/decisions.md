@@ -692,6 +692,15 @@ it is one line, and says in which place somebody has looked at the types.
 **An error in a function that C calls ends the program, also in a server.** Otherwise a request ends alone, and its stack is taken apart. But there are frames of C in it, and nobody knows what they were about to do: free
 something, or open a lock again. It would be possible for most libraries, and would harm the others without a word.
 
+**In the VM, raw memory is simulated and checked.** It could have been left out there, as calls to C are. But then nobody could test an allocator or a driver with `cns test`, and natively most mistakes with memory
+stay hidden until something else goes wrong. It costs nothing natively: there, a `read` is one instruction of the processor, after a check that the address can exist. Each address in the VM is used only once, so what was freed is always noticed.
+
+**Reading and writing raw memory always happens.** C has `volatile` for that, and who forgets it has a driver that works until the compiler gets better. In other programs, raw memory is rare, and the large areas have `copy` and `fill`.
+
+**A Pointer is never 0.** An Option says where there can be nothing, as everywhere else. And a kernel can do without the first byte of the memory.
+
+**`Layout` can be asked for by a type parameter.** Without that, everybody would write a buffer again for each type.
+
 **The tutorial has a comment in front of each block of code.** Readers do not see it. It says whether the block is a file, a change or a command, so a test can follow the tutorial as
 they do, and compare each output. Without that, the first change of a message or a function would make it wrong, and those who notice are the ones who know the language least.
 
@@ -711,4 +720,5 @@ are in `examples`. They found a bug, and what is missing in the language. The fi
 folders, errors of another type, more ways to choose, more for Lists, and small structs. The [tutorial](tutorial.md) is written, and people have to
 try it. 0.5 has started with constants, as the size of an array will be one, with functions as values, and with small numbers, `Float32` and
 operations on bits. `Bytes` came next, for files, HTTP and databases, and then arrays, and structs whose layout in memory is fixed. Now native
-programs can call C, and `examples/blocks` is a small game in a window. Next are raw memory and programs without a system, with a small kernel.
+programs can call C, and `examples/blocks` is a small game in a window. Raw memory is there too, and the VM checks each access to it. Next are
+programs without a system, with a small kernel.

@@ -104,7 +104,7 @@ impl<'m> Vm<'m, '_> {
         results: ArgsIdx,
         at: &mut At<'m>,
     ) -> Result<()> {
-        let room = Room::new(&self.meter, self.limits, &self.host);
+        let room = Room::new(&self.meter, &self.memory, self.limits, &self.host);
         let (words, objects) = self.stack.window(*at);
         let mut regs = Registers::new(func, args, results, at.func, words, objects);
         match func {
@@ -131,7 +131,7 @@ impl<'m> Vm<'m, '_> {
     ) -> Result<()> {
         let network = self.host.network;
         let now = self.host.clock.elapsed();
-        let room = Room::new(&self.meter, self.limits, &self.host);
+        let room = Room::new(&self.meter, &self.memory, self.limits, &self.host);
         let (words, objects) = self.stack.window(*at);
         let mut regs = Registers::new(func, args, results, at.func, words, objects);
         let (schedule, requests) = (&mut self.tasks.schedule, &mut self.requests);
@@ -291,7 +291,7 @@ impl<'m> Vm<'m, '_> {
         let databases = &self.host.databases;
         let now = self.host.clock.now();
         let left = self.steps_left();
-        let room = Room::new(&self.meter, self.limits, &self.host);
+        let room = Room::new(&self.meter, &self.memory, self.limits, &self.host);
         let (words, objects) = self.stack.window(at);
         let regs = Registers::new(func, args, results, at.func, words, objects);
         let texts = |slot| strings(slot).collect::<Vec<_>>();
@@ -351,7 +351,7 @@ impl<'m> Vm<'m, '_> {
         result: std::result::Result<Done, SqlError>,
     ) -> Result<()> {
         let databases = Rc::clone(&self.host.databases);
-        let room = Room::new(&self.meter, self.limits, &self.host);
+        let room = Room::new(&self.meter, &self.memory, self.limits, &self.host);
         let (words, objects) = self.stack.window(at);
         let mut regs = Registers::new(func, args, results, at.func, words, objects);
         let (done, error) = match result {

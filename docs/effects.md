@@ -64,7 +64,7 @@ started to write files, the project would no longer compile, and the error would
 | `net` | uses the network |
 | `sql` | uses a database |
 | `env` | reads environment variables or [arguments](language.md#arguments) |
-| `raw` | [calls C](language.md#calls-to-c) |
+| `raw` | [calls C](language.md#calls-to-c), or uses [raw memory](language.md#raw-memory) |
 
 `fs` came first, with the [functions for files](#files). `net` came with [HTTP](http.md), and `sql` with
 [databases](databases.md#effects). Opening a database in a file is `fs` as well. `env` is there

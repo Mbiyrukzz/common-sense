@@ -4,7 +4,7 @@ use cns_bytecode::whole::{Calc, Convert, ConvertOp};
 use cns_bytecode::{Decimal, Native, Ty, Whole};
 use cns_sema::hir::{
     self, Action, AliasId, Arg, ArmBody, BinOp, Binding, Expr, ExprKind, Fits, LocalId, Method,
-    Mode, Place, Type, UnOp,
+    Mode, Place, RawOp, Type, UnOp,
 };
 use cns_syntax::Span;
 
@@ -1036,6 +1036,7 @@ impl Lower<'_> {
             | ExprKind::Variant(..)
             | ExprKind::Match(_)
             | ExprKind::FromBytes(..)
+            | ExprKind::Raw(RawOp::Read, _)
             | ExprKind::Filled(..)
             | ExprKind::List(_)
             | ExprKind::Map(_) => true,
@@ -1115,6 +1116,10 @@ impl Lower<'_> {
             }
             ExprKind::FromBytes(bytes, at) => {
                 self.unpack(bytes, at, expr.ty, dst, span);
+                return self.reuse_temps(outer_temps, span);
+            }
+            ExprKind::Raw(op, args) => {
+                self.raw(*op, args, expr.ty, dst, span);
                 return self.reuse_temps(outer_temps, span);
             }
             ExprKind::SwapBytes(value) => {

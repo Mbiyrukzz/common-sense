@@ -12,12 +12,16 @@ pub const STD: usize = usize::MAX;
 /// The modules of the standard library.
 const STD_MODULES: &[(&str, &str)] = &[
     ("http", include_str!("../std/http.cns")),
+    ("raw", include_str!("../std/raw.cns")),
     ("sql", include_str!("../std/sql.cns")),
 ];
 
 /// The path of the module with the type `Sql`. It is there if something needs that, even without
 /// an import.
 pub const STD_SQL: &str = "std/sql";
+
+/// The path of the module for raw memory.
+pub const STD_RAW: &str = "std/raw";
 
 /// The paths of modules that no program can import. They are there if something needs them.
 pub const STD_JSON: &str = "std/json";

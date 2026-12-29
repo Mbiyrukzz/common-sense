@@ -17,6 +17,7 @@ mod heap;
 pub mod http;
 mod input;
 pub mod json;
+mod memory;
 mod native;
 mod network;
 mod outside;
@@ -57,6 +58,8 @@ pub use http::{
     is_about_the_message, is_header_name, is_method, wrong_in_header,
 };
 pub use input::{Input, NoInput, NoLine};
+use memory::Memory;
+pub use memory::{WrongMemory, moved};
 use native::Room;
 pub use network::{Event, Listen, Network, NoNetwork, Outgoing, SimulatedNetwork};
 pub use random::Random;
@@ -205,6 +208,16 @@ pub enum TrapKind {
     WaitsInC,
     /// C called this function where nothing else of the program runs.
     OtherThread(String),
+    /// There is no such address: it is 0, or too far away.
+    NoAddress {
+        is_zero: bool,
+    },
+    /// Less than no elements of raw memory.
+    NoSuchCount {
+        count: i64,
+    },
+    /// A mistake with raw memory that only the VM finds.
+    Memory(WrongMemory),
 }
 
 impl From<Wrong> for TrapKind {
@@ -242,7 +255,9 @@ impl TrapKind {
             TrapKind::Stuck => "R0017",
             TrapKind::ChannelClosed => "R0018",
             TrapKind::TooManyTasks => "R0019",
-            TrapKind::NoSuchSize { .. } | TrapKind::NoSuchLimit { .. } => "R0020",
+            TrapKind::NoSuchSize { .. }
+            | TrapKind::NoSuchLimit { .. }
+            | TrapKind::NoSuchCount { .. } => "R0020",
             TrapKind::NotTrue(_) => "R0021",
             TrapKind::NotHttp(_) => "R0022",
             TrapKind::NotInJson { .. } => "R0023",
@@ -257,6 +272,8 @@ impl TrapKind {
             TrapKind::ZeroInText => "R0029",
             TrapKind::WaitsInC => "R0030",
             TrapKind::OtherThread(_) => "R0031",
+            TrapKind::NoAddress { .. } => "R0032",
+            TrapKind::Memory(wrong) => wrong.code(),
         }
     }
 }
@@ -351,6 +368,14 @@ impl fmt::Display for TrapKind {
             TrapKind::OtherThread(name) => {
                 return write!(f, "C has called `{name}` from another thread");
             }
+            TrapKind::NoAddress { is_zero: true } => {
+                "a Pointer always refers to something, and the address 0 stands for nothing"
+            }
+            TrapKind::NoAddress { is_zero: false } => "there is no address this far away",
+            TrapKind::NoSuchCount { count } => {
+                return write!(f, "there cannot be {count} elements");
+            }
+            TrapKind::Memory(wrong) => return write!(f, "{wrong}"),
             TrapKind::Whole(wrong) => return write!(f, "{wrong}"),
         })
     }
@@ -553,6 +578,8 @@ struct Vm<'m, 'o> {
     /// for a Channel, one that is closed, and for a Link, one that leads nowhere.
     empty: Vec<Slot>,
     meter: Rc<Meter>,
+    /// What the program manages itself.
+    memory: Memory,
     limits: &'m Limits,
     /// What `limits` leaves for the current task, after what others use.
     max_calls: usize,
@@ -594,6 +621,7 @@ impl<'m, 'o> Vm<'m, 'o> {
             objects: objects(module, &meter).map_err(start)?,
             empty: empty.collect::<Result<_, _>>().map_err(start)?,
             meter: Rc::clone(&meter),
+            memory: Memory::new(&meter),
             limits,
             max_calls: limits.max_calls,
             max_registers: limits.max_registers,
@@ -892,9 +920,11 @@ impl<'m> Vm<'m, '_> {
                         ) => {}
                         // Tasks share the files, so it matters when they use them.
                         [Effect::Files | Effect::Environment] => spend!(1),
+                        // Nobody else has a turn in the middle of this.
+                        [Effect::Raw] => {}
                         _ => pause!(Pause::Task),
                     }
-                    let room = Room::new(&self.meter, self.limits, &self.host);
+                    let room = Room::new(&self.meter, &self.memory, self.limits, &self.host);
                     attempt!(native::call(
                         function, args, results, func, regs, objs, room
                     ));

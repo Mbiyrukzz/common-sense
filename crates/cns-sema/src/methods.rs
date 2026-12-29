@@ -85,7 +85,7 @@ pub fn declare_traits<'p>(
                 public: true,
                 of: Some(of),
                 has_body: false,
-                native: None,
+                builtin: None,
                 is_derived: false,
                 in_c: false,
                 has_self: true,

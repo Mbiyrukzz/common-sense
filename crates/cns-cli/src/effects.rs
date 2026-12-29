@@ -94,7 +94,7 @@ fn what_it_is(effect: Effect) -> &'static str {
         Effect::Network => "use the network",
         Effect::Databases => "use databases",
         Effect::Environment => "read environment variables or arguments",
-        Effect::Raw => "call C, which can do anything",
+        Effect::Raw => "use C or raw memory, which can do anything",
     }
 }
 

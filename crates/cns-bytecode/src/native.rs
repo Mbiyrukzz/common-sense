@@ -320,6 +320,30 @@ natives! {
 
     /// Stops the program, as the function with this name is in C. Only native programs can call it.
     0x90 InC(Str) -> ()
+
+    // Raw memory. An address is the place of a byte, and never 0.
+
+    /// Stops the program if this is no address.
+    0x91 CheckAddress(Int) -> ()
+    /// The address that is this many elements away, and how large each of them is. Stops the program if there
+    /// is none.
+    0x92 MoveAddress(Int, Int, Int) -> (Int)
+    /// Reads a number at an address. The second Int is the letter of its form, see `Number`.
+    0x93 LoadWhole(Int, Int) -> (Int)
+    0x94 LoadFloat(Int, Int) -> (Float)
+    /// Writes a number: where, its form, and the number.
+    0x95 StoreWhole(Int, Int, Int) -> ()
+    0x96 StoreFloat(Int, Int, Float) -> ()
+    /// Copies from one address to another: how many elements, and how large each of them is.
+    0x97 CopyRaw(Int, Int, Int, Int) -> ()
+    /// Repeats the element at an address, until there are this many. Then follows how large it is.
+    0x98 RepeatRaw(Int, Int, Int) -> ()
+    /// Memory for this many elements, and how large each of them is.
+    0x99 AllocateRaw(Int, Int) -> (Int)
+    0x9a FreeRaw(Int) -> ()
+    /// This many bytes from an address on.
+    0x9b LoadBytes(Int, Int) -> (Bytes)
+    0x9c StoreBytes(Int, Bytes) -> ()
 }
 
 /// What a program can do to the world outside of it.
@@ -369,8 +393,17 @@ impl Native {
                 &[Effect::Databases]
             }
             GetVariable | Arguments => &[Effect::Environment],
+            LoadWhole | LoadFloat | StoreWhole | StoreFloat | CopyRaw | RepeatRaw | AllocateRaw
+            | FreeRaw | LoadBytes | StoreBytes => &[Effect::Raw],
             _ => &[],
         }
+    }
+
+    /// Whether it matters which task calls this first, although none has to wait. Then others can have their turn
+    /// before it. Not for raw memory: what a driver does there must not be interrupted.
+    pub fn takes_turns(self) -> bool {
+        let mut effects = self.effects().iter();
+        !self.can_wait() && effects.any(|effect| *effect != Effect::Raw)
     }
 
     /// Whether a task can have to wait for this, while others go on.

@@ -506,7 +506,7 @@ fn size_of(file: Bytes) -> Option<UInt32> {
   and what to write there: `gap: Array<UInt8, 2>`.
 - The lowest byte comes first. In network formats and some files, it is the other way around: `header.size.swap_bytes()` is the number with its bytes in the opposite order.
   All [whole numbers](#small-numbers) have this.
-- A struct with type parameters cannot have a `Layout`.
+- A struct with type parameters cannot have a `Layout`. But a type parameter can ask for one, as in `<T: Layout>`. That takes numbers and arrays of these too, and is for [raw memory](#raw-memory).
 
 ## Maps
 
@@ -930,6 +930,7 @@ has to be able to do:
 | `T: Plain` | values are copied when used, `==` `!=` | the same |
 | `T: Key` | keys of a Map, all of `Plain` | whole numbers, Bool, String, Bytes, dates and times, enums without values, `Plain` structs of these |
 | `T: Sortable` | `<` `<=` `>` `>=`, `sort` on a List, all of `Plain` | numbers, String, dates and times. For others, it is only for [`sort`](#sorting) |
+| `T: Layout` | [raw memory](#raw-memory) with a `Pointer<T>`, all of `Plain` | whole numbers, Float, Float32, structs with a [`Layout`](#layout), arrays of these |
 | `T: Number` | `+` `-` `*` `/` `%`, all of `Sortable`, text | all numbers |
 | `T: Text` | `print`, `to_string`, `"${...}"` | numbers, Bool, String, dates and times, Json, types with a [text form](#text-forms) |
 | `T: ToJson` | `to_json` | what has a [form in JSON](#json-from-structs-and-back) |
@@ -1102,8 +1103,8 @@ fn main() {
 - What a module contains is written after its name: the last part of the path, or
   the name given with `as`. A variable with the same name hides the module.
 - Names of modules consist of `a` to `z`, digits and `_`.
-- `import std/http` imports a module of the standard library. There are two so far: `std/http` for [HTTP](#http), and
-  `std/sql` for [databases](#databases).
+- `import std/http` imports a module of the standard library. There are three so far: `std/http` for [HTTP](#http),
+  `std/sql` for [databases](#databases), and `std/raw` for [raw memory](#raw-memory).
 - Files can import each other.
 
 Other modules can use only what is declared with `pub`:
@@ -1214,7 +1215,7 @@ contains everything it needs.
 
 An effect is something a function has to do with the world outside of the program. There are five: `fs` is using
 [files](#files), `net` is using the network, with [HTTP](#http), `sql` is using a [database](#databases), `env` is reading
-[environment variables](#environment-variables) or [arguments](#arguments), and `raw` is [calling C](#calls-to-c), which can do anything. `print`, `Input.line`, the clock and `sleep` are no effects. The compiler works out which
+[environment variables](#environment-variables) or [arguments](#arguments), and `raw` is [calling C](#calls-to-c) or using [raw memory](#raw-memory), which can do anything. `print`, `Input.line`, the clock and `sleep` are no effects. The compiler works out which
 functions have which effects, and nothing in the source says so.
 
 `cns effects` shows the effects of the project and of each package it uses, directly or not:
@@ -1400,6 +1401,7 @@ Others can use it with `pub`: `game.LONGEST_WAIT`.
 | numbers, Bool, String | literals, `"${...}"`, and all operators |
 | Duration, Date | `Duration.minutes(2)` and the others like it, `Date.new(2028, 2, 29)` |
 | [functions](#functions-as-values) | their names |
+| a [Pointer](#raw-memory) | `raw.at(0xb8000)` |
 | [`Plain`](#plain-structs) structs, and enums, Options and Results that hold only what is in this table | other constants, also of other files, and their fields |
 | [arrays](#arrays) of all these | `[1, 2, 3]`, `Array.filled(0)`, and `len()`, `get(i)` and the elements of other constants |
 | | `to_int`, `to_float` and the others like it, `to_string`, and what [small numbers](#small-numbers) have, such as `UInt8.low(n)` |
@@ -2755,7 +2757,7 @@ These stop the program and show the active calls:
 | R0007 | Output could not be written |
 | R0008 | No element at this position of a List or Array, or no byte at this one of Bytes |
 | R0009 | Key missing from a Map |
-| R0010 | Strings, Bytes, lists, arrays, maps, channels, rows of a database and requests on their way need more memory than allowed: 1 GiB, or what `--memory` says |
+| R0010 | Strings, Bytes, lists, arrays, maps, channels, [raw memory](#raw-memory), rows of a database and requests on their way need more memory than allowed: 1 GiB, or what `--memory` says |
 | R0011 | No such positions in a String, Bytes or List for `slice` |
 | R0012 | `split` or `replace` looking for an empty String |
 | R0013 | Decimal result with too many digits |
@@ -2765,7 +2767,7 @@ These stop the program and show the active calls:
 | R0017 | Every task is waiting, and nothing can wake one. Often a channel that nobody closes |
 | R0018 | `send` to a closed channel, or one that was closed while waiting to send |
 | R0019 | More tasks at once than allowed: 100,000, or what `--tasks` says |
-| R0020 | `Channel.new` with a size below 1, or `scope limit` with a limit below 1 |
+| R0020 | `Channel.new` with a size below 1, `scope limit` with a limit below 1, or less than 0 elements of [raw memory](#raw-memory) |
 | R0021 | The condition of an `assert` is false |
 | R0022 | A method, path, status or header that [HTTP](#http) does not have |
 | R0023 | `to_json` of a Float that a Json cannot hold |
@@ -2777,6 +2779,11 @@ These stop the program and show the active calls:
 | R0029 | A String with a zero in it, which C would take for its end |
 | R0030 | Waiting in a [function that C has called](#functions-that-c-calls) |
 | R0031 | C called a function from another thread |
+| R0032 | A [Pointer](#raw-memory) to the address 0, or to one that is too far away |
+| R0033 | In the VM: using [raw memory](#raw-memory) that is not there, or was freed |
+| R0034 | In the VM: reading raw memory that nobody has written |
+| R0035 | In the VM: freeing something else than `raw.allocate` gave |
+| R0036 | In the VM: a number in raw memory at an address that is no multiple of its size |
 
 The limits on nested calls, on memory and on the budget count for all tasks together.
 
@@ -3021,11 +3028,11 @@ needed, let it give a Pointer.
 
 ### Pointers
 
-`Pointer<T>` is the place of something that C has. It only ever comes from C, and is for passing it back: there is no way here to look at what is behind it.
+`Pointer<T>` is the place of something that C has. Mostly, it is only for passing it back. If it is known what is there, [raw memory](#raw-memory) has ways to look at it and to change it.
 
-- `T` is a number, a Bool, a struct with a `Layout`, an Array of these, another Pointer, or a type that only C knows, as `type Window` says.
+- `T` is a number, a Bool, a struct with a `Layout`, an Array of these, another Pointer, a type parameter with `Layout`, or a type that only C knows, as `type Window` says.
 - **It always points to something.** If C gives `NULL`, the program stops with R0028. Where that can happen, declare `Option<Pointer<T>>`.
-- It is copied, and has `==`. It has no text form, and is not in JSON. In a `Layout`, use a UInt64.
+- It is copied, and has `==`. It has no text form, and is not in JSON. In a `Layout`, use a UInt64 for its address.
 - Nobody knows when C frees what is there. Using it after that is a mistake that harms the memory. So give it to a struct that has the functions for it, with the Pointer as a `private` field.
 
 ### Functions that C calls
@@ -3070,11 +3077,91 @@ and its own errors are shown as the C compiler reports them. With `cns build --c
 
 C has at least 2 MB for its own calls, also in a [task](#tasks). It holds up all other tasks until it is done.
 
+## Raw memory
+
+A driver writes to a place that the processor's manual names. An allocator hands out parts of a large area. For such programs there is `std/raw`. Nobody else needs it: lists, arrays and structs take
+only a little longer, and cannot go wrong like this.
+
+```
+import std/raw
+
+struct Point: Layout { x: Int32, y: Int32 }
+
+fn main() {
+    let points: Pointer<Point> = unsafe { raw.allocate(100) }
+    unsafe {
+        raw.fill(points, Point { x: 0, y: 0 }, 100)
+        points.write(3, Point { x: 5, y: 7 })
+        print(points.read(3).y)    // 7
+        raw.free(points)
+    }
+}
+```
+
+A `Pointer<T>` is an address, and what is there: `T` has a [`Layout`](#layout), or is a number, or an Array of these. It is the same type as for [calls to C](#pointers), so a program can look at what C gives it.
+
+| | | `unsafe` |
+|---|---|---|
+| `raw.at(address)` | the Pointer with this address, which is a UInt64: `let screen: Pointer<UInt16> = raw.at(0xb8000)` | |
+| `pointer.address()` | the other way | |
+| `pointer.plus(n)` | the Pointer to the element that is `n` further. `n` can be less than 0 | |
+| `==` | whether both have the same address | |
+| `pointer.read(n)` | the `n`th element from there, counted from 0 | yes |
+| `pointer.write(n, value)` | writes it | yes |
+| `pointer.read_bytes(n)` | the first `n` bytes, as [Bytes](#bytes) | yes |
+| `pointer.write_bytes(bytes)` | writes all of these | yes |
+| `raw.allocate(n)` | memory for `n` elements. Nothing is in it yet | yes |
+| `raw.free(pointer)` | gives back what `allocate` gave | yes |
+| `raw.copy(from, to, n)` | copies `n` elements. Both places can overlap | yes |
+| `raw.fill(to, value, n)` | writes the same value `n` times | yes |
+
+- **What needs `unsafe` can harm the memory.** Nobody knows natively whether something is there, or whether it is freed later. As for C, `unsafe` marks where somebody has thought about it, and it is the
+  [effect](#effects) `raw`.
+- **Each `read` and `write` happens,** once and in the order in which it is written, also if nobody needs the result. Each number is read or written in one piece, and those of a struct or an Array one after the other.
+  So devices work without a word of their own for them. `copy`, `fill`, `read_bytes` and `write_bytes` are for large areas, and as fast as in C, which can do them in any order.
+- A loop with `read` and `write` takes up to 1.4 times as long as in C, because each step checks that the address is one that exists.
+- To see the same place as something else, take its address: `let bytes: Pointer<UInt8> = raw.at(points.address())`. The lowest byte of a number comes first.
+- A Pointer never has the address 0, and `plus` cannot get there: that stops the program with R0032. Where there can be nothing, use an `Option<Pointer<T>>`. In a struct with a `Layout`, use a UInt64
+  for the address, and compare it with 0 before `raw.at`.
+- Raw memory counts for the [limit on memory](#stopping). Nobody frees what a program forgets, also not at the end of a [request](#errors-and-limits).
+
+**In the VM, each of these is checked.** That holds for `cns run` and `cns test`, with any seed. The program stops where it reads or writes behind the end, uses what was freed or was never there, reads what nobody has written, frees
+something twice, or has a number at an address that is no multiple of its size. The addresses there are not real, so a program that uses `raw.at(0xb8000)` stops too.
+
+```
+[R0033] Stopped: this needs the bytes 16 to 23, but there are only 0 to 15
+  in main (main.cns:5:14)
+```
+
+So an allocator or a List of one's own can be tried without a risk, before it runs natively. This is one, for any type that has a form in memory:
+
+```
+struct Buffer<T: Layout> {
+    private start: Pointer<T>
+    private room: Int
+    private size: Int
+
+    fn add(mut self, value: T) {
+        if self.size == self.room {
+            let larger: Pointer<T> = unsafe { raw.allocate(2 * self.room) }
+            unsafe {
+                raw.copy(self.start, larger, self.size)
+                raw.free(self.start)
+            }
+            self.start = larger
+            self.room *= 2
+        }
+        unsafe { self.start.write(self.size, value) }
+        self.size += 1
+    }
+}
+```
+
 ## Reserved words
 
 `self` is only for [methods](#methods).
 `test`, `with` and `faults` are only special in the first line of a [test](#tests), and `from` only in front of the
 [type of an error](#errors-of-another-type).
 `extern` is only special in front of the name of a [library](#calls-to-c), and `type` only inside of its braces.
-`unsafe` is only for calls to C. `actor` is set aside for later.
+`unsafe` is only for calls to C and [raw memory](#raw-memory). `actor` is set aside for later.
 `impl`, `async` and `await` are rejected on purpose; see [decisions](decisions.md).

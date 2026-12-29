@@ -204,11 +204,14 @@ pub fn text(json: &Json, room: &Room) -> Result<Slot> {
 mod tests {
     use super::*;
     use crate::heap::Meter;
+    use crate::memory::Memory;
 
     fn room<T>(memory: usize, run: impl FnOnce(&Room) -> T) -> T {
         let meter = Meter::new(memory);
+        let raw = Memory::new(&meter);
         let room = Room {
             meter: &meter,
+            memory: &raw,
             max: 1_000,
             clock: &crate::SimulatedClock::new(0),
             disk: &crate::NoDisk,

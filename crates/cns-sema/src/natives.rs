@@ -8,6 +8,7 @@ use crate::check::{Checker, error};
 use crate::effects::What;
 use crate::hir::*;
 use crate::names::closest;
+use crate::raw;
 use crate::types::{ENV, FILE, INPUT, Types};
 
 /// How a function is used as a method, or on a type.
@@ -314,10 +315,11 @@ const OUTSIDE: [Outside; 4] = [
 /// such as `File.read`.
 pub fn full_name(func: Native) -> Option<String> {
     let is_wanted = |usage: &Usage| matches!(usage.does, Does::Call(calls) if calls == func);
-    OUTSIDE.iter().find_map(|(base, functions)| {
+    let outside = OUTSIDE.iter().find_map(|(base, functions)| {
         let (name, _) = functions.iter().find(|(_, usage)| is_wanted(usage))?;
         Some(format!("{base}.{name}"))
-    })
+    });
+    outside.or_else(|| raw::full_name(func))
 }
 
 /// The functions that the modules of the standard library declare without a body.
@@ -581,7 +583,7 @@ impl Checker<'_, '_> {
         Expr { kind, ty, span }
     }
 
-    fn note_effect(&mut self, func: Native, span: Span) {
+    pub fn note_effect(&mut self, func: Native, span: Span) {
         if !func.effects().is_empty() {
             self.note_use(What::Native(func), span);
         }

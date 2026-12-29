@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 
 use cns_syntax::ast::{self, Ident, Path, TypeExpr};
-use cns_syntax::{Diagnostic, HIDDEN, Program, SQL, STD_LISTS, STD_SQL, Span};
+use cns_syntax::{Diagnostic, HIDDEN, Program, SQL, STD_LISTS, STD_RAW, STD_SQL, Span};
 
 use crate::hir::{
     Array, Channel, Compound, Constraint, Enum, EnumId, EnumKind, Field, FuncType, List, Map, Mode,
@@ -168,6 +168,8 @@ pub struct Types<'a> {
     column: Option<Type>,
     /// The trait that a declared type has if it says that it is `Sortable`. This is in `std/lists`.
     ordered: Option<Type>,
+    /// The module for raw memory, if the program has it.
+    pub raw: Option<usize>,
     /// What the type parameters around the current code stand for.
     pub scope: HashMap<String, Type>,
     /// The type `Json`, if it was used before.
@@ -359,6 +361,7 @@ impl<'a> Types<'a> {
             row,
             column,
             ordered,
+            raw: program.std_module(STD_RAW),
             scope: HashMap::new(),
             json: None,
             file_error: None,
@@ -1791,7 +1794,12 @@ impl<'a> Types<'a> {
             return self.obstacle(ty, constraint).is_none();
         }
         if constraint == Layout {
-            return ty == Type::Error || self.memory(ty).is_some();
+            return match ty {
+                Type::Error => true,
+                Type::Param(id) => self.params[id].allows(Layout),
+                Type::Array(id) => self.allows(self.arrays[id].item, Layout),
+                _ => self.memory(ty).is_some(),
+            };
         }
         match ty {
             Type::Error => true,
@@ -2087,7 +2095,10 @@ impl<'a> Types<'a> {
                 "that takes a number, Bool, String, Bytes, Date, Time, Duration, an enum without values, \
                  a struct that says that it is `Plain`, or an Array of these",
             ),
-            Constraint::Layout => ("Layout", "that takes a struct that says that it has one"),
+            Constraint::Layout => (
+                "Layout",
+                "that takes a number, or a struct that says that it has one",
+            ),
             Constraint::Key => (
                 "Key",
                 "that takes Int, Bool, String, Date, Time, Duration, an enum without values, or \
@@ -2110,6 +2121,9 @@ impl<'a> Types<'a> {
         let (name, param) = (self.name(ty), &self.params[param].name);
         let help = match self.obstacle(ty, constraint) {
             Some(obstacle) if help_for_known.is_empty() => self.form_help(obstacle, constraint),
+            _ if constraint == Constraint::Layout && !matches!(ty, Type::Param(_)) => {
+                self.layout_help(ty)
+            }
             _ if constraint == Constraint::Plain && !matches!(ty, Type::Param(_)) => {
                 self.plain_help(ty)
             }

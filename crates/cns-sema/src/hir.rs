@@ -739,6 +739,8 @@ pub enum ExprKind {
     /// Calls a function of the VM. It only reads its arguments, and gives
     /// something new.
     Native(Native, Vec<Expr>),
+    /// Does something with raw memory.
+    Raw(RawOp, Vec<Expr>),
     /// Joins the text form of each part. Covers `"${...}"`, `to_string` and
     /// `+` on strings.
     Format(Vec<Expr>),
@@ -968,7 +970,57 @@ impl Program {
     }
 }
 
+/// What can be done with raw memory. If there is a Pointer, it comes first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RawOp {
+    /// The Pointer with an address.
+    At,
+    /// The address of a Pointer.
+    Address,
+    /// The Pointer that is so many elements away.
+    Plus,
+    /// The element that is so many away.
+    Read,
+    /// Which one, and the value.
+    Write,
+    ReadBytes,
+    WriteBytes,
+    /// From where, to where and how many.
+    Copy,
+    /// Where, the value and how many.
+    Fill,
+    Allocate,
+    Free,
+}
+
+impl RawOp {
+    /// What it calls, if that needs `unsafe`. It is the effect of whoever does this.
+    pub fn reaches(self) -> Option<Native> {
+        Some(match self {
+            RawOp::At | RawOp::Address | RawOp::Plus => return None,
+            RawOp::Read => Native::LoadWhole,
+            RawOp::Write => Native::StoreWhole,
+            RawOp::ReadBytes => Native::LoadBytes,
+            RawOp::WriteBytes => Native::StoreBytes,
+            RawOp::Copy => Native::CopyRaw,
+            RawOp::Fill => Native::RepeatRaw,
+            RawOp::Allocate => Native::AllocateRaw,
+            RawOp::Free => Native::FreeRaw,
+        })
+    }
+}
+
 impl Expr {
+    /// The function of the VM that this calls, if it is one that depends on more than its arguments, or
+    /// changes something.
+    pub fn calls_native(&self) -> Option<Native> {
+        match self.kind {
+            ExprKind::Native(func, _) => Some(func),
+            ExprKind::Raw(op, _) => op.reaches(),
+            _ => None,
+        }
+    }
+
     /// The same as `walk`, for this expression and all that is in it.
     pub fn walk<'e>(&'e self, visit: &mut dyn FnMut(Piece<'e>)) {
         visit(Piece::Expr(self));
@@ -1008,6 +1060,7 @@ impl Expr {
             | ExprKind::List(values)
             | ExprKind::Spawn(_, values)
             | ExprKind::Native(_, values)
+            | ExprKind::Raw(_, values)
             | ExprKind::Format(values) => values.iter().for_each(|value| value.walk(visit)),
             ExprKind::Map(entries) => {
                 for (key, value) in entries {
@@ -1143,6 +1196,7 @@ impl Expr {
             ExprKind::TryInTest { value, .. } => value.actions(visit),
             ExprKind::Variant(_, values)
             | ExprKind::Native(_, values)
+            | ExprKind::Raw(_, values)
             | ExprKind::Spawn(_, values) => values.iter().for_each(|value| value.actions(visit)),
             ExprKind::Match(found) => {
                 visit(Action::Uses(&found.place));

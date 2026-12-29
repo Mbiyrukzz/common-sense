@@ -45,6 +45,8 @@ impl Types<'_> {
     pub fn check_behind(&self, item: Type, span: Span, diags: &mut Vec<Diagnostic>) {
         let is_known = match item {
             Type::Error | Type::Bool | Type::Pointer(_) => true,
+            // `raw.at` can make each Pointer.
+            Type::Param(_) if self.raw == Some(self.module) => true,
             _ => self.is_in_c(item) || self.has_memory(item),
         };
         if is_known {
@@ -53,16 +55,20 @@ impl Types<'_> {
         let name = self.name(item);
         let message = format!("a {POINTER} cannot refer to {name}");
         let help = match item {
-            Type::Param(_) => "write the type; C has no type parameters".to_string(),
+            Type::Param(_) => format!("ask for a type that has one: `<{name}: Layout>`"),
             _ => self.layout_help(item),
         };
-        let label = "C keeps it in another way, or not at all";
+        let label = match item {
+            Type::Param(_) => "not every type has a form in memory that others know",
+            _ => "C keeps it in another way, or not at all",
+        };
         diags.push(Diagnostic::new("E0366", span, message, label).help(help));
     }
 
     /// Whether this is a number or has a `Layout`. Unlike `memory`, this can be asked before that is known.
-    fn has_memory(&self, ty: Type) -> bool {
+    pub fn has_memory(&self, ty: Type) -> bool {
         match ty {
+            Type::Param(id) => self.params[id].allows(Constraint::Layout),
             Type::Struct(_) => self.asks_for(ty, Constraint::Layout).is_some(),
             Type::Array(id) => self.has_memory(self.arrays[id].item),
             _ => self.memory(ty).is_some(),
@@ -284,8 +290,7 @@ impl Checker<'_, '_> {
         if !signature.in_c {
             return;
         }
-        if let Some(is_needed) = self.unsafes.last_mut() {
-            *is_needed = true;
+        if self.is_in_unsafe() {
             return;
         }
         let message = format!("`{name}` is in C, and nobody can check what it does");
@@ -298,6 +303,12 @@ impl Checker<'_, '_> {
         );
     }
 
+    /// Whether something that needs `unsafe` is in it.
+    pub fn is_in_unsafe(&mut self) -> bool {
+        let around = self.unsafes.last_mut();
+        around.map(|is_needed| *is_needed = true).is_some()
+    }
+
     /// Checks what is in `unsafe`.
     fn in_unsafe<T>(&mut self, span: Span, check: impl FnOnce(&mut Self) -> T) -> T {
         self.unsafes.push(false);
@@ -307,7 +318,7 @@ impl Checker<'_, '_> {
         if !is_needed && self.diags.len() == before {
             let end = span.start + "unsafe".len() as u32;
             let message = "nothing in this `unsafe` needs it";
-            let label = "there is no call to C in it";
+            let label = "there is no call to C in it, and nothing with raw memory";
             let help = "leave out `unsafe`, so that whoever looks for a mistake in memory does not look here";
             let diag = Diagnostic::new("E0368", Span { end, ..span }, message, label);
             self.diags.push(diag.help(help));

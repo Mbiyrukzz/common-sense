@@ -6,7 +6,7 @@
 
 use std::rc::Rc;
 
-use cns_bytecode::{ArgsIdx, Decimal, Files, Function, Native, Reg};
+use cns_bytecode::{ArgsIdx, Decimal, Files, Function, Native, Reg, Ty};
 
 use crate::bytes::{self, MakeBytes};
 use crate::calendar::{self, Day};
@@ -14,6 +14,7 @@ use crate::decimal::{self, Rounding};
 use crate::disk::{read_bytes, read_text};
 use crate::heap::{Blob, List, Meter, Object, SLOT, Slot, Text, object, part_of_list};
 use crate::json;
+use crate::memory::{Memory, form, moved, not_zero};
 use crate::pack::Form;
 use crate::text::{Counted, MakeList, MakeText};
 use crate::values::{self, Json};
@@ -32,6 +33,7 @@ const ONE_WORD: Files<usize> = Files {
 /// the VM.
 pub struct Room<'a> {
     pub meter: &'a Rc<Meter>,
+    pub memory: &'a Memory,
     /// The longest string, in bytes.
     pub max: usize,
     pub clock: &'a dyn Clock,
@@ -41,9 +43,15 @@ pub struct Room<'a> {
 }
 
 impl<'a> Room<'a> {
-    pub fn new<'o: 'a>(meter: &'a Rc<Meter>, limits: &Limits, host: &Host<'o>) -> Self {
+    pub fn new<'o: 'a>(
+        meter: &'a Rc<Meter>,
+        memory: &'a Memory,
+        limits: &Limits,
+        host: &Host<'o>,
+    ) -> Self {
         Room {
             meter,
+            memory,
             max: limits.max_string,
             clock: host.clock,
             disk: host.disk,
@@ -606,6 +614,43 @@ pub fn call(
             regs.give_text(http::query(regs.str(0), regs.str(1)), room)
         }
         Native::InC => Err(TrapKind::InC(regs.str(0).to_string())),
+
+        Native::CheckAddress => not_zero(regs.int(0)),
+        Native::MoveAddress => regs.give(moved(regs.int(0), regs.int(1), regs.int(2))?),
+        Native::LoadWhole => regs.give(room.memory.load(regs.int(0), form(regs.int(1), Ty::Int))?),
+        Native::LoadFloat => {
+            let bits = room
+                .memory
+                .load(regs.int(0), form(regs.int(1), Ty::Float))?;
+            regs.give(f64::from_bits(bits as u64))
+        }
+        Native::StoreWhole => {
+            let form = form(regs.int(1), Ty::Int);
+            room.memory.store(regs.int(0), form, regs.int(2))
+        }
+        Native::StoreFloat => {
+            let form = form(regs.int(1), Ty::Float);
+            let bits = regs.float(2).to_bits() as i64;
+            room.memory.store(regs.int(0), form, bits)
+        }
+        Native::CopyRaw => {
+            let (from, to) = (regs.int(0), regs.int(1));
+            room.memory.copy(from, to, regs.int(2), regs.int(3))
+        }
+        Native::RepeatRaw => room.memory.repeat(regs.int(0), regs.int(1), regs.int(2)),
+        Native::AllocateRaw => regs.give(room.memory.allocate(regs.int(0), regs.int(1))?),
+        Native::FreeRaw => room.memory.free(regs.int(0)),
+        Native::LoadBytes => {
+            let count = regs.int(1);
+            let size = usize::try_from(count).map_err(|_| TrapKind::NoSuchCount { count })?;
+            if size > room.max {
+                return Err(TrapKind::BytesTooLong);
+            }
+            let bytes = room.memory.read(regs.int(0), size)?;
+            regs.give_object(room.bytes(&[&bytes])?)
+        }
+        Native::StoreBytes => room.memory.write(regs.int(0), regs.bytes(1)),
+
         Native::GetVariable => regs.give_text((room.env)(regs.str(0)), room),
         Native::Arguments => regs.give_object(room.list(room.args.iter())?),
         Native::ReadLine

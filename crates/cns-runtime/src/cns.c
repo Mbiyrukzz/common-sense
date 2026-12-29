@@ -308,6 +308,62 @@ void cns_done_with(cns_list *object) {
     cns_drop(object);
 }
 
+/* Raw memory. In front of what the program gets, there is how much it is. */
+
+enum { CNS_BEFORE = 16 };
+
+int64_t cns_allocate_raw(int64_t count, int64_t size) {
+    size_t all;
+    if (count < 0) cns_no_count(count);
+    if (__builtin_mul_overflow((size_t)count, (size_t)size, &all) || all > PTRDIFF_MAX / 2) cns_no_memory();
+    size_t *memory = cns_allocate(CNS_BEFORE + all);
+    *memory = all;
+    return (int64_t)(uintptr_t)memory + CNS_BEFORE;
+}
+
+void cns_free_raw(int64_t at) {
+    size_t *memory = (size_t *)(uintptr_t)(at - CNS_BEFORE);
+    cns_free(memory, CNS_BEFORE + *memory);
+}
+
+/* How many bytes these elements have, if there are addresses for all of them. */
+static size_t cns_all_from(int64_t at, int64_t count, int64_t size) {
+    int64_t end;
+    if (!cns_moved(at, count, size, &end)) cns_no_address(false);
+    return (size_t)(end - at);
+}
+
+void cns_copy_raw(int64_t from, int64_t to, int64_t count, int64_t size) {
+    if (count < 0) cns_no_count(count);
+    size_t all = cns_all_from(from, count, size);
+    cns_all_from(to, count, size);
+    memmove((void *)(uintptr_t)to, (void *)(uintptr_t)from, all);
+}
+
+void cns_repeat_raw(int64_t to, int64_t count, int64_t size) {
+    if (count < 0) cns_no_count(count);
+    size_t all = cns_all_from(to, count, size), done = size;
+    char *start = (char *)(uintptr_t)to;
+    if (all <= done) return;
+    size_t same = 1;
+    while (same < done && start[same] == start[0]) same++;
+    if (same == done) {
+        memset(start + done, start[0], all - done);
+        return;
+    }
+    /* Twice as much each time, up to a part that stays in the fastest memory. */
+    size_t most = size > 1 << 14 ? size : (1 << 14) / size * size;
+    for (size_t next; done < all; done += next) {
+        next = done < most ? done : most;
+        if (next > all - done) next = all - done;
+        memcpy(start + done, start, next);
+    }
+}
+
+void cns_store_bytes(int64_t to, const cns_text *bytes) {
+    memcpy((void *)(uintptr_t)to, bytes->bytes, bytes->size);
+}
+
 /* For functions of others in C. */
 
 void *cns_memory_for_c(size_t size) {

@@ -1698,11 +1698,18 @@ impl Emitter<'_, '_> {
 
     /// Calls a function of the library, which leaves its arguments as they are.
     fn native(&mut self, func: Native, args: &[LocalId], results: &[LocalId], span: Span) {
-        if !func.effects().is_empty() && !func.can_wait() {
+        if func.takes_turns() {
             // Tasks share the files, so it matters when they use them.
             self.steps("1");
         }
-        self.at(span);
+        // These are in short loops. They cannot stop the program, or say themselves where they are.
+        use Native::{ByteAt, ByteCount, CheckAddress, MoveAddress};
+        use Native::{LoadFloat, LoadWhole, StoreFloat, StoreWhole};
+        match func {
+            LoadWhole | LoadFloat | StoreWhole | StoreFloat => {}
+            ByteCount | ByteAt | CheckAddress | MoveAddress => {}
+            _ => self.at(span),
+        }
         // The table has all numbers before all objects.
         let in_order = |locals: &[LocalId]| {
             let mut locals = locals.to_vec();
@@ -1724,12 +1731,34 @@ impl Emitter<'_, '_> {
             }
             _ => {}
         }
+        match (func, &args[..], &results[..]) {
+            (Native::CheckAddress, [at], _) => {
+                let place = self.place(span);
+                line!(
+                    self.out,
+                    "    if (cns_rare(!v{at})) cns_stop({place}, cns_no_address(true));"
+                );
+                return;
+            }
+            (Native::MoveAddress, [from, count, size], &[to]) => {
+                let place = self.place(span);
+                line!(
+                    self.out,
+                    "    {{ int64_t to; bool is = cns_moved(v{from}, v{count}, v{size}, &to); \
+                     if (cns_rare(!is || !to)) cns_stop({place}, cns_no_address(is)); v{to} = to; }}"
+                );
+                return;
+            }
+            _ => {}
+        }
         if let (Native::FloatToBits, [float], &[to]) = (func, &args[..], &results[..]) {
             return line!(self.out, "    memcpy(&v{to}, &v{float}, sizeof v{to});");
         }
         let name = native_name(func);
-        let known = self.file.natives.entry(name.clone());
-        known.or_insert_with(|| declare(func));
+        if !matches!(func, LoadWhole | LoadFloat | StoreWhole | StoreFloat) {
+            let known = self.file.natives.entry(name.clone());
+            known.or_insert_with(|| declare(func));
+        }
         let made = results.iter().filter_map(|&to| self.list(to));
         let mut given: Vec<String> = made
             .map(|idx| format!("&cns_kind{}", self.file.number(idx)))

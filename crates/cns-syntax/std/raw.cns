@@ -1,0 +1,19 @@
+// Memory as it is. See "Raw memory" in `docs/language.md`.
+//
+// Functions without a body are part of the compiler. So are the methods of a Pointer: `address`, `plus`, `read`,
+// `write`, `read_bytes` and `write_bytes`.
+
+// The place with this address. Nobody looks at it, so there does not have to be anything.
+pub fn at<T>(address: UInt64) -> Pointer<T>
+
+// Memory for this many, which nobody else uses until `free`. Nothing is written there yet.
+pub fn allocate<T: Layout>(count: Int) -> Pointer<T>
+
+// Gives back all that `allocate` gave.
+pub fn free<T: Layout>(pointer: Pointer<T>)
+
+// Copies this many. The two places can overlap.
+pub fn copy<T: Layout>(from: Pointer<T>, to: Pointer<T>, count: Int)
+
+// Writes the same value this many times, one after the other.
+pub fn fill<T: Layout>(to: Pointer<T>, value: T, count: Int)

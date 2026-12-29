@@ -15,7 +15,8 @@ use cns_vm::{append_float, append_float32, calendar, decimal};
 use crate::arrays::{fixed, fixed_element, fixed_size};
 use crate::check::Checker;
 use crate::hir::{
-    BinOp, Element, Expr, ExprKind, Method, Native, Step, Type, UnOp, Whole, calculation, wrapping,
+    BinOp, Element, Expr, ExprKind, Method, Native, RawOp, Step, Type, UnOp, Whole, calculation,
+    wrapping,
 };
 use crate::types::{Types, builtin_name, is_builtin};
 
@@ -432,6 +433,18 @@ fn calculate(expr: Expr) -> Calculated<Expr> {
                 }
             }
             ExprKind::Str(text)
+        }
+        // The number is all that there is to a Pointer.
+        ExprKind::Raw(op @ (RawOp::At | RawOp::Address), args) => {
+            let args: Calculated<Vec<Expr>> = all(args);
+            match args?.pop().map(|address| address.kind) {
+                Some(ExprKind::Int(0)) if op == RawOp::At => {
+                    let why = "a Pointer always refers to something, and 0 stands for nothing";
+                    return Err(Failed::Nothing(span, why.to_string()));
+                }
+                Some(address @ ExprKind::Int(_)) => address,
+                _ => return Err(Failed::Unknown(span)),
+            }
         }
         ExprKind::Native(func, args) => {
             let args: Calculated<Vec<Expr>> = all(args);

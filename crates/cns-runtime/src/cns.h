@@ -587,6 +587,70 @@ static inline void cns_let_go_memory(char **memory) {
         loaded;                                 \
     })
 
+/* Raw memory. An address is a number here, and never 0. Each number that the program reads or writes there is read or
+   written once, in this order and in one piece, as there can be a device. */
+
+_Noreturn void cns_no_address(bool is_zero);
+_Noreturn void cns_no_count(int64_t count);
+
+/* The same place can have a number of another size at another time. */
+#define CNS_ANY(type) typedef volatile type __attribute__((may_alias)) cns_any_##type
+CNS_ANY(int8_t);
+CNS_ANY(uint8_t);
+CNS_ANY(int16_t);
+CNS_ANY(uint16_t);
+CNS_ANY(int32_t);
+CNS_ANY(uint32_t);
+CNS_ANY(int64_t);
+CNS_ANY(float);
+CNS_ANY(double);
+#define CNS_AT(type, address) (*(cns_any_##type *)(uintptr_t)(address))
+
+/* The letters are those of `Number` in `number.rs`. The C compiler knows which one it is, so only that is left. */
+static inline __attribute__((always_inline, unused)) int64_t cns_load_whole(int64_t at, int64_t form) {
+    switch (form) {
+    case 'b': return CNS_AT(int8_t, at);
+    case 'B': return CNS_AT(uint8_t, at);
+    case 'h': return CNS_AT(int16_t, at);
+    case 'H': return CNS_AT(uint16_t, at);
+    case 'i': return CNS_AT(int32_t, at);
+    case 'I': return CNS_AT(uint32_t, at);
+    default: return CNS_AT(int64_t, at);
+    }
+}
+
+static inline __attribute__((always_inline, unused)) double cns_load_float(int64_t at, int64_t form) {
+    return form == 'f' ? CNS_AT(float, at) : CNS_AT(double, at);
+}
+
+static inline __attribute__((always_inline, unused)) void cns_store_whole(int64_t at, int64_t form, int64_t value) {
+    switch (form) {
+    case 'b':
+    case 'B': CNS_AT(uint8_t, at) = (uint8_t)value; break;
+    case 'h':
+    case 'H': CNS_AT(uint16_t, at) = (uint16_t)value; break;
+    case 'i':
+    case 'I': CNS_AT(uint32_t, at) = (uint32_t)value; break;
+    default: CNS_AT(int64_t, at) = value;
+    }
+}
+
+static inline __attribute__((always_inline, unused)) void cns_store_float(int64_t at, int64_t form, double value) {
+    if (form == 'f')
+        CNS_AT(float, at) = (float)value;
+    else
+        CNS_AT(double, at) = value;
+}
+
+/* The address that is `count` elements further. Gives false if there is none. */
+static inline bool cns_moved(int64_t from, int64_t count, int64_t size, int64_t *to) {
+    int64_t far;
+    if (__builtin_mul_overflow(count, size, &far)) return false;
+    uint64_t start = (uint64_t)from, end = start + (uint64_t)far;
+    *to = (int64_t)end;
+    return far < 0 ? end < start : end >= start;
+}
+
 /* Numbers. */
 
 static inline int64_t cns_float_to_int(double value, bool *fits) {

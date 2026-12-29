@@ -21,7 +21,7 @@ Three rules come from the roadmap, and all below follows from them:
 | [Bytes](#bytes) | yes | no |
 | [Arrays and fixed layout](#arrays-and-fixed-layout) | yes | no |
 | [Calls to C](#calls-to-c) | no | yes |
-| [Raw memory](#raw-memory) | no | yes |
+| [Raw memory](#raw-memory) | yes, simulated | yes |
 | [Programs without a system](#programs-without-a-system) | all but what is raw | only for devices |
 
 ## Functions as values
@@ -161,7 +161,7 @@ It comes with `import std/raw`, so nobody finds these names by accident.
 ```
 import std/raw
 
-let screen: raw.Pointer<UInt16> = raw.at(0xb8000)
+let screen: Pointer<UInt16> = raw.at(0xb8000)
 unsafe { screen.write(3, 0x0741) }
 ```
 
@@ -171,11 +171,18 @@ unsafe { screen.write(3, 0x0741) }
 | `pointer.read(n)`, `pointer.write(n, value)`: the `n`th from there | yes |
 | `raw.copy(from, to, n)`, `raw.fill(to, value, n)` | yes |
 | `raw.allocate<T>(n)`, `raw.free(pointer)` | yes |
-| `raw.pointer_to(mut list)`: as long as nobody changes the size of the List | yes |
+| `pointer.read_bytes(n)`, `pointer.write_bytes(bytes)`: a copy of what is there, and back | yes |
 
 - What a pointer refers to has `Layout`, or is a number. So nobody can write over the count of references of a List.
 - **Each `read` and `write` happens, in this order.** The C compiler can leave none out, so devices work without another word for them. `copy` and `fill` are for large areas,
   and as fast as in C.
+- **In the VM, each access is checked:** what is not there, was freed, or was never written stops the program, and so does a number at an address that does not fit its size.
+
+Two things are different from the first version of this design:
+
+- There is only one `Pointer<T>`, for C and for raw memory. So a program can look at what C gives it, without another word for that.
+- `raw.pointer_to(mut list)` is gone. In the VM, the elements of a List are not in memory as C has them, so there would be nothing to point to, and natively the place changes whenever the List grows. `read_bytes` and
+  `write_bytes` copy instead. C gets an Array without a copy.
 
 ## Programs without a system
 
@@ -308,7 +315,9 @@ Each is finished with its tests and a part in the language reference before the 
 4. **[Arrays](language.md#arrays) and [`Layout`](language.md#layout).** *Done.* *Test:* random structs have the same size and places as in C, as GCC sees them.
 5. **[Calls to C](language.md#calls-to-c), `unsafe`, the effect `raw`, and [`cns run --native`](language.md#native-programs).** *Done.* *Test:* a C file gets and gives back values of all types. **The game:** its rules run with 1,000 seeds, and SDL draws it
    without a screen, so that its pictures can be compared. A change to it shows in less than a second.
-6. **Raw memory, and programs without a system. The kernel:** it starts in QEMU, answers keys, and two programs that never end take turns. *Test:* a script presses keys and reads what it
+6. **[Raw memory](language.md#raw-memory).** *Done.* *Test:* random programs write, copy and read values of all types, in the VM and natively, and C looks at the same memory. A device that notes each access sees all of them once, in order,
+   and with the right size. In the VM, each kind of mistake stops the program.
+7. **Programs without a system. The kernel:** it starts in QEMU, answers keys, and two programs that never end take turns. *Test:* a script presses keys and reads what it
    answers. Its driver runs with 1,000 seeds, and a mistake that is put into it is found.
 
 ## Not known yet

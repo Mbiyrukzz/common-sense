@@ -1,0 +1,116 @@
+import std/raw
+
+// A List of its own: it grows, and says itself when its memory is freed.
+struct Buffer<T: Layout> {
+    start: Pointer<T>
+    room: Int
+    size: Int
+
+    fn new() -> Buffer<T> { return Buffer { start: unsafe { raw.allocate(2) }, room: 2, size: 0 } }
+
+    fn add(mut self, value: T) {
+        if self.size == self.room {
+            let larger: Pointer<T> = unsafe { raw.allocate(2 * self.room) }
+            unsafe {
+                raw.copy(self.start, larger, self.size)
+                raw.free(self.start)
+            }
+            self.start = larger
+            self.room *= 2
+        }
+        unsafe { self.start.write(self.size, value) }
+        self.size += 1
+    }
+
+    fn get(self, at: Int) -> Option<T> {
+        if at < 0 || at >= self.size { return None }
+        return Some(unsafe { self.start.read(at) })
+    }
+
+    fn free(take self) { unsafe { raw.free(self.start) } }
+}
+
+struct Point: Layout { x: Int32, y: Int32 }
+
+// The next one is an address, as a struct with a Layout has no Pointer in it.
+struct Node: Layout { value: Int, next: UInt64 }
+
+fn sum(first: UInt64) -> Int {
+    var all = 0
+    var next = first
+    while next != 0 {
+        let node: Pointer<Node> = raw.at(next)
+        let found = unsafe { node.read(0) }
+        all += found.value
+        next = found.next
+    }
+    return all
+}
+
+fn sum_and_free(first: UInt64) {
+    print(sum(first))
+    var next = first
+    while next != 0 {
+        let node: Pointer<Node> = raw.at(next)
+        next = unsafe { node.read(0) }.next
+        unsafe { raw.free(node) }
+    }
+}
+
+fn text(bytes: Bytes) -> String { return match bytes.to_text() { Some(text) => text, None => "none" } }
+
+const PLACE: Pointer<UInt16> = raw.at(0xb8000)
+const NUMBER = PLACE.address()
+
+fn main() {
+    print(NUMBER == PLACE.plus(-1).address() + 2) // expect: true
+
+    var points: Buffer<Point> = Buffer.new()
+    for i in 0..5 { points.add(Point { x: to_int32(i), y: to_int32(i * i) }) }
+    if let Some(point) = points.get(3) { print("${point.x} ${point.y}") } // expect: 3 9
+    print(match points.get(5) { Some(point) => "there", None => "none" }) // expect: none
+    points.free()
+
+    var numbers: Buffer<Float32> = Buffer.new()
+    for i in 0..9 { numbers.add(to_float32(i) / 2.0) }
+    if let Some(number) = numbers.get(7) { print(number) } // expect: 3.5
+    numbers.free()
+
+    var first: UInt64 = 0
+    for i in 0..4 {
+        let node: Pointer<Node> = unsafe { raw.allocate(1) }
+        unsafe { node.write(0, Node { value: i, next: first }) }
+        first = node.address()
+    }
+    sum_and_free(first) // expect: 6
+
+    // One place, seen as different types. The lowest byte comes first.
+    let word: Pointer<UInt32> = unsafe { raw.allocate(2) }
+    unsafe { raw.fill(word, 0x01020304, 2) }
+    let parts: Pointer<UInt8> = raw.at(word.address())
+    print(unsafe { parts.read(4) })                          // expect: 4
+    print(unsafe { word.read_bytes(3) }.to_list()[2])        // expect: 2
+    unsafe { word.plus(1).write_bytes("abcd".to_bytes()) }
+    print(text(unsafe { parts.plus(4).read_bytes(4) })) // expect: abcd
+    print(word.plus(1) == word)                         // expect: false
+    print(word.plus(1).plus(-1) == word)                // expect: true
+
+    // They overlap.
+    unsafe { raw.copy(parts, parts.plus(1), 7) }
+    print(text(unsafe { parts.plus(5).read_bytes(3) })) // expect: abc
+    unsafe { raw.free(word) }
+
+    // A whole row of numbers at once, and nothing at all.
+    let rows: Pointer<Array<Int16, 3>> = unsafe { raw.allocate(2) }
+    unsafe {
+        rows.write(1, [1, -2, 3])
+        raw.fill(rows, [7, 8, 9], 1)
+        raw.fill(rows, [0, 0, 0], 0)
+        raw.copy(rows, rows.plus(9), 0)
+    }
+    let row = unsafe { rows.read(1) }
+    print("${row[0]} ${row[1]} ${unsafe { rows.read(0) }[2]}") // expect: 1 -2 9
+    unsafe {
+        raw.free(rows)
+    }
+}

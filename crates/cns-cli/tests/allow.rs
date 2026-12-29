@@ -265,7 +265,10 @@ impl Packages {
                 Op::Use(Effect::Network) => "let _ = http.get(\"x\")".to_string(),
                 Op::Use(Effect::Databases) => "let _ = sql.memory([])".to_string(),
                 Op::Use(Effect::Environment) => "let _ = Env.get(\"x\")".to_string(),
-                Op::Use(Effect::Raw) => "unsafe { in_c() }".to_string(),
+                Op::Use(Effect::Raw) => match (body + i).is_multiple_of(2) {
+                    true => "unsafe { in_c() }".to_string(),
+                    false => "let _: Pointer<Int> = unsafe { raw.allocate(1) }".to_string(),
+                },
                 Op::Call(func, types) | Op::Hand(func, types) => {
                     let name = Self::at(*package, self.funcs[*func].0, &format!("f{func}"));
                     let values = types.iter().map(|ty| self.value(*package, ty, params));
@@ -310,7 +313,7 @@ impl Packages {
         for (effect, needed) in [
             (Effect::Network, "import std/http\n"),
             (Effect::Databases, "import std/sql\n"),
-            (Effect::Raw, "extern \"c\" { fn in_c() }\n"),
+            (Effect::Raw, "import std/raw\nextern \"c\" { fn in_c() }\n"),
         ] {
             if own
                 .iter()
@@ -761,6 +764,40 @@ fn a_package_needs_to_be_allowed() {
     let dir = shop("allowed", &["report!"]);
     let (code, out, err) = cns(&dir, &["run", "--now", time]);
     assert_eq!((code, out.as_str()), (0, "wrote 14 bytes\n"), "{err}");
+}
+
+/// `raw` is for calls to C and for raw memory.
+#[test]
+fn raw_memory_needs_to_be_allowed() {
+    let main = "import report\nfn main() { print(report.first(5)) }\n";
+    let library = "import std/raw
+pub fn first(value: Int) -> Int {
+    let place: Pointer<Int> = unsafe { raw.allocate(1) }
+    unsafe { place.write(0, value) }
+    let found = unsafe { place.read(0) }
+    unsafe { raw.free(place) }
+    return found
+}
+";
+    let files = [
+        ("shop/common.toml", &*needs("shop", &["report"])),
+        ("shop/src/main.cns", main),
+        ("report/common.toml", &needs("report", &[])),
+        ("report/src/lib.cns", library),
+    ];
+    let dir = folder("raw", &files).join("shop");
+    let (code, out, err) = cns(&dir, &["run"]);
+    assert_eq!((code, out.as_str()), (1, ""), "{err}");
+    assert!(
+        err.contains("`report` is not allowed to use C or raw memory"),
+        "{err}"
+    );
+    assert!(err.contains("this leads to `raw.allocate`"), "{err}");
+    assert!(err.contains("allow = [\"raw\"]"), "{err}");
+
+    let allowed = needs("shop", &["report!"]).replace("\"fs\"", "\"raw\"");
+    std::fs::write(dir.join("common.toml"), allowed).unwrap();
+    assert_eq!(cns(&dir, &["run"]), (0, "5\n".to_string(), String::new()));
 }
 
 /// What a service does counts for the package that chose it. The standard library in

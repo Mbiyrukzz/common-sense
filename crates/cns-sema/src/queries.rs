@@ -315,9 +315,9 @@ impl<'a> Finder<'a> {
             is_same &= func.in_c.is_none();
             walk(&func.body, &mut |piece| {
                 if let hir::Piece::Expr(expr) = piece
-                    && let ExprKind::Native(native, _) = &expr.kind
+                    && let Some(native) = expr.calls_native()
                 {
-                    is_same &= ways::gives_the_same(*native);
+                    is_same &= ways::gives_the_same(native);
                 }
             });
         }
@@ -513,7 +513,7 @@ impl<'a> Finder<'a> {
             found |= func.in_c.is_some();
             walk(&func.body, &mut |piece| {
                 if let hir::Piece::Expr(expr) = piece
-                    && let ExprKind::Native(native, _) = &expr.kind
+                    && let Some(native) = expr.calls_native()
                 {
                     found |= !native.effects().is_empty() || native.can_wait();
                 }

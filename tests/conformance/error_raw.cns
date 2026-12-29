@@ -1,0 +1,51 @@
+import std/raw
+
+struct Plain { a: Int }
+struct Point: Layout { x: Int32, y: Int32 }
+extern "m" { type Window }
+
+fn at_random<T>(address: UInt64) -> Pointer<T> { return raw.at(address) }     // expect-error: E0366
+fn first<T>(from: List<T>) -> T { return unsafe { raw.allocate(1).read(0) } } // expect-error: E0323
+fn both<T: Layout>(a: Pointer<T>) -> T { return a.read(0) }                   // expect-error: E0367
+fn make<T>(value: T) { let p = unsafe { raw.fill(raw.at(1), value, 1) } }     // expect-error: E0334 E0366
+
+const PLACE: Pointer<UInt8> = raw.at(0xb8000)
+const NOTHING: Pointer<UInt8> = raw.at(0)                       // expect-error: E0361
+const NUMBER: UInt8 = unsafe { PLACE.read(0) }                  // expect-error: E0360
+
+fn use_them() {
+    let a: Pointer<Int> = raw.allocate(1)                       // expect-error: E0367
+    a.write(0, 1)                                               // expect-error: E0367
+    print(a.read(0))                                            // expect-error: E0367
+    raw.copy(a, a, 1)                                           // expect-error: E0367
+    raw.fill(a, 1, 1)                                           // expect-error: E0367
+    raw.free(a)                                                 // expect-error: E0367
+    a.write_bytes(a.read_bytes(1))                              // expect-error: E0367 E0367
+    let b = unsafe { a.plus(1) }                                // expect-error: E0368
+    let c = unsafe { raw.allocate(1) }                          // expect-error: E0323
+    let d = raw.at(5)                                           // expect-error: E0323
+    let e: Pointer<Plain> = unsafe { raw.allocate(1) }          // expect-error: E0366
+    let f: Pointer<Bool> = unsafe { raw.allocate(1) }           // expect-error: E0334
+    let g: Pointer<Window> = raw.at(5)
+    print(unsafe { g.read(0) })                                 // expect-error: E0345
+    print(g.plus(1).address())                                  // expect-error: E0345
+    print(g.address())
+    let h: Pointer<Pointer<Int>> = raw.at(8)
+    print(unsafe { h.read(0) } == a)                            // expect-error: E0345
+    unsafe { a.write(0) }                                       // expect-error: E0315
+    unsafe { a.write(1.5, 1) }                                  // expect-error: E0310
+    unsafe { a.write(0, "a") }                                  // expect-error: E0310
+    unsafe { print(a.read()) }                                  // expect-error: E0315
+    unsafe { a.push(1) }                                        // expect-error: E0316
+    unsafe { raw.copy(a, h, 1) }                                // expect-error: E0310
+    let i: Pointer<Int> = raw.at(-1)                            // expect-error: E0103
+    let j = raw.free                                            // expect-error: E0311
+    print(a)                                                    // expect-error: E0322
+    a.plus(1)                                                   // expect-error: E0307
+    unsafe { raw.allocate(1) }                                  // expect-error: E0323
+    raw.other(a)                                                // expect-error: E0311
+    unsafe { a.read(0) }                                        // no error: a device can do something then
+    print(a.address() + 1)
+}
+
+fn main() { use_them() }

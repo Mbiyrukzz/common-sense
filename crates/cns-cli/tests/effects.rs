@@ -206,6 +206,8 @@ impl Programs {
             r#"let _ = sql.connect("a", [sql"b"])"#,
             "let _ = unsafe { c_one(1) }",
             "unsafe { c_two() }",
+            "let _: Pointer<Int> = unsafe { raw.allocate(1) }",
+            "if true {\nlet place: Pointer<Int> = raw.at(80)\nunsafe { place.write(0, 1) }\n}",
             // Uses the network, and does what this type does in `answer`.
             "let _ = http.serve(80, V { n: 1 })",
         ];
@@ -303,7 +305,7 @@ impl Programs {
     }
 
     fn write(&mut self) -> String {
-        let mut out = "import std/http\nimport std/sql\n".to_string();
+        let mut out = "import std/http\nimport std/raw\nimport std/sql\n".to_string();
         let lines = vec!["return http.Response.new(200)".to_string()];
         out += "extern \"c\" {\nfn c_one(a: Int) -> Int\nfn c_two()\n}\n";
         out += "struct V: http.Service {\nn: Int\n";
@@ -651,6 +653,7 @@ fn main() { let _ = File.remove("x") }
 #[test]
 fn only_some_functions_have_an_effect() {
     let source = r#"import std/http
+import std/raw
 import std/sql
 
 fn read() { let _ = File.read("a") }
@@ -691,6 +694,19 @@ struct Change {
     fn commit(take self) { let _ = self.change.commit() }
 }
 
+struct Place {
+    start: Pointer<Int16>
+    fn read(self) { let _ = unsafe { self.start.read(1) } }
+    fn write(self) { unsafe { self.start.write(1, 2) } }
+    fn read_bytes(self) { let _ = unsafe { self.start.read_bytes(1) } }
+    fn write_bytes(self) { unsafe { self.start.write_bytes("a".to_bytes()) } }
+    fn copy(self) { unsafe { raw.copy(self.start, self.start.plus(1), 1) } }
+    fn fill(self) { unsafe { raw.fill(self.start, 1, 2) } }
+    fn free(self) { unsafe { raw.free(self.start) } }
+}
+
+fn allocate() { let _: Pointer<Int> = unsafe { raw.allocate(1) } }
+
 enum Color: sql.Row { Red }
 struct Row: sql.Row { color: Color }
 
@@ -718,6 +734,8 @@ fn others(shop: Shop) {
     var list = ["b", "a"]
     list.sort()
     let _ = "a".to_bytes().to_text()
+    let place: Pointer<Int> = raw.at(80)
+    print(place.plus(1).address())
     let query = sql"a ${1}" + sql"b ${list}" + sql"c ${Color.Red}"
 }
 
@@ -759,6 +777,14 @@ fn main() { }
         "net http.serve",
         "net http.serve_with",
         "net sql.connect",
+        "raw Pointer.read",
+        "raw Pointer.read_bytes",
+        "raw Pointer.write",
+        "raw Pointer.write_bytes",
+        "raw raw.allocate",
+        "raw raw.copy",
+        "raw raw.fill",
+        "raw raw.free",
         "sql sql.Database.all",
         "sql sql.Database.begin",
         "sql sql.Database.first",
@@ -779,6 +805,8 @@ fn main() { }
         Native::TakeRequest,
         Native::GiveResponse,
         Native::FailTransaction,
+        Native::LoadFloat,
+        Native::StoreFloat,
     ];
     for native in Native::ALL
         .iter()

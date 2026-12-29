@@ -41,7 +41,7 @@ impl<'a> Checker<'a, '_> {
             _ => return None,
         };
         let (index, func) = found;
-        (func.has_body && func.native.is_none() && !func.in_c).then_some((index, func, name))
+        (func.has_body && func.builtin.is_none() && !func.in_c).then_some((index, func, name))
     }
 
     /// The types in a type of functions: those of the parameters, and that of the result.

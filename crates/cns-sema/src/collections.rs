@@ -242,6 +242,9 @@ impl Checker<'_, '_> {
         if let Type::Array(id) = base.ty {
             return self.array_method(base, id, name, args, span);
         }
+        if let Type::Pointer(id) = base.ty {
+            return self.pointer_method(base, id, name, args, span);
+        }
         if let Type::Param(id) = base.ty {
             return self.param_method(base, id, name, args, want, span);
         }

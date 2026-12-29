@@ -1042,6 +1042,10 @@ impl<'a> Follower<'a> {
             ExprKind::SwapBytes(inner) => (format!("SwapBytes {:?}", expr.ty), vec![inner]),
             ExprKind::ToBytes(inner) => ("ToBytes".to_string(), vec![inner]),
             ExprKind::FromBytes(bytes, at) => (format!("FromBytes {:?}", expr.ty), vec![bytes, at]),
+            ExprKind::Raw(op, args) => match op.reaches() {
+                None => (format!("{op:?} {:?}", expr.ty), args.iter().collect()),
+                Some(_) => (String::new(), args.iter().collect()),
+            },
             ExprKind::Wrapping(op, first, second) => (
                 format!("Wrapping {op:?} {:?}", expr.ty),
                 vec![first, second],
