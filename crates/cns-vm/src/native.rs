@@ -605,6 +605,7 @@ pub fn call(
             room.meter.check(regs.str(0).len())?;
             regs.give_text(http::query(regs.str(0), regs.str(1)), room)
         }
+        Native::InC => Err(TrapKind::InC(regs.str(0).to_string())),
         Native::GetVariable => regs.give_text((room.env)(regs.str(0)), room),
         Native::Arguments => regs.give_object(room.list(room.args.iter())?),
         Native::ReadLine

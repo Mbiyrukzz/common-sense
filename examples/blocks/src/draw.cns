@@ -1,0 +1,62 @@
+// What the game looks like.
+
+import rules
+import sdl
+
+const CELL = 28
+const EDGE = 20
+const SIDE = EDGE * 2 + rules.WIDTH * CELL
+
+pub const WIDTH = SIDE + 170
+pub const HEIGHT = EDGE * 2 + rules.HEIGHT * CELL
+
+const BACK = sdl.Color { red: 24, green: 26, blue: 36 }
+const EMPTY = sdl.Color { red: 36, green: 39, blue: 54 }
+const SHADE = sdl.Color { red: 62, green: 67, blue: 90 }
+const TEXT = sdl.Color { red: 220, green: 224, blue: 240 }
+const LIGHT = sdl.Color { red: 255, green: 255, blue: 255 }
+
+pub const COLORS: Array<sdl.Color, rules.SHAPES> = [
+    sdl.Color { red: 69, green: 196, blue: 220 },
+    sdl.Color { red: 82, green: 120, blue: 230 },
+    sdl.Color { red: 236, green: 148, blue: 60 },
+    sdl.Color { red: 236, green: 206, blue: 72 },
+    sdl.Color { red: 104, green: 200, blue: 98 },
+    sdl.Color { red: 170, green: 104, blue: 224 },
+    sdl.Color { red: 226, green: 86, blue: 92 },
+]
+
+pub fn game(screen: sdl.Screen, game: rules.Game, news: String) {
+    screen.clear(BACK)
+    for y in 0..rules.HEIGHT {
+        for x in 0..rules.WIDTH {
+            let place = rules.Place { x: x, y: y }
+            let found = game.at(place)
+            cell(screen, place, if found == 0 { EMPTY } else { COLORS[found - 1] })
+        }
+    }
+    if !game.is_over {
+        for place in game.below().cells() { cell(screen, place, SHADE) }
+        for place in game.piece.cells() { cell(screen, place, COLORS[game.piece.shape]) }
+    }
+
+    screen.write(SIDE, EDGE, "NEXT", TEXT)
+    let next = rules.Piece { shape: game.next, turns: 0, at: rules.Place { x: 0, y: 0 } }
+    for place in next.cells() {
+        screen.fill(SIDE + place.x * CELL, EDGE + 30 + place.y * CELL, CELL - 1, CELL - 1, COLORS[game.next])
+    }
+    var y = EDGE + 180
+    let numbers = [game.points, game.level(), game.rows]
+    for i, name in ["POINTS", "LEVEL", "ROWS"] {
+        screen.write(SIDE, y, name, SHADE)
+        screen.write(SIDE, y + 20, to_string(numbers[i]), TEXT)
+        y += 60
+    }
+    screen.write(SIDE, y + 20, news, LIGHT)
+}
+
+fn cell(screen: sdl.Screen, place: rules.Place, color: sdl.Color) {
+    // What still stands out at the top.
+    if place.y < 0 { return }
+    screen.fill(EDGE + place.x * CELL, EDGE + place.y * CELL, CELL - 1, CELL - 1, color)
+}

@@ -321,6 +321,8 @@ impl Emitter<'_> {
     fn block(&mut self, block: &Block, end: Terminator, next: Option<BlockId>) {
         for stmt in &block.stmts {
             let instr = match &stmt.kind {
+                // The program is stopped before that.
+                StmtKind::CallC(_) => continue,
                 StmtKind::Assign(dst, value) => self.rvalue(self.reg(*dst), value),
                 StmtKind::Print(src) => Instr::Print {
                     src: self.reg(*src),

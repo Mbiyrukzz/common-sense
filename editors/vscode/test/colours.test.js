@@ -64,7 +64,7 @@ const KINDS = {
   // These are only words of the language in some places, and names in all others.
   name: (names, word) =>
     /\b(entity\.name|variable\.other)[.\w-]*$/.test(names) ||
-    (["test", "with", "faults", "limit", "as", "from"].includes(word) && KEYWORD.test(names)),
+    (["test", "with", "faults", "limit", "as", "from", "extern", "type", "unsafe"].includes(word) && KEYWORD.test(names)),
 };
 const IN_TEXT = /\b(string\.quoted\.double\.cns|meta\.embedded\.block\.sql\.cns)/;
 
@@ -155,6 +155,14 @@ test("some words are only special in their place", async () => {
   assert.match(await marked("enum A { B(«from» sql.Error) }"), /keyword\.control\.from/);
   assert.match(await marked("fn f(«from»: Int) { }"), /variable\.other/);
   assert.match(await marked("let b = f(«from», 1)"), /variable\.other/);
+  assert.match(await marked('«extern» "SDL3" { }'), /storage\.type\.extern/);
+  assert.match(await marked('extern "SDL3" { «type» Window }'), /storage\.type\.type/);
+  assert.match(await marked("    pub «type» Window"), /storage\.type\.type/);
+  assert.match(await marked("    type «Window»"), /entity\.name\.type/);
+  assert.match(await marked("let a = «unsafe» { f() }"), /keyword\.control/);
+  assert.match(await marked("let «extern» = 1"), /variable\.other/);
+  assert.match(await marked("for «type» in types { }"), /variable\.other/);
+  assert.match(await marked("    «type» = 1"), /variable\.other/);
   assert.match(await marked("let my_«sql» = 1"), /variable\.other/);
   assert.match(await marked("let «sql» = 1"), /variable\.other/);
 });

@@ -5,8 +5,8 @@ use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use cns_bytecode::{Effect, Instr, Module, Native};
-use cns_sema::effects::Way;
+use cns_bytecode::{Effect, Instr, Module};
+use cns_sema::effects::{Reached, Way};
 use cns_sema::hir;
 use cns_syntax::{Diagnostic, HIDDEN, Missing, Package, Sources, Span};
 
@@ -77,8 +77,8 @@ pub struct Finished {
     /// The function as it is written, by its position in `Effects::funcs`.
     pub origin: usize,
     pub calls: Vec<(usize, Position)>,
-    /// Where it uses native functions with the effect that this is about.
-    pub uses: Vec<(Native, Position)>,
+    /// Where it uses native functions with the effect that this is about, or functions in C.
+    pub uses: Vec<(Reached, Position)>,
     /// How many functions there are on the shortest way to one that does.
     pub length: Option<usize>,
     /// Whether the compiler wrote it, to choose between functions that are values. What those do counts for
@@ -103,6 +103,11 @@ fn named(compiled: &Compiled, func: &hir::Func) -> Vec<(usize, Position)> {
 pub fn finished(compiled: &Compiled, effect: Effect) -> Vec<Finished> {
     let written = compiled.checked.effects.funcs.iter().enumerate();
     let written: HashMap<u32, usize> = written.map(|(i, f)| (f.span.start, i)).collect();
+    // Those only stop the VM, so they do nothing themselves.
+    let in_c = |func: u16| {
+        let func = &compiled.checked.funcs[usize::from(func)];
+        func.in_c.as_ref().map(|_| written[&func.name_span.start])
+    };
     let mut all: Vec<Finished> = Vec::new();
     for (func, checked) in compiled.module.funcs.iter().zip(&compiled.checked.funcs) {
         if checked.name.starts_with(HIDDEN) {
@@ -120,11 +125,17 @@ pub fn finished(compiled: &Compiled, effect: Effect) -> Vec<Finished> {
         for (instr, pos) in func.code.iter().zip(&func.debug) {
             let at = (pos.line as usize, pos.col as usize);
             match instr {
+                Instr::Call { func, .. } if in_c(func.0).is_some() => {
+                    if effect == Effect::Raw {
+                        found.uses.push((Reached::C(in_c(func.0).unwrap()), at));
+                        found.length = Some(1);
+                    }
+                }
                 Instr::Call { func, .. } | Instr::Spawn { func, .. } => {
                     found.calls.push((usize::from(func.0), at));
                 }
                 Instr::Native { func, .. } if func.effects().contains(&effect) => {
-                    found.uses.push((*func, at));
+                    found.uses.push((Reached::Native(*func), at));
                     found.length = Some(1);
                 }
                 _ => {}

@@ -8,7 +8,7 @@ use cns_syntax::{Diagnostic, HIDDEN, Program, SQL, STD_LISTS, STD_SQL, Span};
 
 use crate::hir::{
     Array, Channel, Compound, Constraint, Enum, EnumId, EnumKind, Field, FuncType, List, Map, Mode,
-    OnlyOne, Param, ParamId, Struct, StructId, Task, TraitId, Type, Variant, Whole,
+    OnlyOne, Param, ParamId, Pointer, Struct, StructId, Task, TraitId, Type, Variant, Whole,
 };
 use crate::methods::TO_STRING;
 use crate::names::closest;
@@ -64,6 +64,8 @@ pub const INPUT: &str = "Input";
 
 pub const CHANNEL: &str = "Channel";
 pub const ARRAY: &str = "Array";
+/// Only for calls to C, so a program can use this name for a type of its own.
+pub const POINTER: &str = "Pointer";
 
 /// Only for `std/sql`.
 const LINKS: [(&str, Type); 2] = [("Link", Type::Link), ("OwnLink", Type::OwnLink)];
@@ -95,6 +97,7 @@ pub enum Generic {
     /// Contains `Unit` if there is no result. No other type can do that.
     Task,
     Channel,
+    Pointer,
     /// A function that may do this with its arguments, by position in `Types::modes`. Contains the
     /// types of these, and then that of the result, which is `Unit` if there is none.
     Func(usize),
@@ -138,6 +141,7 @@ pub struct Types<'a> {
     pub maps: Vec<Map>,
     pub tasks: Vec<Task>,
     pub channels: Vec<Channel>,
+    pub pointers: Vec<Pointer>,
     pub functions: Vec<FuncType>,
     /// All ways in which functions of these types treat their arguments.
     modes: Vec<Vec<Mode>>,
@@ -212,6 +216,8 @@ enum Requirement {
     Carried(Type, Span),
     /// These are the elements of an Array.
     Item(Type, Span),
+    /// A Pointer refers to this.
+    Behind(Type, Span),
     /// These take the place of the parameters of a declared type.
     Args(Generic, Vec<Type>, Span),
 }
@@ -338,6 +344,7 @@ impl<'a> Types<'a> {
             maps: Vec::new(),
             tasks: Vec::new(),
             channels: Vec::new(),
+            pointers: Vec::new(),
             functions: Vec::new(),
             modes: Vec::new(),
             params: Vec::new(),
@@ -376,6 +383,7 @@ impl<'a> Types<'a> {
             types.structs.push(Struct {
                 fields: Vec::new(),
                 plain: false,
+                in_c: decl.in_c,
             });
         }
         for (id, &(module, decl)) in enums.iter().enumerate() {
@@ -661,7 +669,7 @@ impl<'a> Types<'a> {
     }
 
     /// How many types there are of each kind that is made from others.
-    pub fn counts(&self) -> [usize; 8] {
+    pub fn counts(&self) -> [usize; 9] {
         [
             self.structs.len(),
             self.enums.len(),
@@ -670,12 +678,13 @@ impl<'a> Types<'a> {
             self.maps.len(),
             self.tasks.len(),
             self.channels.len(),
+            self.pointers.len(),
             self.functions.len(),
         ]
     }
 
     /// Takes out what was added since then. Nothing may still use these types.
-    pub fn forget(&mut self, since: [usize; 8]) {
+    pub fn forget(&mut self, since: [usize; 9]) {
         let [
             structs,
             enums,
@@ -684,6 +693,7 @@ impl<'a> Types<'a> {
             maps,
             tasks,
             channels,
+            pointers,
             functions,
         ] = since;
         self.structs.truncate(structs);
@@ -693,6 +703,7 @@ impl<'a> Types<'a> {
         self.maps.truncate(maps);
         self.tasks.truncate(tasks);
         self.channels.truncate(channels);
+        self.pointers.truncate(pointers);
         self.functions.truncate(functions);
     }
 
@@ -841,6 +852,9 @@ impl<'a> Types<'a> {
     }
 
     fn fields(&mut self, decl: &ast::Struct, diags: &mut Vec<Diagnostic>) -> Vec<Field> {
+        if decl.in_c {
+            return Vec::new();
+        }
         let names = decl.fields.iter().map(|field| &field.name);
         check_members("struct", "field", &decl.name, names, &decl.funcs, diags);
         decl.fields
@@ -1104,11 +1118,11 @@ impl<'a> Types<'a> {
             );
             return Type::Error;
         }
-        found
+        self.check_known(found, ty.span, diags)
     }
 
-    /// The type or trait that is written here.
-    fn resolve_any(&mut self, ty: &TypeExpr, diags: &mut Vec<Diagnostic>) -> Type {
+    /// The type or trait that is written here. This can also be one that only C knows.
+    pub fn resolve_any(&mut self, ty: &TypeExpr, diags: &mut Vec<Diagnostic>) -> Type {
         let name = ty.name.to_string();
         let name = name.as_str();
         if ty.number.is_some() {
@@ -1121,6 +1135,9 @@ impl<'a> Types<'a> {
         }
         if name == ARRAY {
             return self.array_type(ty, diags);
+        }
+        if name == POINTER && self.declared(name).is_none() && !self.scope.contains_key(name) {
+            return self.pointer_type(ty, diags);
         }
         let mut args: Vec<Type> = ty.args.iter().map(|arg| self.resolve(arg, diags)).collect();
 
@@ -1294,6 +1311,10 @@ impl<'a> Types<'a> {
     /// The type of a task that runs a function with this result.
     pub fn task(&mut self, result: Type, span: Span, diags: &mut Vec<Diagnostic>) -> Type {
         self.apply(Generic::Task, vec![result], span, diags)
+    }
+
+    pub fn pointer(&mut self, item: Type, span: Span, diags: &mut Vec<Diagnostic>) -> Type {
+        self.apply(Generic::Pointer, vec![item], span, diags)
     }
 
     /// The type of functions with these parameters and this result.
@@ -1497,6 +1518,10 @@ impl<'a> Types<'a> {
                 });
                 Type::Channel(self.channels.len() - 1)
             }
+            Generic::Pointer => {
+                self.pointers.push(Pointer { item: args[0] });
+                Type::Pointer(self.pointers.len() - 1)
+            }
             Generic::Func(modes) => {
                 let (&ret, params) = args.split_last().expect("there is always a result");
                 let modes = self.modes[modes].iter().copied();
@@ -1526,6 +1551,7 @@ impl<'a> Types<'a> {
                 self.structs.push(Struct {
                     fields: Vec::new(),
                     plain: false,
+                    in_c: false,
                 });
                 Type::Struct(self.structs.len() - 1)
             }
@@ -1538,6 +1564,7 @@ impl<'a> Types<'a> {
             Generic::List | Generic::Task | Generic::Func(_) => {}
             Generic::Map => self.unchecked.push(Requirement::Key(args[0], span)),
             Generic::Channel => self.unchecked.push(Requirement::Carried(args[0], span)),
+            Generic::Pointer => self.unchecked.push(Requirement::Behind(args[0], span)),
             Generic::Array(_) => {
                 self.unmeasured.push((ty, span));
                 self.unchecked.push(Requirement::Item(args[0], span));
@@ -1773,6 +1800,7 @@ impl<'a> Types<'a> {
             Type::Float | Type::Float32 | Type::Decimal => constraint != Key,
             Type::Bool => !matches!(constraint, Sortable | Number),
             Type::Bytes => matches!(constraint, Equal | Plain | Key),
+            Type::Pointer(_) => matches!(constraint, Equal | Plain),
             Type::String | Type::Date | Type::Time | Type::Duration => constraint != Number,
             Type::Struct(_) | Type::Enum(_) if constraint == Text => {
                 if self.known_enum(ty).is_some() {
@@ -1968,6 +1996,7 @@ impl<'a> Types<'a> {
         let (ty, span) = match required {
             Requirement::Key(ty, span) => (ty, span),
             Requirement::Carried(item, span) => return self.check_carried(item, span, diags),
+            Requirement::Behind(item, span) => return self.check_behind(item, span, diags),
             Requirement::Item(item, span) => {
                 if let Some(what) = self.only_one(item) {
                     let message = format!("an Array cannot have {} in it", what.name());
@@ -2167,6 +2196,7 @@ impl<'a> Types<'a> {
             Generic::Trait(id) => self.home_name(Type::Trait(id)),
             Generic::Func(_) => "fn".to_string(),
             Generic::Array(_) => ARRAY.to_string(),
+            Generic::Pointer => POINTER.to_string(),
             _ => {
                 let builtin = GENERICS.iter().find(|(_, known, _)| *known == generic);
                 builtin.map_or(String::new(), |(name, ..)| name.to_string())

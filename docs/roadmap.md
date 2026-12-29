@@ -122,7 +122,7 @@ Its [design](low-level.md) says what each of these looks like, and has the steps
 1. [Small numbers](language.md#small-numbers) with and without a sign, Floats with 32 bits, and operations on [bits](language.md#bits). *Done.*
 2. [Bytes](language.md#bytes), [arrays](language.md#arrays) with a fixed size, and structs whose [layout](language.md#layout) in memory is fixed. *Done.*
 3. [Constants](language.md#constants), and [functions as values](language.md#functions-as-values). *Done.*
-4. Calls to C, and from C.
+4. [Calls to C](language.md#calls-to-c), and from C. *Done,* with `examples/blocks`, a game that SDL 3 draws.
 5. Raw memory, marked and allowed as above.
 6. Programs without an operating system: no files, no memory that is there by itself, and interrupts. In simulated runs, these come at random
    moments.

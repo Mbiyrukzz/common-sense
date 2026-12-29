@@ -37,11 +37,26 @@ fn programs() -> Vec<PathBuf> {
             }
         }
     }
+    programs.retain(|program| !calls_c(program));
     if let Ok(only) = std::env::var("CNS_ONLY") {
         programs.retain(|program| program.to_string_lossy().contains(&only));
     }
     programs.sort();
     programs
+}
+
+/// The VM stops where one of these calls C, and a game would open its window. `externals.rs` and `examples.rs` are about them.
+fn calls_c(program: &Path) -> bool {
+    if !program.ends_with("src/main.cns") {
+        return has_extern(program);
+    }
+    let mut files = std::fs::read_dir(program.parent().unwrap()).unwrap();
+    files.any(|file| has_extern(&file.unwrap().path()))
+}
+
+fn has_extern(file: &Path) -> bool {
+    let source = std::fs::read_to_string(file).unwrap_or_default();
+    source.lines().any(|line| line.starts_with("extern \""))
 }
 
 #[test]

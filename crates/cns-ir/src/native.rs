@@ -19,8 +19,8 @@ use std::rc::Rc;
 
 use cns_bytecode::whole::{Calc, CalcOp, Convert, ConvertOp};
 use cns_bytecode::{CollectionIdx, Effect, Kind as Form, Native, Number, Pos, Ty, Whole};
-use cns_sema::hir::{BinOp, FuncId, LocalId, UnOp};
-use cns_syntax::{Diagnostic, HIDDEN, Sources, Span, is_std};
+use cns_sema::hir::{BinOp, FuncId, InC, LocalId, UnOp};
+use cns_syntax::{Diagnostic, HIDDEN, Sources, Span, is_c_file, is_std};
 
 use crate::codegen::{Lines, reachable, redirect, skip_empty};
 use crate::layout::{Contents, Kind, Stored};
@@ -74,6 +74,9 @@ macro_rules! line {
     }};
 }
 
+// After the macro, as it needs that.
+mod externals;
+
 /// A file of C.
 #[derive(Clone)]
 pub struct CFile {
@@ -83,6 +86,22 @@ pub struct CFile {
     /// Whether it is from a file of the program, and not a part of every program or of the standard
     /// library.
     pub is_own: bool,
+}
+
+/// A library that a program needs, or a file in C that belongs to it.
+pub struct Library {
+    /// Such as `SDL3` or `sound.c`.
+    pub name: String,
+    /// Where the program names it first.
+    pub span: Span,
+    /// What it calls there, each with its place in the source.
+    pub functions: Vec<(String, Span)>,
+}
+
+/// A program in C.
+pub struct CProgram {
+    pub files: Vec<CFile>,
+    pub libraries: Vec<Library>,
 }
 
 /// What a native program may use.
@@ -100,7 +119,7 @@ pub fn generate(
     main: FuncId,
     sources: &Sources,
     limits: NativeLimits,
-) -> Result<Vec<CFile>, Vec<Diagnostic>> {
+) -> Result<CProgram, Vec<Diagnostic>> {
     let used = used(bodies, main, sources)?;
     let all = All::new(bodies, collections, main, sources, &used);
     let mut files = vec![CFile {
@@ -116,7 +135,44 @@ pub fn generate(
             is_own: !is_std(&sources.files()[source].name),
         });
     }
-    Ok(files)
+    let libraries = libraries(bodies, &used, sources);
+    Ok(CProgram { files, libraries })
+}
+
+/// The libraries of the functions in C, in the order of the source.
+fn libraries(bodies: &[Body], used: &[FuncId], sources: &Sources) -> Vec<Library> {
+    let calls = used.iter().flat_map(|&func| statements(&bodies[func]));
+    let calls = calls.filter_map(|stmt| match &stmt.kind {
+        StmtKind::CallC(call) => Some((&call.place, stmt.span)),
+        _ => None,
+    });
+    let mut calls: Vec<(&InC, Span)> = calls.collect();
+    calls.sort_by_key(|(place, span)| (place.span.start, span.start));
+    let mut all: Vec<Library> = Vec::new();
+    for (place, span) in calls {
+        // The path of a file starts where that of the source is.
+        let is_same = |known: &Library| {
+            let is_near = || sources.index(known.span) == sources.index(place.span);
+            known.name == place.library && (!is_c_file(&known.name) || is_near())
+        };
+        let known = all.iter().position(is_same).unwrap_or_else(|| {
+            all.push(Library {
+                name: place.library.clone(),
+                span: place.span,
+                functions: Vec::new(),
+            });
+            all.len() - 1
+        });
+        let function = (place.name.clone(), span);
+        if !all[known]
+            .functions
+            .iter()
+            .any(|(name, _)| *name == function.0)
+        {
+            all[known].functions.push(function);
+        }
+    }
+    all
 }
 
 /// The files that are in every program. The last two are in `cns-runtime`.
@@ -132,6 +188,8 @@ const HEAD: &str = "/* Made by cns. */\n\n#include \"cns.h\"\n";
 struct Uses {
     /// Whether this needs `cns_tasks.c`.
     tasks: bool,
+    /// Whether it calls functions of others in C.
+    calls_c: bool,
     files: bool,
     /// What it has to be given, in this order: the network first, as databases and the input tell it
     /// that there is something new.
@@ -166,6 +224,7 @@ impl Uses {
         ];
         Uses {
             tasks: statements().any(|stmt| is_for_tasks(&stmt.kind)),
+            calls_c: statements().any(|stmt| matches!(stmt.kind, StmtKind::CallC(_))),
             files: has(Effect::Files),
             outside: outside.into_iter().flatten().collect(),
         }
@@ -179,9 +238,14 @@ fn start(main: &str, limits: NativeLimits, uses: &Uses) -> String {
     line!(out, "\nsize_t cns_left = (size_t){memory};");
     line!(out, "\nvoid {main}(void);");
     line!(out, "\nstatic void cns_program(void) {{");
+    line!(out, "    cns_is_here = true;");
     if uses.tasks {
         let tasks = i64::try_from(tasks).unwrap_or(i64::MAX);
-        line!(out, "    cns_start_tasks({tasks});");
+        let stack = match uses.calls_c {
+            true => "CNS_STACK_FOR_C",
+            false => "CNS_STACK",
+        };
+        line!(out, "    cns_start_tasks({tasks}, {stack});");
     }
     line!(out, "#ifdef CNS_WATCH");
     if uses.files {
@@ -267,7 +331,7 @@ impl<'a> All<'a> {
                 new_name(&name, &mut taken)
             });
             // The start is one that nothing in C has.
-            let name = format!("f_{file}_{}", plain(&bodies[func].name));
+            let name = format!("cns_f_{file}_{}", plain(&bodies[func].name));
             names.insert(func, name);
         }
         let mut taken = HashSet::new();
@@ -385,11 +449,13 @@ fn takes_steps_in(body: &Body) -> bool {
     statements(body).any(takes_steps) || has_loop(body)
 }
 
-/// The functions that this one calls, or starts as a task.
+/// The functions that this one calls, or starts as a task. Each can be there several times.
 fn calls(body: &Body) -> Vec<FuncId> {
-    let called = statements(body).filter_map(|stmt| match stmt.kind {
-        StmtKind::Call { func, .. } | StmtKind::Spawn { func, .. } => Some(func),
-        _ => None,
+    let called = statements(body).flat_map(|stmt| match &stmt.kind {
+        StmtKind::Call { func, .. } | StmtKind::Spawn { func, .. } => vec![*func],
+        // It gets these, and can call them.
+        StmtKind::CallC(call) => call.functions().collect(),
+        _ => Vec::new(),
     });
     called.collect()
 }
@@ -431,11 +497,16 @@ fn used(bodies: &[Body], main: FuncId, sources: &Sources) -> Result<Vec<FuncId>,
                 let first = missing.filter(|known| known.start < at.start);
                 missing = Some(first.unwrap_or(at));
             }
-            if let StmtKind::Call { func, .. } | StmtKind::Spawn { func, .. } = stmt.kind
-                && !std::mem::replace(&mut seen[func], true)
-            {
-                let is_in_std = in_std(bodies[func].name_span);
-                work.push((func, is_in_std.then_some(at)));
+            let functions = match &stmt.kind {
+                StmtKind::Call { func, .. } | StmtKind::Spawn { func, .. } => vec![*func],
+                StmtKind::CallC(call) => call.functions().collect(),
+                _ => Vec::new(),
+            };
+            for func in functions {
+                if !std::mem::replace(&mut seen[func], true) {
+                    let is_in_std = in_std(bodies[func].name_span);
+                    work.push((func, is_in_std.then_some(at)));
+                }
             }
         }
     }
@@ -715,7 +786,7 @@ impl<'a> File<'a> {
                 if !has_objects || (verb == "share" && !is_copied) {
                     continue;
                 }
-                line!(out, "static void {verb}{id}(cns_list *head) {{");
+                line!(out, "static void cns_{verb}{id}(cns_list *head) {{");
                 line!(out, "    L{id} *list = (L{id} *)head;");
                 let count = if key.is_some() {
                     "list->map.used"
@@ -746,8 +817,8 @@ impl<'a> File<'a> {
                 line!(out, "}}");
             }
             let functions = match (has_objects, is_copied) {
-                (true, true) => format!("share{id}, drop{id}"),
-                (true, false) => format!("0, drop{id}"),
+                (true, true) => format!("cns_share{id}, cns_drop{id}"),
+                (true, false) => format!("0, cns_drop{id}"),
                 (false, _) => "0, 0".to_string(),
             };
             let nests = objects.iter().any(|(_, ty)| !is_text(*ty));
@@ -760,17 +831,17 @@ impl<'a> File<'a> {
             };
             line!(
                 out,
-                "static const cns_kind kind{id} = \
+                "static const cns_kind cns_kind{id} = \
                  {{sizeof(E{id}), {functions}, {nests}, CNS_{form}}};"
             );
             // All empty ones are this one, until something is added. Nothing ever comes out of
             // such a Channel, and nobody ends such a task.
-            let head = format!(".head = {{.refs = 1, .kind = &kind{id}}}");
+            let head = format!(".head = {{.refs = 1, .kind = &cns_kind{id}}}");
             let empty = match kind {
                 Kind::Channel => format!(".channel = {{{head}, .most = 1, .closed = true}}"),
                 _ => head,
             };
-            line!(out, "static L{id} empty{id} = {{{empty}}};");
+            line!(out, "static L{id} cns_empty{id} = {{{empty}}};");
             if let Some(key @ [_, _, ..]) = key {
                 self.find(id, key, out);
             }
@@ -793,7 +864,7 @@ impl<'a> File<'a> {
         let same: Vec<String> = same.collect();
         line!(
             out,
-            "static __attribute__((unused)) int64_t find{id}(const cns_map *map, {params}uint32_t \
+            "static __attribute__((unused)) int64_t cns_find{id}(const cns_map *map, {params}uint32_t \
              hash) {{"
         );
         line!(out, "    const L{id} *all = (const L{id} *)map;");
@@ -809,7 +880,7 @@ impl<'a> File<'a> {
             // The zero that C adds at the end does not count.
             line!(
                 self.constants,
-                "static struct {{ int64_t refs, size, length; char bytes[{}]; }} t{id} = \
+                "static struct {{ int64_t refs, size, length; char bytes[{}]; }} cns_t{id} = \
                  {{1, {}, {}, {}}};",
                 text.len() + 1,
                 text.len(),
@@ -817,17 +888,17 @@ impl<'a> File<'a> {
                 quoted(text)
             );
         }
-        format!("(cns_text *)&t{id}")
+        format!("(cns_text *)&cns_t{id}")
     }
 
     /// The C for an Array that is there from the start.
     fn table(&mut self, table: &Rc<Table>) -> String {
         let of = self.number(table.of);
         if table.size == 0 {
-            return format!("&empty{of}");
+            return format!("&cns_empty{of}");
         }
         if let Some(id) = self.tables.get(&Rc::as_ptr(table)) {
-            return format!("(L{of} *)&c{id}");
+            return format!("(L{of} *)&cns_c{id}");
         }
         let values = table.values.iter().map(|value| match value {
             Value::Int(n) => c_int(*n),
@@ -847,8 +918,8 @@ impl<'a> File<'a> {
         let out = &mut self.constants;
         line!(
             out,
-            "static struct {{ cns_list head; E{of} items[{size}]; }} c{id} = \
-             {{{{.refs = 1, .size = {size}, .room = {size}, .kind = &kind{of}}}, {{"
+            "static struct {{ cns_list head; E{of} items[{size}]; }} cns_c{id} = \
+             {{{{.refs = 1, .size = {size}, .room = {size}, .kind = &cns_kind{of}}}, {{"
         );
         match &elements[..] {
             [one] => line!(out, "    [0 ... {}] = {one}", size - 1),
@@ -860,7 +931,7 @@ impl<'a> File<'a> {
         }
         line!(out, "}}}};");
         self.tables.insert(Rc::as_ptr(table), id);
-        format!("(L{of} *)&c{id}")
+        format!("(L{of} *)&cns_c{id}")
     }
 
     fn function(&mut self, func: FuncId) -> String {
@@ -869,6 +940,7 @@ impl<'a> File<'a> {
         let order = reachable(&body.blocks, &next);
         let source = self.all.sources.index(body.name_span);
         let mut emitter = Emitter {
+            name: self.all.names[&func].clone(),
             file: self,
             body,
             source,
@@ -906,6 +978,8 @@ fn key_part(index: usize, ty: Ty) -> String {
 /// Writes the C for one function.
 struct Emitter<'a, 'p> {
     file: &'a mut File<'p>,
+    /// What the function is called in C.
+    name: String,
     body: &'a Body,
     /// The file it is in.
     source: usize,
@@ -986,7 +1060,7 @@ impl Emitter<'_, '_> {
         let values: String = key.iter().map(|key| format!("v{key}, ")).collect();
         (
             all.unwrap_or_default(),
-            format!("find{id}(&v{map}->map, {values}"),
+            format!("cns_find{id}(&v{map}->map, {values}"),
         )
     }
 
@@ -1290,10 +1364,14 @@ impl Emitter<'_, '_> {
                 );
             }
             StmtKind::Native {
+                func: Native::InC, ..
+            } => {}
+            StmtKind::Native {
                 func,
                 args,
                 results,
             } => self.native(*func, args, results, span),
+            StmtKind::CallC(call) => self.call_c(call, span),
             StmtKind::OpenScope { limit: None } => line!(self.out, "    cns_open_scope();"),
             StmtKind::OpenScope { limit: Some(limit) } => {
                 self.at(span);
@@ -1367,7 +1445,7 @@ impl Emitter<'_, '_> {
         let (id, parts) = self.parts(dst);
         line!(
             self.out,
-            "    {{ L{id} *list = (void *)cns_list_for(&kind{id}, v{map}->head.size);"
+            "    {{ L{id} *list = (void *)cns_list_for(&cns_kind{id}, v{map}->head.size);"
         );
         line!(
             self.out,
@@ -1401,7 +1479,7 @@ impl Emitter<'_, '_> {
         let (id, _) = self.parts(dst);
         line!(
             self.out,
-            "    {{ L{id} *list = (void *)cns_list_for(&kind{id}, v{count});"
+            "    {{ L{id} *list = (void *)cns_list_for(&cns_kind{id}, v{count});"
         );
         line!(self.out, "    for (int64_t i = 0; i < v{count}; i++) {{");
         for (i, value) in values.iter().enumerate() {
@@ -1444,7 +1522,7 @@ impl Emitter<'_, '_> {
         }
         line!(
             self.out,
-            "    {{ cns_task *task = cns_spawn(&kind{id}, sizeof(A_{name}), start_{name});"
+            "    {{ cns_task *task = cns_spawn(&cns_kind{id}, sizeof(A_{name}), cns_start_{name});"
         );
         self.or_stopped("!task");
         let mut moved = String::new();
@@ -1471,7 +1549,7 @@ impl Emitter<'_, '_> {
             line!(out, "    {}p{i};", self.file.ty(*ty));
         }
         line!(out, "}} A_{name};");
-        line!(out, "static void start_{name}(cns_task *task) {{");
+        line!(out, "static void cns_start_{name}(cns_task *task) {{");
         line!(out, "    A_{name} *args = task->args;");
         line!(out, "    if (cns_stopping) {{");
         for (i, ty) in params().filter(|(_, ty)| ty.is_object()) {
@@ -1559,7 +1637,7 @@ impl Emitter<'_, '_> {
         for &to in values {
             let nothing = match self.body.locals[to] {
                 Ty::Str | Ty::Bytes => format!("cns_share_text({})", self.file.text("")),
-                Ty::Collection(idx) => format!("cns_share(&empty{})", self.file.number(idx)),
+                Ty::Collection(idx) => format!("cns_share(&cns_empty{})", self.file.number(idx)),
                 _ => "0".to_string(),
             };
             self.set(to, &nothing);
@@ -1654,7 +1732,7 @@ impl Emitter<'_, '_> {
         known.or_insert_with(|| declare(func));
         let made = results.iter().filter_map(|&to| self.list(to));
         let mut given: Vec<String> = made
-            .map(|idx| format!("&kind{}", self.file.number(idx)))
+            .map(|idx| format!("&cns_kind{}", self.file.number(idx)))
             .collect();
         given.extend(args.iter().map(|arg| format!("v{arg}")));
         if let [to] = results[..]
@@ -1735,7 +1813,7 @@ impl Emitter<'_, '_> {
             Rvalue::New => {
                 let id = self.list(dst).expect("checked to be a list");
                 let id = self.file.number(id);
-                format!("cns_share(&empty{id})")
+                format!("cns_share(&cns_empty{id})")
             }
             Rvalue::Table(table) => {
                 let table = self.file.table(table);
@@ -1746,7 +1824,7 @@ impl Emitter<'_, '_> {
                 let (id, _) = self.parts(dst);
                 line!(
                     self.out,
-                    "    {{ L{id} *list = (void *)cns_list_for(&kind{id}, {count}); \
+                    "    {{ L{id} *list = (void *)cns_list_for(&cns_kind{id}, {count}); \
                      list->head.size = 0;"
                 );
                 self.set(dst, "list");
@@ -1802,7 +1880,7 @@ impl Emitter<'_, '_> {
                     (Ty::Collection(idx), true) => {
                         self.own(*from, span);
                         self.set(dst, &place);
-                        let empty = format!("cns_share(&empty{})", self.file.number(idx));
+                        let empty = format!("cns_share(&cns_empty{})", self.file.number(idx));
                         line!(self.out, "    {place} = {empty};");
                         return;
                     }
@@ -1849,7 +1927,7 @@ impl Emitter<'_, '_> {
             Rvalue::Channel(size) => {
                 self.at(span);
                 let (id, _) = self.parts(dst);
-                format!("(void *)cns_new_channel(&kind{id}, v{size})")
+                format!("(void *)cns_new_channel(&cns_kind{id}, v{size})")
             }
         };
         self.set(dst, &value);
@@ -2071,7 +2149,7 @@ impl Emitter<'_, '_> {
                 .collect();
             line!(
                 file.constants,
-                "static const cns_place places_{name}[] = {{{}}};",
+                "static const cns_place cns_places_{name}[] = {{{}}};",
                 places.join(", ")
             );
             let source = &file.all.sources.files()[self.source].name;
@@ -2082,7 +2160,7 @@ impl Emitter<'_, '_> {
             };
             line!(
                 file.constants,
-                "static const cns_function function_{name} = {{{}, {source}, places_{name}}};",
+                "static const cns_function cns_function_{name} = {{{}, {source}, cns_places_{name}}};",
                 quoted(&body.name)
             );
         }
@@ -2109,7 +2187,7 @@ impl Emitter<'_, '_> {
         if has_frame {
             line!(
                 out,
-                "    cns_frame frame = {{cns_top, &function_{name}, 0}};"
+                "    cns_frame frame = {{cns_top, &cns_function_{name}, 0}};"
             );
             line!(out, "    cns_top = &frame;");
         }

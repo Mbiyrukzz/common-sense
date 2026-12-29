@@ -1,0 +1,115 @@
+// Falling blocks, in a window that SDL 3 opens.
+//
+//     cns run --native
+//     cns run --native -- pictures some/folder
+//
+// Left and right move, up turns, down is faster, and the space bar drops it. P is a pause, N a new game, and Esc
+// ends it. With `pictures`, it plays alone and without a window, and puts what it draws into files.
+
+import draw
+import player
+import rules
+import sdl
+
+const NANOSECONDS = 1000000000
+
+fn main() -> Result<Int, String> {
+    let args = Env.args()
+    if args.len() == 0 { return play() }
+    if args.len() == 2 && args[0] == "pictures" { return pictures(args[1]) }
+    print("use it like this: blocks, or: blocks pictures some/folder")
+    return Ok(2)
+}
+
+struct Table {
+    game: rules.Game
+    is_paused: Bool
+    is_open: Bool
+
+    // Does what has happened since the last picture.
+    fn listen(mut self) {
+        while true {
+            match sdl.next_event() {
+                Nothing => return
+                Quit => self.is_open = false
+                Key(key, is_repeated) => self.press(key, is_repeated)
+                Other => {}
+            }
+        }
+    }
+
+    // SDL has a number for each place on the keyboard.
+    fn press(mut self, key: Int, is_repeated: Bool) {
+        let move = match key {
+            80 => rules.Key.Left
+            79 => rules.Key.Right
+            81 => rules.Key.Down
+            82 => rules.Key.Turn
+            44 => rules.Key.Drop
+            19 => { self.is_paused = !self.is_paused; return }
+            17 => { self.game = new_game(); return }
+            41 => { self.is_open = false; return }
+            _ => return
+        }
+        // Whoever holds the space bar only wants this one down.
+        if is_repeated && key == 44 || self.is_paused { return }
+        self.game.press(move)
+    }
+}
+
+fn new_game() -> rules.Game { return rules.Game.new(Time.now().to_unix()) }
+
+fn play() -> Result<Int, String> {
+    let screen = sdl.open("Blocks", draw.WIDTH, draw.HEIGHT, true)?
+    var table = Table { game: new_game(), is_paused: false, is_open: true }
+    var next = sdl.nanoseconds()
+    while table.is_open {
+        table.listen()
+        let now = sdl.nanoseconds()
+        // If the computer has slept, nothing has to be made up for.
+        if now - next > NANOSECONDS { next = now }
+        while next <= now {
+            if !table.is_paused { table.game.tick() }
+            next += NANOSECONDS / rules.TICKS
+        }
+        draw.game(screen, table.game, news(table))
+        screen.show()
+        sleep(Duration.microseconds((next - now) / 1000))
+    }
+    sdl.close()
+    print("${table.game.points} points")
+    return Ok(0)
+}
+
+fn news(table: Table) -> String {
+    if table.game.is_over { return "THE END" }
+    return if table.is_paused { "PAUSE" } else { "" }
+}
+
+// Prints what has to be on each picture, so that somebody can compare them.
+fn pictures(folder: String) -> Result<Int, String> {
+    let screen = sdl.open("Blocks", draw.WIDTH, draw.HEIGHT, false)?
+    var game = rules.Game.new(1)
+    for number in 1..5 {
+        for _ in 0..number * 12 { for key in player.choose(game) { game.press(key) } }
+        // The next one is still on its way.
+        for _ in 0..5 { game.press(rules.Key.Down) }
+        draw.game(screen, game, if number == 4 { "DEMO" } else { "" })
+        screen.save("${folder}/${number}.bmp")?
+        screen.show()
+        print("${number}.bmp: ${game.points} points")
+        for y in 0..rules.HEIGHT { print(row(game, y)) }
+    }
+    sdl.close()
+    return Ok(0)
+}
+
+fn row(game: rules.Game, y: Int) -> String {
+    var text = ""
+    for x in 0..rules.WIDTH {
+        let place = rules.Place { x: x, y: y }
+        let found = if game.piece.has(place) { game.piece.shape + 1 } else { game.at(place) }
+        text = text + if found > 0 { to_string(found) } else if game.below().has(place) { "+" } else { "." }
+    }
+    return text
+}

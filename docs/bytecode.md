@@ -1,4 +1,4 @@
-# CSBC and CSVM, version 20
+# CSBC and CSVM, version 21
 
 The instruction set is defined in one table in
 `crates/cns-bytecode/src/instr.rs`. This document covers what the table does not.
@@ -114,6 +114,8 @@ The instruction set is defined in one table in
   above: 0 and the value, or 1 and a zero.
 - Bytes are an object that never changes, like a String, and are shared like one. `==` and the instructions for Lists and Maps work on them as on a
   String. All the rest is done by native functions, also `bytes[i]`. In a native program, both look the same in memory, so `to_bytes` only gives the text another type.
+- A function in C is a function here too, with the name that it has there. All it does is to call `InC` with its name as a String, which stops the program: the VM has no `unsafe` code, so it cannot call C. A native program
+  has the real call in this place.
 - The functions for files give a Result: 0 and the value, or 1 and a FileError. That is an enum with the variants not
   found, not allowed, not text, and failed, which has a String.
 - The functions for the network belong to the task that calls them. `NextRequest` and `Exchange` wait like `Receive`, and

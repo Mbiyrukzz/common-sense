@@ -25,6 +25,8 @@ pub type MapId = usize;
 pub type TaskId = usize;
 /// Index into `Program::channels`.
 pub type ChannelId = usize;
+/// Index into `Program::pointers`.
+pub type PointerId = usize;
 /// Index into `Program::functions`.
 pub type FuncTypeId = usize;
 /// Index into `Program::params`.
@@ -57,6 +59,8 @@ pub enum Type {
     Map(MapId),
     Task(TaskId),
     Channel(ChannelId),
+    /// Where something is that C has made. In an expression, that is an `Int`: the address, which is never 0.
+    Pointer(PointerId),
     /// A function as a value. In an expression, that is an `Int`: its position in `FuncType::named`.
     Func(FuncTypeId),
     /// What a program has of a database. Only the standard library can name this.
@@ -137,6 +141,7 @@ pub struct Program {
     pub maps: Vec<Map>,
     pub tasks: Vec<Task>,
     pub channels: Vec<Channel>,
+    pub pointers: Vec<Pointer>,
     pub functions: Vec<FuncType>,
     pub params: Vec<Param>,
     /// A generic function is here once for each combination of types it is used
@@ -181,6 +186,8 @@ pub struct Struct {
     pub fields: Vec<Field>,
     /// True if it says that it is `Plain`, or has a `Layout`, so that it is copied and has `==`.
     pub plain: bool,
+    /// True if only C knows what is in it. No value has such a type.
+    pub in_c: bool,
 }
 
 impl Struct {
@@ -249,6 +256,13 @@ pub struct Channel {
     pub item: Type,
     /// As in `List`.
     pub is_open: bool,
+}
+
+/// The address of something.
+#[derive(Debug)]
+pub struct Pointer {
+    /// What is there: a type that only C knows, a number, a Bool, another Pointer, or something with a `Layout`.
+    pub item: Type,
 }
 
 /// What functions have in common that can take the place of each other.
@@ -470,7 +484,20 @@ pub struct Func {
     pub locals: Vec<Local>,
     pub aliases: Vec<Alias>,
     pub ret: Type,
+    /// Set if it is in C. Then there is nothing in `body`.
+    pub in_c: Option<InC>,
     pub body: Vec<Stmt>,
+}
+
+/// Where a function in C is.
+#[derive(Clone, Debug)]
+pub struct InC {
+    /// What it is called there.
+    pub name: String,
+    /// The name of a library, such as `SDL3`, or the path of a C file, such as `sound.c`.
+    pub library: String,
+    /// Where that is written.
+    pub span: Span,
 }
 
 #[derive(Clone, Debug)]

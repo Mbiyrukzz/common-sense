@@ -312,6 +312,7 @@ impl<'a> Finder<'a> {
         let needed = self.program.needed([func]);
         let mut is_same = true;
         for (func, _) in self.program.funcs.iter().zip(needed).filter(|(_, is)| *is) {
+            is_same &= func.in_c.is_none();
             walk(&func.body, &mut |piece| {
                 if let hir::Piece::Expr(expr) = piece
                     && let ExprKind::Native(native, _) = &expr.kind
@@ -498,6 +499,7 @@ impl<'a> Finder<'a> {
             locals: locals.collect(),
             aliases: Vec::new(),
             ret: Type::Unit,
+            in_c: None,
             body,
         })
     }
@@ -508,6 +510,7 @@ impl<'a> Finder<'a> {
         let needed = self.program.needed(functions);
         let mut found = false;
         for (func, _) in self.program.funcs.iter().zip(needed).filter(|(_, is)| *is) {
+            found |= func.in_c.is_some();
             walk(&func.body, &mut |piece| {
                 if let hir::Piece::Expr(expr) = piece
                     && let ExprKind::Native(native, _) = &expr.kind

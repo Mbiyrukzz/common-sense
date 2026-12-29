@@ -195,6 +195,16 @@ pub enum TrapKind {
     },
     /// The same as the first ones, for a type of whole numbers that is not Int.
     Whole(Wrong),
+    /// In the VM, a function in C was called. With its name.
+    InC(String),
+    /// These are only in native programs. C gave a pointer to nothing.
+    NothingFromC,
+    /// C takes a zero for the end of a text.
+    ZeroInText,
+    /// A function that C calls would let other tasks go on, while C is in the middle of something.
+    WaitsInC,
+    /// C called this function where nothing else of the program runs.
+    OtherThread(String),
 }
 
 impl From<Wrong> for TrapKind {
@@ -242,6 +252,11 @@ impl TrapKind {
             TrapKind::Whole(Wrong::DividedByZero) => "R0002",
             TrapKind::Whole(Wrong::Number(_)) => "R0004",
             TrapKind::Whole(Wrong::Moved { .. }) => "R0026",
+            TrapKind::InC(_) => "R0027",
+            TrapKind::NothingFromC => "R0028",
+            TrapKind::ZeroInText => "R0029",
+            TrapKind::WaitsInC => "R0030",
+            TrapKind::OtherThread(_) => "R0031",
         }
     }
 }
@@ -321,6 +336,20 @@ impl fmt::Display for TrapKind {
             }
             TrapKind::NoSuchExitCode { code } => {
                 return write!(f, "an exit code is a number from 0 to 255, not {code}");
+            }
+            TrapKind::InC(name) => {
+                return write!(
+                    f,
+                    "`{name}` is in C, which only native programs can call, as with `cns run --native`"
+                );
+            }
+            TrapKind::NothingFromC => {
+                "C gave a pointer to nothing, and the declaration says that something is there"
+            }
+            TrapKind::ZeroInText => "C cannot get this String, as there is a zero in it",
+            TrapKind::WaitsInC => "a function that C calls cannot wait for anything",
+            TrapKind::OtherThread(name) => {
+                return write!(f, "C has called `{name}` from another thread");
             }
             TrapKind::Whole(wrong) => return write!(f, "{wrong}"),
         })

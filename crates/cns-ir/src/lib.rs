@@ -5,6 +5,7 @@ mod arrays;
 mod channels;
 mod codegen;
 mod collections;
+mod externals;
 mod layout;
 mod lower;
 pub mod mir;
@@ -17,7 +18,7 @@ use cns_bytecode::Module;
 use cns_sema::hir;
 use cns_syntax::{Diagnostic, Sources, is_std};
 
-pub use native::{CFile, NativeLimits};
+pub use native::{CFile, CProgram, Library, NativeLimits};
 
 /// Compiles a checked program. This fails if a value is used after it was
 /// moved, if a transaction is never committed, or if the program is too large for the bytecode
@@ -90,7 +91,7 @@ pub fn to_c(
     program: &hir::Program,
     sources: &Sources,
     limits: NativeLimits,
-) -> Result<Vec<CFile>, Vec<Diagnostic>> {
+) -> Result<CProgram, Vec<Diagnostic>> {
     let layouts = layout::Layouts::new(program);
     let lower = |func| lower::lower(program, &layouts, func);
     let bodies: Vec<mir::Body> = program.funcs.iter().map(lower).collect();

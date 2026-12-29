@@ -53,15 +53,10 @@ static cns_task *cns_current = &cns_main;
 /* Stacks. They take up addresses, but memory only where they are used. Each function looks whether
    there is enough left, so nothing has to be between them. */
 
+/* How large one is, and what the functions of the library and of the system may need of it. */
+static size_t cns_stack_size, cns_reserve;
+
 enum {
-#ifdef CNS_WATCH
-    /* Simulated databases are on the stack of whoever uses them. The real ones have their own. */
-    CNS_STACK = 4 << 20,
-#else
-    CNS_STACK = 1 << 20,
-#endif
-    /* What the functions of the library and of the system may need. */
-    CNS_RESERVE = CNS_STACK / 4,
     /* How many to get from the system at once. */
     CNS_STACKS = 64,
     /* How many of those that nobody uses keep their memory, and how much of it. Most tasks need less.
@@ -95,7 +90,7 @@ static char *cns_find_stack(void) {
     if (cns_warm_count) return cns_warm[--cns_warm_count];
     if (cns_cold_count) return cns_cold[--cns_cold_count];
     if (!cns_new_count) {
-        size_t size = (size_t)CNS_STACKS * CNS_STACK;
+        size_t size = CNS_STACKS * cns_stack_size;
         int flags = MAP_PRIVATE | MAP_ANONYMOUS;
 #ifdef MAP_NORESERVE
         flags |= MAP_NORESERVE;
@@ -108,7 +103,7 @@ static char *cns_find_stack(void) {
 #endif
         cns_new_count = CNS_STACKS;
     }
-    return cns_new_stacks + (size_t)--cns_new_count * CNS_STACK;
+    return cns_new_stacks + (size_t)--cns_new_count * cns_stack_size;
 }
 
 static char *cns_take_stack(void) {
@@ -116,7 +111,7 @@ static char *cns_take_stack(void) {
 #ifdef CNS_WATCH
     /* Whoever needs more than it should does not get to the next one. */
     mprotect(stack, CNS_PAGE, PROT_NONE);
-    mprotect(stack + CNS_PAGE, CNS_STACK - CNS_PAGE, PROT_READ | PROT_WRITE);
+    mprotect(stack + CNS_PAGE, cns_stack_size - CNS_PAGE, PROT_READ | PROT_WRITE);
 #endif
     return stack;
 }
@@ -124,7 +119,7 @@ static char *cns_take_stack(void) {
 /* Whether a task needed more than what is kept. Calls that go further down leave something in what comes
    after that, such as where to return to. Before, there were only zeros. */
 static bool cns_was_deep(const char *stack) {
-    const char *below = stack + CNS_STACK - CNS_KEPT - CNS_LOOK;
+    const char *below = stack + cns_stack_size - CNS_KEPT - CNS_LOOK;
     return *below || memcmp(below, below + 1, CNS_LOOK - 1);
 }
 
@@ -140,7 +135,7 @@ static void cns_give_back_memory(char *stack, size_t size) {
 
 static void cns_give_back_stack(char *stack) {
     if (cns_warm_count != CNS_WARM) {
-        if (cns_was_deep(stack)) cns_give_back_memory(stack, CNS_STACK - CNS_KEPT);
+        if (cns_was_deep(stack)) cns_give_back_memory(stack, cns_stack_size - CNS_KEPT);
         cns_warm[cns_warm_count++] = stack;
         return;
     }
@@ -152,10 +147,10 @@ static void cns_give_back_stack(char *stack) {
         cns_cold = larger;
         cns_cold_room = room;
     }
-    cns_give_back_memory(stack, CNS_STACK);
+    cns_give_back_memory(stack, cns_stack_size);
 #ifdef CNS_WATCH
     /* Nor does anybody who still thinks that the task is there. */
-    mprotect(stack, CNS_STACK, PROT_NONE);
+    mprotect(stack, cns_stack_size, PROT_NONE);
 #endif
     cns_cold[cns_cold_count++] = stack;
 }
@@ -259,7 +254,7 @@ static void *cns_prepare_stack(char *top, void (*start)(void)) {
 static cns_task *cns_ended;
 
 static char *cns_stack_of(cns_task *task) {
-    return task->limit - CNS_RESERVE;
+    return task->limit - cns_reserve;
 }
 
 static void cns_free_task(cns_task *task) {
@@ -347,6 +342,7 @@ static cns_task *cns_find_next(void) {
 }
 
 bool cns_go_on(void) {
+    if (cns_in_c) cns_waits_in_c();
     /* For the report, if all of them wait. */
     cns_current->top = cns_top;
     cns_task *next = cns_find_next();
@@ -359,6 +355,8 @@ bool cns_go_on(void) {
 }
 
 bool cns_end_turn(int64_t needs) {
+    /* The turn ends once C is done. */
+    if (cns_in_c) return false;
     cns_put_off(needs);
     /* Then the turn is still that of the task that stops this one. */
     if (cns_go_on()) return true;
@@ -366,7 +364,13 @@ bool cns_end_turn(int64_t needs) {
     return false;
 }
 
-void cns_start_tasks(int64_t most) {
+void cns_start_tasks(int64_t most, size_t stack) {
+#ifdef CNS_WATCH
+    /* Simulated databases are on the stack of whoever uses them. The real ones have their own. */
+    if (stack < 4 << 20) stack = 4 << 20;
+#endif
+    cns_stack_size = stack;
+    cns_reserve = stack / 4;
     cns_first_task(&cns_main, most);
 }
 
@@ -419,7 +423,7 @@ void cns_cancel(cns_handle *handle) {
 
 cns_task *cns_spawn(const cns_kind *kind, size_t args, void (*run)(cns_task *)) {
     /* They are on the stack too, and the function needs a copy of them. */
-    if (args > (CNS_STACK - CNS_RESERVE) / 4) cns_too_deep();
+    if (args > (cns_stack_size - cns_reserve) / 4) cns_too_deep();
     size_t size = sizeof(cns_handle) + kind->item;
     do {
         if (cns_steps(1)) return 0;
@@ -427,10 +431,10 @@ cns_task *cns_spawn(const cns_kind *kind, size_t args, void (*run)(cns_task *)) 
     if (cns_stopping) return 0;
     char *stack = cns_take_stack();
     cns_handle *handle = cns_allocate(size);
-    cns_task *task = (cns_task *)(stack + CNS_STACK) - 1;
+    cns_task *task = (cns_task *)(stack + cns_stack_size) - 1;
     *handle = (cns_handle){.head = {.refs = 1, .room = 1, .kind = kind}, .task = task};
     char *start = (char *)((uintptr_t)((char *)task - args) & ~(uintptr_t)15);
-    *task = (cns_task){.limit = stack + CNS_RESERVE,
+    *task = (cns_task){.limit = stack + cns_reserve,
                        .stack = cns_prepare_stack(start, cns_run_task),
                        .run = run,
                        .args = start,

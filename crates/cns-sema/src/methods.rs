@@ -87,6 +87,7 @@ pub fn declare_traits<'p>(
                 has_body: false,
                 native: None,
                 is_derived: false,
+                in_c: false,
                 has_self: true,
                 id: 0,
                 own: own.clone(),

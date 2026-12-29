@@ -5,6 +5,8 @@ use cns_bytecode::{CollectionIdx, Native, Number, Ty};
 use cns_sema::hir::{BinOp, FuncId, LocalId, OnlyOne, UnOp};
 use cns_syntax::Span;
 
+use crate::externals::InC;
+
 pub type BlockId = usize;
 
 #[derive(Debug)]
@@ -74,6 +76,8 @@ pub enum StmtKind {
     /// Frees the collection in a local.
     Clear(LocalId),
     Print(LocalId),
+    /// Calls a function in C. This is only for native programs. The parameters stay where they are.
+    CallC(Rc<InC>),
     /// `results` receives what the function hands back, in order.
     Call {
         func: FuncId,
@@ -187,6 +191,7 @@ impl StmtKind {
             | StmtKind::Native { results, .. }
             | StmtKind::Wait { results, .. }
             | StmtKind::Receive { results, .. } => results.contains(&local),
+            StmtKind::CallC(call) => call.writes(local),
             _ => false,
         }
     }

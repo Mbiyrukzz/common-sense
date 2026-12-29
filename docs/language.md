@@ -1212,9 +1212,9 @@ contains everything it needs.
 
 ## Effects
 
-An effect is something a function has to do with the world outside of the program. There are four: `fs` is using
-[files](#files), `net` is using the network, with [HTTP](#http), `sql` is using a [database](#databases), and `env` is reading
-[environment variables](#environment-variables) or [arguments](#arguments). `print`, `Input.line`, the clock and `sleep` are no effects. The compiler works out which
+An effect is something a function has to do with the world outside of the program. There are five: `fs` is using
+[files](#files), `net` is using the network, with [HTTP](#http), `sql` is using a [database](#databases), `env` is reading
+[environment variables](#environment-variables) or [arguments](#arguments), and `raw` is [calling C](#calls-to-c), which can do anything. `print`, `Input.line`, the clock and `sleep` are no effects. The compiler works out which
 functions have which effects, and nothing in the source says so.
 
 `cns effects` shows the effects of the project and of each package it uses, directly or not:
@@ -1267,7 +1267,7 @@ money = { path = "../money" }
 report = { path = "../report", allow = ["fs"] }
 ```
 
-For all effects, it would be `allow = ["fs", "net", "sql", "env"]`. Without this `allow`, `cns run`, `cns check` and `cns build`
+For all effects, it would be `allow = ["fs", "net", "sql", "env", "raw"]`. Without this `allow`, `cns run`, `cns check` and `cns build`
 report the first call that needs it:
 
 ```
@@ -2772,6 +2772,11 @@ These stop the program and show the active calls:
 | R0024 | `?` in a [test](#tests), if there is an error or None |
 | R0025 | An [exit code](#programs) that is not from 0 to 255 |
 | R0026 | Moving [bits](#bits) by less than 0, or by more than there are |
+| R0027 | A [call to C](#calls-to-c) in the VM or in a simulated run |
+| R0028 | C gave a pointer to nothing, where the declaration says that something is there |
+| R0029 | A String with a zero in it, which C would take for its end |
+| R0030 | Waiting in a [function that C has called](#functions-that-c-calls) |
+| R0031 | C called a function from another thread |
 
 The limits on nested calls, on memory and on the budget count for all tasks together.
 
@@ -2938,6 +2943,11 @@ is different:
   that is really used, so R0010 can come a little earlier or later than with `cns run`.
 - Each task takes at least 6 KB, which does not count for R0010. So 100,000 of them that wait take 600 MB, and 80 MB with `cns run`.
 - `--seed`, `--budget` and the other options of `run` do not exist. Look for mistakes with `cns run`.
+- It can [call C](#calls-to-c).
+
+`cns run --native game.cns` makes such a program and starts it at once, also with arguments: `cns run --native game.cns -- fast`. This is for trying a program while you
+write it. The C compiler gets less time to make it fast, so it is ready sooner, but a loop can take twice as long as with `cns build --native`. If nothing has changed since the last time,
+it starts right away.
 
 Tasks take turns in the same order. In a program that starts tasks, short loops can take up to twice as long, because they count their rounds for that.
 
@@ -2953,10 +2963,118 @@ itself runs on. On others, a program that uses tasks, HTTP, databases or the inp
 
 Functions that the program never calls do not count. A debugger such as `gdb` shows the lines of the `.cns` files.
 
+## Calls to C
+
+Libraries for windows, sound or devices are mostly written in C. A program can call them, once it says what is there:
+
+```
+extern "SDL3" {
+    type Window
+    fn SDL_Init(parts: UInt32) -> Bool
+    fn SDL_CreateWindow(title: String, width: Int32, height: Int32, flags: UInt64) -> Option<Pointer<Window>>
+    fn SDL_GetWindowSize(window: Pointer<Window>, width: mut Int32, height: mut Int32) -> Bool
+}
+
+fn width(window: Pointer<Window>) -> Int32 {
+    var width: Int32 = 0
+    var height: Int32 = 0
+    let _ = unsafe { SDL_GetWindowSize(window, mut width, mut height) }
+    return width
+}
+```
+
+`extern` names a library, here `libSDL3.so`, or a C file of the project. `extern "sound.c"` starts looking where the file of the source is. `cns` needs no headers and no package for
+developers, only the library itself. `"c"` and `"m"` are always there: they have what belongs to C, such as `getpid` and `sin`. With `pub`, other files can use a function or a type
+too.
+
+**C believes what stands here.** If a type is wrong, C reads or changes memory that it should not, and nobody notices at once. So each call is in `unsafe { ... }`. It says: somebody has compared this with the
+description of the library. That is all it does. In it, everything is checked as everywhere else. `unsafe { ... }` can stand around several lines, or be a value, as above. If nothing in it needs it, that is an error.
+
+**Only native programs can call C.** Everywhere else, also in [tests](#tests), such a call stops the program with R0027. So it is best to keep these calls in a file of their own,
+and all that can be tested in others. `examples/blocks` is a game that does so. Such a program starts with [`cns run --native`](#native-programs).
+
+It is an [effect](#effects), `raw`, as nobody can tell what C does. A package needs `allow = ["raw"]` for it.
+
+### What C gets
+
+| Here | In C |
+|---|---|
+| whole numbers, `Float32`, `Float` | the number with as many bits: `int32_t` for an Int32, `int64_t` for an Int, `double` for a Float |
+| `Bool` | `bool` |
+| `String` | `const char *`: a copy with a zero at its end. If there is a zero in the String, the program stops with R0029 |
+| `Bytes` | `const uint8_t *`. C needs their length as well: `write(data, data.len())` |
+| a struct with a [`Layout`](#layout), an [Array](#arrays) of numbers or of these | a pointer to it |
+| [`Pointer<T>`](#pointers) | `T *` |
+| `fn(Int32) -> Bool` | a pointer to a [function](#functions-that-c-calls) |
+| `Option` of a String, Bytes, struct, Array, Pointer or function | the same, and `NULL` for `None` |
+
+With `mut`, C can change a number, a Bool, a Pointer, an `Option<Pointer<T>>`, a struct with a `Layout` or an Array, as it gets a pointer to it. What others have of the same value stays as it is.
+For a text that C writes, use an `Array<UInt8, 256>`.
+
+A function in C can give a number, a Bool, a Pointer, a String, an Option of the last two, or nothing. A String is copied, and C keeps its own. If C has to be told that a text is no longer
+needed, let it give a Pointer.
+
+- **All of it is only there during the call.** If C keeps a pointer to a String or a struct for later, it points to something else then. Such a library needs a few lines of C that make a copy.
+- A struct cannot be passed as a value, only as a pointer. C functions with any number of values, such as `printf`, cannot be called. For both, a few lines of C help: `extern "print.c"`.
+- A name that is only a macro in a header is not in the library. Write what it stands for, as a [constant](#constants) for example.
+- The names of functions are those in C. If somebody else needs a better one, write a function around it.
+
+### Pointers
+
+`Pointer<T>` is the place of something that C has. It only ever comes from C, and is for passing it back: there is no way here to look at what is behind it.
+
+- `T` is a number, a Bool, a struct with a `Layout`, an Array of these, another Pointer, or a type that only C knows, as `type Window` says.
+- **It always points to something.** If C gives `NULL`, the program stops with R0028. Where that can happen, declare `Option<Pointer<T>>`.
+- It is copied, and has `==`. It has no text form, and is not in JSON. In a `Layout`, use a UInt64.
+- Nobody knows when C frees what is there. Using it after that is a mistake that harms the memory. So give it to a struct that has the functions for it, with the Pointer as a `private` field.
+
+### Functions that C calls
+
+Some libraries want a function that they call for each result, or to compare two values:
+
+```
+extern "c" {
+    fn qsort(all: mut Array<Int32, 5>, count: UInt64, size: UInt64, compare: fn(Int32, Int32) -> Int32)
+}
+```
+
+This is wrong, and shows why `unsafe` is there: C calls `compare` with two pointers, and not with numbers. For that, there are structs with a `Layout` and one field:
+
+```
+struct Number: Layout { n: Int32 }
+
+extern "c" {
+    fn qsort(all: mut Array<Number, 5>, count: UInt64, size: UInt64, compare: fn(Number, Number) -> Int32)
+}
+
+fn compare(a: Number, b: Number) -> Int32 { return a.n - b.n }
+
+unsafe { qsort(mut numbers, 5, 4, compare) }
+```
+
+- Such a function gets numbers, Bools, Strings, Pointers, an Option of the last two, structs with a `Layout` and Arrays. With `mut`, it can change what C has. It gives a number, a Bool,
+  a Pointer or nothing.
+- C often passes on a `void *` for whoever calls. There are no functions that remember variables, so this is a Pointer that comes from C, or `None`.
+- It cannot wait: no `sleep`, no channel, no HTTP, no database, and no `scope` with tasks in it. C would wait in the middle of its work, so this stops the program with R0030.
+- An error in it stops the whole program, also in a [request](#errors-and-limits) that would only end itself otherwise. C cannot be left in the middle.
+- A call from another thread stops the program with R0031.
+
+### If something is missing
+
+```
+[E0702] Error: `SDL_CreateWindo` is not in SDL3
+```
+
+`cns check` looks at the types, and `cns build --native` and `cns run --native` whether everything is there: the library, the C file and each function that the program calls. A C file is compiled with `-O2`,
+and its own errors are shown as the C compiler reports them. With `cns build --c`, the last lines name what else the program needs.
+
+C has at least 2 MB for its own calls, also in a [task](#tasks). It holds up all other tasks until it is done.
+
 ## Reserved words
 
 `self` is only for [methods](#methods).
 `test`, `with` and `faults` are only special in the first line of a [test](#tests), and `from` only in front of the
 [type of an error](#errors-of-another-type).
-`actor` and `unsafe` are set aside for later.
+`extern` is only special in front of the name of a [library](#calls-to-c), and `type` only inside of its braces.
+`unsafe` is only for calls to C. `actor` is set aside for later.
 `impl`, `async` and `await` are rejected on purpose; see [decisions](decisions.md).

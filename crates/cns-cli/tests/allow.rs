@@ -265,6 +265,7 @@ impl Packages {
                 Op::Use(Effect::Network) => "let _ = http.get(\"x\")".to_string(),
                 Op::Use(Effect::Databases) => "let _ = sql.memory([])".to_string(),
                 Op::Use(Effect::Environment) => "let _ = Env.get(\"x\")".to_string(),
+                Op::Use(Effect::Raw) => "unsafe { in_c() }".to_string(),
                 Op::Call(func, types) | Op::Hand(func, types) => {
                     let name = Self::at(*package, self.funcs[*func].0, &format!("f{func}"));
                     let values = types.iter().map(|ty| self.value(*package, ty, params));
@@ -306,12 +307,16 @@ impl Packages {
         // The standard library takes longer to compile than all the rest.
         let own = self.bodies.iter().filter(|body| body.package == package);
         let own: Vec<&Op> = own.flat_map(|body| &body.ops).collect();
-        for (effect, module) in [(Effect::Network, "http"), (Effect::Databases, "sql")] {
+        for (effect, needed) in [
+            (Effect::Network, "import std/http\n"),
+            (Effect::Databases, "import std/sql\n"),
+            (Effect::Raw, "extern \"c\" { fn in_c() }\n"),
+        ] {
             if own
                 .iter()
                 .any(|op| matches!(op, Op::Use(used) if *used == effect))
             {
-                text += &format!("import std/{module}\n");
+                text += needed;
             }
         }
         for (i, body) in self.bodies.iter().enumerate() {

@@ -64,10 +64,12 @@ started to write files, the project would no longer compile, and the error would
 | `net` | uses the network |
 | `sql` | uses a database |
 | `env` | reads environment variables or [arguments](language.md#arguments) |
+| `raw` | [calls C](language.md#calls-to-c) |
 
 `fs` came first, with the [functions for files](#files). `net` came with [HTTP](http.md), and `sql` with
 [databases](databases.md#effects). Opening a database in a file is `fs` as well. `env` is there
-because passwords are often in environment variables.
+because passwords are often in environment variables. `raw` came with the [low-level part](low-level.md). C can do all that the others can, and more,
+so whoever allows it trusts the package with everything.
 
 `print`, the clock and `sleep` are no effects. They reach only whoever runs the program, and `--now` and
 `--seed` already control the clock.
@@ -248,6 +250,9 @@ running costs nothing. The VM would have to know for each call on whose behalf i
 **Files hold up all tasks.** Threads that wait for the disk would make runs depend on how fast it is. On a laptop, a file of 4 KB
 takes about 0.03 ms to read and 0.05 ms to write, and one of 10 MB takes 8 ms and 33 ms. Reading takes longer if the
 system does not have the file in memory. For the network this would not do. There only the task that waits will pause.
+
+**`raw` does not count as all the others.** C could use files too, and nobody would know. But then `cns effects` would show five lines for each package that asks a library for a
+colour, and none of them would say more than `raw` does.
 
 **Files before HTTP.** Effects need something that has them, and files are small enough not to hide mistakes in the
 rules.

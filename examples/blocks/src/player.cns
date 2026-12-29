@@ -1,0 +1,49 @@
+// Somebody who plays when nobody else does, for tests and pictures.
+
+import rules
+
+// The keys that bring the piece to the best place there is.
+pub fn choose(game: rules.Game) -> List<rules.Key> {
+    var best: List<rules.Key> = [rules.Key.Drop]
+    var least = worth(game, game.below())
+    for turns in 0..4 {
+        for way in [rules.Key.Left, rules.Key.Right] {
+            var piece = game.piece
+            var keys: List<rules.Key> = []
+            for _ in 0..turns {
+                keys.push(rules.Key.Turn)
+                piece.turns = (piece.turns + 1) % 4
+            }
+            let step = match way { Left => -1, _ => 1 }
+            while game.fits(piece) {
+                var there = piece
+                while game.fits(there) { there.at.y += 1 }
+                there.at.y -= 1
+                let found = worth(game, there)
+                if found < least {
+                    least = found
+                    best = copy(keys)
+                    best.push(rules.Key.Drop)
+                }
+                keys.push(way)
+                piece.at.x += step
+            }
+        }
+    }
+    return best
+}
+
+// How bad it is to have the piece there: high up, and with holes beneath it.
+fn worth(game: rules.Game, piece: rules.Piece) -> Int {
+    var bad = 0
+    for cell in piece.cells() {
+        bad += 2 * (rules.HEIGHT - cell.y)
+        // The piece itself is not on the board yet.
+        var below = rules.Place { x: cell.x, y: cell.y + 1 }
+        while below.y < rules.HEIGHT && game.is_free(below) && !piece.has(below) {
+            bad += 7
+            below.y += 1
+        }
+    }
+    return bad
+}

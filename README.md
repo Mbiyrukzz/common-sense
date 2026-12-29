@@ -35,9 +35,10 @@ cargo build --release
 | `cns fmt [file]` | Writes the code in [the usual form](docs/language.md#formatting) |
 | `cns build [file] [-o out]` | Compiles to bytecode |
 | `cns build --native [file] [-o out]` | Makes a program that needs no `cns` and is [much faster](docs/language.md#native-programs) |
+| `cns run --native [file] [-- args]` | Makes such a program in less time, and starts it. Only these can [call C](docs/language.md#calls-to-c) |
 | `cns disasm [file]` | Shows the bytecode |
 | `cns lsp` | Tells an editor about mistakes while typing; the editor starts it |
-| `cns effects [file]` | Shows which packages use files, the network, databases, environment variables or arguments, how, and whether they may |
+| `cns effects [file]` | Shows which packages use files, the network, databases, environment variables, arguments or C, how, and whether they may |
 
 `cns help` lists the options of `run`, such as limits. `--seeds 1000` runs a program with tasks in many
 orders to find mistakes, and `--seed` repeats one of these runs exactly. With `--faults`, some requests
@@ -49,6 +50,9 @@ Without a file, these work on the project in the current folder: the one with a
 `common.toml`, which starts at `src/main.cns`. `examples/stock` is one, with a service that answers
 requests and keeps its data in a database. `examples/shop` uses the packages in `examples/money` and
 `examples/receipts`, and allows the second one to use files.
+
+`examples/blocks` is a game in a window. It needs a C compiler and SDL 3, and starts with `cns run --native` in its folder. Its rules are tested
+without both.
 
 Three of the projects in `examples` have more than 500 lines: `site` makes a website out of Markdown
 files, `caves` is a game that you can play or watch, and `rooms` is a service that books rooms. All have tests, and the first

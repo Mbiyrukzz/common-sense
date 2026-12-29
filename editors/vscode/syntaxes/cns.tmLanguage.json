@@ -299,6 +299,25 @@
               "name": "entity.name.constant.cns"
             }
           }
+        },
+        {
+          "$comment": "`extern` and `type` are names like any others in all other places.",
+          "name": "storage.type.extern.cns",
+          "match": "\\bextern(?=\\s*\")"
+        },
+        {
+          "match": "(?:^|(?<=[{,]))\\s*(?:(pub)\\s+)?(type)\\s+([\\p{L}_][\\p{L}\\p{N}_]*)",
+          "captures": {
+            "1": {
+              "name": "storage.modifier.cns"
+            },
+            "2": {
+              "name": "storage.type.type.cns"
+            },
+            "3": {
+              "name": "entity.name.type.cns"
+            }
+          }
         }
       ]
     },
@@ -306,7 +325,7 @@
       "patterns": [
         {
           "name": "keyword.control.cns",
-          "match": "\\b(?:if|else|match|while|for|in|break|continue|return|scope|spawn|import)\\b"
+          "match": "\\b(?:if|else|match|while|for|in|break|continue|return|scope|spawn|import|unsafe)\\b"
         },
         {
           "$comment": "`Disk(from FileError)`. It is a name like any other if no type comes after it.",

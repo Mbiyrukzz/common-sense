@@ -19,6 +19,7 @@ $ ./shop
 |---|---|
 | `cns run` | the same as today, in the VM. For writing and testing a program |
 | `cns build --native [file] [-o out]` | makes a program for this computer |
+| `cns run --native [file] [-- arguments]` | makes it in less time, and starts it. For trying it while writing |
 | `cns build --c folder [file]` | writes the C, and stops there |
 
 `cns` turns the program into C, and the C compiler of the computer does the rest. That is `cc`, or what `CC` names. Only
@@ -50,6 +51,7 @@ These are different:
 |---|---|---|
 | `--seed`, `--seeds`, `--faults`, `--now`, `--budget` | yes | no. Mistakes are looked for in the VM |
 | Nested calls | up to 200,000 | as many as fit in 256 MiB, and in 1 MiB for each other task. Then it is R0003 as well |
+| [Calls to C](language.md#calls-to-c) | stop the program | yes |
 | Memory | counted roughly | counted as allocated, so R0010 can come a little earlier or later. `--memory` is given when building |
 | A mistake in `cns` itself | cannot harm the memory | can. See [How to trust it](#how-to-trust-it) |
 
@@ -118,6 +120,27 @@ any two steps, each object has to belong to exactly one variable or to another o
 
 When memory runs out, that is such an error too. So each function first makes sure that there is enough for all that it does, and only then
 changes anything.
+
+## Calls to C
+
+What a program can do with them is in the [language reference](language.md#calls-to-c). In the C that `cns` writes, each function that somebody declares becomes a small function that
+passes the values on:
+
+- **It has a name of its own, and the real one stands there only as a text** for the linker. So it does not matter if a header has declared the same function in another way, or two files of the
+  program have. All other names in this C start with `cns_`, and no function in C can be declared with such a name.
+- A struct is taken apart in this C, as each of its values is a variable. For the call, it is put together as C has it. If the elements of an Array are there in one piece already, C gets
+  these, and nothing is copied.
+- A String gets its zero in a copy: on the stack if it is short, and otherwise in memory that is freed after the call, also if an error ends it.
+- What C calls is again a small function, one for each function that the program uses as a value of this type. A number that is not in the table cannot come from anywhere.
+
+**The stack.** C does not check how much of it is left. So this happens before each call: there have to be 2 MiB. As a task had only 1 MiB so far, each has 8 MiB of addresses in programs that call C. They still take only the
+memory that they use.
+
+**The library** does not have to be there with its link for developers, such as `libSDL3.so`. If the C compiler does not find it, `cns` looks for `libSDL3.so.0` in the list that the system has.
+If a function is missing, the linker says so, and `cns` finds the line in which it is declared.
+
+**`cns run --native`** keeps the program in `~/.cache/cns`, with what it was made from. That includes each C file as the preprocessor leaves it, so a change in a header counts as well. If all of it is the same, the program
+starts after 0.08 seconds. It takes the place of `cns`, so it gets signals and the input itself, and its exit code is that of the program.
 
 ## How to trust it
 
@@ -243,8 +266,8 @@ turns out to be too slow in real programs, it can be changed without anybody not
 **`unsafe` in one place.** The rule was to have none unless measurements speak for it. They do, and Rust and C cannot call each other
 without it. It is only allowed in a new crate for the library, where C hands over memory, and nowhere else.
 
-**One level of optimization.** `-O2`, always. `-O1` saved a third of the time to compile, but the programs took up to 2.3 times as long. Those who
-want to wait less can use `cns run`.
+**One level of optimization for `cns build`.** `-O2`, always. `-O1` saved a third of the time to compile, but the programs took up to 2.3 times as long. Those who
+want to wait less can use `cns run`, or `cns run --native`, which uses `-O1` since there are [games](low-level.md#choices).
 
 ## In the compiler
 

@@ -4,6 +4,8 @@
 #include "cns.h"
 
 const cns_frame *cns_top;
+int cns_in_c;
+_Thread_local bool cns_is_here;
 char *cns_limit;
 uint64_t cns_secret[2];
 
@@ -304,4 +306,21 @@ void cns_done_with_text(cns_text *text) {
 
 void cns_done_with(cns_list *object) {
     cns_drop(object);
+}
+
+/* For functions of others in C. */
+
+void *cns_memory_for_c(size_t size) {
+    void *memory = malloc(size);
+    if (!memory) cns_no_memory_at_all();
+    return memory;
+}
+
+const char *cns_text_for_c(cns_for_c *to, const cns_text *text) {
+    if (memchr(text->bytes, 0, text->size)) cns_zero_in_text();
+    size_t size = text->size;
+    to->text = size < sizeof to->small ? to->small : cns_memory_for_c(size + 1);
+    memcpy(to->text, text->bytes, size);
+    to->text[size] = 0;
+    return to->text;
 }

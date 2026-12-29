@@ -680,6 +680,18 @@ happens with the others, where somebody has to think about it.
 compiler knew. For a test with about a hundred such calls in one function, it had not finished after five minutes. Now the program looks once whether all of it is there, and after that nothing can go
 wrong. This is also faster, as it only copies.
 
+**Not a copy of a header, but only what the program uses.** Reading headers would need a C compiler inside of `cns`, as they are full of macros. And what comes out of them would not say what matters
+here: whether a pointer can be nothing, and who frees it. Somebody has to read the description of the library anyway. The game needs 17 functions of the 1,270 that SDL has.
+
+**All names in the C that `cns` writes start with `cns_`.** At first, a constant was called `c0` there. Then a random test declared a C function with this name. The linker found the constant first, and the program jumped into the
+middle of a number. Such a name is not likely, but nobody would ever have found out why. So the names are apart, and `cns_` is an error in a declaration.
+
+**A call to C is no value.** `let f = sin` is an error, although functions of the language can be values. The effect would count for whoever names it, but `unsafe` stands at a call. A function around
+it is one line, and says in which place somebody has looked at the types.
+
+**An error in a function that C calls ends the program, also in a server.** Otherwise a request ends alone, and its stack is taken apart. But there are frames of C in it, and nobody knows what they were about to do: free
+something, or open a lock again. It would be possible for most libraries, and would harm the others without a word.
+
 **The tutorial has a comment in front of each block of code.** Readers do not see it. It says whether the block is a file, a change or a command, so a test can follow the tutorial as
 they do, and compare each output. Without that, the first change of a message or a function would make it wrong, and those who notice are the ones who know the language least.
 
@@ -698,4 +710,5 @@ Marketplace. Queries are checked against the tables when compiling, for PostgreS
 are in `examples`. They found a bug, and what is missing in the language. The five steps for [what they need most](programs.md) are done: arguments, exit codes, input and new
 folders, errors of another type, more ways to choose, more for Lists, and small structs. The [tutorial](tutorial.md) is written, and people have to
 try it. 0.5 has started with constants, as the size of an array will be one, with functions as values, and with small numbers, `Float32` and
-operations on bits. `Bytes` came next, for files, HTTP and databases, and then arrays, and structs whose layout in memory is fixed. Next are calls to C, with a small game.
+operations on bits. `Bytes` came next, for files, HTTP and databases, and then arrays, and structs whose layout in memory is fixed. Now native
+programs can call C, and `examples/blocks` is a small game in a window. Next are raw memory and programs without a system, with a small kernel.

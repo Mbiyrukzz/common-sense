@@ -10,7 +10,7 @@ use crate::{
 
 pub const MAGIC: [u8; 4] = *b"CSBC";
 /// Changes whenever the encoding or an instruction's meaning changes.
-pub const VERSION: u16 = 20;
+pub const VERSION: u16 = 21;
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct DecodeError {

@@ -1,0 +1,4 @@
+extern "m" {
+    fn main()      // expect-error: E0366
+    fn cns_share() // expect-error: E0366
+}

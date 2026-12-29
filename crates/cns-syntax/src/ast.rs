@@ -145,6 +145,8 @@ pub struct Struct {
     pub traits: Vec<TypeExpr>,
     pub fields: Vec<Field>,
     pub funcs: Vec<Func>,
+    /// True for `type Window` in an `extern`: only C knows what is in it.
+    pub in_c: bool,
 }
 
 #[derive(Debug)]
@@ -172,6 +174,8 @@ pub struct Func {
     pub has_body: bool,
     /// True if the compiler wrote this for a type that asks for it.
     pub is_derived: bool,
+    /// For a function in C, which has no body: what stands behind `extern`, such as `SDL3` or `sound.c`.
+    pub library: Option<Ident>,
     pub body: Block,
 }
 
@@ -317,6 +321,8 @@ pub enum ExprKind {
     },
     /// `if a { b } else { c }` where a value is needed.
     If(If),
+    /// `unsafe { ... }`, as a statement or a value.
+    Unsafe(Block),
     /// `base.name`, or a variant without values.
     Field {
         base: Box<Expr>,

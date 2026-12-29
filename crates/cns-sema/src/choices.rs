@@ -263,6 +263,10 @@ impl Checker<'_, '_> {
             if let ast::ExprKind::If(found) = &value.kind {
                 return self.choose(&found.arms, found.otherwise.as_ref(), gives, span);
             }
+            if let ast::ExprKind::Unsafe(block) = &value.kind {
+                let kind = self.unsafe_stmt(block, span);
+                return ArmBody::Block(vec![Stmt { kind, span }]);
+            }
             let kind = StmtKind::Expr(self.statement_expr(value));
             return ArmBody::Block(vec![Stmt { kind, span }]);
         }

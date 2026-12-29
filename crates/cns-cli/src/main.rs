@@ -2,6 +2,7 @@
 
 mod effects;
 mod formatting;
+mod libraries;
 mod lsp;
 mod native;
 mod new;
@@ -10,6 +11,7 @@ mod queries;
 mod simulation;
 mod testing;
 
+use std::collections::BTreeSet;
 use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -17,7 +19,7 @@ use std::rc::Rc;
 
 use ariadne::{Color, Config, IndexType, Label, Report, ReportKind};
 use cns_bytecode::{FuncIdx, MAGIC, Module, VerifiedModule};
-use cns_ir::{CFile, NativeLimits};
+use cns_ir::{CProgram, NativeLimits};
 use cns_syntax::{Diagnostic, Sources, Tests, Text};
 use cns_system::databases::TemporaryFolder;
 use cns_system::files::RealDisk;
@@ -27,6 +29,7 @@ use cns_system::test_servers::TestServer;
 use cns_system::{RealClock, RealInput, say};
 use cns_vm::{Exit, Host, Limits, Trap, TrapKind};
 
+use crate::native::Trouble;
 use crate::project::{Open, Problem, Root, Target};
 use crate::simulation::{SEED_TIME, Simulation};
 use crate::testing::{How, Seeds, Test};
@@ -79,6 +82,10 @@ Options for run:
                           which ones
   --memory <mb>           Stop when strings, lists, maps and channels need more
                           than this many megabytes (default 1024)
+  --native                Make a program of its own and start it. This needs a C
+                          compiler. It is ready sooner than one from
+                          `cns build --native`, and not as fast. Of the other
+                          options, it knows --memory and --tasks
   --now <time>            Start with a clock that shows a time such as
                           2026-12-24T09:30:00Z. It stands still, except that it
                           jumps ahead when all tasks wait. So nothing takes any
@@ -186,11 +193,14 @@ fn command(args: &[String]) -> Result<(), Failure> {
                 Some(at) => (&rest[..at], &rest[at + 1..]),
                 None => (rest, &[][..]),
             };
-            let options = Options::parse(rest, &flags, &["--faults"]);
+            let options = Options::parse(rest, &flags, &["--faults", "--native"]);
             let options = options.map_err(|why| match own.is_none() && why == ONLY_ONE {
                 true => format!("{why}; what the program gets comes after `--`"),
                 false => why,
             })?;
+            if options.has("--native") {
+                return run_native(&options, args);
+            }
             let limits = options.limits()?;
             let (seed, seeds) = options.seeds()?;
             let faults = options.has("--faults");
@@ -349,13 +359,20 @@ fn command(args: &[String]) -> Result<(), Failure> {
                 ));
             }
             if let Some(folder) = options.value("--c") {
-                for path in native::write(Path::new(folder), to_c(&target, limits)?)? {
+                let (program, _) = to_c(&target, limits)?;
+                for path in native::write(Path::new(folder), program.files)? {
                     println!("wrote {}", path.display());
+                }
+                let names = program.libraries.into_iter().map(|library| library.name);
+                for name in names.collect::<BTreeSet<_>>() {
+                    println!("it also needs {name}");
                 }
                 return Ok(());
             }
             if native {
-                native::build(to_c(&target, limits)?, &out)?;
+                let (program, sources) = to_c(&target, limits)?;
+                let built = native::build(program, &sources, &out);
+                built.map_err(|trouble| no_program(trouble, &sources))?;
                 println!("wrote {}", out.display());
                 return Ok(());
             }
@@ -403,6 +420,29 @@ fn command(args: &[String]) -> Result<(), Failure> {
         other => Err(Failure::Other(format!(
             "unknown command `{other}`; see `cns help`"
         ))),
+    }
+}
+
+/// Makes a native program and starts it.
+fn run_native(options: &Options, args: &[String]) -> Result<(), Failure> {
+    let given = options.values.iter().map(|(name, _)| name.as_str());
+    let given = given.chain(options.switches.iter().map(String::as_str));
+    let mut others = given.filter(|name| !["--native", "--memory", "--tasks"].contains(name));
+    if let Some(other) = others.next() {
+        return Err(Failure::Other(format!(
+            "{other} is for runs in the VM; leave out --native, or {other}"
+        )));
+    }
+    let limits = NativeLimits {
+        memory: options.memory()?,
+        tasks: options.tasks()?,
+    };
+    let target = options.program()?;
+    let (program, sources) = to_c(&target, limits)?;
+    let ended = native::run(program, &sources, &target.file, args);
+    match ended.map_err(|trouble| no_program(trouble, &sources))? {
+        0 => Ok(()),
+        code => Err(Failure::Ended(code)),
     }
 }
 
@@ -629,7 +669,7 @@ fn read_module(target: &Target) -> Result<Module, Failure> {
 
 /// Turns a program into C. Its bytecode is verified as well: that finds mistakes of the
 /// compiler that would be in both.
-fn to_c(target: &Target, limits: NativeLimits) -> Result<Vec<CFile>, Failure> {
+fn to_c(target: &Target, limits: NativeLimits) -> Result<(CProgram, Sources), Failure> {
     let Input::Source(text) = read(target)? else {
         return Err(Failure::Other(format!(
             "{} is bytecode; a native program is made from the source",
@@ -641,7 +681,14 @@ fn to_c(target: &Target, limits: NativeLimits) -> Result<Vec<CFile>, Failure> {
     let code = cns_ir::to_c(&compiled.checked, sources, limits);
     let code = code.map_err(|diags| reject(&diags, sources))?;
     verify(compiled.module, &target.file)?;
-    Ok(code)
+    Ok((code, compiled.source.sources))
+}
+
+fn no_program(trouble: Trouble, sources: &Sources) -> Failure {
+    match trouble {
+        Trouble::Mistakes(diags) => reject(&diags, sources),
+        Trouble::Other(message) => Failure::Other(message),
+    }
 }
 
 /// What is in the file that a program starts with.

@@ -1,0 +1,18 @@
+// Numbers that look random. The same seed always gives the same ones, so a game can be played again.
+
+pub struct Random {
+    private state: UInt64
+
+    pub fn new(seed: Int) -> Random {
+        // Seeds that are close to each other have to start far apart. It must not be 0, or all numbers are.
+        return Random { state: UInt64.low(seed).wrapping_mul(0x9E3779B97F4A7C15) | 1 }
+    }
+
+    // From 0 up to `end`, which is left out.
+    pub fn below(mut self, end: Int) -> Int {
+        self.state ^= self.state << 13
+        self.state ^= self.state >> 7
+        self.state ^= self.state << 17
+        return to_int(self.state >> 33) % end
+    }
+}

@@ -663,6 +663,7 @@ impl Code {
             ret: ret.into(),
             has_body: true,
             is_derived: true,
+            library: None,
             body: Block { stmts, span: whole },
         }
     }

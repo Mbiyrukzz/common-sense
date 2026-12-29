@@ -19,7 +19,9 @@ const MAX_HEIGHT: u32 = 250;
 /// What can stand next to others in a file.
 const ITEM: &str = "a function, struct, enum, trait or constant";
 /// Words set aside for features that do not exist yet.
-const RESERVED: &[&str] = &["actor", "unsafe"];
+const RESERVED: &[&str] = &["actor"];
+/// Stands before a block, and is no name. The other new words, `extern` and `type`, still are.
+const UNSAFE: &str = "unsafe";
 
 /// Marks that an error was already added to the diagnostics.
 struct Reported;
@@ -90,6 +92,8 @@ fn parse_all(
             p.import(late).map(|i| file.imports.push(i))
         } else if p.is_test() {
             p.test().map(|t| file.tests.push(t))
+        } else if p.is_extern() {
+            p.external(&mut file)
         } else {
             let public = p.eat(&Tok::Pub);
             match p.peek() {
@@ -318,6 +322,81 @@ impl<'t> Parser<'t, '_> {
             && matches!(self.tokens[self.pos + 1].tok, Tok::Str(_))
     }
 
+    /// `extern` is one too, except before the name of a library.
+    fn is_extern(&self) -> bool {
+        self.peek() == &Tok::Ident("extern".to_string())
+            && matches!(self.tokens[self.pos + 1].tok, Tok::Str(_))
+    }
+
+    /// `extern "SDL3" { ... }`: functions and types in C.
+    fn external(&mut self, file: &mut File) -> Parse<()> {
+        self.advance();
+        let span = self.span();
+        let name = match self.peek() {
+            Tok::Str(parts) => match &parts[..] {
+                [StrTok::Text(name)] if is_library(name) => name.clone(),
+                _ => {
+                    let message = "this is not the name of a library in C";
+                    let label = "cannot be one";
+                    let help = "write `\"SDL3\"` for the library `libSDL3.so`, or name a C file next to \
+                                this one, as in `\"sound.c\"`";
+                    return self.fail(Diagnostic::new("E0214", span, message, label).help(help));
+                }
+            },
+            _ => return self.unexpected("the name of a library"),
+        };
+        self.advance();
+        let library = Ident { name, span };
+        self.expect(Tok::LBrace)?;
+        while self.peek() != &Tok::RBrace {
+            let public = self.eat(&Tok::Pub);
+            if self.peek() == &Tok::Ident("type".to_string()) {
+                self.advance();
+                file.structs.push(Struct {
+                    public,
+                    name: self.ident("a name for the type")?,
+                    type_params: Vec::new(),
+                    traits: Vec::new(),
+                    fields: Vec::new(),
+                    funcs: Vec::new(),
+                    in_c: true,
+                });
+            } else if self.peek() == &Tok::Fn {
+                file.funcs.push(self.external_func(public, &library)?);
+            } else {
+                return self.unexpected("a function of C, or `type` and a name");
+            }
+            self.end_of_field()?;
+        }
+        self.advance();
+        Ok(())
+    }
+
+    /// A function in C. It only has a head.
+    fn external_func(&mut self, public: bool, library: &Ident) -> Parse<Func> {
+        let mut func = self.func_head(public, false)?;
+        let span = func.name.span;
+        let wrong = |message: &str, label: &str, help: &str| {
+            Diagnostic::new("E0214", span, message, label).help(help)
+        };
+        if !func.type_params.is_empty() {
+            return self.fail(wrong(
+                "a function in C has no type parameters",
+                "each type has to be known",
+                "declare what C has, and write a generic function that calls it",
+            ));
+        }
+        if self.peek() == &Tok::LBrace {
+            return self.fail(wrong(
+                "this function is in C",
+                "has a body here",
+                "functions in Common Sense go outside of `extern`",
+            ));
+        }
+        func.library = Some(library.clone());
+        Ok(func)
+    }
+
     fn test(&mut self) -> Parse<Test> {
         let start = self.pos;
         let keyword = self.advance().span;
@@ -367,6 +446,7 @@ impl<'t> Parser<'t, '_> {
             ret: None,
             has_body: true,
             is_derived: false,
+            library: None,
             body,
         };
         Ok(Test {
@@ -429,6 +509,7 @@ impl<'t> Parser<'t, '_> {
             traits,
             fields,
             funcs,
+            in_c: false,
         })
     }
 
@@ -838,6 +919,7 @@ impl<'t> Parser<'t, '_> {
             ret,
             has_body: false,
             is_derived: false,
+            library: None,
             body,
         })
     }
@@ -1068,6 +1150,17 @@ impl<'t> Parser<'t, '_> {
         self.tallest = self.tallest.max(outer_tallest);
         let span = start.to(self.prev_span());
         self.node(ExprKind::If(found), span, height)
+    }
+
+    /// `unsafe { ... }`
+    fn unsafe_block(&mut self) -> Parse<Expr> {
+        let start = self.advance().span;
+        let outer_tallest = std::mem::take(&mut self.tallest);
+        let block = self.enclosed(0, Self::block)?;
+        let height = 1 + self.tallest;
+        self.tallest = self.tallest.max(outer_tallest);
+        let span = start.to(self.prev_span());
+        self.node(ExprKind::Unsafe(block), span, height)
     }
 
     /// `return`, `break` or `continue`.
@@ -1352,6 +1445,7 @@ impl<'t> Parser<'t, '_> {
             Tok::This => ExprKind::Name("self".to_string()),
             Tok::Str(parts) => return self.string(parts),
             Tok::Sql(parts) => return self.query(parts),
+            Tok::Ident(name) if name == UNSAFE => return self.unsafe_block(),
             Tok::Ident(_) => return self.name(),
             Tok::Match => return self.match_expr(),
             Tok::If => return self.if_expr(),
@@ -1720,6 +1814,26 @@ pub fn only_the_variant(span: Span) -> Diagnostic {
     Diagnostic::new("E0208", span, message, "leave this out")
 }
 
+/// Whether this can be behind `extern`: the name of a library, or the path of a C file.
+fn is_library(name: &str) -> bool {
+    let is_plain = |c: char| c.is_ascii_alphanumeric() || "_+-.".contains(c);
+    match is_c_file(name) {
+        // It is in the project, so nothing leads out of it.
+        true => {
+            let mut parts = name.split('/');
+            parts.all(|part| part != ".." && !part.is_empty() && part.chars().all(is_plain))
+        }
+        false => {
+            name.starts_with(|c: char| c.is_ascii_alphanumeric()) && name.chars().all(is_plain)
+        }
+    }
+}
+
+/// Whether what stands behind `extern` is a C file next to the source, and not a library of the system.
+pub fn is_c_file(name: &str) -> bool {
+    name.ends_with(".c")
+}
+
 /// Explains words that cannot be used as names.
 fn word_help(word: &str) -> Option<String> {
     if word == "async" || word == "await" {
@@ -1732,6 +1846,12 @@ fn word_help(word: &str) -> Option<String> {
         return Some(
             "Common Sense has no `impl`: methods go inside the type, and its traits after its \
              name, as in `struct User: Storable { ... }`"
+                .to_string(),
+        );
+    }
+    if word == UNSAFE {
+        return Some(
+            "`unsafe` stands before a call to C, as in `unsafe { SDL_Quit() }`, and is no name"
                 .to_string(),
         );
     }

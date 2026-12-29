@@ -1,0 +1,164 @@
+// What this game needs of SDL 3, a library in C for windows, keys and pictures. All calls to it are in this file.
+//
+// The names and types are from its headers. Nobody checks them, so a mistake here can harm the memory.
+
+extern "SDL3" {
+    type Window
+    type Renderer
+    type Surface
+
+    fn SDL_GetError() -> String
+    fn SDL_SetHint(name: String, value: String) -> Bool
+    fn SDL_Init(parts: UInt32) -> Bool
+    fn SDL_Quit()
+    fn SDL_GetTicksNS() -> UInt64
+    fn SDL_PollEvent(event: mut SdlEvent) -> Bool
+
+    fn SDL_CreateWindowAndRenderer(
+        title: String,
+        width: Int32,
+        height: Int32,
+        flags: UInt64,
+        window: mut Option<Pointer<Window>>,
+        renderer: mut Option<Pointer<Renderer>>,
+    ) -> Bool
+    fn SDL_SetRenderLogicalPresentation(renderer: Pointer<Renderer>, width: Int32, height: Int32, how: Int32) -> Bool
+    fn SDL_SetRenderDrawColor(renderer: Pointer<Renderer>, red: UInt8, green: UInt8, blue: UInt8, alpha: UInt8) -> Bool
+    fn SDL_SetRenderScale(renderer: Pointer<Renderer>, x: Float32, y: Float32) -> Bool
+    fn SDL_RenderClear(renderer: Pointer<Renderer>) -> Bool
+    fn SDL_RenderFillRect(renderer: Pointer<Renderer>, box: Box) -> Bool
+    fn SDL_RenderDebugText(renderer: Pointer<Renderer>, x: Float32, y: Float32, text: String) -> Bool
+    fn SDL_RenderPresent(renderer: Pointer<Renderer>) -> Bool
+
+    fn SDL_RenderReadPixels(renderer: Pointer<Renderer>, part: Option<Box>) -> Option<Pointer<Surface>>
+    fn SDL_SaveBMP(surface: Pointer<Surface>, path: String) -> Bool
+    fn SDL_DestroySurface(surface: Pointer<Surface>)
+}
+
+const VIDEO: UInt32 = 0x20
+const RESIZABLE: UInt64 = 0x20
+const WITH_A_FRAME: Int32 = 2
+const QUIT: UInt32 = 0x100
+const KEY_DOWN: UInt32 = 0x300
+
+// SDL_FRect
+struct Box: Layout { x: Float32, y: Float32, width: Float32, height: Float32 }
+
+// SDL_Event, a union of 128 bytes. This is the part for keys.
+struct SdlEvent: Layout {
+    kind: UInt32
+    reserved: UInt32
+    time: UInt64
+    window: UInt32
+    keyboard: UInt32
+    // Where the key is, and not what is printed on it.
+    scancode: UInt32
+    key: UInt32
+    modifiers: UInt16
+    raw: UInt16
+    is_down: UInt8
+    is_repeated: UInt8
+    rest: Array<UInt8, 90>
+}
+
+pub struct Color: Plain { red: UInt8, green: UInt8, blue: UInt8 }
+
+pub enum Event { Nothing, Quit, Key(Int, Bool), Other }
+
+// If something cannot be drawn, the next picture may still work. So most answers do not matter here.
+pub struct Screen {
+    private renderer: Pointer<Renderer>
+
+    pub fn clear(self, color: Color) {
+        self.use_color(color)
+        let _ = unsafe { SDL_RenderClear(self.renderer) }
+    }
+
+    pub fn fill(self, x: Int, y: Int, width: Int, height: Int, color: Color) {
+        self.use_color(color)
+        let box = Box { x: to_float32(x), y: to_float32(y), width: to_float32(width), height: to_float32(height) }
+        let _ = unsafe { SDL_RenderFillRect(self.renderer, box) }
+    }
+
+    // Each letter is 16 wide and high.
+    pub fn write(self, x: Int, y: Int, text: String, color: Color) {
+        self.use_color(color)
+        unsafe {
+            let _ = SDL_SetRenderScale(self.renderer, 2.0, 2.0)
+            let _ = SDL_RenderDebugText(self.renderer, to_float32(x) / 2.0, to_float32(y) / 2.0, text)
+            let _ = SDL_SetRenderScale(self.renderer, 1.0, 1.0)
+        }
+    }
+
+    // Until then, nobody sees what is drawn.
+    pub fn show(self) {
+        let _ = unsafe { SDL_RenderPresent(self.renderer) }
+    }
+
+    // Writes what is drawn into a file. This comes before `show`.
+    pub fn save(self, path: String) -> Result<Int, String> {
+        unsafe {
+            let surface = match SDL_RenderReadPixels(self.renderer, None) {
+                Some(surface) => surface
+                None => return Err(SDL_GetError())
+            }
+            let is_saved = SDL_SaveBMP(surface, path)
+            SDL_DestroySurface(surface)
+            return if is_saved { Ok(0) } else { Err(SDL_GetError()) }
+        }
+    }
+
+    fn use_color(self, color: Color) {
+        let _ = unsafe { SDL_SetRenderDrawColor(self.renderer, color.red, color.green, color.blue, 255) }
+    }
+}
+
+// Opens a window. If it is not `shown`, everything is drawn the same, but nobody sees it, and there has to be no screen.
+pub fn open(title: String, width: Int, height: Int, shown: Bool) -> Result<Screen, String> {
+    unsafe {
+        if !shown {
+            let _ = SDL_SetHint("SDL_VIDEO_DRIVER", "dummy")
+            let _ = SDL_SetHint("SDL_RENDER_DRIVER", "software")
+        }
+        if !SDL_Init(VIDEO) { return Err(SDL_GetError()) }
+        var window: Option<Pointer<Window>> = None
+        var renderer: Option<Pointer<Renderer>> = None
+        let w = to_int32(width)
+        let h = to_int32(height)
+        if !SDL_CreateWindowAndRenderer(title, w, h, RESIZABLE, mut window, mut renderer) { return Err(SDL_GetError()) }
+        match renderer {
+            Some(renderer) => {
+                let _ = SDL_SetRenderLogicalPresentation(renderer, w, h, WITH_A_FRAME)
+                return Ok(Screen { renderer: renderer })
+            }
+            None => return Err(SDL_GetError())
+        }
+    }
+}
+
+pub fn close() { unsafe { SDL_Quit() } }
+
+// Since the start. This never goes back, as a clock can.
+pub fn nanoseconds() -> Int { return to_int(unsafe { SDL_GetTicksNS() }) }
+
+// The next thing that has happened.
+pub fn next_event() -> Event {
+    var event = SdlEvent {
+        kind: 0,
+        reserved: 0,
+        time: 0,
+        window: 0,
+        keyboard: 0,
+        scancode: 0,
+        key: 0,
+        modifiers: 0,
+        raw: 0,
+        is_down: 0,
+        is_repeated: 0,
+        rest: Array.filled(0),
+    }
+    if !unsafe { SDL_PollEvent(mut event) } { return Event.Nothing }
+    if event.kind == QUIT { return Event.Quit }
+    if event.kind == KEY_DOWN { return Event.Key(to_int(event.scancode), event.is_repeated != 0) }
+    return Event.Other
+}

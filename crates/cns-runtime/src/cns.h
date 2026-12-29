@@ -478,8 +478,11 @@ static inline int64_t cns_sorting(int64_t size) {
     return size > 0 ? size * (63 - __builtin_clzll(size)) : 0;
 }
 
-/* To be called at the start of a program with tasks. There may be this many besides the first one. */
-void cns_start_tasks(int64_t most);
+/* To be called at the start of a program with tasks. There may be this many besides the first one, with
+   stacks of this size. */
+void cns_start_tasks(int64_t most, size_t stack);
+/* What they need if the program calls functions of others in C, which do not look how much is left. */
+enum { CNS_STACK = 1 << 20, CNS_STACK_FOR_C = 8 << 20 };
 /* Then follows what the program uses of these. The rest does not have to be in it. */
 void cns_use_network(void);
 void cns_use_databases(void);
@@ -524,6 +527,65 @@ static inline void *cns_channel_item(const cns_channel *channel, int64_t at) {
     if (place >= channel->head.room) place -= channel->head.room;
     return channel->items + place * channel->head.kind->item;
 }
+
+/* Calls to functions of others in C, and back. */
+
+/* What such a function is called there. Some systems put a `_` before it. */
+#define CNS_IN_C_TEXT(what) #what
+#define CNS_IN_C_QUOTED(what) CNS_IN_C_TEXT(what)
+#define CNS_IN_C(name) CNS_IN_C_QUOTED(__USER_LABEL_PREFIX__) name
+
+/* How many of them are active. As long as this is not 0, no other task has its turn, and an error stops the
+   whole program: nobody knows what the stack of C looks like. */
+extern int cns_in_c;
+/* Only true for the thread that runs the program. */
+extern _Thread_local bool cns_is_here;
+
+_Noreturn void cns_nothing_from_c(void);
+_Noreturn void cns_zero_in_text(void);
+_Noreturn void cns_waits_in_c(void);
+_Noreturn void cns_other_thread(const char *function);
+/* Copies a text, and replaces what is not UTF-8. */
+cns_text *cns_text_from_c(const char *text);
+
+/* To be called first in each function that C can call. */
+static inline void cns_called_back(const char *function) {
+    if (cns_rare(!cns_is_here)) cns_other_thread(function);
+    cns_in_c++;
+}
+
+/* A String with a zero at its end, which is there until the call is over. */
+typedef struct {
+    char *text;
+    char small[128];
+} cns_for_c;
+
+const char *cns_text_for_c(cns_for_c *to, const cns_text *text);
+void *cns_memory_for_c(size_t size);
+
+#define CNS_HELD_FOR_C __attribute__((cleanup(cns_let_go_for_c)))
+#define CNS_HELD_MEMORY __attribute__((cleanup(cns_let_go_memory)))
+
+static inline void cns_let_go_for_c(cns_for_c *made) {
+    if (made->text != made->small) free(made->text);
+}
+
+static inline void cns_let_go_memory(char **memory) {
+    free(*memory);
+}
+
+/* A number somewhere in memory. */
+#define CNS_STORE(type, to, value)          \
+    do {                                    \
+        type stored = (type)(value);        \
+        memcpy((to), &stored, sizeof stored); \
+    } while (0)
+#define CNS_LOAD(type, from)                    \
+    ({                                          \
+        type loaded;                            \
+        memcpy(&loaded, (from), sizeof loaded); \
+        loaded;                                 \
+    })
 
 /* Numbers. */
 

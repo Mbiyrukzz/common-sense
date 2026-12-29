@@ -317,6 +317,9 @@ natives! {
     0x85 FailTransaction(Link, Str) -> ()
     /// The same as `OpenDatabase` for one on a server, which has a URL.
     0x86 ConnectDatabase(Str, Strs) -> (Int, Int, Link, Str)
+
+    /// Stops the program, as the function with this name is in C. Only native programs can call it.
+    0x90 InC(Str) -> ()
 }
 
 /// What a program can do to the world outside of it.
@@ -326,14 +329,17 @@ pub enum Effect {
     Network,
     Databases,
     Environment,
+    /// Whatever C does.
+    Raw,
 }
 
 impl Effect {
-    pub const ALL: [Effect; 4] = [
+    pub const ALL: [Effect; 5] = [
         Effect::Files,
         Effect::Network,
         Effect::Databases,
         Effect::Environment,
+        Effect::Raw,
     ];
 }
 
@@ -344,12 +350,13 @@ impl fmt::Display for Effect {
             Effect::Network => "net",
             Effect::Databases => "sql",
             Effect::Environment => "env",
+            Effect::Raw => "raw",
         })
     }
 }
 
 impl Native {
-    /// None for what reaches only whoever runs the program, such as the clock.
+    /// None for what reaches only whoever runs the program, such as the clock, and for `InC`, which does nothing.
     pub fn effects(self) -> &'static [Effect] {
         use Native::*;
         match self {

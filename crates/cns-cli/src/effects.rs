@@ -72,7 +72,7 @@ pub fn not_allowed(compiled: &Compiled) -> Vec<Diagnostic> {
         let (from, to, effect) = (missing.from, missing.to, missing.effect);
         let name = root.name_for(from, to);
         let message = format!("`{name}` is not allowed to {}", what_it_is(effect));
-        let mut label = format!("this leads to `{}`", missing.way.target());
+        let mut label = format!("this leads to `{}`", missing.way.target);
         if !missing.call.is_direct {
             // The code here does not show that it is this function that matters.
             let method = func_name(from, &effects.funcs[missing.call.to], program);
@@ -94,6 +94,7 @@ fn what_it_is(effect: Effect) -> &'static str {
         Effect::Network => "use the network",
         Effect::Databases => "use databases",
         Effect::Environment => "read environment variables or arguments",
+        Effect::Raw => "call C, which can do anything",
     }
 }
 
@@ -121,7 +122,7 @@ fn way(package: usize, func: usize, effect: Effect, compiled: &Compiled) -> Stri
         let (line, column) = source.position(span);
         text += &format!("{name} ({}:{line}:{column}) > ", source.name);
     }
-    text + &way.target()
+    text + &way.target
 }
 
 /// A function as the main file of `package` would call it.

@@ -1,0 +1,44 @@
+// What the VM does with a program that has functions in C. `crates/cns-cli/tests/externals.rs` is about what these
+// do in a native program.
+
+struct Point: Layout { x: Int32, y: Int32 }
+
+extern "nothing" {
+    type Window
+    fn open(title: String, at: Point) -> Option<Pointer<Window>>
+    pub fn add(a: Int32, b: mut Int32) -> Int32 // expect-trap: R0027
+    fn each(call: fn(Pointer<Window>, Int32) -> Bool)
+}
+
+struct Screen { window: Option<Pointer<Window>> }
+
+fn shown(screen: Screen) -> String {
+    match screen.window {
+        Some(window) => {
+            // There can only be one if C gave it.
+            return if window == window { "a window" } else { "?" }
+        }
+        None => return "no window"
+    }
+}
+
+fn count(window: Pointer<Window>, at: Int32) -> Bool {
+    print(at)
+    return true
+}
+
+fn start(real: Bool) -> Screen {
+    if !real { return Screen { window: None } }
+    unsafe { each(count) }
+    return Screen { window: unsafe { open("a", Point { x: to_int32(1), y: to_int32(2) }) } }
+}
+
+fn main() {
+    // expect: no window
+    print(shown(start(false)))
+    var n = to_int32(5)
+    // expect: 5
+    print(n)
+    let sum = unsafe { add(n, mut n) }
+    print(shown(start(true)))
+}

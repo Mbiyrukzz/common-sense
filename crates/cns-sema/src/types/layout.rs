@@ -204,6 +204,7 @@ impl Types<'_> {
             Type::Date | Type::Time | Type::Duration => {
                 "use a number, with a name that says what it counts, such as `seconds: Int`"
             }
+            Type::Pointer(_) => "use a UInt64 for its place; no number can become a Pointer",
             Type::Decimal => "use whole numbers of a small unit, such as cents",
             Type::String | Type::Bytes => {
                 "use an Array with a fixed number of bytes, such as `Array<UInt8, 32>`"

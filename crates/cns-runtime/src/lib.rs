@@ -102,6 +102,10 @@ unsafe extern "C-unwind" {
     static cns_top: *const Frame;
     static mut cns_limit: *mut c_char;
     static mut cns_secret: [u64; 2];
+    /// How many functions of others in C are active.
+    static cns_in_c: c_int;
+    /// Ends the program at once.
+    fn _exit(code: c_int) -> !;
 }
 
 /// What the hashes of Strings depend on, which is different in each run. So nobody can choose
@@ -159,7 +163,9 @@ fn stop(kind: TrapKind) -> ! {
         TrapKind::Stuck | TrapKind::BudgetSpent | TrapKind::Output(_)
     );
     let request = tasks::request();
-    let goes_on = request.is_some() && !is_for_all && clock::goes_on();
+    // SAFETY: as before. C does not know how to end its calls.
+    let is_in_c = unsafe { cns_in_c } != 0;
+    let goes_on = request.is_some() && !is_for_all && !is_in_c && clock::goes_on();
     lines.extend(request.map(|request| answering(&request, goes_on)));
     report(&kind, lines);
     if goes_on {
@@ -245,6 +251,49 @@ pub extern "C-unwind" fn cns_too_deep() -> ! {
 #[unsafe(no_mangle)]
 pub extern "C-unwind" fn cns_not_an_int() -> ! {
     stop(TrapKind::NotAnInt)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C-unwind" fn cns_nothing_from_c() -> ! {
+    stop(TrapKind::NothingFromC)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C-unwind" fn cns_zero_in_text() -> ! {
+    stop(TrapKind::ZeroInText)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C-unwind" fn cns_waits_in_c() -> ! {
+    stop(TrapKind::WaitsInC)
+}
+
+/// Stops the program while its own thread still runs. So nothing of it can be used here.
+///
+/// # Safety
+/// `function` has to be a text with a zero at its end.
+#[unsafe(no_mangle)]
+pub unsafe extern "C-unwind" fn cns_other_thread(function: *const c_char) -> ! {
+    // SAFETY: the caller promises this.
+    let name = unsafe { CStr::from_ptr(function) };
+    let name = name.to_string_lossy().into_owned();
+    report(&TrapKind::OtherThread(name), Vec::new());
+    // SAFETY: this can be called at any time.
+    unsafe { _exit(3) }
+}
+
+/// A copy of a text that C has.
+///
+/// # Safety
+/// It has to have a zero at its end.
+#[unsafe(no_mangle)]
+pub unsafe extern "C-unwind" fn cns_text_from_c(text: *const c_char) -> *mut Text {
+    // SAFETY: the caller promises this.
+    let text = unsafe { CStr::from_ptr(text) }.to_string_lossy();
+    if text.len() > MAX_TEXT {
+        stop(TrapKind::StringTooLong);
+    }
+    or_stop(New.copy(&text))
 }
 
 /// The type with this number.

@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use cns_bytecode::{Effect, Native};
+use cns_sema::effects::Reached;
 use cns_sema::hir;
 use cns_syntax::{Diagnostic, STD, Span};
 
@@ -203,6 +204,8 @@ impl Programs {
             "let _ = sql.memory([])",
             r#"let _ = sql.open("a", [sql"b"])"#,
             r#"let _ = sql.connect("a", [sql"b"])"#,
+            "let _ = unsafe { c_one(1) }",
+            "unsafe { c_two() }",
             // Uses the network, and does what this type does in `answer`.
             "let _ = http.serve(80, V { n: 1 })",
         ];
@@ -302,6 +305,7 @@ impl Programs {
     fn write(&mut self) -> String {
         let mut out = "import std/http\nimport std/sql\n".to_string();
         let lines = vec!["return http.Response.new(200)".to_string()];
+        out += "extern \"c\" {\nfn c_one(a: Int) -> Int\nfn c_two()\n}\n";
         out += "struct V: http.Service {\nn: Int\n";
         out += "fn answer(self, request: http.Request) -> http.Response ";
         out += &format!("{}}}\n", self.body(50, lines));
@@ -558,7 +562,7 @@ fn main() { print("für ${pick(nothing(), one())}") }
     let effects = &compiled.checked.effects;
     let main = effects.funcs.iter().position(|func| func.name == "main");
     let way = effects.way(main.unwrap(), Effect::Files).unwrap();
-    assert_eq!(way.target(), "File.read");
+    assert_eq!(way.target, "File.read");
     let file = &compiled.tree.sources.files()[0];
     assert_eq!(file.position(way.steps[0].1), (18, 31));
     compare(&compiled, Effect::Files, &mut Seen::default()).unwrap();
@@ -729,9 +733,9 @@ fn main() { }
             let Some(way) = way else { continue };
             if func.in_std.is_none() {
                 let name = func.name.rsplit('.').next().unwrap();
-                assert!(way.target().ends_with(&format!(".{name}")));
+                assert!(way.target.ends_with(&format!(".{name}")));
                 assert_eq!(way.steps.len(), 1);
-                found.insert(format!("{effect} {}", way.target()), way.to);
+                found.insert(format!("{effect} {}", way.target), way.to);
             }
         }
     }
@@ -780,7 +784,7 @@ fn main() { }
         .iter()
         .filter(|native| !native.effects().is_empty())
     {
-        let is_found = found.values().any(|to| to == native);
+        let is_found = found.values().any(|to| *to == Reached::Native(*native));
         assert!(is_found != inside.contains(native), "{native:?}");
     }
 }

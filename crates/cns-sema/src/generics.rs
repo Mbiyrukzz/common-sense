@@ -257,6 +257,13 @@ impl Checker<'_, '_> {
                 ast::ArmBody::Value(value) => self.leaves_open(value),
                 ast::ArmBody::Block(_) => false,
             }),
+            ast::ExprKind::Unsafe(block) => match &block.stmts[..] {
+                [only] => match &only.kind {
+                    ast::StmtKind::Expr(value) => self.leaves_open(value),
+                    _ => false,
+                },
+                _ => false,
+            },
             ast::ExprKind::If(found) => {
                 let blocks = found.arms.iter().map(|(_, block)| block);
                 let mut blocks = blocks.chain(&found.otherwise);
@@ -361,7 +368,9 @@ impl Checker<'_, '_> {
         span: Span,
     ) -> FuncId {
         let signature = &self.signatures[index];
-        if signature.has_body {
+        if signature.in_c {
+            self.note_use(What::C(index), span);
+        } else if signature.has_body {
             let (func, types) = (index, types.clone());
             self.note_use(What::Call { func, types }, span);
         }
@@ -402,6 +411,7 @@ impl Checker<'_, '_> {
         let result = want.map(|want| (signature.ret, want));
         let values = self.infer(&values, result, &mut found);
 
+        self.check_unsafe(signature, &name.name, span);
         let defined = signature.span;
         let before = self.diags.len();
         let failed = values.iter().any(|value| value.ty == Type::Error);

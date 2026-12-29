@@ -254,7 +254,7 @@ screen, so a real window will take longer.
 | GCC with `-O0` | 0.25 s |
 | Putting it together | 0.10 s |
 
-So `cns run --native` will use `-O1`, which makes this about 0.6 s. `cns build --native` stays with `-O2`. Files should stay below 500 lines for that.
+So `cns run --native` uses `-O1`, which makes this about 0.6 s. For the game, it is less than half a second from a change in any file to the first picture, and 0.7 s when nothing is there yet. `cns build --native` stays with `-O2`. Files should stay below 500 lines for that.
 
 **Small numbers in the VM.** 20 million rounds of a loop that only adds take 0.40 s, and 0.55 s with a comparison after it. A check for a small number costs at most that. Int
 stays as fast as it is.
@@ -290,6 +290,12 @@ one step, but a long call to C, or sorting a large List, has to finish first. Fo
 **Two levels of optimization, though [native programs](native.md#choices) have one.** With `-O1`, programs took up to 2.3 times as long. But they were ready in two thirds of the time, and somebody who
 moves a wall and looks again wants that. What is passed on to others always comes from `cns build`.
 
+**C gives no pointers that can be nothing, unless the declaration says so.** In C, each pointer can be `NULL`, and the header does not tell. Here, `Pointer<Window>` promises that something is there, and that is
+looked at once, when it arrives. Otherwise the mistake would show later, in another place, and as a crash.
+
+**What C gets is only there during the call.** A String could stay in memory for as long as somebody has it, but C would not count as somebody. The rule that nothing stays is the only one that
+can be said in one sentence.
+
 **SDL for the game, and not our own window.** It runs on everything that the roadmap names. It is only used by the example, and is not a part of `cns`.
 
 ## Steps
@@ -300,7 +306,7 @@ Each is finished with its tests and a part in the language reference before the 
 2. **[Small numbers, `Float32` and bits](language.md#small-numbers).** *Done.* *Test:* random calculations of all types are the same as constants, in the VM, natively, and in Rust.
 3. **[Bytes](language.md#bytes):** files, HTTP and databases, in real and simulated runs. *Done.* *Test:* all 256 bytes arrive as they were, everywhere. An image goes through a service and SQLite, PostgreSQL and MySQL.
 4. **[Arrays](language.md#arrays) and [`Layout`](language.md#layout).** *Done.* *Test:* random structs have the same size and places as in C, as GCC sees them.
-5. **Calls to C, `unsafe`, the effect `raw`, and `cns run --native`.** *Test:* a C file gets and gives back values of all types. **The game:** its rules run with 1,000 seeds, and SDL draws it
+5. **[Calls to C](language.md#calls-to-c), `unsafe`, the effect `raw`, and [`cns run --native`](language.md#native-programs).** *Done.* *Test:* a C file gets and gives back values of all types. **The game:** its rules run with 1,000 seeds, and SDL draws it
    without a screen, so that its pictures can be compared. A change to it shows in less than a second.
 6. **Raw memory, and programs without a system. The kernel:** it starts in QEMU, answers keys, and two programs that never end take turns. *Test:* a script presses keys and reads what it
    answers. Its driver runs with 1,000 seeds, and a mistake that is put into it is found.
@@ -310,5 +316,6 @@ Each is finished with its tests and a part in the language reference before the 
 - Whether all that decides about tasks can do without Rust's standard library. It uses threads for files and databases, which have to be kept apart from it.
 - How long it takes from an interrupt to the task that waits for it. In my kernel, the timer switched programs at once, and not at the end of a turn.
 - How much memory a `List<UInt8>` may take in the VM, where each element has 8 bytes. If a program needs a large one, it can get a form of its own there.
+- Whether macOS lets a program open a window. It wants that from the first thread, and a program runs in another one, for its stack.
 - Whether sound works without a function that SDL calls from another thread. SDL 3 can also be given the sound piece by piece.
 - Whether the kernel starts on a real computer. That needs a program such as GRUB, and I can only try it in QEMU.

@@ -27,6 +27,8 @@ pub struct Use {
 pub enum What {
     /// Calls a built-in function that has an effect.
     Native(Native),
+    /// Calls this function in C.
+    C(usize),
     /// Calls a function with a body, with these types for its parameters.
     Call { func: usize, types: Vec<Type> },
     /// Calls a method of a type that the function leaves open.
@@ -61,10 +63,18 @@ pub struct Written {
 pub struct Way {
     /// The functions on the way, each with the call in it that leads on.
     pub steps: Vec<(usize, Span)>,
-    /// What the last one calls.
-    pub to: Native,
-    /// The function of the standard library that does so, if it is one.
-    std: Option<String>,
+    /// What the last one calls. If the standard library does so, this is what it calls inside.
+    pub to: Reached,
+    /// What the program calls, as it is written there.
+    pub target: String,
+}
+
+/// What has an effect of its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reached {
+    Native(Native),
+    /// A function in C, by its position in the program.
+    C(usize),
 }
 
 /// A call that leads from one function to another.
@@ -99,7 +109,7 @@ struct Known {
 
 #[derive(Clone, Copy, Debug)]
 enum Why {
-    Native(Native, Span),
+    Reaches(Reached, Span),
     Open(Span),
     /// It calls a function for which it is true, by position in `sites` and
     /// `facts`.
@@ -125,14 +135,6 @@ struct Site {
     length: usize,
 }
 
-impl Way {
-    /// What the last function calls, as it is written in a program.
-    pub fn target(&self) -> String {
-        let std = self.std.clone().or_else(|| full_name(self.to));
-        std.unwrap_or_else(|| self.to.to_string())
-    }
-}
-
 /// A part of a way.
 enum Part {
     Fact(usize),
@@ -156,7 +158,10 @@ impl Effects {
             ..Effects::default()
         };
         // Most programs are done here.
-        if !uses.iter().any(|u| matches!(u.what, What::Native(_))) {
+        if !uses
+            .iter()
+            .any(|u| matches!(u.what, What::Native(_) | What::C(_)))
+        {
             return effects;
         }
         let count = effects.funcs.len();
@@ -177,10 +182,14 @@ impl Effects {
             let offer = match what {
                 &What::Native(native) => {
                     for &effect in native.effects() {
-                        let why = Why::Native(native, span);
+                        let why = Why::Reaches(Reached::Native(native), span);
                         search.offer(1, span, Offer::Fact(by, Fact::Has(effect), why));
                     }
                     continue;
+                }
+                &What::C(func) => {
+                    let why = Why::Reaches(Reached::C(func), span);
+                    Offer::Fact(by, Fact::Has(Effect::Raw), why)
                 }
                 What::Open { param, name } => {
                     Offer::Fact(by, Fact::Open(*param, name), Why::Open(span))
@@ -241,14 +250,18 @@ impl Effects {
     }
 
     /// Leaves out what the standard library does inside.
-    fn shorten(&self, mut steps: Vec<(usize, Span)>, to: Native) -> Way {
+    fn shorten(&self, mut steps: Vec<(usize, Span)>, to: Reached) -> Way {
         let in_std = |&(func, _): &(usize, Span)| self.funcs[func].in_std.as_ref();
         steps.dedup_by(|step, before| in_std(step).and(in_std(before)).is_some());
         let std = steps.last().and_then(in_std).cloned();
         if std.is_some() {
             steps.pop();
         }
-        Way { steps, to, std }
+        let target = std.unwrap_or_else(|| match to {
+            Reached::Native(native) => full_name(native).unwrap_or_else(|| native.to_string()),
+            Reached::C(func) => self.funcs[func].name.clone(),
+        });
+        Way { steps, to, target }
     }
 
     /// The way that consists of these parts, the last one first.
@@ -260,7 +273,7 @@ impl Effects {
                 Part::Fact(fact) => {
                     let known = &self.facts[fact];
                     match known.why {
-                        Why::Native(to, span) => {
+                        Why::Reaches(to, span) => {
                             steps.push((known.func, span));
                             return Some(self.shorten(steps, to));
                         }

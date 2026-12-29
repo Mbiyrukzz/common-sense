@@ -282,6 +282,8 @@ impl<'p> Layouts<'p> {
             Type::Int | Type::Func(_) => &[Ty::Int],
             // See `cns_bytecode::Native` for what they count.
             Type::Date | Type::Time | Type::Duration => &[Ty::Int],
+            // An address.
+            Type::Pointer(_) => &[Ty::Int],
             // See `cns_bytecode::whole`.
             Type::Small(_) => &[Ty::Int],
             Type::Float | Type::Float32 => &[Ty::Float],

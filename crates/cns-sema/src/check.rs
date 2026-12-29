@@ -66,6 +66,8 @@ pub struct Signature {
     pub has_body: bool,
     /// Set for a function of the standard library that is part of the VM.
     pub native: Option<Native>,
+    /// True if it is in C.
+    pub in_c: bool,
     /// True if the compiler wrote it.
     pub is_derived: bool,
     /// True if it is called on a value, which is then the first parameter.
@@ -180,7 +182,10 @@ pub fn check(program: &Source) -> Result<Program, Vec<Diagnostic>> {
                     .help("add `self`, or move the function out of the type"),
             );
         }
-        let native = match func.has_body {
+        if func.library.is_some() {
+            types.check_external(func, &params, ret, &mut diags);
+        }
+        let native = match func.has_body || func.library.is_some() {
             true => None,
             false => in_std(&program.modules[module].path, &name.name),
         };
@@ -203,6 +208,7 @@ pub fn check(program: &Source) -> Result<Program, Vec<Diagnostic>> {
             of: of.map(|(ty, _)| ty),
             has_body: true,
             native,
+            in_c: func.library.is_some(),
             is_derived: func.is_derived,
             has_self: receiver.is_some(),
             id,
@@ -348,6 +354,7 @@ pub fn check(program: &Source) -> Result<Program, Vec<Diagnostic>> {
         aliases: Vec::new(),
         loops: Vec::new(),
         task_scopes: Vec::new(),
+        unsafes: Vec::new(),
         used: HashSet::new(),
         diags: &mut diags,
     };
@@ -373,6 +380,7 @@ pub fn check(program: &Source) -> Result<Program, Vec<Diagnostic>> {
             aliases: Vec::new(),
             loops: Vec::new(),
             task_scopes: Vec::new(),
+            unsafes: Vec::new(),
             used: HashSet::new(),
             diags: &mut diags,
         };
@@ -466,6 +474,7 @@ pub fn check(program: &Source) -> Result<Program, Vec<Diagnostic>> {
             aliases: Vec::new(),
             loops: Vec::new(),
             task_scopes: Vec::new(),
+            unsafes: Vec::new(),
             used: HashSet::new(),
             diags: &mut diags,
         };
@@ -508,6 +517,7 @@ pub fn check(program: &Source) -> Result<Program, Vec<Diagnostic>> {
             maps: types.maps,
             tasks: types.tasks,
             channels: types.channels,
+            pointers: types.pointers,
             functions: types.functions,
             params: types.params,
             funcs,
@@ -637,6 +647,8 @@ pub struct Checker<'a, 'p> {
     /// For each `scope` around the current statement: how many locals there were
     /// before it, and where it starts.
     pub task_scopes: Vec<(LocalId, Span)>,
+    /// For each `unsafe` around the current code, whether something in it needs that.
+    pub unsafes: Vec<bool>,
     /// The variables that are mentioned after their declaration.
     pub used: HashSet<LocalId>,
     pub diags: &'a mut Vec<Diagnostic>,
@@ -658,6 +670,23 @@ impl<'a> Checker<'a, '_> {
         let names = receiver.chain(func.params.iter().map(|param| &param.name));
         for (name, &(mode, ty)) in names.zip(params) {
             self.declare(name, ty, Binding::Param(mode));
+        }
+        if let Some(library) = &func.library {
+            return Func {
+                in_c: Some(InC {
+                    name,
+                    library: library.name.clone(),
+                    span: library.span,
+                }),
+                name: func.name.name.clone(),
+                is_instance: false,
+                name_span: func.name.span,
+                params: params.len(),
+                locals: self.locals,
+                aliases: self.aliases,
+                ret: self.ret,
+                body: Vec::new(),
+            };
         }
         let body = self.block(&func.body);
         self.check_forgotten();
@@ -687,6 +716,7 @@ impl<'a> Checker<'a, '_> {
             locals: self.locals,
             aliases: self.aliases,
             ret: self.ret,
+            in_c: None,
             body,
         }
     }
@@ -963,7 +993,10 @@ impl<'a> Checker<'a, '_> {
                     StmtKind::SetElement { target, value }
                 }
             }
-            ast::StmtKind::Expr(expr) => StmtKind::Expr(self.statement_expr(expr)),
+            ast::StmtKind::Expr(expr) => match &expr.kind {
+                ast::ExprKind::Unsafe(block) => self.unsafe_stmt(block, stmt.span),
+                _ => StmtKind::Expr(self.statement_expr(expr)),
+            },
             ast::StmtKind::Return(value) => {
                 let want = Some(self.ret).filter(|&ret| ret != Type::Unit);
                 let value = value.as_ref().map(|v| {
@@ -1296,7 +1329,13 @@ impl<'a> Checker<'a, '_> {
                      as in `fn total(self)`",
                 );
             } else if self.is_function(&name.name) {
-                diag.message = format!("`{}` is a part of the language, not a value", name.name);
+                let is_in_c = self.signature(name).is_some_and(|(_, func)| func.in_c);
+                let what = if is_in_c {
+                    "in C"
+                } else {
+                    "a part of the language"
+                };
+                diag.message = format!("`{}` is {what}, not a value", name.name);
                 diag.label = "cannot be used here".to_string();
                 diag = diag.help(format!(
                     "to call the function, write `{}(...)`; {PASS_ON}",
@@ -1497,6 +1536,7 @@ impl<'a> Checker<'a, '_> {
                 return self.match_expr(value, arms, want, false, span);
             }
             ast::ExprKind::If(found) => return self.if_expr(found, want, span),
+            ast::ExprKind::Unsafe(block) => return self.unsafe_value(block, want, span),
             ast::ExprKind::Field { base, name } => {
                 if self.names_channel(base) {
                     return self.on_channel(name, None, want, span);
@@ -1940,6 +1980,13 @@ impl<'a> Checker<'a, '_> {
             );
             return error(expr.span);
         }
+        if let Type::Pointer(_) = expr.ty {
+            let message = format!("{} has no text form", self.types.name(expr.ty));
+            let diag = Diagnostic::new("E0322", expr.span, message, "cannot be shown");
+            self.diags
+                .push(diag.help("it is only the place of something that C has"));
+            return error(expr.span);
+        }
         if let Type::Func(_) = expr.ty {
             let message = format!("{} has no text form", self.types.name(expr.ty));
             let diag = Diagnostic::new("E0322", expr.span, message, "cannot be shown");
@@ -2150,9 +2197,14 @@ impl<'a> Checker<'a, '_> {
             }
             return error(span);
         };
+        let declared = Type::Struct(id);
+        if self.types.is_in_c(declared) {
+            let at = name.span();
+            self.types.check_known(declared, at, self.diags);
+            return error(span);
+        }
         let expected: Vec<Type> = self.types.structs[id].fields.iter().map(|f| f.ty).collect();
         let mut given: Vec<Option<Span>> = vec![None; expected.len()];
-        let declared = Type::Struct(id);
         let mut found = Found::new(self.types.own_params(declared));
         if let Some(want) = want {
             self.types.learn(declared, want, &mut found);

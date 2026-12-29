@@ -679,7 +679,7 @@ fn allowed(name: &str, value: &Spanned<DeValue>) -> Result<Vec<Effect>, Mistake>
         let Some(effect) = Effect::ALL.into_iter().find(|e| e.to_string() == given) else {
             let label = match given {
                 "run" => "not supported yet",
-                _ => "there are \"fs\", \"net\", \"sql\" and \"env\"",
+                _ => "there are \"fs\", \"net\", \"sql\", \"env\" and \"raw\"",
             };
             let message = "unknown effect".to_string();
             return Err((item.span(), message, label, None));

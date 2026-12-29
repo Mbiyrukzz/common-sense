@@ -51,11 +51,14 @@ pub fn lower(program: &hir::Program, layouts: &Layouts, func: &hir::Func) -> Bod
     let results = results.collect();
 
     lower.current = lower.new_block();
+    if let Some(place) = &func.in_c {
+        lower.call_c(func, place);
+    }
     for stmt in &func.body {
         lower.stmt(stmt);
         lower.reuse_temps(0, stmt.span);
     }
-    if func.ret == Type::Unit {
+    if func.ret == Type::Unit && func.in_c.is_none() {
         lower.end(Terminator::Return(lower.returned.clone()), func.name_span);
     }
     Body {
@@ -142,6 +145,10 @@ pub struct Lower<'a> {
 }
 
 impl Lower<'_> {
+    pub fn returned(&self) -> Vec<LocalId> {
+        self.returned.clone()
+    }
+
     pub fn new_block(&mut self) -> BlockId {
         self.blocks.push(Block {
             stmts: Vec::new(),

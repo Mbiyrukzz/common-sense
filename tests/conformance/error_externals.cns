@@ -1,0 +1,72 @@
+struct Plain { a: Int }
+struct Kept: Layout { a: Int32, b: Int32 }
+enum Kind { A, B }
+
+extern "m" {
+    type Window
+    type Window                   // expect-error: E0301
+    fn date(a: Date)              // expect-error: E0366
+    fn decimal(a: Decimal)        // expect-error: E0366
+    fn list(a: List<Int>)         // expect-error: E0366
+    fn bytes(a: List<UInt8>)      // expect-error: E0366
+    fn plain(a: Plain)            // expect-error: E0366
+    fn kind(a: Kind)              // expect-error: E0366
+    fn number(a: Option<Int>)     // expect-error: E0366
+    fn takes(a: take String)      // expect-error: E0366
+    fn text(a: mut String)        // expect-error: E0366
+    fn maybe(a: mut Option<Kept>) // expect-error: E0366
+    fn window(a: Window)          // expect-error: E0366
+    fn gives() -> Kept            // expect-error: E0366
+    fn array() -> Array<Int, 3>   // expect-error: E0366
+    fn call(a: fn(List<Int>))     // expect-error: E0366
+    fn back(a: fn(Int) -> String) // expect-error: E0366
+    fn change(a: fn(mut Int))
+    fn keep(a: Option<fn(take Int)>)         // expect-error: E0366
+    fn changed(a: mut fn(Int))               // expect-error: E0366
+    fn unknown(a: Nothing)                   // expect-error: E0304
+    fn sin(a: Float) -> Float
+    fn sin(a: Float) -> Float // expect-error: E0301
+    fn free()
+    fn count(a: mut Int32, kept: Kept)
+    fn open() -> Pointer<Window>
+}
+
+struct Holds { window: Window }                 // expect-error: E0366
+struct Points { a: Pointer<Window>, b: Pointer<UInt8>, c: Pointer<Kept>, d: Pointer<Pointer<Bool>> }
+struct Wrong { a: Pointer<Plain>, b: Pointer<String> } // expect-error: E0366 E0366
+struct Laid: Layout { a: Pointer<Window> }             // expect-error: E0365
+fn all<T>(a: Pointer<T>) {}                            // expect-error: E0366
+fn two(a: Pointer, b: Pointer<Int, Int>) {}            // expect-error: E0304 E0304
+fn some(a: List<Window>) {}                            // expect-error: E0366
+
+fn double(a: Float) -> Float { return a * 2.0 }
+
+const HALF = sin(0.5)             // expect-error: E0367
+const THIRD = unsafe { sin(0.3) } // expect-error: E0360
+
+fn use_them() {
+    print(sin(1.0))                         // expect-error: E0367
+    let a = unsafe { double(1.0) }          // expect-error: E0368
+    unsafe { print(double(1.0)) }           // expect-error: E0368
+    unsafe { unsafe { print(sin(1.0)) } }   // expect-error: E0368
+    let b = unsafe { let c = sin(1.0) }     // expect-error: E0329
+    let c = unsafe { sin("a") }             // expect-error: E0310
+    let d = unsafe { sin(1.0, 2.0) }        // expect-error: E0315
+    let e = sin                             // expect-error: E0311
+    let f: fn(Float) -> Float = sin         // expect-error: E0311
+    let g = Window {}                       // expect-error: E0366
+    let window = unsafe { open() }
+    print(window)                           // expect-error: E0322
+    print(window.a)                         // expect-error: E0316
+    let h: Pointer<Window> = 5              // expect-error: E0310
+    var n = 5
+    unsafe { count(mut n, Kept { a: 1, b: 2 }) } // expect-error: E0310
+    var m = to_int32(5)
+    unsafe { count(m, Kept { a: 1, b: 2 }) } // expect-error: E0319
+    unsafe { sin(1.0) }                      // no error: this is how a call for its result is ignored
+    let i = if a > b { unsafe { sin(1.0) } } else { 2.0 }
+    let j = [unsafe { sin(1.0) }, i]
+    print(j[0] + i)
+}
+
+fn main() { use_them() }

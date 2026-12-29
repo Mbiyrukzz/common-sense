@@ -50,7 +50,7 @@ fn changed(name: &str, copy: &str, change: impl Fn(&str, String) -> String) -> P
 #[test]
 fn their_tests_pass() {
     std::thread::scope(|scope| {
-        for name in ["site", "caves", "rooms"] {
+        for name in ["site", "caves", "rooms", "blocks"] {
             scope.spawn(move || {
                 let (code, out, err) = cns(&example(name), &["test"]);
                 assert_eq!((code, err.as_str()), (0, ""), "{name}: {out}");
@@ -193,6 +193,112 @@ fn rooms_with_a_mistake() {
         let (code, out, err) = cns(&dir, &["test", test]);
         assert!(
             code == 3 && out.contains("[R0021] Stopped: "),
+            "{name}: {out}{err}"
+        );
+    }
+}
+
+/// SDL draws a game without a window, and each cell has the colour that the rules say.
+#[test]
+fn a_game_in_pictures() {
+    let dir = changed("blocks", "blocks", |_, text| text);
+    std::fs::create_dir(dir.join("one")).unwrap();
+    std::fs::create_dir(dir.join("other")).unwrap();
+    let run = |folder: &str| cns(&dir, &["run", "--native", "--", "pictures", folder]);
+    let (code, out, err) = run("one");
+    if err.contains("there is no library `SDL3`") {
+        println!("not tested, as SDL 3 is not on this computer");
+        return;
+    }
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    let colors = std::fs::read_to_string(dir.join("src/draw.cns")).unwrap();
+    let colors: Vec<[u8; 3]> = colors
+        .lines()
+        .filter(|line| line.contains("sdl.Color { red"))
+        .map(|line| {
+            let parts = line.split(|c: char| !c.is_ascii_digit());
+            let parts: Vec<u8> = parts.filter_map(|part| part.parse().ok()).collect();
+            parts.try_into().unwrap()
+        })
+        .collect();
+    let [back, empty, shade, _, _, shapes @ ..] = &colors[..] else {
+        panic!("{colors:?}");
+    };
+    let mut seen = std::collections::BTreeSet::new();
+    let pictures: Vec<&str> = out.split_inclusive(" points\n").collect();
+    assert_eq!(pictures.len(), 5, "{out}");
+    for (number, rows) in (1..).zip(&pictures[1..]) {
+        let picture = std::fs::read(dir.join(format!("one/{number}.bmp"))).unwrap();
+        let color = |x: usize, y: usize| pixel(&picture, x, y);
+        assert_eq!(color(5, 5), *back);
+        for (y, row) in rows.lines().take(20).enumerate() {
+            for (x, cell) in row.chars().enumerate() {
+                let wanted = match cell {
+                    '.' => empty,
+                    '+' => shade,
+                    shape => &shapes[shape.to_digit(10).unwrap() as usize - 1],
+                };
+                let (left, top) = (20 + 28 * x, 20 + 28 * y);
+                for (x, y) in [(left, top), (left + 13, top + 13), (left + 26, top + 26)] {
+                    assert_eq!(color(x, y), *wanted, "{number}.bmp at {x}, {y}, {cell}");
+                }
+                assert_eq!(color(left + 27, top + 27), *back);
+                seen.insert(cell);
+            }
+        }
+    }
+    assert_eq!(seen.into_iter().collect::<String>(), "+.1234567");
+
+    // Whoever draws it again gets the same files.
+    assert_eq!(run("other").1, out);
+    for number in 1..=4 {
+        let read =
+            |folder: &str| std::fs::read(dir.join(format!("{folder}/{number}.bmp"))).unwrap();
+        assert!(read("one") == read("other"), "{number}.bmp");
+    }
+    let (code, _, err) = run("nowhere");
+    assert_eq!(code, 1);
+    assert!(err.starts_with("error: "), "{err}");
+}
+
+/// The colour in a file as Windows has them, with 24 bits for each and the lowest row first.
+fn pixel(picture: &[u8], x: usize, y: usize) -> [u8; 3] {
+    let number = |at: usize| u32::from_le_bytes(picture[at..at + 4].try_into().unwrap()) as usize;
+    assert_eq!((&picture[..2], picture[28]), (&b"BM"[..], 24));
+    let (start, width, height) = (number(10), number(18), number(22));
+    let row = (width * 3).next_multiple_of(4);
+    let at = start + (height - 1 - y) * row + 3 * x;
+    [picture[at + 2], picture[at + 1], picture[at]]
+}
+
+/// A thousand games find mistakes in the rules.
+#[test]
+fn blocks_with_a_mistake() {
+    for (name, from, to) in [
+        ("rows", "self.rows += full", "self.rows += 1"),
+        ("walls", "place.x >= WIDTH ||", "place.x > WIDTH ||"),
+        ("bag", "self.bag.len() == 0", "self.bag.len() < 2"),
+        (
+            "turns",
+            "for aside in [0, -1, 1, -2, 2]",
+            "for aside in [0, -1, 1]",
+        ),
+        (
+            "end",
+            "if self.is_over { return }\n        self.wait",
+            "self.wait",
+        ),
+    ] {
+        let dir = changed("blocks", &format!("blocks-{name}"), |place, text| {
+            if place != "src/rules.cns" {
+                return text;
+            }
+            assert_eq!(text.matches(from).count(), 1, "{from}");
+            text.replace(from, to)
+        });
+        let (code, out, err) = cns(&dir, &["test"]);
+        assert!(
+            code == 3 && out.contains("] Stopped: "),
             "{name}: {out}{err}"
         );
     }

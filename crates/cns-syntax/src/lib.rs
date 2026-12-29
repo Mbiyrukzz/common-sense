@@ -18,7 +18,7 @@ pub use modules::{
     ENTRY, Missing, Module, Package, Program, STD, STD_JSON, STD_LISTS, STD_SQL, Tests, Text,
     Wanted, is_std, load, load_with,
 };
-pub use parser::{only_the_variant, tests_in};
+pub use parser::{is_c_file, only_the_variant, tests_in};
 pub use source::{MAX_SOURCE, Source, Sources};
 pub use sql::Piece;
 
