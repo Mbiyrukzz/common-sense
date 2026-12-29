@@ -1,4 +1,4 @@
-//! Functions in C. Random programs get and give back values of all types that C and Common Sense share, and both
+//! Functions in C. Random programs get and give back values of all types that C and cns-lang share, and both
 //! sides look at each of them. The rest is about what can go wrong between the two.
 
 #[allow(dead_code)]
@@ -269,7 +269,7 @@ impl Programs {
         }
     }
 
-    /// Calls a function in Common Sense from C, and looks at what it gives.
+    /// Calls a function in cns-lang from C, and looks at what it gives.
     fn call_back(&self, at: usize, which: usize, name: &str, place: &str) -> String {
         let func = &self.backs[at][which];
         let mut text = format!("    if (!{name}) {{ wrong(\"{place}\"); }} else {{\n");

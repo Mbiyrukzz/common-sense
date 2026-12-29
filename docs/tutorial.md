@@ -4,7 +4,7 @@ You build a small service here: people sign up for events, and each event has on
 database, and has tests. On the way, two mistakes get into it. Many services have them, and they hardly ever show while you try things out.
 `cns test` finds both.
 
-You should know some other programming language, and have seen `select` and `insert` in SQL. You need to know nothing about Common Sense.
+You should know some other programming language, and have seen `select` and `insert` in SQL. You need to know nothing about cns-lang.
 
 | Step | | Minutes |
 |---|---|---|
@@ -38,7 +38,7 @@ cp target/release/cns ~/.local/bin/
 
 `cns --version` should now work in any folder. If it does not, add `~/.local/bin` to the variable `PATH`.
 
-For VS Code, there is the extension *Common Sense*. It shows mistakes while you type. Everything here also works without it.
+For VS Code, there is the extension *cns-lang*. It shows mistakes while you type. Everything here also works without it.
 
 ## 1. A project
 

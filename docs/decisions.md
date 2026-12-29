@@ -87,7 +87,7 @@ for maps.
 
 **Methods that change a List or Map are not marked at the call.** Their names say
 so, and there are only six: `push`, `insert`, `add`, `pop`, `remove` and `sort`. Methods written in
-Common Sense work the same way, so that `stack.push(1)` looks the same for every
+cns-lang work the same way, so that `stack.push(1)` looks the same for every
 type. The value before the dot is what the call is about, while a change to
 one of the arguments is easy to miss.
 
@@ -135,7 +135,7 @@ not in its callers, and changing a function's body cannot break them. This is wh
 what a type must be able to do has to be written down.
 
 **Six constraints, built in.** `Equal`, `Plain`, `Key`, `Sortable`, `Number` and `Text` cover what the
-operators do. A type written in Common Sense can have `Text`, by way of `to_string`.
+operators do. A type written in cns-lang can have `Text`, by way of `to_string`.
 Anything else is a trait.
 
 **A type says which traits it has.** Methods with the right names are not enough, because
@@ -566,7 +566,7 @@ number or a text. The words are those of Rust, as most people who meet them here
 
 **`match` compares only with what is always the same.** A name in a pattern stands for something new. If it could also be a variable to compare with, one could not see which of the two it is.
 
-**New methods of Lists are written in Common Sense.** `contains`, `slice`, `add` and `sort` for one's own types are in `std/lists`, which no program can import. So they are right for
+**New methods of Lists are written in cns-lang.** `contains`, `slice`, `add` and `sort` for one's own types are in `std/lists`, which no program can import. So they are right for
 native programs, simulated runs and all types from the start. A List of numbers still uses the sorting of the VM, which is 100 times as fast there.
 
 **`Sortable` on a struct is only for `sort`.** In a function with `T: Sortable`, values are copied and compared with `<`. If a struct could be a `T` there, both would need a second meaning. Whoever
@@ -706,6 +706,9 @@ they do, and compare each output. Without that, the first change of a message or
 
 **Its two mistakes are ones that people make by themselves.** Looking first and then writing is what everybody does by hand, and an answer that gets lost is easy to forget. The first one shows
 with any seed, as both requests come at the same moment, and the second one with one in forty. So readers see both: how a mistake is found, and why one try is not enough.
+
+**The name is cns-lang, and Common Sense in full.** It started as Common Sense only. But that is an everyday phrase, so a search finds everything else first. `cns-lang` is easy to find,
+and has the command `cns` and the ending `.cns` in it. Without the hyphen, it would read as slang.
 
 ## Next, in order
 

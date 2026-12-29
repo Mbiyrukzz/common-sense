@@ -1,7 +1,7 @@
 {
   "name": "common-sense",
-  "displayName": "Common Sense",
-  "description": "Colours, mistakes while typing, formatting and tests for the Common Sense language",
+  "displayName": "cns-lang",
+  "description": "Colours, mistakes while typing, formatting and tests for cns-lang, the Common Sense language",
   "version": "0.1.0",
   "publisher": "tylix",
   "license": "MIT OR Apache-2.0",
@@ -28,7 +28,7 @@
     "languages": [
       {
         "id": "cns",
-        "aliases": ["Common Sense", "cns"],
+        "aliases": ["cns-lang", "Common Sense", "cns"],
         "extensions": [".cns"],
         "configuration": "./language-configuration.json",
         "icon": { "light": "./icons/cns-light.svg", "dark": "./icons/cns.svg" }
@@ -49,7 +49,7 @@
       }
     ],
     "configuration": {
-      "title": "Common Sense",
+      "title": "cns-lang",
       "properties": {
         "commonSense.path": {
           "type": "string",
@@ -69,7 +69,7 @@
     "commands": [
       {
         "command": "commonSense.restart",
-        "category": "Common Sense",
+        "category": "cns-lang",
         "title": "Start cns again"
       }
     ]

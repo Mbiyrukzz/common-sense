@@ -234,7 +234,7 @@ read before it is there.
   real operating system, is a project for itself.
 - Functions that remember variables, threads, inline assembly, bit fields, and C functions with any number of values, such as `printf`.
 - Reading C headers. Whoever uses a library declares what they need of it.
-- Programs in C that use a library in Common Sense. This comes with Android, in 0.6.
+- Programs in C that use a library in cns-lang. This comes with Android, in 0.6.
 
 ## What I measured
 

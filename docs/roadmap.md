@@ -5,9 +5,9 @@
 
 ## What this is for
 
-Common Sense is a language for software that has to work: services, games, apps, and in the end operating systems. The worst mistakes
+cns-lang, the Common Sense language, is for software that has to work: services, games, apps, and in the end operating systems. The worst mistakes
 in all of these rarely show while programming. Two things happen at the same moment, an answer gets lost, or a package does something
-that nobody expected. **Common Sense finds such mistakes before others do, and can repeat each of them.**
+that nobody expected. **cns-lang finds such mistakes before others do, and can repeat each of them.**
 
 That is also the answer to why somebody should not simply use Rust, C++ or Zig. If we give it up to be a little faster, there is none.
 
@@ -203,7 +203,6 @@ These need a decision by the owner of the project.
 
 | Question | By | Suggestion |
 |---|---|---|
-| Is the name free? "Common sense" is hard to find in a search, and may belong to somebody as a brand | 0.4 | look into it before anything is public |
 | Who has a Mac, and which phone and TV do we test on? | 0.4, 0.6 | computers that can be rented for the Mac, real devices for the others |
 | Which service of our own runs on it first? | 0.7 | a small one that would not hurt if it stops |
 | Who does the security review, and who pays for it? | 1.0 | |

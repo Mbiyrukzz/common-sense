@@ -35,7 +35,7 @@ use crate::simulation::{SEED_TIME, Simulation};
 use crate::testing::{How, Seeds, Test};
 
 const USAGE: &str = "\
-Common Sense
+cns-lang, the Common Sense language
 
 Usage: cns <command> [file]
 

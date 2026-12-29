@@ -298,7 +298,7 @@ and that needs a design.
 
 **`std/http` has to be imported, `File` does not.** Many programs have a type `Request` of their own, and two of our
 own do. With `http.` in front, nothing gets in the way. It is also the first part of the standard library, and is
-written in Common Sense like any other module. Only the few functions that reach the network are part of the VM.
+written in cns-lang like any other module. Only the few functions that reach the network are part of the VM.
 
 **`is` and `part`, not a table of routes.** Functions are no values, so a table could not say what to call. Methods
 and paths in an `if` can be read from top to bottom, and the first that fits counts. Shorter would be a `match` with

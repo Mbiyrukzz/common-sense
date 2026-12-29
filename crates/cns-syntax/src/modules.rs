@@ -198,7 +198,7 @@ struct Loader<'a> {
     needs_sql: bool,
     /// Whether one has something to do with `ToJson` or `FromJson`.
     needs_json: bool,
-    /// Whether one may use a method of Lists that is written in Common Sense.
+    /// Whether one may use a method of Lists that is written in cns-lang.
     needs_lists: bool,
     diags: Vec<Diagnostic>,
 }

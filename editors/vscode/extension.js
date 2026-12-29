@@ -51,7 +51,7 @@ async function start() {
   }
   client = new LanguageClient(
     "commonSense",
-    "Common Sense",
+    "cns-lang",
     { command: program(), args: ["lsp"], options: { cwd: os.homedir() } },
     {
       documentSelector: [

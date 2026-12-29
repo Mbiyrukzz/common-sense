@@ -1,4 +1,4 @@
-// What Lists can do that is written in Common Sense itself. The compiler calls these functions
+// What Lists can do that is written in cns-lang itself. The compiler calls these functions
 // for the methods with the same names, and a program cannot import this file.
 
 // What a type has that is `Sortable`.

@@ -1,6 +1,6 @@
-# Common Sense
+# cns-lang
 
-This is a preview of `cns`, the command for the language Common Sense. Anything can still change, so it is for trying things out, and
+This is a preview of `cns`, the command for cns-lang, the Common Sense language. Anything can still change, so it is for trying things out, and
 not for what others rely on.
 
 | File | For |
@@ -44,5 +44,5 @@ The [tutorial](https://github.com/Mbiyrukzz/common-sense/blob/HEAD/docs/tutorial
 
 ## Licences
 
-Common Sense is under the MIT licence or the Apache License 2.0, whichever you prefer. The folder `licences` has those of the
+cns-lang is under the MIT licence or the Apache License 2.0, whichever you prefer. The folder `licences` has those of the
 libraries in it. A native program contains `cns-runtime` and some of these libraries. If you give one to others, `LICENSE-MIT` and that folder have to go along.

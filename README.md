@@ -1,6 +1,6 @@
-# Common Sense
+# cns-lang
 
-A statically typed backend language with its own compiler, bytecode and virtual
+cns-lang, the Common Sense language, is a statically typed backend language with its own compiler, bytecode and virtual
 machine. This is version 0.1: a thin but complete path from source to execution.
 
 ```
@@ -156,7 +156,7 @@ needs a higher version in `Cargo.toml`.
 
 ## Licence
 
-Common Sense is under the [MIT licence](LICENSE-MIT) or the [Apache License 2.0](LICENSE-APACHE), whichever you prefer.
+cns-lang is under the [MIT licence](LICENSE-MIT) or the [Apache License 2.0](LICENSE-APACHE), whichever you prefer.
 
 What you write in it is yours. A native program also contains `cns-runtime` and the libraries that this uses, and for these parts,
 their licences apply.

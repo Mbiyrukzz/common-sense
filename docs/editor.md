@@ -1,4 +1,4 @@
-# Common Sense in an editor
+# cns-lang in an editor
 
 *Status: implemented. How to install it is in [its own readme](../editors/vscode/README.md).*
 
@@ -6,7 +6,7 @@ Without an extension, mistakes only appear when somebody runs `cns check` in a t
 
 ## What it does
 
-- **Colours**, also for the SQL in `sql"..."`, the code in `${...}`, and Common Sense in Markdown files.
+- **Colours**, also for the SQL in `sql"..."`, the code in `${...}`, and cns-lang in Markdown files.
 - **Mistakes while typing.** They have the same code, message and help as in `cns check`, and are underlined where they are. Other places that explain a mistake can be
   opened with a click. It is about the whole project: if a function gets another parameter, the files that call it turn red too, also closed ones.
 - **Formatting** as with `cns fmt`, whenever a file is saved.

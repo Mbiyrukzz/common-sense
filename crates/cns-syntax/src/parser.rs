@@ -390,7 +390,7 @@ impl<'t> Parser<'t, '_> {
             return self.fail(wrong(
                 "this function is in C",
                 "has a body here",
-                "functions in Common Sense go outside of `extern`",
+                "functions in cns-lang go outside of `extern`",
             ));
         }
         func.library = Some(library.clone());
@@ -1838,13 +1838,13 @@ pub fn is_c_file(name: &str) -> bool {
 fn word_help(word: &str) -> Option<String> {
     if word == "async" || word == "await" {
         return Some(format!(
-            "Common Sense has no `{word}`: any function may wait, and only its own task is paused; \
+            "cns-lang has no `{word}`: any function may wait, and only its own task is paused; \
              to run a call next to others, write `spawn` before it"
         ));
     }
     if word == "impl" {
         return Some(
-            "Common Sense has no `impl`: methods go inside the type, and its traits after its \
+            "cns-lang has no `impl`: methods go inside the type, and its traits after its \
              name, as in `struct User: Storable { ... }`"
                 .to_string(),
         );

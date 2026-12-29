@@ -1,6 +1,6 @@
-# Common Sense for VS Code
+# cns-lang for VS Code
 
-For `.cns` files of the [Common Sense](https://github.com/Mbiyrukzz/common-sense) language:
+For `.cns` files of [cns-lang](https://github.com/Mbiyrukzz/common-sense), the Common Sense language:
 
 - colours, also for SQL in `sql"..."` and for code in Markdown,
 - mistakes while you type, in the whole project,
@@ -24,4 +24,4 @@ To save files without formatting them:
 "[cns]": { "editor.formatOnSave": false }
 ```
 
-After an update of `cns`, use the command *Common Sense: Start cns again*, or start VS Code again.
+After an update of `cns`, use the command *cns-lang: Start cns again*, or start VS Code again.
