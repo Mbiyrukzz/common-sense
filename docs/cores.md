@@ -1,6 +1,6 @@
 # Several cores
 
-*Status: approved. The [steps](#steps) say what is implemented.*
+*Status: implemented. All [steps](#steps) are done.*
 
 Until version 0.5, a native program ran its tasks on one core, however many the computer has. Version 0.6 of the [roadmap](roadmap.md#06-more-systems-and-all-cores) begins with the
 others. This document says what changes for programs, how it works, and in which order to build it. [Choices](#choices) gives the reasons.
@@ -56,7 +56,7 @@ This depends on what it does. I measured how long each thread of a native servic
 | Answers with a little JSON | 11 µs | 43 µs |
 | Also calculates 100,000 rounds of a loop | 552 µs | 58 µs |
 
-So with four real cores, I expect the second one to answer about three times as many requests. The first one gains nothing from this, as it spends its time in the network. What came of it is [below](#what-i-measured).
+So with four real cores, I expect the second one to answer about three times as many requests. I expected that the first one gains nothing from this, as it spends its time in the network. What came of it is [below](#what-i-measured).
 
 ## How it works
 
@@ -97,6 +97,10 @@ If `main` can get to C, only the first thread may run it. So that thread never w
 
 **What comes from outside rings a bell.** Requests, answers, results of queries and lines of the input come from threads of the library. They put what they have in a list and ring. If a thread of the program has nothing to do, it listens to the bell, and one is enough. If all are
 busy, each looks at the end of its turn whether somebody has rung.
+
+**The connections of a service have several threads,** half as many as there are cores, and at most 8. The first one accepts all connections and gives each to one of them, where it stays. A thread gets 64 before the next one gets any,
+and after that, a new one goes to the thread that has the fewest. So a small service has one thread for them, as before. They share the limits: 10,000 connections and 256 MB of requests and responses. If there are too many connections, the one that was not used for the
+longest time has to go, whichever thread has it. And Ctrl-C reaches the first thread, which tells the others. Once none of them reads another request, `serve` returns.
 
 **If the time for a request is up,** its tasks are stopped, and they can be on any core just then. The thread that notices it waits until they are, answers with a 503, and frees what they had.
 
@@ -192,7 +196,21 @@ Since then, the fourth step is built. This is how many requests the two services
 | Answers with a little JSON, one client | 6,600 | 6,700 |
 | The same, three clients | 10,900 | 11,700 |
 
-In the last line, the thread for the network works for half of the time, and everything else goes to the clients and to the system. So it is not the limit here. It takes 47 µs for each answer, so it would be from about 20,000 answers per second on.
+From the last line, I had concluded that one thread for the network takes 47 µs for each answer, and is enough up to about 20,000 answers per second. That was wrong. The program that asked, `ab`, took most of the computer for itself. With one that takes less,
+the same service answers five times as many. The more there are at once, the less each of them costs the network, down to 11 µs. But then its thread is what limits such a service.
+
+So the fifth step gave the network more than one thread. This is what one of these services answers per second, on two cores with one or two threads for the network:
+
+| | One thread | Now |
+|---|---|---|
+| A little JSON, 1 connection | 20,400 | 20,000 |
+| The same, 32 connections | 62,000 | 62,200 |
+| The same, 128 connections | 63,800 | 84,300 |
+| The same, 512 connections | 60,100 | 80,600 |
+| Also calculates 100,000 rounds of a loop, 64 connections | 6,000 | 6,200 |
+| The same, 256 connections | 5,500 | 5,300 |
+
+So a service that only answers with a little JSON gains a third, once there are many connections. The differences in the other lines are chance, except for the last one, which may lose up to 4%: there, the second thread takes some time from the tasks, and has little to do.
 
 ## Choices
 
@@ -232,7 +250,8 @@ Each is finished with its tests and a part in the language reference before the 
    I planted 31 mistakes. The tests notice 26. Four of the others skip something that happens a second time anyway, and one only makes programs slower. Nine were missed at first, and led to three more tests and to larger ones. These found two mistakes of mine. If several
    tasks of a request failed at the same moment, each error was reported. And a report could look for the tasks that had started the one with the error when another core had just stopped and freed them. A third one was in the plan: a task that waited for a slow file could keep the first thread
    from `main`.
-5. **The network in several threads,** if step 4 shows that it is the limit. It is not, on this laptop: see [What I measured](#what-i-measured). So this can wait until somebody has a service that needs it. *Test:* a service that only answers with a little JSON answers more requests than now.
+5. **The network in several threads.** *Done.* *Test:* a service that only answers with a little JSON answers more requests than before, see [What I measured](#what-i-measured). And the tests of the server pass once with each connection in another thread than the one before.
+   I planted 23 mistakes. The tests notice 20. Two of the others only make programs a little slower. With the third, one connection too many is counted if a service ends at the moment when it gets one. Three were missed at first, and led to better tests.
 
 ## Not known yet
 

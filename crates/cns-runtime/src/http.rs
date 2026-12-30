@@ -10,7 +10,7 @@ use cns_vm::schedule::Waits;
 use cns_vm::text::{MakeList, MakeText};
 use cns_vm::{Headers, Request, Response, SimulatedNetwork, TrapKind, http};
 
-use crate::clock::{is_simulated, seed, with_clock};
+use crate::clock::{is_simulated, seed, threads, with_clock};
 use crate::objects::{
     Blob, Item, Items, List, ListKind, MAX_TEXT, New, NewList, Own, Str, Text, for_c,
 };
@@ -88,7 +88,7 @@ fn now() -> i64 {
 /// Lets the program use the network of this computer.
 #[unsafe(no_mangle)]
 pub extern "C-unwind" fn cns_use_network() {
-    let network = RealNetwork::new();
+    let network = RealNetwork::new(threads());
     use_events(network.events());
     with(|tasks| tasks.network = Box::new(network));
 }

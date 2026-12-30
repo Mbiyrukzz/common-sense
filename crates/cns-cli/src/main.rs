@@ -238,7 +238,7 @@ fn command(args: &[String]) -> Result<(), Failure> {
                 (None, Some(_)) => simulation.show(seed),
                 (None, None) => {
                     let clock = &RealClock::start();
-                    let network = &RealNetwork::new();
+                    let network = &RealNetwork::new(1);
                     let files = Rc::<OpenFiles>::default();
                     let databases = RealDatabases::new(
                         Rc::clone(&files),

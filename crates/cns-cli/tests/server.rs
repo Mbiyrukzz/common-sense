@@ -1057,6 +1057,42 @@ fn stopping_finishes_what_has_begun() {
     assert_eq!(ended.err, hint);
 }
 
+/// Enough of them for several threads, if the program has them.
+#[test]
+fn stopping_with_many_connections() {
+    let server = Server::start("stopping_many", &shop(30_000));
+    let kinds: [&[u8]; 3] = [
+        b"",
+        b"GET /sleep/600 HTTP/1.1\r\nhost: a\r\n\r\n",
+        b"POST /size HTTP/1.1\r\nhost: a\r\ncontent-le",
+    ];
+    let mut clients: Vec<TcpStream> = (0..90).map(|_| server.connect()).collect();
+    for (i, client) in clients.iter_mut().enumerate() {
+        client.write_all(kinds[i % 3]).unwrap();
+    }
+    std::thread::sleep(Duration::from_millis(200));
+    server.signal("-TERM");
+    let of_kind = |kind: usize| clients.iter().skip(kind).step_by(3);
+    of_kind(0).for_each(|client| Answers::new(client).end());
+    for mut begun in of_kind(2) {
+        begun.write_all(b"ngth: 3\r\n\r\nabc").unwrap();
+    }
+    for (kind, wanted) in [(2, "3"), (1, "slow")] {
+        for client in of_kind(kind) {
+            let mut answers = Answers::new(client);
+            let answer = answers.next(false).unwrap();
+            assert_eq!(answer.header("connection"), Some("close"));
+            assert_eq!(answer.body, wanted);
+            answers.end();
+        }
+    }
+    let ended = server.end();
+    assert_eq!(ended.status.code(), Some(0));
+    assert_eq!(ended.out, "answered 60\nthen 0\n");
+    let hint = "Finishing the last requests. Ctrl-C again ends the program at once\n";
+    assert_eq!(ended.err, hint);
+}
+
 /// Even if the server had no time to look at it.
 #[test]
 fn what_arrived_before_the_signal_is_answered() {

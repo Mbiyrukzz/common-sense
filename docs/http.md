@@ -344,7 +344,8 @@ what is in `keep_stock`.
 
 - The services have a thread of their own, next to that of the VM. It accepts connections, reads whole requests, and
   writes responses. The VM gets requests through a queue, and sleeps there until something arrives or the next alarm
-  is due. So a calculation that takes long does not keep the network waiting, nor the other way round.
+  is due. So a calculation that takes long does not keep the network waiting, nor the other way round. Native programs, which run
+  on all cores, can have [several such threads](cores.md#how-it-works).
 - I tried four ways on a laptop with four cores, with 64 connections and 20 µs of work in the VM for each request:
 
   | | Requests per second | With 10,000 idle connections | Crates |

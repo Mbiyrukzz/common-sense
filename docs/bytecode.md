@@ -86,7 +86,7 @@ The instruction set is defined in one table in
   files, and a `Network`. `cns` has two of the disks: one for the files of the computer, and one that keeps changes in
   memory. There are also two networks. `SimulatedNetwork` consists of the servers of the program. The real one has a thread for
   services in `crates/cns-system/src/server.rs`, which gives whole requests to the VM and gets whole responses, and one for
-  sending in `client.rs`.
+  sending in `client.rs`. In a native program, there can be several for services.
 - Databases are behind `Host` too, as `Databases`. The VM only hands over queries, as texts with values between them, and
   makes objects out of the rows. SQLite is in `crates/cns-system/src/sqlite.rs`, and `sql.rs` there knows how each kind of
   database wants to get a query.

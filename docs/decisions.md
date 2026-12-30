@@ -735,6 +735,12 @@ schedulers often go wrong. It also means that nothing has to be said about the o
 
 **A thread that has nothing to do listens, and not one that does only that.** A thread of its own for what comes from outside would have to wake another one for each request, which takes longer than a small answer.
 
+**The network has several threads, but the first one accepts everybody.** The system could also divide new connections among them (`SO_REUSEPORT`). But it does so by chance, so one thread can get most of them, and those that wait
+are lost when one listener ends. Another program could also take the same port without an error. With one that accepts, there is also only one that decides who has to go if there are too many, and only one that gets Ctrl-C.
+
+**A thread for the network gets 64 connections before the next one gets any,** and there are half as many as cores. One thread is faster with few connections than several, as it does more each time that it wakes. My first version had one for each core, with 16 connections. A service that calculates
+a lot answered 8% fewer requests with that, as these threads took the cores from its tasks without having much to do. A thread could also only get help once it is busy. But then connections would have to move from one to another, and the simple rule does nearly as well.
+
 ## Next, in order
 
 The [roadmap](roadmap.md) has the goals and the order. The first step for [native programs](native.md) showed that they
@@ -749,4 +755,4 @@ folders, errors of another type, more ways to choose, more for Lists, and small 
 try it. 0.5 has started with constants, as the size of an array will be one, with functions as values, and with small numbers, `Float32` and
 operations on bits. `Bytes` came next, for files, HTTP and databases, and then arrays, and structs whose layout in memory is fixed. Now native
 programs can call C, and `examples/blocks` is a small game in a window. Raw memory is there too, and the VM checks each access to it. Programs without a system start
-in QEMU, and `examples/tiny` is a small kernel. With that, 0.5 is done. 0.6 has started with [several cores](cores.md#steps).
+in QEMU, and `examples/tiny` is a small kernel. With that, 0.5 is done. 0.6 has started with [several cores](cores.md#steps), which is done as well.

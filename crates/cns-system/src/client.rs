@@ -11,17 +11,16 @@ use std::io::{self, BufRead, ErrorKind, Read, Write};
 use std::net::{SocketAddr, ToSocketAddrs};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, Sender};
 use std::time::{Duration, Instant};
 
 use cns_vm::{Address, Event, Response, SendError};
 use mio::net::TcpStream;
-use mio::{Events, Interest, Poll, Token, Waker};
+use mio::{Events, Interest, Poll, Token};
 use rustls::ClientConnection;
 
 use crate::events::ToProgram;
 use crate::http1::{Answers, Wrong};
-use crate::network::{LOOKUP_FILES, ORDERS, has_room, plain_host};
+use crate::network::{Caller, LOOKUP_FILES, ORDERS, Orders, has_room, plain_host};
 use crate::tls;
 
 /// What the thread has to do.
@@ -109,9 +108,9 @@ const TURN: usize = 32;
 
 pub struct Thread {
     poll: Poll,
-    orders: Receiver<Order>,
+    orders: Orders<Order>,
     /// For the threads that look something up.
-    to_self: (Sender<Order>, Arc<Waker>),
+    to_self: Caller<Order>,
     events: ToProgram,
     /// The requests that wait until somebody has looked up their place.
     lookups: HashMap<Address, Vec<Sending>>,
@@ -238,8 +237,8 @@ enum Got {
 impl Thread {
     pub fn new(
         poll: Poll,
-        orders: Receiver<Order>,
-        to_self: (Sender<Order>, Arc<Waker>),
+        orders: Orders<Order>,
+        to_self: Caller<Order>,
         events: ToProgram,
     ) -> Thread {
         Thread {
@@ -291,7 +290,8 @@ impl Thread {
                     self.look_at_try(token);
                 }
             }
-            while let Ok(order) = self.orders.try_recv() {
+            self.orders.hear();
+            while let Some(order) = self.orders.next() {
                 match order {
                     Order::Send(request) => self.send(request),
                     Order::HangUp(id) => self.hang_up(id),
@@ -420,7 +420,7 @@ impl Thread {
             if !self.lookups.contains_key(&to) {
                 continue;
             }
-            let (orders, waker) = self.to_self.clone();
+            let to_self = self.to_self.clone();
             let place = to.clone();
             let named = std::thread::Builder::new().name("lookup".to_string());
             let started = named.spawn(move || {
@@ -430,8 +430,7 @@ impl Thread {
                     Err(why) => Found::Nothing(why),
                 };
                 // Nobody waits for this if the program has just ended.
-                let _ = orders.send(Order::Found(place, found));
-                let _ = waker.wake();
+                to_self.order(Order::Found(place, found));
             });
             match started {
                 Ok(_) => self.looking += 1,

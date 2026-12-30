@@ -864,7 +864,8 @@ fn a_signal_ends_a_busy_server_in_order() {
         assert!(line.starts_with("Listening"), "{line}");
         let answered = AtomicUsize::new(0);
         std::thread::scope(|scope| {
-            for _ in 0..8 {
+            // Only with many, several threads have connections.
+            for _ in 0..[8, 90][i % 2] {
                 scope.spawn(|| {
                     while let Some(status) = ask(port) {
                         assert_eq!(status, "200");
