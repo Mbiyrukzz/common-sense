@@ -10,7 +10,7 @@ set -eu
 cd "$(dirname "$0")/../.."
 podman image exists cns-arm || podman build -t cns-arm tests/arm
 mkdir -p target/arm
-[ $# -gt 0 ] || set -- --no-fail-fast --test native --test native_tasks --test native_threads --test native_outside \
+[ $# -gt 0 ] || set -- --no-fail-fast --test native --test native_tasks --test native_threads --test native_threads_outside --test native_outside \
     --test native_server --test native_client --test native_real_databases --test conformance \
     -- --skip what_can_go_wrong_when_building --skip the_server_of_python
 

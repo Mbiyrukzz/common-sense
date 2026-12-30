@@ -40,6 +40,7 @@ use cns_vm::text::MakeText;
 use cns_vm::{Exit, Pos, TrapKind, answering, append_float, call_lines, float_order, place};
 
 use crate::objects::{MAX_TEXT, New, Str, Text, for_c};
+use crate::tasks::WorksFor;
 
 /// How much memory the calls of a program can take up. Only what is used counts.
 const STACK: usize = 256 << 20;
@@ -134,17 +135,21 @@ unsafe extern "C-unwind" {
 static HASHES: LazyLock<RandomState> = LazyLock::new(RandomState::new);
 
 /// The active calls from this one on as lines of a report, innermost first. After those of a task
-/// come the ones that led to it.
+/// come the ones that led to it, if this is `whole`.
 ///
 /// # Safety
-/// This has to be a frame of a call that is still active, or nothing.
-unsafe fn trace(top: *const Frame) -> Vec<String> {
+/// This has to be a frame of a call that is still active, or nothing. If it is `whole`, nobody may have stopped the task.
+unsafe fn trace(top: *const Frame, whole: bool) -> Vec<String> {
     // SAFETY: the compiler ends each name with a zero, and none is ever freed.
     let text = |chars: *const c_char| unsafe { CStr::from_ptr(chars) }.to_string_lossy();
     // SAFETY: a frame is on the stack as long as its function is active, and those further up are
-    // active for even longer. So is the function that started a task.
+    // active for even longer. So is the function that started a task, until that is stopped.
     let calls = unsafe {
-        let frames = std::iter::successors(top.as_ref(), |frame| frame.up.as_ref());
+        let above = |frame: &&Frame| match whole || frame.at & STARTED == 0 {
+            true => frame.up.as_ref(),
+            false => None,
+        };
+        let frames = std::iter::successors(top.as_ref(), above);
         frames.map(|frame| (&*frame.function, frame.at))
     };
     // Calls inside of the standard library are left out, but not that a task was started there.
@@ -194,24 +199,51 @@ fn be_last() {
 /// Stops the program because of an error, or only the request that the current task answers. Then
 /// this unwinds the stack. No table of tasks or objects may be in use, as this needs it.
 fn stop(kind: TrapKind) -> ! {
-    be_last();
-    // SAFETY: C keeps this up to date.
-    let mut lines = unsafe { trace(here().top) };
     // The other tasks would fail with the same.
     let is_for_all = matches!(
         kind,
         TrapKind::Stuck | TrapKind::BudgetSpent | TrapKind::Output(_)
     );
-    let request = tasks::request();
     // C does not know how to end its calls.
     let is_in_c = here().in_c != 0;
+    // While this has the lock, no other thread can stop the task. So those that have led to it are still there.
+    let lock = tasks::Lock::take();
+    let works_for = tasks::works_for();
+    let is_stopped = matches!(works_for, WorksFor::Nobody);
+    if is_stopped && !is_in_c {
+        // Whoever stopped it was first, so this has never happened.
+        drop(lock);
+        fail()
+    }
+    // SAFETY: C keeps this up to date.
+    let mut lines = unsafe { trace(here().top, !is_stopped) };
+    let request = match works_for {
+        WorksFor::Request(request) => Some(request),
+        WorksFor::Program | WorksFor::Nobody => None,
+    };
     let goes_on = request.is_some() && !is_for_all && !is_in_c && clock::goes_on();
+    // Of several that work for a request, only the first one is reported.
+    let is_first = !goes_on || tasks::fails_first();
+    drop(lock);
+    if !is_first {
+        fail()
+    }
+    if !goes_on {
+        be_last();
+    }
     lines.extend(request.map(|request| answering(&request, goes_on)));
     report(&kind, lines);
     if goes_on {
-        resume_unwind(Box::new(Failed));
+        fail()
     }
     leave(3)
+}
+
+/// Ends the calls of the current task. The rest is up to C, see `cns_fails`.
+fn fail() -> ! {
+    // C can have the lock, and does not go on where it has it.
+    tasks::leave_to_others();
+    resume_unwind(Box::new(Failed))
 }
 
 /// Says why something was stopped.
@@ -398,8 +430,11 @@ pub extern "C-unwind" fn cns_no_memory() -> ! {
 #[unsafe(no_mangle)]
 pub extern "C-unwind" fn cns_no_memory_at_all() -> ! {
     be_last();
+    let lock = tasks::Lock::take();
     // SAFETY: as in `stop`.
-    report(&TrapKind::OutOfMemory, unsafe { trace(here().top) });
+    let lines = unsafe { trace(here().top, !tasks::is_stopped()) };
+    drop(lock);
+    report(&TrapKind::OutOfMemory, lines);
     leave(3)
 }
 

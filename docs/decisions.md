@@ -731,6 +731,10 @@ schedulers often go wrong. It also means that nothing has to be said about the o
 
 **Only one thread is woken at a time.** If there is still more to do when it comes, it wakes the next one. Waking all at once made tiny tasks 30% slower, as most of them came too late to get anything.
 
+**Files can be read together, but are changed alone.** One lock for all of them is simple, and nobody sees half of a file. If two tasks write two files, one of them waits, which only matters for programs that write all the time.
+
+**A thread that has nothing to do listens, and not one that does only that.** A thread of its own for what comes from outside would have to wake another one for each request, which takes longer than a small answer.
+
 ## Next, in order
 
 The [roadmap](roadmap.md) has the goals and the order. The first step for [native programs](native.md) showed that they

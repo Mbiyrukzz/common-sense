@@ -734,7 +734,8 @@ enum FileError {
   there is, the program stops with R0010.
 - `Ok` means that the system has all of it. If the power fails right afterwards, it can still be lost. After an `Err`,
   a part may have been written.
-- While a file is used, all tasks wait. So a task that is stopped has either not started to write or is done.
+- With `cns run`, all tasks wait while a file is used. In a native program, the others go on, but nobody finds half of what somebody else writes there. In both, a task that is
+  stopped has either not started to write or is done.
 - If two tasks read the same file and then write it, one can undo what the other did.
   [`--seeds`](#finding-mistakes-in-the-order) finds such mistakes.
 
@@ -1818,8 +1819,9 @@ fn main() {
 - Tasks that can get to [C](#calls-to-c) or [raw memory](#raw-memory) take turns on the first core, as `main` does then. The others run next to them. The compiler finds out by itself which ones those are, and
   `cns effects` shows why.
 - If the memory reaches its limit, [R0010](#stopping) can come earlier than on one core, by at most 1 MB for each core.
-- Programs that use HTTP, databases, files or the input, and those [without a system](#programs-without-a-system), still have one core. All but the last are the
-  [next step](cores.md#steps).
+- Each request to a [server](#http) is a task, so a server answers on all cores. Several tasks can read [files](#files) at the same moment, and whoever changes one is alone with
+  that. While a task waits for a file, a query or a line of the input, the others go on.
+- Programs [without a system](#programs-without-a-system) have one core.
 
 On Linux, `taskset -c 0 ./program` gives a program only one core. Then its tasks take turns in the same order as with `cns run`.
 

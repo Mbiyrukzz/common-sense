@@ -42,11 +42,13 @@ pub fn goes_on() -> bool {
 }
 
 /// How many threads are to run tasks: one for each core that this program may use. A simulated run has a clock that moves
-/// if all tasks wait, so there it is one.
+/// if all tasks wait, so there it is always one.
 pub fn threads() -> usize {
     let cores = || std::thread::available_parallelism().map_or(1, usize::from);
-    let usual = || if is_simulated() { 1 } else { cores() };
-    simulated().threads.unwrap_or_else(usual)
+    match is_simulated() {
+        true => 1,
+        false => simulated().threads.unwrap_or_else(cores),
+    }
 }
 
 pub fn with_clock<T>(look: impl FnOnce(&dyn Clock) -> T) -> T {

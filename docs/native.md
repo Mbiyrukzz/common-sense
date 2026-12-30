@@ -181,9 +181,10 @@ longer true, so finding such mistakes is a part of each step:
   all of them are.
   For HTTP and databases, there were 47, and 19 were not noticed at first. Eight of these change what a program does, such as a transaction that stays open if
   there is no memory for its link. Now all eight are noticed. The other eleven only cost some memory for a moment, or change nothing.
-  For several cores, there were 49, see [the steps](cores.md#steps). All that can do harm are noticed.
+  For several cores, there were 80, see [the steps](cores.md#steps). All that can do harm are noticed.
 - **Several threads are tested with programs that must give one result.** Random ones start tasks, send, wait and cancel in all ways, and compare what comes out with what has to.
   GCC watches some of them, and reports if two threads use the same place without a lock. See [Several cores](cores.md#how-to-trust-it).
+  Others have a server and all who ask it in one program, with requests that fail in each way, or move money between accounts, or write files that others read just then, and count whatever is wrong.
 - **The tests of the real server, the client and real databases run twice,** the second time with native programs. This includes 10,000
   connections, clients that send nonsense or go away, and programs that are killed while they change a database.
 - **Memory runs out everywhere.** A service does a bit of everything for each request, while the program holds more and more memory. So at some

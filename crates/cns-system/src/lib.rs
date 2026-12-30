@@ -7,6 +7,7 @@ mod client;
 mod clock;
 pub mod databases;
 pub mod disk;
+pub mod events;
 pub mod files;
 mod hints;
 pub mod http1;

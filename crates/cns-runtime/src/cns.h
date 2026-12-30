@@ -74,6 +74,9 @@ typedef struct {
 
 /* Calls another thread for them. */
 void cns_call_for_others(cns_here *me);
+/* The same before something of the library that can take long, also if nobody else looks at the clock and at what happens
+   outside. If other tasks need the first thread, this one goes on in another. So it can be stopped here. */
+void cns_takes_long(cns_here *me);
 
 /* That of the task that runs in this thread, for whoever does not get it, or 0 if this is not a thread of
    the program. */
@@ -632,8 +635,8 @@ extern cns_task cns_main;
 
 /* Lets the others have their turns, before a step that needs this much. */
 bool cns_end_turn(cns_here *me, int64_t needs);
-/* Lets them have their turns after a function has said that this task has to wait. */
-bool cns_go_on(cns_here *me);
+/* Lets them have their turns after a function of the library has said that this task has to wait. */
+bool cns_wait_outside(cns_here *me);
 
 static inline bool cns_steps(cns_here *me, int64_t count) {
     me->turn -= count;

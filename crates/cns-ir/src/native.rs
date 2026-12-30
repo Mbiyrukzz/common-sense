@@ -278,8 +278,7 @@ fn start(all: &All, func: FuncId, limits: NativeLimits, uses: &Uses) -> String {
             true => "CNS_STACK_FOR_C",
             false => "CNS_STACK",
         };
-        // What comes from outside only arrives in one thread so far, and so does what has been read from a file.
-        let is_free = all.marks() && uses.outside.is_empty() && !uses.files;
+        let is_free = all.marks();
         line!(out, "    cns_start_tasks({tasks}, {stack}, {is_free});");
         if is_free && !all.stays.contains(&func) {
             line!(out, "    cns_free_main();");
@@ -2024,10 +2023,18 @@ impl Emitter<'_, '_> {
             given.push(format!("{any}&r{i}"));
         }
         let call = format!("{name}({})", given.join(", "));
+        if func.effects().contains(&Effect::Files) && self.file.all.marks() {
+            // The disk can be slow.
+            line!(self.out, "    cns_takes_long(cns_me);");
+            self.unless_stopped();
+        }
         if func.can_wait() {
             line!(self.out, "    do {{");
             self.steps("1");
-            line!(self.out, "    }} while ({call} && !cns_go_on(cns_me));");
+            line!(
+                self.out,
+                "    }} while ({call} && !cns_wait_outside(cns_me));"
+            );
             self.unless_stopped();
         } else {
             line!(self.out, "    {call};");

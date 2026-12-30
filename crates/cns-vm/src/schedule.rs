@@ -141,6 +141,8 @@ pub struct Schedule<T> {
     ready: VecDeque<TaskId>,
     /// The same for those that only the first thread may run, if there are several.
     staying: Option<VecDeque<TaskId>>,
+    /// The same for those that the first thread must not take, as they would hold it up.
+    leaving: VecDeque<TaskId>,
     /// Who gets a turn before all others, and how long that is.
     next: Option<(TaskId, u64)>,
     /// How long the turn is that was just given to somebody like that.
@@ -166,6 +168,7 @@ impl<T> Schedule<T> {
             free: Vec::new(),
             ready: VecDeque::new(),
             staying: None,
+            leaving: VecDeque::new(),
             next: None,
             fixed: None,
             changes: 0,
@@ -201,7 +204,7 @@ impl<T> Schedule<T> {
     /// How many are in the queues: for any thread, and only for the first one. Some of them can have been cancelled.
     pub fn ready(&self) -> (usize, usize) {
         let staying = self.staying.as_ref().map_or(0, VecDeque::len);
-        (self.ready.len(), staying)
+        (self.ready.len() + self.leaving.len(), staying)
     }
 
     fn task(&self, index: usize) -> &Task<T> {
@@ -369,10 +372,20 @@ impl<T> Schedule<T> {
 
     /// Puts a task at the end of the queue.
     pub fn enqueue(&mut self, index: usize) {
+        self.put_in_queue(index, false);
+    }
+
+    /// The current task goes on after others, in any thread but the first one. If only that one may run it, it stays.
+    pub fn leave_first(&mut self) {
+        self.put_in_queue(self.current, true);
+    }
+
+    fn put_in_queue(&mut self, index: usize, leaves: bool) {
         self.release(index);
         let (id, stays) = (self.id(index), self.task(index).stays);
         let ready = match &mut self.staying {
             Some(staying) if stays => staying,
+            Some(_) if leaves => &mut self.leaving,
             _ => &mut self.ready,
         };
         // Keeps those that were cancelled from piling up.
@@ -409,10 +422,14 @@ impl<T> Schedule<T> {
         next.map(|index| self.change_to(index)).is_some()
     }
 
-    /// The same for one of several threads. The first one takes those that only it may run before all others.
+    /// The same for one of several threads. The first one takes those that only it may run before all others, and the others
+    /// those that it must not take.
     pub fn pick_for(&mut self, is_first: bool) -> bool {
-        let staying = self.staying.as_mut().filter(|_| is_first);
-        let next = staying.and_then(|staying| self.order.next(staying, &self.all));
+        let own = match &mut self.staying {
+            Some(staying) if is_first => staying,
+            _ => &mut self.leaving,
+        };
+        let next = self.order.next(own, &self.all);
         let next = next.or_else(|| self.order.next(&mut self.ready, &self.all));
         next.map(|index| self.change_to(index)).is_some()
     }

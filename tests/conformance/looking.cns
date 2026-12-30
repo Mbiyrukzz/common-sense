@@ -208,10 +208,10 @@ fn calls() {
     print(both(list[1], list))            // expect: k1 other0
     list = words("l", 2)
     let word = list[1]
-    grow(mut list, word)                  // expect: l1
-    print("${word} ${list.len()} ${list[0]}") // expect: l1 22 gone
-    print(even(list, 7))                  // expect: odd gone
-    print(even(words("m", 1), 6))         // expect: even m0
+    grow(mut list, word)                                                     // expect: l1
+    print("${word} ${list.len()} ${list[0]}")                                // expect: l1 22 gone
+    print(even(list, 7))                                                     // expect: odd gone
+    print(even(words("m", 1), 6))                                            // expect: even m0
     print("${all(there(words("n", 2), 2))} ${all(there(words("n", 2), 3))}") // expect: n0 n1 2
     list = same(list)
     list = keep(list)

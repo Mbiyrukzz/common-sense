@@ -15,6 +15,7 @@ use mio::{Interest, Poll, Registry, Token, Waker};
 use socket2::SockRef;
 
 use crate::client::{self, Sending, Start};
+use crate::events::ToProgram;
 use crate::{http1, server};
 
 /// Tells a thread that there are orders.
@@ -40,7 +41,7 @@ pub struct RealNetwork {
 struct Inbox {
     events: Receiver<Event>,
     /// How they can say it.
-    to_program: Sender<Event>,
+    to_program: ToProgram,
     /// What came while the program was waiting, or without the threads.
     ahead: RefCell<VecDeque<Event>>,
 }
@@ -50,7 +51,7 @@ impl Inbox {
         let (to_program, events) = mpsc::channel();
         Inbox {
             events,
-            to_program,
+            to_program: ToProgram::new(to_program),
             ahead: RefCell::default(),
         }
     }
@@ -84,7 +85,7 @@ impl OnlyEvents {
         OnlyEvents(Inbox::new())
     }
 
-    pub fn events(&self) -> Sender<Event> {
+    pub fn events(&self) -> ToProgram {
         self.0.to_program.clone()
     }
 }
@@ -200,7 +201,7 @@ impl RealNetwork {
     }
 
     /// For others who have something for the program, such as databases.
-    pub fn events(&self) -> Sender<Event> {
+    pub fn events(&self) -> ToProgram {
         self.inbox.to_program.clone()
     }
 

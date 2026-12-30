@@ -7,6 +7,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use cns_vm::{Event, Input, NoLine};
 
 use crate::calls;
+use crate::events::ToProgram;
 
 /// How many bytes to read at once, if there are that many.
 const CHUNK: usize = 64 << 10;
@@ -14,7 +15,7 @@ const CHUNK: usize = 64 << 10;
 /// The input of this program. Reading can take forever, so a thread does it, and only once the
 /// program wants a line.
 pub struct RealInput {
-    events: Sender<Event>,
+    events: ToProgram,
     thread: RefCell<Option<Reader>>,
     lines: RefCell<Lines>,
 }
@@ -30,7 +31,7 @@ struct Reader {
 
 impl RealInput {
     /// Tells the program with an event that there is something new.
-    pub fn new(events: Sender<Event>) -> Self {
+    pub fn new(events: ToProgram) -> Self {
         RealInput {
             events,
             thread: RefCell::default(),
@@ -82,7 +83,7 @@ impl Input for RealInput {
     }
 }
 
-fn start(events: Sender<Event>) -> io::Result<Reader> {
+fn start(events: ToProgram) -> io::Result<Reader> {
     let (wanted, orders) = channel();
     let (to_program, chunks) = channel();
     calls::start("input", move || {
@@ -90,8 +91,7 @@ fn start(events: Sender<Event>) -> io::Result<Reader> {
             if to_program.send(read()).is_err() {
                 return;
             }
-            // The program can be about to end.
-            let _ = events.send(Event::Elsewhere);
+            events.tell(Event::Elsewhere);
         }
     })?;
     Ok(Reader {

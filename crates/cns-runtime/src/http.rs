@@ -15,7 +15,7 @@ use crate::objects::{
     Blob, Item, Items, List, ListKind, MAX_TEXT, New, NewList, Own, Str, Text, for_c,
 };
 use crate::or_stop;
-use crate::tasks::{use_events, with};
+use crate::tasks::{or_wait, use_events, with};
 
 /// The name of a header, and its value.
 #[derive(Clone, Copy)]
@@ -111,9 +111,10 @@ for_c! {
     ) -> bool {
         let _ = now();
         let new = NewServer { host: host.str(), port, max_body, max_text: MAX_TEXT, at_most };
-        let (number, result) = with(|tasks| {
-            tasks.requests.listen(new, &mut tasks.schedule, &*tasks.network)
+        let started = or_wait(|tasks| {
+            Ok(tasks.requests.listen(new, &mut tasks.schedule, &*tasks.network))
         });
+        let Some((number, result)) = started else { return true };
         *failed = result.is_err().into();
         *server = number as i64;
         *why = text(&result.err().unwrap_or_default());
@@ -122,11 +123,8 @@ for_c! {
 
     fn cns_next_request(server: i64, is_none: &mut i64, request: &mut i64) -> bool {
         let _ = now();
-        let next = with(|tasks| {
-            let next = tasks.requests.next(server as u64, tasks.schedule.me());
-            next.map_err(|waits| tasks.schedule.wait(waits))
-        });
-        let Ok(next) = next else { return true };
+        let next = or_wait(|tasks| tasks.requests.next(server as u64, tasks.schedule.me()));
+        let Some(next) = next else { return true };
         *is_none = next.is_none().into();
         *request = next.unwrap_or(0) as i64;
         false
@@ -138,7 +136,8 @@ for_c! {
         body: &mut *mut Text, bytes: &mut *mut Text,
     ) -> bool {
         let _ = now();
-        let request = with(|tasks| tasks.requests.take(id as u64, &mut tasks.schedule));
+        let request = or_wait(|tasks| Ok(tasks.requests.take(id as u64, &mut tasks.schedule)));
+        let Some(request) = request else { return true };
         *is_none = request.is_none().into();
         let request = request.unwrap_or_default();
         *method = text(&request.method);
@@ -175,17 +174,14 @@ for_c! {
             let [method, url] = texts.map(str::to_string);
             Ok((Request { method, url, headers: headers.headers(), body: body.to_vec() }, charge))
         };
-        let answer = with(|tasks| {
+        let answer = or_wait(|tasks| {
             let schedule = &mut tasks.schedule;
             let network = &*tasks.network;
             let answer = tasks.requests.exchange(at_most, now, MAX_TEXT, make, schedule, network);
-            if let Ok(None) = answer {
-                schedule.wait(Waits::ForNetwork);
-            }
-            answer
+            answer.transpose().ok_or(Waits::ForNetwork)
         });
-        let Some(answer) = or_stop(answer) else { return true };
-        let (words, headers, body, reason) = answer_parts(answer);
+        let Some(answer) = answer else { return true };
+        let (words, headers, body, reason) = answer_parts(or_stop(answer));
         [*failed, *status, *variant] = words;
         *got_headers = pairs(lists, &headers);
         give_body(&body, got_body, got_bytes);

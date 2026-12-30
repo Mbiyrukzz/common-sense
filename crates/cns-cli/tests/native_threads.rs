@@ -10,97 +10,24 @@ mod native;
 #[allow(dead_code)]
 #[path = "common/tasks.rs"]
 mod programs;
+#[path = "common/threads.rs"]
+mod threads;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use cns_vm::{Limits, SimulatedClock};
 
 use common::Random;
-use native::{Outcome, cns, compile_with, in_parallel, outcome, scratch, text, watched};
+use native::{cns, in_parallel, scratch, text, watched};
 use programs::{
     CANCELLED, EVERY_TURN, Network, Writer, compile, run_at, stopped_at_a_channel, with_limit,
     with_tasks,
 };
-
-/// How often each program runs, if `CNS_TIMES` does not say it.
-fn times(usual: usize) -> usize {
-    let times = std::env::var("CNS_TIMES").ok();
-    times.map_or(usual, |times| times.parse().unwrap())
-}
-
-/// No program here takes nearly as long. But a mistake can let threads wait for each other forever.
-const AT_MOST: Duration = Duration::from_secs(60);
-
-/// Runs a program in this many threads. With a seed, its turns are often much shorter.
-fn run(program: &Path, threads: usize, seed: Option<u64>, variables: &[(&str, &str)]) -> Outcome {
-    let mut command = Command::new(program);
-    command.env("CNS_THREADS", threads.to_string());
-    command.envs(variables.iter().copied());
-    if let Some(seed) = seed {
-        command.env("CNS_SEED", seed.to_string());
-    }
-    command.stdout(Stdio::piped()).stderr(Stdio::piped());
-    let child = command.spawn().unwrap();
-    let id = child.id().to_string();
-    let (is_done, done) = mpsc::channel::<()>();
-    let watcher = thread::spawn(move || {
-        if done.recv_timeout(AT_MOST) == Err(RecvTimeoutError::Timeout) {
-            Command::new("kill").args(["-KILL", &id]).status().unwrap();
-        }
-    });
-    let output = child.wait_with_output().unwrap();
-    drop(is_done);
-    watcher.join().unwrap();
-    outcome(&output)
-}
-
-/// What a program prints that ends as it should.
-fn is_fine(outcome: Outcome, what: &str) -> Result<String, String> {
-    match outcome {
-        (Some(0), out, report) if report.is_empty() => Ok(out),
-        wrong => Err(format!("{what}: {wrong:?}")),
-    }
-}
-
-/// Makes a program that watches itself in a folder with this name.
-fn made(name: &str, source: &str) -> PathBuf {
-    watched(&scratch(name), source, &[])
-}
-
-/// The same, as GCC also has to watch it: it reports each place that two threads use without something that says who is
-/// first. Gives nothing if this computer cannot do that.
-fn made_for_gcc(name: &str, source: &str) -> Option<PathBuf> {
-    let dir = scratch(name);
-    let probe = dir.join("probe.c");
-    std::fs::write(&probe, "int main(void) { return 0; }").unwrap();
-    let options = ["-fsanitize=thread", "-g"];
-    let try_it = dir.join("probe");
-    if let Err(why) = compile_with(&options, &[&probe, "-o".as_ref(), &try_it]) {
-        println!("not tested, as there is no thread sanitizer: {why}");
-        return None;
-    }
-    std::fs::remove_file(probe).unwrap();
-    let program = dir.join("main.cns");
-    std::fs::write(&program, source).unwrap();
-    let path = |path: &Path| path.to_str().unwrap().to_string();
-    let output = cns(&["build", "--c", &path(&dir), &path(&program)]);
-    assert!(output.status.success(), "{}", text(&output.stderr));
-    let files = std::fs::read_dir(&dir)
-        .unwrap()
-        .map(|file| file.unwrap().path());
-    let is_code = |file: &PathBuf| file.extension().is_some_and(|end| end == "c" || end == "o");
-    let files: Vec<PathBuf> = files.filter(is_code).collect();
-    let made = dir.join("made");
-    let mut args: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
-    args.extend(["-Wl,--gc-sections", "-lm", "-o"].map(Path::new));
-    args.push(&made);
-    compile_with(&options, &args).unwrap();
-    Some(made)
-}
+use threads::{is_fine, made, made_for_gcc, options_for_gcc, run, times};
 
 /// A random program with tasks, and what it prints in any order, if that is always the same.
 struct Program {
@@ -343,8 +270,7 @@ fn what_tasks_share_stays_right() {
     });
 }
 
-/// GCC looks at each access to memory. The library is in Rust, so it does not see what happens there, and also not that
-/// Rust has a lock for what is printed.
+/// GCC looks at each access to memory.
 #[test]
 fn gcc_finds_no_place_without_a_lock() {
     let sources = [
@@ -363,9 +289,7 @@ fn gcc_finds_no_place_without_a_lock() {
         .map(|(i, program)| (format!("gcc_{i}"), program.source, 0));
     let mut all: Vec<(String, String, usize)> = random.collect();
     all.extend(sources.map(|(name, source, most)| (name.to_string(), source, most)));
-    let unseen = scratch("gcc").join("unseen");
-    std::fs::write(&unseen, "race:StdoutLock\n").unwrap();
-    let options = format!("suppressions={}", unseen.display());
+    let options = options_for_gcc();
     in_parallel(all.len(), |i| {
         let (name, source, most) = &all[i];
         let Some(program) = made_for_gcc(name, source) else {
@@ -589,6 +513,56 @@ fn main() {
         assert_eq!(report.matches("Also waiting:").count(), 10, "{report}");
         Ok(())
     });
+}
+
+/// Either the error is first and ends the program, or `cancel` and nobody hears of the error. Whoever reports it may not
+/// look for those that have started the task when they are gone.
+#[test]
+fn a_task_fails_while_somebody_stops_it() {
+    let source = r#"
+fn calculates(n: Int) -> Int {
+    var sum = 0
+    for i in 0..n { sum = (sum * 31 + i) % 1009 }
+    return sum
+}
+fn fails(n: Int) -> Int { return 1 / (calculates(n) * 0) }
+fn starts(n: Int, depth: Int) {
+    scope {
+        if depth > 0 { spawn starts(n, depth - 1) } else { for i in 0..4 { spawn fails(n + i * 50) } }
+    }
+}
+fn main() {
+    let by = match Env.get("LIMIT") {
+        Some(text) => match text.parse_int() { Some(by) => by, None => 0 }
+        None => 0
+    }
+    for i in 0..50 {
+        scope {
+            let task = spawn starts(60_000, 3)
+            // From one round to the next, this comes a little later.
+            let _ = calculates(by + i * 100)
+            task.cancel()
+        }
+    }
+    print("end")
+}
+"#;
+    let program = made("fails_stopped", source);
+    let errors = AtomicUsize::new(0);
+    in_parallel(times(80), |i| {
+        let limit = (56_000 + i % 40 * 100).to_string();
+        let (code, out, report) = run(&program, 2 + i % 4, None, &[("LIMIT", &limit)]);
+        match code {
+            Some(0) if out == "end\n" && report.is_empty() => Ok(()),
+            Some(3) if out.is_empty() && report.matches("[R0002]").count() == 1 => {
+                errors.fetch_add(1, Ordering::Relaxed);
+                assert_eq!(report.matches("a task from").count(), 5, "{report}");
+                Ok(())
+            }
+            _ => Err(format!("{code:?} {out} {report}")),
+        }
+    });
+    println!("{} of them ended with the error", errors.into_inner());
 }
 
 /// The first thread only takes Lists here, as `eats` gets to raw memory, and never has to wait. So it only ever frees

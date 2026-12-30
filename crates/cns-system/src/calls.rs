@@ -9,6 +9,7 @@ use std::thread::JoinHandle;
 
 use cns_vm::{Answer, Event, Query, Refused, SqlError, Value, Wants};
 
+use crate::events::ToProgram;
 use crate::sql::failed;
 
 /// A call that a thread carries out. Either it starts, or the program gives up before that.
@@ -203,7 +204,7 @@ pub type Told = (u64, Result<Reply, Refused>);
 pub struct Teller {
     pub to_program: Sender<Told>,
     /// The program waits for this, whatever it is about.
-    pub events: Sender<Event>,
+    pub events: ToProgram,
 }
 
 impl Teller {
@@ -211,7 +212,7 @@ impl Teller {
         if !call.is_gone() {
             // The program can be about to end.
             let _ = self.to_program.send((call.id, result));
-            let _ = self.events.send(Event::Elsewhere);
+            self.events.tell(Event::Elsewhere);
         }
     }
 }

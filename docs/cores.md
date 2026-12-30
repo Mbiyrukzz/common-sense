@@ -56,7 +56,7 @@ This depends on what it does. I measured how long each thread of a native servic
 | Answers with a little JSON | 11 µs | 43 µs |
 | Also calculates 100,000 rounds of a loop | 552 µs | 58 µs |
 
-So with four real cores, I expect the second one to answer about three times as many requests. The first one gains nothing, as its limit is the network. That needs a [step of its own](#steps).
+So with four real cores, I expect the second one to answer about three times as many requests. The first one gains nothing from this, as it spends its time in the network. What came of it is [below](#what-i-measured).
 
 ## How it works
 
@@ -90,7 +90,17 @@ the limit is small or there are many cores, the pieces are smaller: all cores to
 **Stopping a task that runs on another core** takes until the end of its turn, which is at most 1,000 steps, as it does not look before that. Whoever stops it waits that long. An error that stops the program does not wait: the first one is reported,
 and nothing after it.
 
-**Files and databases.** Calls for files happen one after another, so nobody sees half of what somebody else writes. Tasks that do something else go on meanwhile, which they cannot today. SQLite still answers one query at a time for the whole program. PostgreSQL and MySQL already work on several queries at once.
+**Files and databases.** Several tasks can read files at the same moment. Whoever changes one is alone with that, so nobody sees half of what somebody else writes. Tasks that do something else go on meanwhile, which they could not before. Databases
+have had threads of their own since they came. With SQLite, up to four queries read at once while another one changes something, as before. I had written here that it is one query at a time, which was wrong.
+
+If `main` can get to C, only the first thread may run it. So that thread never waits for a file while others could: a task that is about to use one goes on in another thread. Otherwise a game would stand still while one of its tasks reads an image.
+
+**What comes from outside rings a bell.** Requests, answers, results of queries and lines of the input come from threads of the library. They put what they have in a list and ring. If a thread of the program has nothing to do, it listens to the bell, and one is enough. If all are
+busy, each looks at the end of its turn whether somebody has rung.
+
+**If the time for a request is up,** its tasks are stopped, and they can be on any core just then. The thread that notices it waits until they are, answers with a 503, and frees what they had.
+
+**If several tasks of a request fail at the same moment,** only the first error is reported, and all others end without a word. On one core, only one of them could get that far.
 
 **Looking at something does not count.** If a function only reads an element of a List, or gets a String and only looks at it, the List or whoever called stays the owner. So there is nothing to count. That makes many programs faster. And
 without it, several cores would be useless for data that they share: each look at a String would change its count, and only one core at a time can do that.
@@ -174,6 +184,16 @@ The third step shows what it is in real programs. "Before" is the version withou
 So with enough to calculate, the two cores do 2.4 times as much as one, as each can work on two things at once. With only one core, a task that calculates takes as long as before. Tiny steps cost more than in the model: a task that does nothing takes 1 µs from `spawn` to its result
 instead of 0.5 µs, and a value through a channel 0.1 µs instead of 0.04 µs. That is the lock, and memory that goes from one core to the other. So it pays from about 10 µs of work on, and not from a few as I had thought.
 
+Since then, the fourth step is built. This is how many requests the two services from [above](#what-a-service-gains) answer per second. Whoever asks runs on the same laptop, and needs a part of its two cores:
+
+| | Before | All cores |
+|---|---|---|
+| Also calculates 100,000 rounds of a loop | 1,720 | 2,900 |
+| Answers with a little JSON, one client | 6,600 | 6,700 |
+| The same, three clients | 10,900 | 11,700 |
+
+In the last line, the thread for the network works for half of the time, and everything else goes to the clients and to the system. So it is not the limit here. It takes 47 µs for each answer, so it would be from about 20,000 answers per second on.
+
 ## Choices
 
 **One queue, and not one for each core.** With their own, cores have to take tasks from each other when they run out, and it is much harder to say that nothing is lost. The numbers above
@@ -205,11 +225,14 @@ Each is finished with its tests and a part in the language reference before the 
 
 1. **Counting that several cores can share.** Everything still runs on one. *Done.* *Test:* all native programs do the same as before. Those without tasks are as fast as before. In tests, they look whether all that another task gets is marked. I planted 15 mistakes in how it counts, and the tests notice all of them.
 2. **Looking without counting.** This was not in the first version of this document, see [What I measured](#what-i-measured). *Done.* *Test:* random programs do the same as in the VM, and nothing is used after it was freed. The 50 tasks above are as fast as before the first step. I planted 27 mistakes in the compiler. The tests notice 23. The other four do no harm: with two of them, programs only count more often, and with the other two, no program can go wrong.
-3. **Tasks and channels on all cores,** and C and raw memory on one of them. *Done,* for programs that use no HTTP, databases, files or input. Those keep one core until the next step. *Test:* what is under [How to trust it](#how-to-trust-it). The primes above take at most 60% of the time on this laptop, and now it is 41%.
+3. **Tasks and channels on all cores,** and C and raw memory on one of them. *Done,* for programs that use no HTTP, databases, files or input. Those kept one core until the next step. *Test:* what is under [How to trust it](#how-to-trust-it). The primes above take at most 60% of the time on this laptop, and now it is 41%.
    I planted 49 mistakes. The tests notice 47, and the other two do no harm. Five were missed at first, and led to four more tests. One of these found a mistake of mine: while the first thread was in C for long, a task that slept could
    oversleep.
-4. **HTTP, databases, files and the input.** *Test:* the tests of the server, the client and all databases pass with all cores. An error in a request still ends only that one.
-5. **The network in several threads,** if step 4 shows that it is the limit. *Test:* a service that only answers with a little JSON answers more requests than now.
+4. **HTTP, databases, files and the input.** *Done.* *Test:* the tests of the server, the client and all databases pass with all cores. An error in a request still ends only that one.
+   I planted 31 mistakes. The tests notice 26. Four of the others skip something that happens a second time anyway, and one only makes programs slower. Nine were missed at first, and led to three more tests and to larger ones. These found two mistakes of mine. If several
+   tasks of a request failed at the same moment, each error was reported. And a report could look for the tasks that had started the one with the error when another core had just stopped and freed them. A third one was in the plan: a task that waited for a slow file could keep the first thread
+   from `main`.
+5. **The network in several threads,** if step 4 shows that it is the limit. It is not, on this laptop: see [What I measured](#what-i-measured). So this can wait until somebody has a service that needs it. *Test:* a service that only answers with a little JSON answers more requests than now.
 
 ## Not known yet
 
@@ -217,4 +240,3 @@ Each is finished with its tests and a part in the language reference before the 
 - Whether tasks of a few microseconds matter to anybody. If so, a thread could take several of them out of the queue at once.
 - How it does with 8 or more cores. I can only try four, of which two are real.
 - How fast it is on ARM. Its cores see what others write in another order, which an emulator does not always show.
-- Whether SQLite should answer several queries at once. It can, if each has its own connection.

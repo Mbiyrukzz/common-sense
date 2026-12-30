@@ -5,20 +5,19 @@ use std::rc::Rc;
 
 use cns_system::databases::{SimulatedDatabases, TemporaryFolder};
 use cns_system::disk::SimulatedDisk;
-use cns_system::files::RealDisk;
 use cns_system::real_databases::{OpenFiles, OpenServer, RealDatabases, is_database};
 use cns_vm::bytes::MakeBytes;
 use cns_vm::databases::{Cell, no_such_database, outcome};
 use cns_vm::requests::Step;
 use cns_vm::text::{MakeList, MakeText};
-use cns_vm::{Databases, Done, Query, Refused, SqlError, Value, Wants};
+use cns_vm::{Databases, Done, FileError, Query, Refused, SqlError, Value, Wants};
 
 use crate::clock::{is_simulated, seed, with_clock};
-use crate::files::use_disk;
+use crate::files::{check_files, use_disk};
 use crate::objects::{
     Blob, Item, Items, Link, List, ListKind, MAX_TEXT, New, NewList, Own, Str, Strs, Text, for_c,
 };
-use crate::tasks::{events, with};
+use crate::tasks::{Locked, events, or_wait, with};
 use crate::{here, or_stop};
 
 unsafe extern "C-unwind" {
@@ -37,7 +36,7 @@ unsafe extern "C-unwind" fn close_link(id: u64) {
 
 fn use_these(databases: Rc<dyn Databases>) {
     with(|tasks| tasks.databases = databases);
-    // SAFETY: there is one thread, and the C only reads it when it frees a link.
+    // SAFETY: the program has not started yet, and the C only reads it when it frees a link.
     unsafe { cns_close_link = Some(close_link) };
 }
 
@@ -54,19 +53,24 @@ pub extern "C-unwind" fn cns_use_servers() {
     use_real(Some(cns_system::servers::open));
 }
 
+/// The files that the program has open as a database.
+static OPEN: Locked<Option<Rc<OpenFiles>>> = Locked::new(None);
+
+/// Fails if the program must not use this file now.
+fn check(path: &str) -> Result<(), FileError> {
+    let has =
+        |files: &mut Option<Rc<OpenFiles>>| files.as_ref().is_some_and(|files| files.has(path));
+    match OPEN.with(has) {
+        true => Err(is_database()),
+        false => Ok(()),
+    }
+}
+
 fn use_real(open_server: Option<OpenServer>) {
     let files = Rc::<OpenFiles>::default();
-    use_these(Rc::new(RealDatabases::new(
-        Rc::clone(&files),
-        events(),
-        open_server,
-    )));
-    use_disk(Rc::new(RealDisk::new(move |path: &str| {
-        match files.has(path) {
-            true => Err(is_database()),
-            false => Ok(()),
-        }
-    })));
+    OPEN.with(|open| *open = Some(Rc::clone(&files)));
+    use_these(Rc::new(RealDatabases::new(files, events(), open_server)));
+    check_files(check);
 }
 
 fn simulated_disk() -> Rc<SimulatedDisk> {
@@ -153,7 +157,7 @@ fn call(
 ) -> Option<Result<Done, SqlError>> {
     let result = with_clock(|clock| {
         let now = clock.elapsed();
-        with(|tasks| {
+        or_wait(|tasks| {
             let databases = &*tasks.databases;
             let schedule = &mut tasks.schedule;
             let (tried, result) = match tasks.requests.before_call(now, schedule, databases) {
@@ -164,13 +168,7 @@ fn call(
             tasks.requests.after_call(tried, result, schedule)
         })
     });
-    match result {
-        Ok(result) => Some(or_stop(outcome(result))),
-        Err(waits) => {
-            with(|tasks| tasks.schedule.wait(waits));
-            None
-        }
-    }
+    result.map(|result| or_stop(outcome(result)))
 }
 
 /// Writes whether something went wrong, and what. Gives the outcome otherwise.

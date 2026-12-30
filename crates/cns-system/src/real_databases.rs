@@ -17,12 +17,13 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use cns_vm::{Answer, Databases, Done, Event, FileError, Query, Refused, SqlError, Wants};
+use cns_vm::{Answer, Databases, Done, FileError, Query, Refused, SqlError, Wants};
 
 use crate::calls::{
     Call, Job, Line, Question, RUNS, Reply, Step, Teller, Told, WAITS, What, no_thread, start,
 };
 use crate::databases::{OwnFiles, TemporaryFolder, cannot_open, why_not, with_end};
+use crate::events::ToProgram;
 use crate::files::database_file;
 use crate::sql::failed;
 use crate::sqlite::{Asked, Kind, Sqlite};
@@ -690,11 +691,7 @@ struct Waiting {
 
 impl RealDatabases {
     /// `events` gets something each time that `poll` has something.
-    pub fn new(
-        files: Rc<OpenFiles>,
-        events: Sender<Event>,
-        open_server: Option<OpenServer>,
-    ) -> Self {
+    pub fn new(files: Rc<OpenFiles>, events: ToProgram, open_server: Option<OpenServer>) -> Self {
         let (to_program, answers) = mpsc::channel();
         RealDatabases {
             folder: TemporaryFolder::new(false),
@@ -1013,6 +1010,7 @@ mod tests {
         let folder = TemporaryFolder::new(false);
         let (path, copy) = (folder.new_path().unwrap(), folder.new_path().unwrap());
         let ((to_program, told), (events, _events)) = (mpsc::channel(), mpsc::channel());
+        let events = ToProgram::new(events);
         let teller = Teller { to_program, events };
         let shared = Arc::new(Shared::new(path.clone(), true, teller));
         let database = shared.connect(|| false).unwrap();

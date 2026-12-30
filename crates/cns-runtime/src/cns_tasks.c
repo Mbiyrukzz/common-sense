@@ -48,14 +48,21 @@ void cns_give_up(void (*stopped)(cns_task *));
 /* The task that has its turn now, and how long that is. Gives 0 if some were stopped because a request
    took too long. They have to be cleaned up before asking again. */
 cns_task *cns_next_task(int64_t *turn, void (*stopped)(cns_task *));
-/* The same for one of several threads, which does not wait here. Gives 0 if there is none for it now. It also says how
-   many are left: for any thread, and only for the first one. */
+/* The same for one of several threads, which does not wait here. Gives 0 if there is none for it now, or if the time for a
+   request is up. It also says how many are left: for any thread, and only for the first one. */
 cns_task *cns_take_task(int64_t *turn, bool is_first, size_t *ready, size_t *staying);
+/* The current task goes on in another thread than the first one. */
+void cns_leave_first(void);
 /* How long the next turn of the current task is, which needs this much, or 0 if there is something else to do. This can
    be asked without the lock. */
 int64_t cns_next_turn(int64_t needs);
-/* When the next task that waits for a certain time goes on, or INT64_MAX. */
+/* When something has to happen next, or INT64_MAX. */
 int64_t cns_next_alarm(void);
+/* Whether something can happen outside that a task waits for. */
+bool cns_is_expected(void);
+/* Answers the next request whose time is up. Gives true if this stopped tasks, which have to be cleaned up before the next
+   call. */
+bool cns_give_up_late(void (*stopped)(cns_task *));
 /* How many wait for a thread, any of them. */
 size_t cns_count_ready(void);
 /* All tasks wait, and nothing can change that. */
@@ -82,8 +89,9 @@ void cns_let_main_move(bool can);
 bool cns_start_thread(int number, void (*run)(int));
 /* Says that this is the thread with that number. */
 void cns_know_thread(int number);
-/* Waits until somebody calls this thread, or until then. It can also return for no reason. Gives false if it is time. */
-bool cns_rest_until(int64_t until);
+/* Waits until somebody calls this thread, or until then. If `listens` is true, also until something happens outside. It can
+   also return for no reason. Gives false if this thread has to look what there is to do. */
+bool cns_rest_until(int64_t until, bool listens);
 void cns_call_thread(int number);
 /* Lets go of everything outside of the program. */
 void cns_close_tasks(void);
@@ -129,8 +137,12 @@ enum { CNS_MOST_THREADS = 64 };
 static cns_worker cns_workers[CNS_MOST_THREADS];
 /* How many there are, how many there may be, how many rest, and how many were called and are not here yet. */
 static int cns_thread_count = 1, cns_most_threads = 1, cns_resting, cns_coming;
+/* Which of those that rest listens to what happens outside, if one has to. */
+static cns_worker *cns_listener;
 /* Whether the program is over once the others have nothing to do. */
 static bool cns_is_ending;
+/* Whether only the first thread may run some of the tasks that others have started. */
+static bool cns_some_stay;
 
 static int cns_number(const cns_worker *worker) {
     return (int)(worker - cns_workers);
@@ -198,8 +210,9 @@ __attribute__((noinline)) void cns_unlock_far(void) {
 }
 
 void cns_let_go_of_lock(void) {
-    if (cns_locked) cns_give_back_mutex();
-    cns_locked = 0;
+    if (!cns_locked) return;
+    cns_locked = 1;
+    cns_unlock_far();
 }
 
 static inline void cns_lock(void) {
@@ -231,25 +244,29 @@ static bool cns_looks_at(int64_t time) {
     return false;
 }
 
-/* Rests until somebody calls this thread, or until then. */
-static void cns_rest(cns_worker *me, int64_t until) {
+/* Rests until there is something to do. This thread looks at the clock and at what happens outside, unless another one
+   that rests does so. */
+static void cns_rest(cns_worker *me, int64_t until, bool is_expected) {
     if (cns_looks_at(until)) until = INT64_MAX;
+    bool listens = is_expected && !cns_listener;
+    if (listens) cns_listener = me;
     cns_give_back_piece(0);
     me->rests = true;
     me->until = until;
     cns_resting++;
     if (cns_is_ending) cns_call_later(cns_workers);
+    bool is_called = false;
     while (me->rests) {
         cns_unlock();
-        bool is_early = cns_rest_until(until);
+        bool is_early = cns_rest_until(until, listens);
         cns_lock();
-        if (me->rests && !is_early) {
-            me->rests = false;
-            cns_resting--;
-            return;
-        }
+        is_called = !me->rests;
+        if (is_called || is_early) continue;
+        me->rests = false;
+        cns_resting--;
     }
-    cns_coming--;
+    if (is_called) cns_coming--;
+    if (listens) cns_listener = 0;
 }
 
 static void cns_run_thread(int number);
@@ -274,6 +291,13 @@ static void cns_call_for(size_t ready) {
     if (ready && !cns_coming) cns_call_another();
 }
 
+/* If this thread does something that takes long, another one has to look at the clock and at what happens outside. */
+static void cns_call_to_look(void) {
+    if (cns_coming) return;
+    int64_t alarm = cns_next_alarm();
+    if ((alarm != INT64_MAX && !cns_looks_at(alarm)) || (!cns_listener && cns_is_expected())) cns_call_another();
+}
+
 /* The next task for this thread, or 0 if there is none now. */
 static cns_task *cns_take(cns_worker *me) {
     int64_t turn = 0;
@@ -282,9 +306,8 @@ static cns_task *cns_take(cns_worker *me) {
     if (staying && cns_workers->rests) cns_call(cns_workers);
     cns_call_for(ready);
     if (next) next->here.turn = turn;
-    /* Others look for tasks whose time has come at the end of each turn. This one can be in C for long. */
-    int64_t alarm = next && next->stays ? cns_next_alarm() : INT64_MAX;
-    if (alarm != INT64_MAX && !cns_coming && !cns_looks_at(alarm)) cns_call_another();
+    /* Others look at the end of each turn. This one can be in C for long. */
+    if (next && next->stays) cns_call_to_look();
     return next;
 }
 #endif
@@ -556,6 +579,14 @@ void cns_call_for_others(cns_here *me) {
 #endif
 }
 
+#ifndef CNS_BARE
+/* The same before something that takes long. Whoever calls this has the lock. */
+static void cns_call_for_all(cns_here *me) {
+    cns_call_for_others(me);
+    cns_call_to_look();
+}
+#endif
+
 /* Somebody else can go on now. */
 static void cns_leaves_some(cns_task *me) {
     me->here.leaves_some = true;
@@ -621,9 +652,11 @@ static void cns_clean_up(cns_task *me) {
     }
     worker->stopper = 0;
 #ifndef CNS_BARE
+    /* That can take until they are done with C or a file. */
+    if (worker->awaits) cns_call_for_all(&me->here);
     while (worker->awaits) {
         cns_unlock();
-        cns_rest_until(INT64_MAX);
+        cns_rest_until(INT64_MAX, false);
         cns_lock();
     }
 #endif
@@ -633,6 +666,11 @@ static void cns_clean_up(cns_task *me) {
    do anything there. */
 static bool cns_was_stopped(cns_task *me) {
     return __atomic_load_n(&me->stopped_by, __ATOMIC_RELAXED);
+}
+
+/* For the library. */
+bool cns_is_stopped(void) {
+    return cns_was_stopped(cns_current());
 }
 
 /* Takes the lock, for something that this task does with others. Gives false, and does not take it, if the task was
@@ -662,8 +700,9 @@ static cns_task *cns_find_next(cns_task *me) {
     return next;
 }
 
-/* With several threads, whoever calls this has the lock before and after it. */
-bool cns_go_on(cns_here *here) {
+/* Lets others have their turns. With several threads, whoever calls this has the lock before and after it. Gives true if the
+   task has to return, as it was stopped. */
+static bool cns_go_on(cns_here *here) {
     cns_task *me = (cns_task *)here;
     if (me->here.in_c) cns_waits_in_c();
     cns_worker *worker = me->worker;
@@ -681,6 +720,34 @@ bool cns_go_on(cns_here *here) {
     me->worker = 0;
     cns_change_to(worker, me, next);
     return me->here.stopping;
+}
+
+void cns_takes_long(cns_here *here) {
+#ifndef CNS_BARE
+    cns_task *me = (cns_task *)here;
+    if (!cns_many) return;
+    if (!cns_enter(me)) {
+        cns_leaves(me);
+        return;
+    }
+    if ((cns_main.stays || cns_some_stay) && !me->stays && me->worker == cns_workers) {
+        if (cns_thread_count == 1) cns_call_another();
+        /* There may be no other thread. */
+        if (cns_thread_count > 1) {
+            cns_leave_first();
+            cns_go_on(here);
+        }
+    }
+    if (!here->stopping) cns_call_for_all(here);
+    cns_unlock();
+#endif
+}
+
+/* The library still has the lock, see `or_wait` in `tasks.rs`. */
+bool cns_wait_outside(cns_here *here) {
+    bool stops = cns_was_stopped((cns_task *)here) ? cns_leaves((cns_task *)here) : cns_go_on(here);
+    cns_unlock();
+    return stops;
 }
 
 bool cns_end_turn(cns_here *here, int64_t needs) {
@@ -708,14 +775,17 @@ static _Noreturn void cns_idle(void) {
     cns_worker *me = cns_current()->worker;
     cns_arrived(&me->idle);
     while (true) {
+        /* This happens on no other stack: somebody else could go on with a task while others are cleaned up on its own. */
+        while (cns_give_up_late(cns_stopped)) cns_clean_up(&me->idle);
         cns_task *next = cns_take(me);
         if (next) {
             cns_change_to(me, &me->idle, next);
             continue;
         }
         int64_t alarm = cns_next_alarm();
-        if (alarm == INT64_MAX && cns_resting + 1 == cns_thread_count) cns_all_wait();
-        cns_rest(me, alarm);
+        bool is_expected = cns_is_expected();
+        if (alarm == INT64_MAX && !is_expected && cns_resting + 1 == cns_thread_count) cns_all_wait();
+        cns_rest(me, alarm, is_expected);
     }
 }
 
@@ -755,6 +825,17 @@ void cns_free_main(void) {
     cns_move_main(true);
 }
 
+#ifndef CNS_BARE
+/* Waits until all others rest. */
+static void cns_wait_for_others(void) {
+    while (cns_resting + 1 != cns_thread_count) {
+        cns_unlock();
+        cns_rest_until(INT64_MAX, false);
+        cns_lock();
+    }
+}
+#endif
+
 void cns_end_tasks(void) {
 #ifndef CNS_BARE
     cns_lock();
@@ -766,14 +847,16 @@ void cns_end_tasks(void) {
     }
     /* There are no other tasks any more, but some threads may still free the last ones. */
     cns_is_ending = true;
-    while (cns_resting + 1 != cns_thread_count) {
-        cns_unlock();
-        cns_rest_until(INT64_MAX);
-        cns_lock();
-    }
+    cns_wait_for_others();
     cns_unlock();
 #endif
     cns_close_tasks();
+#ifndef CNS_BARE
+    /* Until then, something could still arrive. */
+    cns_lock();
+    cns_wait_for_others();
+    cns_unlock();
+#endif
 }
 
 void cns_start_tasks(int64_t most, size_t stack, bool is_free) {
@@ -807,15 +890,15 @@ static void cns_run_task(void) {
     me->is_tidy = cns_tidy(cns_stack_of(me));
     cns_lock();
     cns_worker *worker = me->worker;
-    if (fails) {
+    if (cns_was_stopped(me)) {
+        /* It can still have come to its end. */
+        if (!fails && !me->here.stopping) cns_show_results(me);
+        if (--me->stopped_by->awaits == 0) cns_call_later(me->stopped_by);
+    } else if (fails) {
         /* Its calls are gone, but nobody else knows yet. */
         me->here.top = &me->origin;
         cns_give_up(cns_stopped);
         cns_clean_up(me);
-    } else if (cns_was_stopped(me)) {
-        /* It can still have come to its end. */
-        if (!me->here.stopping) cns_show_results(me);
-        if (--me->stopped_by->awaits == 0) cns_call_later(me->stopped_by);
     } else if (!me->here.stopping) {
         cns_show_results(me);
         cns_end_task();
@@ -926,6 +1009,7 @@ void cns_launch(cns_here *here, cns_task *task, bool stays) {
     cns_task *me = (cns_task *)here;
     task->stays = stays;
     cns_lock();
+    if (stays) cns_some_stay = true;
     if (cns_was_stopped(me)) {
         /* This one was not in any scope yet, so nobody else stops it. */
         task->handle->task = 0;

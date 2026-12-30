@@ -189,7 +189,7 @@ enum FileError {
 - Only normal files can be read. A device or pipe could hold up the program forever.
 - What is read counts for `--memory`. The size is checked before reading.
 - `Ok` means that the system has the text. If the power fails right afterwards, it can still be lost.
-- While a file is read or written, all tasks wait. A task can therefore not be stopped in the middle of it.
+- While a file is read or written, the task cannot be stopped in the middle of it. In the VM, all others wait meanwhile.
 
 Files are the one thing that two tasks can change at the same time: both read a number, add 1, and write
 it. With `--seed`, a turn can end before each of these calls, so `--seeds` finds such mistakes.

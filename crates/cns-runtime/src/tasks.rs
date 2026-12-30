@@ -9,18 +9,18 @@
 use std::cell::{Cell, RefCell};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
-use std::sync::mpsc::Sender;
+use std::sync::{Arc, OnceLock};
 use std::thread::Thread;
 use std::time::Duration;
 
+use cns_system::events::{Bell, ToProgram};
 use cns_system::network::OnlyEvents;
 use cns_vm::requests::Requests;
 use cns_vm::schedule::{MAIN, NOBODY, SHOWN, Schedule, Stopping, TURN, TaskId, Waits};
 use cns_vm::text::MakeText;
 use cns_vm::{
-    Clock, Databases, Event, Input, LISTENING, Network, NoDatabases, NoInput, NoNetwork, Response,
+    Clock, Databases, Input, LISTENING, Network, NoDatabases, NoInput, NoNetwork, Response,
     TrapKind,
 };
 
@@ -90,6 +90,9 @@ unsafe extern "C-unwind" {
     safe fn cns_unlock_far();
     /// Gives back the lock, however often this thread has taken it.
     safe fn cns_let_go_of_lock();
+    /// Whether another thread has stopped the current task. Then the schedule does not know it any more. Whoever asks has
+    /// the lock.
+    safe fn cns_is_stopped() -> bool;
 }
 
 pub fn are_shared() -> bool {
@@ -97,22 +100,35 @@ pub fn are_shared() -> bool {
     cns_many.load(Ordering::Relaxed)
 }
 
-/// This thread will not do anything any more, and the others may still need the lock.
+/// This thread will not go on with what it does with the tasks, and the others may still need the lock.
 pub fn leave_to_others() {
     cns_let_go_of_lock();
 }
 
 /// Something that only one thread at a time uses, as C has a lock for it.
-struct Locked<T>(RefCell<T>);
+pub struct Locked<T>(RefCell<T>);
 
-// SAFETY: whoever uses it has the lock, see `with` and `locked`. So whatever is in there has one user at a time.
+// SAFETY: whoever uses it has the lock, see `with` and `locked`. So whatever is in there has one user at a time. That is also
+// so for all that others have of it, such as an `Rc`: none of that leaves these functions.
 unsafe impl<T> Sync for Locked<T> {}
 
+impl<T> Locked<T> {
+    pub const fn new(value: T) -> Self {
+        Locked(RefCell::new(value))
+    }
+
+    /// Nothing in `work` may change to another task, or stop the program.
+    pub fn with<R>(&self, work: impl FnOnce(&mut T) -> R) -> R {
+        let _lock = Lock::take();
+        work(&mut self.0.borrow_mut())
+    }
+}
+
 /// The lock, for as long as this is there, if there is one. A thread can take it several times.
-struct Lock(bool);
+pub struct Lock(bool);
 
 impl Lock {
-    fn take() -> Lock {
+    pub fn take() -> Lock {
         let is_needed = are_shared();
         if is_needed {
             cns_lock_far();
@@ -129,37 +145,43 @@ impl Drop for Lock {
     }
 }
 
-static TASKS: Locked<Option<Tasks>> = Locked(RefCell::new(None));
+static TASKS: Locked<Option<Tasks>> = Locked::new(None);
 
 /// Whether there is something else to do than to go on with the current task. If several threads run tasks,
 /// they look at this without the lock.
 static IS_READY: AtomicBool = AtomicBool::new(false);
-/// When the next task that waits for a certain time goes on.
+/// When something has to happen next: a task goes on that waits for a certain time, or the time for a request is up.
 static NEXT_ALARM: AtomicI64 = AtomicI64::new(i64::MAX);
+/// This rings when something has happened outside of the program.
+static BELL: OnceLock<Arc<Bell>> = OnceLock::new();
 
 thread_local! {
     /// Which task this thread runs, if there are several. Otherwise the schedule knows.
     static CURRENT: Cell<usize> = const { Cell::new(NOBODY) };
     /// How something else than the network can say that the program should go on.
-    static EVENTS: RefCell<Option<Sender<Event>>> = const { RefCell::new(None) };
+    static EVENTS: RefCell<Option<ToProgram>> = const { RefCell::new(None) };
 }
 
 /// The network has a place for events.
-pub fn use_events(events: Sender<Event>) {
+pub fn use_events(events: ToProgram) {
+    let _ = BELL.set(events.bell());
     EVENTS.set(Some(events));
 }
 
 /// Where to send them. If the program has no network, this makes that place.
-pub fn events() -> Sender<Event> {
-    EVENTS.with_borrow_mut(|events| {
-        let without_network = || {
-            let network = OnlyEvents::new();
-            let events = network.events();
-            with(|tasks| tasks.network = Box::new(network));
-            events
-        };
-        events.get_or_insert_with(without_network).clone()
-    })
+pub fn events() -> ToProgram {
+    if EVENTS.with_borrow(Option::is_none) {
+        let network = OnlyEvents::new();
+        use_events(network.events());
+        with(|tasks| tasks.network = Box::new(network));
+    }
+    let events = EVENTS.with_borrow(Clone::clone);
+    events.expect("there is a place for them now")
+}
+
+/// Whether something may have happened outside.
+fn has_rung() -> bool {
+    BELL.get().is_some_and(|bell| bell.has_rung())
 }
 
 /// Nothing in `work` may change to another task, or stop the program.
@@ -178,14 +200,32 @@ fn locked<T>(work: impl FnOnce(&mut Tasks) -> T) -> T {
     tasks.schedule.go_on_as(CURRENT.get());
     let result = work(tasks);
     CURRENT.set(tasks.schedule.current_index());
-    let is_ready = tasks.schedule.ready() != (0, 0);
+    let is_ready = tasks.schedule.ready() != (0, 0) || tasks.requests.can_read(&*tasks.input);
     // Most of the time, both are as before. Writing them would make the other threads read them again.
     if IS_READY.load(Ordering::Relaxed) != is_ready {
         IS_READY.store(is_ready, Ordering::Relaxed);
     }
-    let alarm = tasks.schedule.next_alarm().unwrap_or(i64::MAX);
+    let alarm = tasks.next_time().unwrap_or(i64::MAX);
     if NEXT_ALARM.load(Ordering::Relaxed) != alarm {
         NEXT_ALARM.store(alarm, Ordering::Relaxed);
+    }
+    result
+}
+
+/// Does something for the current task that it may have to wait for. Gives nothing if so, or if another thread has stopped
+/// the task. In both cases, this keeps the lock, and C gives it back in `cns_wait_outside`. So nobody else can go on with
+/// the task before it has really stopped here.
+pub fn or_wait<T>(work: impl FnOnce(&mut Tasks) -> Result<T, Waits>) -> Option<T> {
+    let lock = Lock::take();
+    let result = match is_stopped() {
+        true => None,
+        false => locked(|tasks| {
+            let result = work(tasks);
+            result.map_err(|waits| tasks.schedule.wait(waits)).ok()
+        }),
+    };
+    if result.is_none() {
+        std::mem::forget(lock);
     }
     result
 }
@@ -203,32 +243,62 @@ fn time_is_up(duration: i64) -> bool {
     locked(|tasks| tasks.schedule.time_is_up(duration, now))
 }
 
-/// The method and path of the request that the current task answers, if there is one that has no
-/// response yet.
-pub fn request() -> Option<String> {
-    if are_shared() {
-        // Programs with a server have one thread for their tasks.
-        return None;
-    }
+/// For whom the current task works.
+pub enum WorksFor {
+    Program,
+    /// The method and path of a request that has no response yet.
+    Request(String),
+    /// Another thread has stopped it, and it has not noticed yet.
+    Nobody,
+}
+
+/// Whether another thread has stopped the current task. Whoever asks has the lock.
+pub fn is_stopped() -> bool {
+    are_shared() && cns_is_stopped()
+}
+
+pub fn works_for() -> WorksFor {
     let _lock = Lock::take();
-    let tasks = TASKS.0.borrow();
-    let Tasks {
-        schedule, requests, ..
-    } = tasks.as_ref()?;
-    // The first task cannot be stopped without the program.
-    let (task, _) = requests.answering(schedule)?;
-    let request = requests.request(schedule)?;
-    (task.index != MAIN).then(|| request.to_string())
+    if TASKS.0.borrow().is_none() {
+        return WorksFor::Program;
+    }
+    if is_stopped() {
+        return WorksFor::Nobody;
+    }
+    let request = locked(|tasks| {
+        // The first task cannot be stopped without the program.
+        let (task, _) = tasks.requests.answering(&tasks.schedule)?;
+        let request = tasks.requests.request(&tasks.schedule)?;
+        (task.index != MAIN).then(|| request.to_string())
+    });
+    request.map_or(WorksFor::Program, WorksFor::Request)
+}
+
+/// Whether the error in the current task is the first one for its request. Others can fail at the same moment in another
+/// thread.
+pub fn fails_first() -> bool {
+    with(|tasks| tasks.requests.fails_first(&tasks.schedule))
 }
 
 /// Lets go of everything outside of the program. The network waits until the last responses are out.
 pub fn close() {
-    if are_shared() {
-        // There is nothing outside, and the other threads can still use the tasks.
-        return;
+    let _lock = Lock::take();
+    if !are_shared() {
+        let tasks = TASKS.0.take();
+        return drop(tasks);
     }
-    let tasks = TASKS.0.take();
-    drop(tasks);
+    // The other threads can still use the tasks. They wait for the lock until all of this is gone.
+    let outside = locked(|tasks| {
+        let requests = std::mem::take(&mut tasks.requests);
+        let network = std::mem::replace(&mut tasks.network, no_network());
+        let databases = std::mem::replace(&mut tasks.databases, Rc::new(NoDatabases));
+        (requests, network, databases)
+    });
+    drop(outside);
+}
+
+fn no_network() -> Box<dyn Network> {
+    Box::new(NoNetwork("this program does not use the network"))
 }
 
 impl Tasks {
@@ -236,6 +306,30 @@ impl Tasks {
     fn turn(&mut self) -> i64 {
         let turn = self.schedule.turn();
         turn.map_or(i64::MAX, |turn| turn.try_into().unwrap_or(i64::MAX))
+    }
+
+    /// When something happens next, whatever comes from outside.
+    fn next_time(&self) -> Option<i64> {
+        let alarm = self.schedule.next_alarm();
+        alarm.into_iter().chain(self.requests.deadline()).min()
+    }
+
+    /// Lets those go on whose time has come, or for whom there is something from outside. If several threads run tasks, each
+    /// does this before it takes one. Gives false if the time for a request is up, which has to be dealt with first.
+    fn look(&mut self) -> bool {
+        let has_rung = BELL.get().is_some_and(|bell| bell.hear());
+        let is_idle = self.requests.is_idle();
+        if self.schedule.next_alarm().is_none() && is_idle && !has_rung {
+            return true;
+        }
+        let now = with_clock(|clock| clock.elapsed());
+        self.schedule.wake(now);
+        if !is_idle || has_rung {
+            self.requests
+                .call_next(&mut self.schedule, &*self.databases);
+            self.take_events(now);
+        }
+        self.requests.deadline().is_none_or(|time| time > now)
     }
 
     pub fn take_events(&mut self, now: i64) {
@@ -295,8 +389,7 @@ impl Tasks {
     /// Returns once one of the tasks may be able to go on, as all of them wait. Gives false if that
     /// cannot happen.
     fn wait_outside(&self, clock: &dyn Clock) -> bool {
-        let alarm = self.schedule.next_alarm();
-        let until = alarm.into_iter().chain(self.requests.deadline()).min();
+        let until = self.next_time();
         if let Some(lines) = &self.lines
             && self.requests.need_lines()
         {
@@ -328,7 +421,7 @@ impl Tasks {
         let calls = |index: usize| {
             let task = *self.schedule.own(index);
             // SAFETY: the task has not ended, and is not running. So this says where it is.
-            unsafe { trace((*task).here.top) }
+            unsafe { trace((*task).here.top, true) }
         };
         let mut lines = calls(MAIN);
         for index in self.schedule.others().take(SHOWN) {
@@ -344,12 +437,11 @@ impl Tasks {
 
 #[unsafe(no_mangle)]
 pub extern "C-unwind" fn cns_first_task(main: *mut Task, most: i64) {
-    let nothing = "this program does not use the network";
     let tasks = Tasks {
         schedule: Schedule::new(main, seed()),
         most: most.try_into().unwrap_or(0),
         requests: Requests::default(),
-        network: Box::new(NoNetwork(nothing)),
+        network: no_network(),
         databases: Rc::new(NoDatabases),
         input: Box::new(NoInput),
         lines: None,
@@ -407,10 +499,7 @@ pub extern "C-unwind" fn cns_take_task(
     staying: &mut usize,
 ) -> *mut Task {
     locked(|tasks| {
-        if tasks.schedule.next_alarm().is_some() {
-            tasks.schedule.wake(with_clock(|clock| clock.elapsed()));
-        }
-        let found = match tasks.schedule.pick_for(is_first) {
+        let found = match tasks.look() && tasks.schedule.pick_for(is_first) {
             true => {
                 *turn = tasks.turn();
                 *tasks.schedule.mine()
@@ -425,6 +514,29 @@ pub extern "C-unwind" fn cns_take_task(
     })
 }
 
+/// Answers the next request whose time is up. If a task still works for it, this stops that one, and gives true. Then it has
+/// to be cleaned up before the next call.
+#[unsafe(no_mangle)]
+pub extern "C-unwind" fn cns_give_up_late(stopped: Stopped) -> bool {
+    locked(|tasks| {
+        let Some(time) = tasks.requests.deadline() else {
+            return false;
+        };
+        let now = with_clock(|clock| clock.elapsed());
+        if time > now {
+            return false;
+        }
+        let late = tasks.requests.give_up_late(now, &*tasks.network);
+        late.map(|task| tasks.stop(task, stopped)).is_some()
+    })
+}
+
+/// Whether something can happen outside that a task waits for.
+#[unsafe(no_mangle)]
+pub extern "C-unwind" fn cns_is_expected() -> bool {
+    locked(|tasks| tasks.requests.need_network())
+}
+
 /// How long the next turn of the current task is, or 0 if there is something else to do. This does not need the lock.
 #[unsafe(no_mangle)]
 pub extern "C-unwind" fn cns_next_turn(needs: i64) -> i64 {
@@ -432,7 +544,7 @@ pub extern "C-unwind" fn cns_next_turn(needs: i64) -> i64 {
         let alarm = NEXT_ALARM.load(Ordering::Relaxed);
         alarm != i64::MAX && alarm <= with_clock(|clock| clock.elapsed())
     };
-    match seed().is_some() || IS_READY.load(Ordering::Relaxed) || is_time() {
+    match seed().is_some() || IS_READY.load(Ordering::Relaxed) || has_rung() || is_time() {
         true => 0,
         false => needs.max(TURN as i64),
     }
@@ -492,18 +604,27 @@ pub extern "C-unwind" fn cns_call_thread(number: i32) {
     }
 }
 
-/// Rests until somebody calls this thread, or until then. Gives false if it is time. Nobody may have the lock here.
+/// Rests until somebody calls this thread, or until then. If `listens` is true, also until something happens outside. Gives
+/// false if this thread has to look what there is to do. This one may not have the lock here.
 #[unsafe(no_mangle)]
-pub extern "C-unwind" fn cns_rest_until(until: i64) -> bool {
-    if until == i64::MAX {
-        std::thread::park();
-        return true;
+pub extern "C-unwind" fn cns_rest_until(until: i64, listens: bool) -> bool {
+    let bell = BELL.get().filter(|_| listens);
+    if bell.is_some_and(|bell| !bell.watch()) {
+        return false;
     }
-    let left = || until.saturating_sub(with_clock(|clock| clock.elapsed()));
-    if let Ok(micros @ 1..) = u64::try_from(left()) {
-        std::thread::park_timeout(Duration::from_micros(micros));
+    let left = || match until {
+        i64::MAX => i64::MAX,
+        _ => until.saturating_sub(with_clock(|clock| clock.elapsed())),
+    };
+    match left() {
+        i64::MAX => std::thread::park(),
+        micros @ 1.. => std::thread::park_timeout(Duration::from_micros(micros.unsigned_abs())),
+        _ => {}
     }
-    left() > 0
+    if let Some(bell) = bell {
+        bell.leave();
+    }
+    left() > 0 && !bell.is_some_and(|bell| bell.has_rung())
 }
 
 /// Calls what a task has to run. Gives true if an error has ended its request.
@@ -536,6 +657,12 @@ pub extern "C-unwind" fn cns_give_up(stopped: Stopped) {
 #[unsafe(no_mangle)]
 pub extern "C-unwind" fn cns_put_off(needs: i64) {
     locked(|tasks| tasks.schedule.go_on_later(needs.unsigned_abs()));
+}
+
+/// The current task goes on in another thread than the first one.
+#[unsafe(no_mangle)]
+pub extern "C-unwind" fn cns_leave_first() {
+    locked(|tasks| tasks.schedule.leave_first());
 }
 
 /// Whether the current task has to wait before it can start another one, which needs this much

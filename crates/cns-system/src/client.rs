@@ -19,6 +19,7 @@ use mio::net::TcpStream;
 use mio::{Events, Interest, Poll, Token, Waker};
 use rustls::ClientConnection;
 
+use crate::events::ToProgram;
 use crate::http1::{Answers, Wrong};
 use crate::network::{LOOKUP_FILES, ORDERS, has_room, plain_host};
 use crate::tls;
@@ -111,7 +112,7 @@ pub struct Thread {
     orders: Receiver<Order>,
     /// For the threads that look something up.
     to_self: (Sender<Order>, Arc<Waker>),
-    events: Sender<Event>,
+    events: ToProgram,
     /// The requests that wait until somebody has looked up their place.
     lookups: HashMap<Address, Vec<Sending>>,
     /// The places that nobody looks up yet, and how many others are being looked up.
@@ -239,7 +240,7 @@ impl Thread {
         poll: Poll,
         orders: Receiver<Order>,
         to_self: (Sender<Order>, Arc<Waker>),
-        events: Sender<Event>,
+        events: ToProgram,
     ) -> Thread {
         Thread {
             poll,
@@ -721,7 +722,7 @@ impl Thread {
 
     fn answer(&self, id: u64, result: Result<Response, SendError>) {
         // Nobody is there to read it if the program has just ended.
-        let _ = self.events.send(Event::Answered { id, result });
+        self.events.tell(Event::Answered { id, result });
     }
 }
 

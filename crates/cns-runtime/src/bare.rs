@@ -15,7 +15,7 @@ use crate::{_exit, here, leave, or_stop, report, trace};
 /// it uses can be used here.
 fn found(kind: &TrapKind) -> ! {
     // SAFETY: as in `stop`. This is no other thread, although it has a stack of its own.
-    report(kind, unsafe { trace(here().top) });
+    report(kind, unsafe { trace(here().top, true) });
     // SAFETY: this can be called at any time.
     unsafe { _exit(3) }
 }

@@ -3,6 +3,7 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::{OnceLock, PoisonError, RwLock};
 
 use cns_system::files::RealDisk;
 use cns_vm::bytes::MakeBytes;
@@ -13,20 +14,46 @@ use crate::objects::{Blob, List, ListKind, New, NewList, Str, Text, for_c};
 use crate::or_stop;
 
 thread_local! {
-    /// Missing if nothing is in the way of using them.
+    /// What a simulated run uses instead of the files of this computer. It has one thread for its tasks.
     static DISK: RefCell<Option<Rc<dyn Disk>>> = const { RefCell::new(None) };
 }
 
-fn disk() -> Rc<dyn Disk> {
-    DISK.with_borrow_mut(|disk| {
-        let real = || Rc::new(RealDisk::new(|_: &str| Ok(())));
-        Rc::clone(disk.get_or_insert_with(|| real()))
-    })
-}
+/// Fails if the program must not use a file now. Missing if that cannot be.
+type Check = fn(&str) -> Result<(), FileError>;
+static CHECK: OnceLock<Check> = OnceLock::new();
+
+/// Several threads can read files at the same time. But whoever changes one is alone, so that nobody finds half of it.
+static CHANGES: RwLock<()> = RwLock::new(());
 
 /// Lets the program use this instead.
 pub fn use_disk(disk: Rc<dyn Disk>) {
     DISK.set(Some(disk));
+}
+
+/// Lets this decide about each file.
+pub fn check_files(check: Check) {
+    let _ = CHECK.set(check);
+}
+
+fn with_disk<T>(work: impl FnOnce(&dyn Disk) -> T) -> T {
+    match DISK.with_borrow(Clone::clone) {
+        Some(disk) => work(&*disk),
+        None => {
+            let check = CHECK.get().copied();
+            work(&RealDisk::new(check.unwrap_or(|_| Ok(()))))
+        }
+    }
+}
+
+/// For whatever only reads.
+fn reading<T>(work: impl FnOnce(&dyn Disk) -> T) -> T {
+    let _others = CHANGES.read().unwrap_or_else(PoisonError::into_inner);
+    with_disk(work)
+}
+
+fn changing<T>(work: impl FnOnce(&dyn Disk) -> T) -> T {
+    let _alone = CHANGES.write().unwrap_or_else(PoisonError::into_inner);
+    with_disk(work)
 }
 
 /// Writes whether something went wrong, and what. Gives the value otherwise.
@@ -71,7 +98,7 @@ for_c! {
     fn cns_read_file(
         path: Str, is_error: &mut i64, kind: &mut i64, text: &mut *mut Text, why: &mut *mut Text,
     ) {
-        let found = or_stop(read_text(&*disk(), path.str(), &New));
+        let found = or_stop(reading(|disk| read_text(disk, path.str(), &New)));
         let found = give_error(found, is_error, kind, why);
         *text = found.unwrap_or_else(|| or_stop(New.copy("")));
     }
@@ -79,19 +106,19 @@ for_c! {
     fn cns_write_file(
         path: Str, text: Str, is_error: &mut i64, size: &mut i64, why: &mut *mut Text,
     ) {
-        give_size(disk().write(path.str(), text.str().as_bytes()), is_error, size, why);
+        give_size(changing(|disk| disk.write(path.str(), text.str().as_bytes())), is_error, size, why);
     }
 
     fn cns_append_file(
         path: Str, text: Str, is_error: &mut i64, size: &mut i64, why: &mut *mut Text,
     ) {
-        give_size(disk().append(path.str(), text.str().as_bytes()), is_error, size, why);
+        give_size(changing(|disk| disk.append(path.str(), text.str().as_bytes())), is_error, size, why);
     }
 
     fn cns_read_bytes(
         path: Str, is_error: &mut i64, kind: &mut i64, bytes: &mut *mut Text, why: &mut *mut Text,
     ) {
-        let found = or_stop(read_bytes(&*disk(), path.str(), &New));
+        let found = or_stop(reading(|disk| read_bytes(disk, path.str(), &New)));
         let found = give_error(found, is_error, kind, why);
         *bytes = found.unwrap_or_else(|| or_stop(New.bytes(&[])));
     }
@@ -99,20 +126,20 @@ for_c! {
     fn cns_write_bytes(
         path: Str, bytes: Blob, is_error: &mut i64, size: &mut i64, why: &mut *mut Text,
     ) {
-        give_size(disk().write(path.str(), bytes.bytes()), is_error, size, why);
+        give_size(changing(|disk| disk.write(path.str(), bytes.bytes())), is_error, size, why);
     }
 
     fn cns_append_bytes(
         path: Str, bytes: Blob, is_error: &mut i64, size: &mut i64, why: &mut *mut Text,
     ) {
-        give_size(disk().append(path.str(), bytes.bytes()), is_error, size, why);
+        give_size(changing(|disk| disk.append(path.str(), bytes.bytes())), is_error, size, why);
     }
 
     fn cns_list_folder(
         lists: *const ListKind, path: Str,
         is_error: &mut i64, kind: &mut i64, names: &mut *mut List, why: &mut *mut Text,
     ) {
-        let found = give_error(disk().list(path.str()), is_error, kind, why);
+        let found = give_error(reading(|disk| disk.list(path.str())), is_error, kind, why);
         let found = found.unwrap_or_default();
         *names = or_stop(NewList(lists).list(found.iter()));
     }
@@ -120,13 +147,13 @@ for_c! {
     fn cns_remove_file(
         path: Str, is_error: &mut i64, there: &mut bool, kind: &mut i64, why: &mut *mut Text,
     ) {
-        give_whether(disk().remove(path.str()), is_error, there, kind, why);
+        give_whether(changing(|disk| disk.remove(path.str())), is_error, there, kind, why);
     }
 
     fn cns_make_folder(
         path: Str, is_error: &mut i64, is_new: &mut bool, kind: &mut i64, why: &mut *mut Text,
     ) {
-        give_whether(disk().make_folder(path.str()), is_error, is_new, kind, why);
+        give_whether(changing(|disk| disk.make_folder(path.str())), is_error, is_new, kind, why);
     }
 
     fn cns_get_variable(name: Str, is_none: &mut i64, value: &mut *mut Text) {

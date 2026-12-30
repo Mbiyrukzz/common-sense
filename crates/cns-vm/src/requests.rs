@@ -113,6 +113,8 @@ struct Arrived<C> {
     deadline: i64,
     /// Who answers it.
     task: Option<TaskId>,
+    /// Whether one of those that work for it has failed. If several threads run them, others can fail before it is given up.
+    has_failed: bool,
 }
 
 struct Sent<C> {
@@ -217,6 +219,12 @@ impl<C> Requests<C> {
             || !self.sent.is_empty()
             || !self.asked.is_empty()
             || !self.readers.is_empty()
+    }
+
+    /// Whether whoever waits for the next line of the input can try again. This can be so after somebody else has taken one,
+    /// or was stopped.
+    pub fn can_read(&self, input: &dyn Input) -> bool {
+        !self.readers.is_empty() && input.has_news()
     }
 
     /// When the time is up for the next request.
@@ -661,6 +669,7 @@ impl<C> Requests<C> {
             about,
             deadline,
             task: None,
+            has_failed: false,
             request: {
                 let charge = memory.hold(request.size())?;
                 Some((request, charge))
@@ -689,6 +698,13 @@ impl<C> Requests<C> {
     pub fn request<T>(&self, schedule: &Schedule<T>) -> Option<&str> {
         let (_, id) = self.answering(schedule)?;
         Some(&self.arrived.get(&id)?.about)
+    }
+
+    /// The current task has failed. Gives false if the request for which it works has already failed, or is gone.
+    pub fn fails_first<T>(&mut self, schedule: &Schedule<T>) -> bool {
+        let request = self.answering(schedule).map(|(_, id)| id);
+        let arrived = request.and_then(|id| self.arrived.get_mut(&id));
+        arrived.is_some_and(|arrived| !std::mem::replace(&mut arrived.has_failed, true))
     }
 
     /// To be called when a task is gone.

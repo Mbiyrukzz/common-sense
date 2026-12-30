@@ -8,13 +8,14 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{self, ErrorKind, Read, Write};
 use std::net::Shutdown;
-use std::sync::mpsc::{Receiver, Sender, TryRecvError};
+use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 use cns_vm::{Event, Response};
 use mio::net::{TcpListener, TcpStream};
 use mio::{Events, Interest, Poll, Token};
 
+use crate::events::ToProgram;
 use crate::http1::{self, GO_ON, Message, Reader, Step};
 use crate::network::ORDERS;
 use crate::signals::{self, Signals};
@@ -101,7 +102,7 @@ pub struct Thread {
 /// What a connection needs to know of the others.
 struct Shared {
     servers: BTreeMap<u64, Server>,
-    events: Sender<Event>,
+    events: ToProgram,
     /// The time when this round started.
     now: Instant,
     /// How many requests there have been.
@@ -196,7 +197,7 @@ enum Next {
 }
 
 impl Thread {
-    pub fn new(poll: Poll, orders: Receiver<Order>, events: Sender<Event>) -> io::Result<Thread> {
+    pub fn new(poll: Poll, orders: Receiver<Order>, events: ToProgram) -> io::Result<Thread> {
         let signals = Signals::new(poll.registry(), SIGNALS)?;
         Ok(Thread {
             poll,
@@ -386,7 +387,7 @@ impl Thread {
             {
                 server.state = Takes::None;
                 // Nobody is there to read it if the program has just ended.
-                let _ = shared.events.send(Event::Stopped(number));
+                shared.events.tell(Event::Stopped(number));
             }
         }
     }
@@ -682,7 +683,7 @@ impl Connection {
         self.count(message.request.body.len(), all);
         self.turn(State::Answering(id), None, all);
         // Nobody is there to read it if the program has just ended.
-        let _ = all.events.send(Event::Arrived {
+        all.events.tell(Event::Arrived {
             server: self.server,
             id,
             request: message.request,
