@@ -1,6 +1,11 @@
 /* Tasks in native programs: their stacks, changing from one to another, stopping them, and
    Channels. `tasks.rs` decides who is next, with the same code as the VM.
 
+   Several threads can run tasks. Then all that tasks have to do with each other happens behind one
+   lock: whatever is here and in `tasks.rs`, but not what the functions of the program do. A thread has
+   the lock whenever it changes from one stack to another. So nobody can go on with a task before
+   it has really stopped here, and whoever goes on has the lock, and gives it back.
+
    This is there once in each program, and those without tasks do not use it. */
 
 #include "cns.h"
@@ -17,6 +22,7 @@ bool cns_has_page(uint64_t address);
 #ifndef _DEFAULT_SOURCE
 #define _DEFAULT_SOURCE
 #endif
+#include <pthread.h>
 #include <sys/mman.h>
 #endif
 
@@ -28,7 +34,8 @@ void cns_first_task(cns_task *main, int64_t most);
 void cns_put_off(int64_t needs);
 /* Whether there is no room for another task, which needs this much memory. */
 bool cns_must_wait_for_room(size_t needs);
-void cns_add_task(cns_task *task, int64_t *turn);
+void cns_add_task(cns_task *task, int64_t *turn, bool stays);
+void cns_add_scope(int64_t limit);
 /* Calls what the task has to run. Gives true if there was an error, which ends only its request. */
 bool cns_fails(void (*run)(cns_task *), cns_task *task);
 void cns_end_task(void);
@@ -41,6 +48,18 @@ void cns_give_up(void (*stopped)(cns_task *));
 /* The task that has its turn now, and how long that is. Gives 0 if some were stopped because a request
    took too long. They have to be cleaned up before asking again. */
 cns_task *cns_next_task(int64_t *turn, void (*stopped)(cns_task *));
+/* The same for one of several threads, which does not wait here. Gives 0 if there is none for it now. It also says how
+   many are left: for any thread, and only for the first one. */
+cns_task *cns_take_task(int64_t *turn, bool is_first, size_t *ready, size_t *staying);
+/* How long the next turn of the current task is, which needs this much, or 0 if there is something else to do. This can
+   be asked without the lock. */
+int64_t cns_next_turn(int64_t needs);
+/* When the next task that waits for a certain time goes on, or INT64_MAX. */
+int64_t cns_next_alarm(void);
+/* How many wait for a thread, any of them. */
+size_t cns_count_ready(void);
+/* All tasks wait, and nothing can change that. */
+_Noreturn void cns_all_wait(void);
 void cns_wait_for_task(const cns_task *task);
 bool cns_must_wait_for_time(int64_t duration);
 bool cns_must_wait_for_task(const cns_task *task, int64_t duration);
@@ -51,12 +70,224 @@ _Noreturn void cns_too_many_tasks(void);
 _Noreturn void cns_no_such_size(int64_t size);
 _Noreturn void cns_channel_closed(void);
 
-/* Without other tasks, a turn does not have to end. */
-int64_t cns_turn = INT64_MAX;
-bool cns_stopping;
+/* What it has for threads. */
 
-static cns_task cns_main;
-static cns_task *cns_current = &cns_main;
+/* How many are to run tasks. */
+int cns_count_threads(void);
+/* From now on, there is more than one. */
+void cns_share_tasks(void);
+/* Whether `main` can run in any of them. If there is only one, this changes nothing. */
+void cns_let_main_move(bool can);
+/* Starts one that calls `run`. Gives false if the system has none left. */
+bool cns_start_thread(int number, void (*run)(int));
+/* Says that this is the thread with that number. */
+void cns_know_thread(int number);
+/* Waits until somebody calls this thread, or until then. It can also return for no reason. Gives false if it is time. */
+bool cns_rest_until(int64_t until);
+void cns_call_thread(int number);
+/* Lets go of everything outside of the program. */
+void cns_close_tasks(void);
+
+/* In `cns.c`. */
+void cns_runs(cns_here *here);
+void cns_share_memory(int threads);
+void cns_give_back_piece(size_t kept);
+
+static cns_task *cns_current(void) {
+    return (cns_task *)cns_mine();
+}
+
+/* Threads. If there is only one, all of this does nothing, and it waits for the clock and the network on the
+   stack of whoever has its turn. */
+
+/* A thread that runs tasks. */
+typedef struct cns_worker {
+    /* What it does if there is nothing to do. This has a stack of its own, as somebody else can go on with any
+       task at any time. */
+    cns_task idle;
+    /* A task that has ended while it still was on its stack. */
+    cns_task *ended;
+    /* Who stops others here at the moment, and who has to be stopped. */
+    cns_task *stopper;
+    cns_task *to_stop, **last_to_stop;
+    /* How many of those run in other threads, and have not noticed yet. */
+    int awaits;
+    /* Whether the current task was stopped, or has ended. Then nobody can change back to it. */
+    bool is_over;
+    /* Whether it waits until somebody calls it, and when it looks by itself. */
+    bool rests;
+    int64_t until;
+} cns_worker;
+
+#ifdef CNS_BARE
+enum { CNS_MOST_THREADS = 1 };
+#else
+enum { CNS_MOST_THREADS = 64 };
+#endif
+
+/* The first one runs `main`, and all tasks that can get to C or raw memory. */
+static cns_worker cns_workers[CNS_MOST_THREADS];
+/* How many there are, how many there may be, how many rest, and how many were called and are not here yet. */
+static int cns_thread_count = 1, cns_most_threads = 1, cns_resting, cns_coming;
+/* Whether the program is over once the others have nothing to do. */
+static bool cns_is_ending;
+
+static int cns_number(const cns_worker *worker) {
+    return (int)(worker - cns_workers);
+}
+
+#ifdef CNS_BARE
+enum { cns_many = false };
+void cns_lock_far(void) {}
+void cns_unlock_far(void) {}
+void cns_let_go_of_lock(void) {}
+static inline void cns_lock(void) {}
+static inline void cns_unlock(void) {}
+static inline void cns_call_later(const cns_worker *worker) {
+    (void)worker;
+}
+#else
+extern bool cns_many;
+
+/* How often this thread has taken the lock, and who has to be called when it gives it back, as bits. */
+static _Thread_local int cns_locked;
+static _Thread_local uint64_t cns_calls;
+
+#ifdef __SANITIZE_THREAD__
+/* This knows only one owner for a mutex: the task that took it. Here, another one can give it back. */
+static int cns_mutex;
+
+static void cns_take_mutex(void) {
+    while (__atomic_exchange_n(&cns_mutex, 1, __ATOMIC_ACQUIRE)) sched_yield();
+}
+
+static void cns_give_back_mutex(void) {
+    __atomic_store_n(&cns_mutex, 0, __ATOMIC_RELEASE);
+}
+#else
+#ifdef PTHREAD_ADAPTIVE_MUTEX_INITIALIZER_NP
+/* What happens behind it takes less time than resting. */
+static pthread_mutex_t cns_mutex = PTHREAD_ADAPTIVE_MUTEX_INITIALIZER_NP;
+#else
+static pthread_mutex_t cns_mutex = PTHREAD_MUTEX_INITIALIZER;
+#endif
+
+static void cns_take_mutex(void) {
+    pthread_mutex_lock(&cns_mutex);
+}
+
+static void cns_give_back_mutex(void) {
+    pthread_mutex_unlock(&cns_mutex);
+}
+#endif
+
+/* These two never become a part of others, see `cns_mine`. Whoever has the lock can take it again. */
+
+__attribute__((noinline)) void cns_lock_far(void) {
+    __asm__ volatile("");
+    if (!cns_locked++) cns_take_mutex();
+}
+
+__attribute__((noinline)) void cns_unlock_far(void) {
+    __asm__ volatile("");
+    if (--cns_locked) return;
+    uint64_t calls = cns_calls;
+    cns_calls = 0;
+    cns_give_back_mutex();
+    for (; calls; calls &= calls - 1) cns_call_thread(__builtin_ctzll(calls));
+}
+
+void cns_let_go_of_lock(void) {
+    if (cns_locked) cns_give_back_mutex();
+    cns_locked = 0;
+}
+
+static inline void cns_lock(void) {
+    if (cns_many) cns_lock_far();
+}
+
+static inline void cns_unlock(void) {
+    if (cns_many) cns_unlock_far();
+}
+
+/* Calls a thread once this one gives back the lock. */
+static __attribute__((noinline)) void cns_call_later(const cns_worker *worker) {
+    __asm__ volatile("");
+    cns_calls |= UINT64_C(1) << cns_number(worker);
+}
+
+/* Lets a thread that rests look for something to do. */
+static void cns_call(cns_worker *worker) {
+    worker->rests = false;
+    cns_resting--;
+    cns_coming++;
+    cns_call_later(worker);
+}
+
+/* Whether one of the threads that rest looks for something to do at this time. */
+static bool cns_looks_at(int64_t time) {
+    for (int i = 0; i < cns_thread_count; i++)
+        if (cns_workers[i].rests && cns_workers[i].until <= time) return true;
+    return false;
+}
+
+/* Rests until somebody calls this thread, or until then. */
+static void cns_rest(cns_worker *me, int64_t until) {
+    if (cns_looks_at(until)) until = INT64_MAX;
+    cns_give_back_piece(0);
+    me->rests = true;
+    me->until = until;
+    cns_resting++;
+    if (cns_is_ending) cns_call_later(cns_workers);
+    while (me->rests) {
+        cns_unlock();
+        bool is_early = cns_rest_until(until);
+        cns_lock();
+        if (me->rests && !is_early) {
+            me->rests = false;
+            cns_resting--;
+            return;
+        }
+    }
+    cns_coming--;
+}
+
+static void cns_run_thread(int number);
+
+/* There is more to do than this thread can do itself. */
+static void cns_call_another(void) {
+    if (cns_resting) {
+        /* The first one also has its own tasks. */
+        for (int i = cns_thread_count - 1; i >= 0; i--)
+            if (cns_workers[i].rests) return cns_call(&cns_workers[i]);
+    }
+    if (cns_thread_count == cns_most_threads) return;
+    cns_thread_count++;
+    cns_coming++;
+    if (cns_start_thread(cns_thread_count - 1, cns_run_thread)) return;
+    cns_coming--;
+    cns_most_threads = --cns_thread_count;
+}
+
+/* If there is something to do, one thread comes. When it is here, it calls the next one if there is still more. */
+static void cns_call_for(size_t ready) {
+    if (ready && !cns_coming) cns_call_another();
+}
+
+/* The next task for this thread, or 0 if there is none now. */
+static cns_task *cns_take(cns_worker *me) {
+    int64_t turn = 0;
+    size_t ready, staying;
+    cns_task *next = cns_take_task(&turn, me == cns_workers, &ready, &staying);
+    if (staying && cns_workers->rests) cns_call(cns_workers);
+    cns_call_for(ready);
+    if (next) next->here.turn = turn;
+    /* Others look for tasks whose time has come at the end of each turn. This one can be in C for long. */
+    int64_t alarm = next && next->stays ? cns_next_alarm() : INT64_MAX;
+    if (alarm != INT64_MAX && !cns_coming && !cns_looks_at(alarm)) cns_call_another();
+    return next;
+}
+#endif
 
 /* Stacks. They take up addresses, but memory only where they are used. Each function looks whether
    there is enough left, so nothing has to be between them. */
@@ -154,9 +385,20 @@ static void cns_give_back_memory(char *stack, size_t size) {
 #endif
 }
 
-static void cns_give_back_stack(char *stack) {
+/* To be called at the end of a task, on its stack. It is better to do this here than behind the lock. Gives false if
+   somebody else has to do it, as the task still uses more than what is kept. */
+static bool cns_tidy(char *stack) {
+    if (CNS_WARM && cns_was_deep(stack)) {
+        size_t size = cns_stack_size - CNS_KEPT;
+        if ((char *)__builtin_frame_address(0) < stack + size + CNS_LOOK) return false;
+        cns_give_back_memory(stack, size);
+    }
+    return true;
+}
+
+static void cns_give_back_stack(char *stack, bool is_tidy) {
     if (cns_warm_count != CNS_WARM) {
-        if (cns_was_deep(stack)) cns_give_back_memory(stack, cns_stack_size - CNS_KEPT);
+        if (!is_tidy) cns_give_back_memory(stack, cns_stack_size - CNS_KEPT);
         cns_warm[cns_warm_count++] = stack;
         return;
     }
@@ -271,48 +513,70 @@ static void *cns_prepare_stack(char *top, void (*start)(void)) {
 
 #endif
 
-/* A task that has ended while it still was on its stack. */
-static cns_task *cns_ended;
+/* What GCC can use to look for places that two threads use without a lock. It has to know about stacks. */
+#ifdef __SANITIZE_THREAD__
+void *__tsan_get_current_fiber(void);
+void *__tsan_create_fiber(unsigned flags);
+void __tsan_destroy_fiber(void *fiber);
+void __tsan_switch_to_fiber(void *fiber, unsigned flags);
+#endif
 
 static char *cns_stack_of(cns_task *task) {
-    return task->limit - cns_reserve;
+    return task->here.limit - cns_reserve;
 }
 
 static void cns_free_task(cns_task *task) {
+    /* Then nobody else needs its results, unless they are there already. */
+    cns_drop(task->handle);
 #ifdef CNS_WATCH
-    cns_objects--;
+    __atomic_fetch_sub(&cns_objects, 1, __ATOMIC_RELAXED);
 #endif
-    cns_give_back_stack(cns_stack_of(task));
+#ifdef __SANITIZE_THREAD__
+    __tsan_destroy_fiber(task->fiber);
+#endif
+    cns_give_back_stack(cns_stack_of(task), task->is_tidy);
 }
 
 /* To be called on each stack that somebody has changed to. */
-static void cns_arrived(void) {
-    if (cns_ended) {
-        cns_free_task(cns_ended);
-        cns_ended = 0;
+static void cns_arrived(cns_task *me) {
+    cns_worker *worker = me->worker;
+    if (worker->ended) {
+        cns_free_task(worker->ended);
+        worker->ended = 0;
     }
 }
 
-/* Returns when somebody changes back. */
-static void cns_change_to(cns_task *next) {
-    cns_task *me = cns_current;
+void cns_call_for_others(cns_here *me) {
+    me->leaves_some = false;
+#ifndef CNS_BARE
+    if (!cns_many) return;
+    cns_lock();
+    cns_call_for(cns_count_ready());
+    cns_unlock();
+#endif
+}
+
+/* Somebody else can go on now. */
+static void cns_leaves_some(cns_task *me) {
+    me->here.leaves_some = true;
+    /* C has called this, and can go on for long. */
+    if (me->here.in_c) cns_call_for_others(&me->here);
+}
+
+/* Goes on with this task in this thread. Returns when somebody changes back, maybe in another one. */
+static void cns_change_to(cns_worker *worker, cns_task *me, cns_task *next) {
+    next->worker = worker;
     if (next == me) return;
-    me->top = cns_top;
-    me->limit = cns_limit;
-    cns_top = next->top;
-    cns_limit = next->limit;
-    cns_current = next;
+    cns_runs(&next->here);
+#ifdef __SANITIZE_THREAD__
+    if (!me->fiber) me->fiber = __tsan_get_current_fiber();
+    __tsan_switch_to_fiber(next->fiber, 0);
+#endif
     cns_switch(&me->stack, next->stack);
-    cns_arrived();
+    cns_arrived(me);
 }
 
 /* Stopping. */
-
-/* Who stops others at the moment, and who has to be stopped. */
-static cns_task *cns_stopper;
-static cns_task *cns_to_stop, **cns_last_to_stop = &cns_to_stop;
-/* Whether the current task was stopped, or has ended. Then nobody can change back to it. */
-static bool cns_is_over;
 
 static void cns_leave_channel(cns_task *task) {
     cns_channel *channel = task->channel;
@@ -323,186 +587,395 @@ static void cns_leave_channel(cns_task *task) {
 
 /* It is no longer there for anybody. */
 static void cns_stopped(cns_task *task) {
+    cns_worker *worker = cns_current()->worker;
     if (task->handle) task->handle->task = 0;
-    task->handle = 0;
     if (task->channel) cns_leave_channel(task);
-    if (task == cns_current) {
-        cns_is_over = true;
+    if (task == cns_current()) {
+        worker->is_over = true;
+        return;
+    }
+    if (task->worker) {
+        /* It looks for this at the end of its turn, or when it needs the lock. */
+        __atomic_store_n(&task->stopped_by, worker, __ATOMIC_RELAXED);
+        worker->awaits++;
         return;
     }
     task->after = 0;
-    *cns_last_to_stop = task;
-    cns_last_to_stop = &task->after;
+    if (!worker->to_stop) worker->last_to_stop = &worker->to_stop;
+    *worker->last_to_stop = task;
+    worker->last_to_stop = &task->after;
 }
 
-/* Lets each of them free what it holds. */
-static void cns_clean_up(void) {
-    cns_task *task = cns_to_stop;
-    cns_to_stop = 0;
-    cns_last_to_stop = &cns_to_stop;
-    cns_stopper = cns_current;
+/* Lets each of them free what it holds, and waits for those in other threads. */
+static void cns_clean_up(cns_task *me) {
+    cns_worker *worker = me->worker;
+    cns_task *task = worker->to_stop;
+    worker->to_stop = 0;
+    worker->stopper = me;
     while (task) {
         cns_task *next = task->after;
-        cns_stopping = true;
-        cns_change_to(task);
-        cns_stopping = false;
+        task->here.stopping = true;
+        cns_change_to(worker, me, task);
         cns_free_task(task);
         task = next;
     }
-    cns_stopper = 0;
-}
-
-/* The task that has its turn now. Gives 0 if the current one was stopped meanwhile. */
-static cns_task *cns_find_next(void) {
-    cns_task *next;
-    while (!(next = cns_next_task(&cns_turn, cns_stopped))) {
-        cns_clean_up();
-        if (cns_is_over) return 0;
+    worker->stopper = 0;
+#ifndef CNS_BARE
+    while (worker->awaits) {
+        cns_unlock();
+        cns_rest_until(INT64_MAX);
+        cns_lock();
     }
-    return next;
+#endif
 }
 
-bool cns_go_on(void) {
-    if (cns_in_c) cns_waits_in_c();
-    /* For the report, if all of them wait. */
-    cns_current->top = cns_top;
-    cns_task *next = cns_find_next();
-    if (next) {
-        cns_change_to(next);
-    } else {
-        cns_stopping = true;
-    }
-    return cns_stopping;
+/* Whether another thread has stopped the current task. Then it is no longer in the schedule, so it must not
+   do anything there. */
+static bool cns_was_stopped(cns_task *me) {
+    return __atomic_load_n(&me->stopped_by, __ATOMIC_RELAXED);
 }
 
-bool cns_end_turn(int64_t needs) {
-    /* The turn ends once C is done. */
-    if (cns_in_c) return false;
-    cns_put_off(needs);
-    /* Then the turn is still that of the task that stops this one. */
-    if (cns_go_on()) return true;
-    cns_turn -= needs;
+/* Takes the lock, for something that this task does with others. Gives false, and does not take it, if the task was
+   stopped. */
+static bool cns_enter(cns_task *me) {
+    cns_lock();
+    if (!cns_was_stopped(me)) return true;
+    cns_unlock();
     return false;
 }
 
-void cns_start_tasks(int64_t most, size_t stack) {
+/* The task has to return, as it was stopped. */
+static bool cns_leaves(cns_task *me) {
+    me->here.stopping = true;
+    return true;
+}
+
+/* The task that has its turn now. Gives 0 if the current one was stopped meanwhile. */
+static cns_task *cns_find_next(cns_task *me) {
+    cns_task *next;
+    int64_t turn;
+    while (!(next = cns_next_task(&turn, cns_stopped))) {
+        cns_clean_up(me);
+        if (me->worker->is_over) return 0;
+    }
+    next->here.turn = turn;
+    return next;
+}
+
+/* With several threads, whoever calls this has the lock before and after it. */
+bool cns_go_on(cns_here *here) {
+    cns_task *me = (cns_task *)here;
+    if (me->here.in_c) cns_waits_in_c();
+    cns_worker *worker = me->worker;
+    cns_task *next;
+#ifndef CNS_BARE
+    if (cns_many) {
+        next = cns_take(worker);
+        me->here.leaves_some = false;
+        /* Others can wake this task and go on with it before this thread has something to do. */
+        if (!next) next = &worker->idle;
+    } else
+#endif
+        next = cns_find_next(me);
+    if (!next) return cns_leaves(me);
+    me->worker = 0;
+    cns_change_to(worker, me, next);
+    return me->here.stopping;
+}
+
+bool cns_end_turn(cns_here *here, int64_t needs) {
+    /* The turn ends once C is done. */
+    if (here->in_c) return false;
+    cns_task *me = (cns_task *)here;
+    if (cns_many && !cns_was_stopped(me)) {
+        int64_t turn = cns_next_turn(needs);
+        if (turn) {
+            here->turn = turn - needs;
+            return false;
+        }
+    }
+    if (!cns_enter(me)) return cns_leaves(me);
+    cns_put_off(needs);
+    bool stops = cns_go_on(here);
+    cns_unlock();
+    here->turn -= needs;
+    return stops;
+}
+
+#ifndef CNS_BARE
+/* What a thread does on its own stack. It has the lock. */
+static _Noreturn void cns_idle(void) {
+    cns_worker *me = cns_current()->worker;
+    cns_arrived(&me->idle);
+    while (true) {
+        cns_task *next = cns_take(me);
+        if (next) {
+            cns_change_to(me, &me->idle, next);
+            continue;
+        }
+        int64_t alarm = cns_next_alarm();
+        if (alarm == INT64_MAX && cns_resting + 1 == cns_thread_count) cns_all_wait();
+        cns_rest(me, alarm);
+    }
+}
+
+/* Each but the first one begins with this. */
+static void cns_run_thread(int number) {
+    cns_worker *me = &cns_workers[number];
+    me->idle.worker = me;
+    cns_runs(&me->idle.here);
+    cns_know_thread(number);
+    cns_lock();
+    cns_coming--;
+    cns_idle();
+}
+
+/* From now on, tasks can run in several threads. The others are started when there is something to do. */
+static void cns_use_threads(int count) {
+    cns_most_threads = count < CNS_MOST_THREADS ? count : CNS_MOST_THREADS;
+    cns_share_memory(cns_most_threads);
+    cns_share_tasks();
+    cns_know_thread(0);
+    cns_task *idle = &cns_workers->idle;
+    char *stack = cns_take_stack();
+    idle->here.limit = stack + cns_reserve;
+    idle->stack = cns_prepare_stack(stack + cns_stack_size, cns_idle);
+#ifdef __SANITIZE_THREAD__
+    idle->fiber = __tsan_create_fiber(0);
+#endif
+}
+#endif
+
+static void cns_move_main(bool can) {
+    cns_main.stays = !can;
+    cns_let_main_move(can);
+}
+
+void cns_free_main(void) {
+    cns_move_main(true);
+}
+
+void cns_end_tasks(void) {
+#ifndef CNS_BARE
+    cns_lock();
+    if (cns_main.worker != cns_workers) {
+        /* It has to end where it began. */
+        cns_move_main(false);
+        cns_put_off(0);
+        cns_go_on(&cns_main.here);
+    }
+    /* There are no other tasks any more, but some threads may still free the last ones. */
+    cns_is_ending = true;
+    while (cns_resting + 1 != cns_thread_count) {
+        cns_unlock();
+        cns_rest_until(INT64_MAX);
+        cns_lock();
+    }
+    cns_unlock();
+#endif
+    cns_close_tasks();
+}
+
+void cns_start_tasks(int64_t most, size_t stack, bool is_free) {
 #ifdef CNS_WATCH
     /* Simulated databases are on the stack of whoever uses them. The real ones have their own. */
     if (stack < 4 << 20) stack = 4 << 20;
 #endif
     cns_stack_size = stack;
     cns_reserve = stack / 4;
+    cns_main.worker = cns_workers;
+    cns_main.stays = true;
     cns_first_task(&cns_main, most);
+#ifndef CNS_BARE
+    int count = is_free ? cns_count_threads() : 1;
+    if (count > 1) cns_use_threads(count);
+#endif
+}
+
+/* Whoever waits for the results of this task can have them now. */
+static void cns_show_results(cns_task *me) {
+    me->handle->task = 0;
+    __atomic_store_n(&me->handle->head.size, 1, __ATOMIC_RELEASE);
 }
 
 /* What a task does, on its own stack. */
 static void cns_run_task(void) {
-    cns_arrived();
-    cns_task *me = cns_current;
-    if (cns_fails(me->run, me)) {
+    cns_task *me = cns_current();
+    cns_arrived(me);
+    cns_unlock();
+    bool fails = cns_fails(me->run, me);
+    me->is_tidy = cns_tidy(cns_stack_of(me));
+    cns_lock();
+    cns_worker *worker = me->worker;
+    if (fails) {
         /* Its calls are gone, but nobody else knows yet. */
-        cns_top = &me->origin;
+        me->here.top = &me->origin;
         cns_give_up(cns_stopped);
-        cns_clean_up();
-    } else if (!cns_stopping) {
-        if (me->handle) me->handle->task = 0;
+        cns_clean_up(me);
+    } else if (cns_was_stopped(me)) {
+        /* It can still have come to its end. */
+        if (!me->here.stopping) cns_show_results(me);
+        if (--me->stopped_by->awaits == 0) cns_call_later(me->stopped_by);
+    } else if (!me->here.stopping) {
+        cns_show_results(me);
         cns_end_task();
-    } else if (cns_stopper) {
-        cns_change_to(cns_stopper);
+    } else if (worker->stopper) {
+        cns_change_to(worker, me, worker->stopper);
     }
     /* It has ended, so it can no longer be stopped. */
-    cns_stopping = false;
-    cns_is_over = false;
-    cns_task *next = cns_find_next();
-    cns_ended = me;
-    cns_change_to(next);
+    worker->is_over = false;
+    cns_task *next;
+#ifndef CNS_BARE
+    if (cns_many) {
+        next = cns_take(worker);
+        if (!next) next = &worker->idle;
+    } else
+#endif
+        next = cns_find_next(me);
+    worker->ended = me;
+    cns_change_to(worker, me, next);
     abort();
 }
 
-void cns_open_scope(void) {
-    cns_open_limited(INT64_MAX);
+void cns_open_scope(cns_here *me) {
+    cns_open_limited(me, INT64_MAX);
 }
 
-bool cns_join_scope(void) {
-    while (cns_must_join())
-        if (cns_go_on()) return true;
-    return false;
+/* If the task was stopped, it finds that out before the next thing that it does in this scope. The same goes for the
+   others here that do not say it. */
+void cns_open_limited(cns_here *me, int64_t limit) {
+    if (!cns_enter((cns_task *)me)) return;
+    cns_add_scope(limit);
+    cns_unlock();
 }
 
-void cns_cancel_scope(void) {
+bool cns_join_scope(cns_here *here) {
+    cns_task *me = (cns_task *)here;
+    if (!cns_enter(me)) return cns_leaves(me);
+    bool stops = false;
+    while (!stops && cns_must_join()) stops = cns_go_on(here);
+    cns_unlock();
+    return stops;
+}
+
+void cns_cancel_scope(cns_here *here) {
+    cns_task *me = (cns_task *)here;
+    if (!cns_enter(me)) return;
     cns_close_scope(cns_stopped);
-    cns_clean_up();
+    cns_clean_up(me);
+    cns_unlock();
 }
 
-void cns_cancel(cns_handle *handle) {
-    if (!handle->task) return;
-    cns_stop_task(handle->task, cns_stopped);
-    cns_clean_up();
+void cns_cancel(cns_here *here, cns_handle *handle) {
+    cns_task *me = (cns_task *)here;
+    if (!cns_enter(me)) return;
+    if (handle->task) {
+        cns_stop_task(handle->task, cns_stopped);
+        cns_clean_up(me);
+    }
+    cns_unlock();
 }
 
 /* Starting. */
 
-cns_task *cns_spawn(const cns_kind *kind, size_t args, void (*run)(cns_task *)) {
+/* What counts two references, one of them for another task. In a program without a system, nothing is marked. */
+#ifdef CNS_BARE
+enum { CNS_TWO = 2 };
+#else
+enum { CNS_TWO = -2 };
+#endif
+
+cns_task *cns_spawn(cns_here *here, const cns_kind *kind, size_t args, void (*run)(cns_task *)) {
     /* They are on the stack too, and the function needs a copy of them. */
     if (args > (cns_stack_size - cns_reserve) / 4) cns_too_deep();
     size_t size = sizeof(cns_handle) + kind->item;
-    do {
-        if (cns_steps(1)) return 0;
-    } while (cns_must_wait_for_room(size + CNS_OBJECT) && !cns_go_on());
-    if (cns_stopping) return 0;
+    cns_task *me = (cns_task *)here;
+    while (true) {
+        if (cns_steps(here, 1)) return 0;
+        if (!cns_enter(me)) return cns_leaves(me), (cns_task *)0;
+        if (!cns_must_wait_for_room(size + CNS_OBJECT)) break;
+        bool stops = cns_go_on(here);
+        cns_unlock();
+        if (stops) return 0;
+    }
     char *stack = cns_take_stack();
+    cns_unlock();
     cns_handle *handle = cns_allocate(size);
     cns_task *task = (cns_task *)(stack + cns_stack_size) - 1;
-    *handle = (cns_handle){.head = {.refs = 1, .room = 1, .kind = kind}, .task = task};
+    /* One reference is for the task. */
+    *handle = (cns_handle){.head = {.refs = CNS_TWO, .room = 1, .kind = kind}, .task = task};
     char *start = (char *)((uintptr_t)((char *)task - args) & ~(uintptr_t)15);
-    *task = (cns_task){.limit = stack + cns_reserve,
+    *task = (cns_task){.here = {.limit = stack + cns_reserve},
                        .stack = cns_prepare_stack(start, cns_run_task),
                        .run = run,
                        .args = start,
                        .handle = handle,
-                       .origin = *cns_top};
+                       .origin = *me->here.top};
     task->origin.at |= CNS_STARTED;
-    task->top = &task->origin;
+    task->here.top = &task->origin;
 #ifdef CNS_WATCH
-    cns_objects++;
+    __atomic_fetch_add(&cns_objects, 1, __ATOMIC_RELAXED);
 #endif
-    cns_add_task(task, &cns_turn);
+#ifdef __SANITIZE_THREAD__
+    task->fiber = __tsan_create_fiber(0);
+#endif
     return task;
 }
 
-void *cns_results(cns_task *task) {
-    if (!task->handle) return 0;
-    task->handle->head.size = 1;
-    return task->handle + 1;
+void cns_launch(cns_here *here, cns_task *task, bool stays) {
+    cns_task *me = (cns_task *)here;
+    task->stays = stays;
+    cns_lock();
+    if (cns_was_stopped(me)) {
+        /* This one was not in any scope yet, so nobody else stops it. */
+        task->handle->task = 0;
+        task->here.stopping = true;
+        me->worker->stopper = me;
+        cns_change_to(me->worker, me, task);
+        me->worker->stopper = 0;
+        cns_free_task(task);
+    } else {
+        cns_add_task(task, &me->here.turn, stays);
+        cns_leaves_some(me);
+    }
+    cns_unlock();
 }
 
 /* Waiting. */
 
-bool cns_wait(cns_handle *handle) {
-    while (!handle->head.size) {
+bool cns_wait(cns_here *here, cns_handle *handle) {
+    if (__atomic_load_n(&handle->head.size, __ATOMIC_ACQUIRE)) return false;
+    cns_task *me = (cns_task *)here;
+    if (!cns_enter(me)) return cns_leaves(me);
+    bool stops = false;
+    while (!stops && !handle->head.size) {
         cns_wait_for_task(handle->task);
-        if (cns_go_on()) return true;
+        stops = cns_go_on(here);
     }
-    return false;
+    cns_unlock();
+    return stops;
 }
 
-bool cns_wait_at_most(cns_handle *handle, int64_t duration, bool *is_done) {
-    while (!handle->head.size) {
-        if (!cns_must_wait_for_task(handle->task, duration)) {
-            *is_done = false;
-            return false;
-        }
-        if (cns_go_on()) return true;
+bool cns_wait_at_most(cns_here *here, cns_handle *handle, int64_t duration, bool *is_done) {
+    cns_task *me = (cns_task *)here;
+    if (!cns_enter(me)) return cns_leaves(me);
+    bool stops = false;
+    while (!stops && !handle->head.size && cns_must_wait_for_task(handle->task, duration)) stops = cns_go_on(here);
+    if (!stops) {
+        *is_done = handle->head.size;
+        if (*is_done) cns_forget_alarm();
     }
-    cns_forget_alarm();
-    *is_done = true;
-    return false;
+    cns_unlock();
+    return stops;
 }
 
-bool cns_sleep(int64_t duration) {
-    while (cns_must_wait_for_time(duration))
-        if (cns_go_on()) return true;
-    return false;
+bool cns_sleep(cns_here *here, int64_t duration) {
+    cns_task *me = (cns_task *)here;
+    if (!cns_enter(me)) return cns_leaves(me);
+    bool stops = false;
+    while (!stops && cns_must_wait_for_time(duration)) stops = cns_go_on(here);
+    cns_unlock();
+    return stops;
 }
 
 /* Channels. */
@@ -540,19 +1013,19 @@ static void cns_pop_value(cns_channel *channel, void *value) {
 }
 
 /* The task that has waited longest. It has to be told, as it does not wait any more. */
-static cns_task *cns_next_waiting(cns_channel *channel) {
+static cns_task *cns_next_waiting(cns_task *me, cns_channel *channel) {
     cns_task *task = channel->waiting;
     if (task) {
         cns_leave_channel(task);
         cns_wake_task(task);
+        cns_leaves_some(me);
     }
     return task;
 }
 
 /* Lets the others go on until one of them sends to this channel, receives from it or closes it. Gives
    whether that was all that the current task wanted from it. */
-static bool cns_wait_for(cns_channel *channel, void *value) {
-    cns_task *me = cns_current;
+static bool cns_wait_for(cns_task *me, cns_channel *channel, void *value) {
     me->channel = channel;
     me->value = value;
     me->is_done = false;
@@ -561,54 +1034,71 @@ static bool cns_wait_for(cns_channel *channel, void *value) {
     *(me->before ? &me->before->after : &channel->waiting) = me;
     channel->last_waiting = me;
     cns_wait_for_channel();
-    cns_go_on();
+    cns_go_on(&me->here);
     return me->is_done;
 }
 
-bool cns_send(cns_channel *channel, void *value) {
-    do {
-        if (cns_steps(1)) return false;
+/* Takes the lock, and gives false if the task has to return. Then it does not have the lock. */
+static bool cns_enter_step(cns_task *me) {
+    if (cns_steps(&me->here, 1)) return false;
+    return cns_enter(me) || !cns_leaves(me);
+}
+
+bool cns_send(cns_here *here, cns_channel *channel, void *value) {
+    cns_task *me = (cns_task *)here;
+    bool is_done = false;
+    while (!is_done && !me->here.stopping) {
+        if (!cns_enter_step(me)) return false;
         if (channel->closed) cns_channel_closed();
         if (channel->head.size < channel->most) {
             cns_push_value(channel, value);
             /* Somebody who waits to receive gets the value at once. If they only got a turn to look for
                it, they could be stopped before that, and the others would not know that it is there. */
-            cns_task *receiver = cns_next_waiting(channel);
+            cns_task *receiver = cns_next_waiting(me, channel);
             if (receiver) {
                 cns_pop_value(channel, receiver->value);
                 receiver->is_done = true;
             }
-            return true;
+            is_done = true;
+        } else {
+            is_done = cns_wait_for(me, channel, value);
         }
-        if (cns_wait_for(channel, value)) return true;
-    } while (!cns_stopping);
-    return false;
+        cns_unlock();
+    }
+    return is_done;
 }
 
-bool cns_receive(cns_channel *channel, void *value) {
-    do {
-        if (cns_steps(1)) return false;
+bool cns_receive(cns_here *here, cns_channel *channel, void *value) {
+    cns_task *me = (cns_task *)here;
+    bool is_done = false, is_over = false;
+    while (!is_done && !is_over && !me->here.stopping) {
+        if (!cns_enter_step(me)) return false;
         if (channel->head.size) {
             cns_pop_value(channel, value);
             /* This made room for the value of somebody who waits to send. */
-            cns_task *sender = cns_next_waiting(channel);
+            cns_task *sender = cns_next_waiting(me, channel);
             if (sender) {
                 cns_push_value(channel, sender->value);
                 sender->is_done = true;
             }
-            return true;
+            is_done = true;
+        } else if (channel->closed) {
+            is_over = true;
+        } else {
+            is_done = cns_wait_for(me, channel, value);
         }
-        if (channel->closed) return false;
-        if (cns_wait_for(channel, value)) return true;
-    } while (!cns_stopping);
-    return false;
+        cns_unlock();
+    }
+    return is_done;
 }
 
-bool cns_close(cns_channel *channel) {
-    if (cns_steps(1)) return true;
+bool cns_close(cns_here *here, cns_channel *channel) {
+    cns_task *me = (cns_task *)here;
+    if (!cns_enter_step(me)) return true;
     channel->closed = true;
     /* They try again, and find that it is closed. */
-    while (cns_next_waiting(channel)) {}
+    while (cns_next_waiting(me, channel)) {}
+    cns_unlock();
     return false;
 }
 

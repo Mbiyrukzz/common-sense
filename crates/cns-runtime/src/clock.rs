@@ -1,6 +1,6 @@
 //! The clock of a native program, and what tests change about it.
 
-use std::sync::OnceLock;
+use std::sync::{LazyLock, OnceLock};
 
 use cns_system::RealClock;
 use cns_vm::{Clock, SimulatedClock};
@@ -15,6 +15,8 @@ struct Simulated {
     seed: Option<u64>,
     /// Whether an error in a request ends only that one, as in a real run.
     goes_on: bool,
+    /// How many threads run tasks, whatever the computer has.
+    threads: Option<usize>,
 }
 
 static SIMULATED: OnceLock<Simulated> = OnceLock::new();
@@ -39,19 +41,27 @@ pub fn goes_on() -> bool {
     !is_simulated() || simulated().goes_on
 }
 
-fn new_clock() -> Box<dyn Clock> {
-    let Simulated { now, step, .. } = simulated();
-    match now {
-        Some(now) => Box::new(SimulatedClock::new(now).with_step(step)),
-        None => Box::new(RealClock::start()),
-    }
+/// How many threads are to run tasks: one for each core that this program may use. A simulated run has a clock that moves
+/// if all tasks wait, so there it is one.
+pub fn threads() -> usize {
+    let cores = || std::thread::available_parallelism().map_or(1, usize::from);
+    let usual = || if is_simulated() { 1 } else { cores() };
+    simulated().threads.unwrap_or_else(usual)
 }
 
 pub fn with_clock<T>(look: impl FnOnce(&dyn Clock) -> T) -> T {
+    /// All threads have the same.
+    static REAL: LazyLock<RealClock> = LazyLock::new(RealClock::start);
     thread_local! {
-        static CLOCK: Box<dyn Clock> = new_clock();
+        static SIMULATED: SimulatedClock = {
+            let Simulated { now, step, .. } = simulated();
+            SimulatedClock::new(now.unwrap_or(0)).with_step(step)
+        };
     }
-    CLOCK.with(|clock| look(&**clock))
+    match is_simulated() {
+        true => SIMULATED.with(|clock| look(clock)),
+        false => look(&*REAL),
+    }
 }
 
 /// Only programs that watch themselves call this, so nobody can change another one like that.
@@ -63,6 +73,7 @@ pub extern "C-unwind" fn cns_simulate() {
         step: number("CNS_STEP").unwrap_or(0),
         seed: number("CNS_SEED").map(i64::cast_unsigned),
         goes_on: number("CNS_GOES_ON") == Some(1),
+        threads: number("CNS_THREADS").and_then(|threads| threads.try_into().ok()),
     };
     let _ = SIMULATED.set(simulated);
 }

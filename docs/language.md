@@ -1782,15 +1782,46 @@ This is also how tasks work on the same data: one of them owns it, and the other
 
 ### Order
 
-Tasks take turns, and do not run at the same moment. A turn is over when the task has to wait, or after 1,000
+With `cns run`, tasks take turns, and do not run at the same moment. A turn is over when the task has to wait, or after 1,000
 calls, loop iterations and uses of channels, files and the network, so one that calculates for long does not hold up the others.
-It is first come, first served.
+It is first come, first served. In a native program, they can also run at the same moment, see [Several cores](#several-cores).
 
 What a task gives does not depend on the order, as long as it uses no channel that several tasks send to or receive
 from, and no file that another one changes. What can depend on it is which task prints first, who gets a value, and which of two senders comes
 first. `cns run --seed 42` lets them take turns in a random order, with turns of random length. The same
 number always gives the same order, so a run can be repeated. The clock then starts at
 2000-01-01T00:00:00Z, or at the time from `--now`.
+
+### Several cores
+
+A [native program](#native-programs) runs its tasks on all cores of the computer. Nothing has to be written for that, and nothing can be:
+a task shares nothing that changes, so no two of them can change the same thing at the same moment. To make something faster, divide it into tasks:
+
+```
+fn main() {
+    scope {
+        var parts: List<Task<Int>> = []
+        for i in 0..100 { parts.push(spawn count_primes(i * 10_000, (i + 1) * 10_000)) }
+        var sum = 0
+        for found in parts.wait_all() { sum += found }
+        print("${sum} primes")
+    }
+}
+```
+
+- A single task does not get faster. One that starts others and waits for them needs no core meanwhile.
+- It pays if a task calculates for about 10 µs or more, which is some 2,000 rounds of a short loop. Starting a task and waiting for it takes about 1 µs. So give each of them a part of a List, and not one element.
+- What is true for [every order](#order) stays true. But if two tasks print, either can be first, and another one the next time. If a program must not do that, let one task print,
+  or wait for the results in their order, as `wait_all()` does.
+- `cns run`, `cns test` and `--seeds` use one core for a run, so each can be repeated. Whatever can happen on several cores is one of the orders that `--seeds` tries.
+- `cancel()`, and the end of a `scope`, wait until a task has stopped on its core, which is at most a turn. After that, nothing is left of it, as before.
+- Tasks that can get to [C](#calls-to-c) or [raw memory](#raw-memory) take turns on the first core, as `main` does then. The others run next to them. The compiler finds out by itself which ones those are, and
+  `cns effects` shows why.
+- If the memory reaches its limit, [R0010](#stopping) can come earlier than on one core, by at most 1 MB for each core.
+- Programs that use HTTP, databases, files or the input, and those [without a system](#programs-without-a-system), still have one core. All but the last are the
+  [next step](cores.md#steps).
+
+On Linux, `taskset -c 0 ./program` gives a program only one core. Then its tasks take turns in the same order as with `cns run`.
 
 ### Finding mistakes in the order
 
@@ -2959,7 +2990,8 @@ is different:
 write it. The C compiler gets less time to make it fast, so it is ready sooner, but a loop can take twice as long as with `cns build --native`. If nothing has changed since the last time,
 it starts right away.
 
-Tasks take turns in the same order. In a program that starts tasks, short loops can take up to twice as long, because they count their rounds for that.
+Tasks run on [all cores](#several-cores), so they can print in another order than with `cns run`. With one core, they take turns in the same order. In a program that
+starts tasks, short loops can take up to twice as long, because they count their rounds for that.
 
 HTTP and databases are inside of the program too, so a service is a single file. Requests, errors in them and the end by Ctrl-C are as
 [described above](#http), and so are [databases](#databases).

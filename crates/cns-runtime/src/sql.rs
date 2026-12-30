@@ -18,12 +18,10 @@ use crate::files::use_disk;
 use crate::objects::{
     Blob, Item, Items, Link, List, ListKind, MAX_TEXT, New, NewList, Own, Str, Strs, Text, for_c,
 };
-use crate::or_stop;
 use crate::tasks::{events, with};
+use crate::{here, or_stop};
 
 unsafe extern "C-unwind" {
-    /// How many steps are left of this turn.
-    static mut cns_turn: i64;
     /// What C calls for the last reference to a link.
     static mut cns_close_link: Option<unsafe extern "C-unwind" fn(u64)>;
 }
@@ -308,8 +306,8 @@ for_c! {
         *changed = i64::try_from(answer.changed).unwrap_or(i64::MAX);
         // The turn can be over because of that.
         let steps = i64::try_from(answer.steps).unwrap_or(i64::MAX);
-        // SAFETY: there is one thread, and the C does not change it as long as this runs.
-        unsafe { cns_turn = cns_turn.saturating_sub(steps).max(0) };
+        let here = here();
+        here.turn = here.turn.saturating_sub(steps).max(0);
         false
     }
 

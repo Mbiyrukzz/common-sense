@@ -52,10 +52,38 @@ typedef struct cns_frame {
 
 #define CNS_STARTED (UINT32_C(1) << 31)
 
-/* The innermost call. */
-extern const cns_frame *cns_top;
-/* How far down the stack may grow. */
-extern char *cns_limit;
+/* What each function needs of the task that it runs in. A task can go on in another thread, and the C
+   compiler does not know that. So nothing here belongs to a thread: in a program with tasks, each
+   function gets a pointer to this from whoever calls it. */
+typedef struct {
+    /* The innermost call. */
+    const cns_frame *top;
+    /* How far down the stack may grow. */
+    char *limit;
+    /* How many steps are left of this turn: calls, loops, and uses of channels and files. */
+    int64_t turn;
+    /* Whether the task has been stopped, so that its functions return. */
+    bool stopping;
+    /* Whether it has let others go on that wait for a thread. This one calls another thread for them once its turn
+       ends, but C can take long until then. */
+    bool leaves_some;
+    /* How many functions of others in C are active. As long as this is not 0, no other task has its turn
+       in this thread, and an error stops the whole program: nobody knows what the stack of C looks like. */
+    int in_c;
+} cns_here;
+
+/* Calls another thread for them. */
+void cns_call_for_others(cns_here *me);
+
+/* That of the task that runs in this thread, for whoever does not get it, or 0 if this is not a thread of
+   the program. */
+cns_here *cns_mine(void);
+
+/* The C of a program that starts no tasks defines CNS_NO_TASKS. There is only this one, so nobody has to
+   get it. */
+#ifdef CNS_NO_TASKS
+#define cns_me (&cns_main.here)
+#endif
 
 /* Stops the program, or only the request, at a place in the current function. */
 #define cns_stop(place, why) \
@@ -65,7 +93,7 @@ extern char *cns_limit;
     } while (0)
 
 #define cns_needs_stack(bytes) \
-    if (cns_rare((char *)__builtin_frame_address(0) < cns_limit + (bytes))) cns_too_deep()
+    if (cns_rare((char *)__builtin_frame_address(0) < cns_me->limit + (bytes))) cns_too_deep()
 
 /* The functions in Rust. */
 
@@ -133,26 +161,27 @@ void cns_sort_texts(cns_text **items, size_t count);
 
 enum { CNS_OBJECT = 16 };
 
-/* How many bytes it can still use. */
+/* How many bytes it can still use. If several threads run tasks, each takes a piece of that, see `cns.c`. */
 extern size_t cns_left;
-
-/* Stops the program if there are not this many. After that, it can take them without being stopped. */
-static inline void cns_needs(size_t size) {
-    if (cns_rare(size > cns_left)) cns_no_memory();
-}
-
-static inline void cns_charge(size_t size) {
-    cns_needs(size);
-    cns_left -= size;
-}
+/* How many it is for this thread. */
+size_t cns_unused(void);
 
 #ifdef CNS_WATCH
 extern int64_t cns_objects;
+#endif
 
+#if defined(CNS_WATCH) || !defined(CNS_ONE_TASK)
 void *cns_allocate(size_t size);
 void cns_free(void *object, size_t size);
 void *cns_resize(void *object, size_t from, size_t to);
 #else
+/* Here, because each program without tasks can be a bit faster like that. */
+
+static inline void cns_charge(size_t size) {
+    if (cns_rare(size > cns_left)) cns_no_memory();
+    cns_left -= size;
+}
+
 static inline void *cns_allocate(size_t size) {
     cns_charge(size + CNS_OBJECT);
     void *object = malloc(size);
@@ -185,10 +214,13 @@ static inline void *cns_resize(void *object, size_t from, size_t to) {
 #ifdef CNS_ONE_TASK
 #define CNS_FIXED (INT64_C(1) << 62)
 #define CNS_CONSTANT static
+#define CNS_COUNT(refs) (*(refs))
 #else
 /* Far enough from the lowest one that 1 less still fits. */
 #define CNS_FIXED (INT64_MIN / 2)
 #define CNS_CONSTANT static const
+/* Another task can change it at the same moment, but not from less than 0 to more or back. */
+#define CNS_COUNT(refs) __atomic_load_n((refs), __ATOMIC_RELAXED)
 #endif
 
 static __attribute__((noinline, cold, unused)) void cns_count_up_marked(int64_t *refs) {
@@ -210,7 +242,7 @@ static inline void cns_count_up(int64_t *refs) {
 #ifdef CNS_ONE_TASK
     ++*refs;
 #else
-    int64_t count = *refs + 1;
+    int64_t count = CNS_COUNT(refs) + 1;
     if (cns_rare(count <= 0))
         cns_count_up_marked(refs);
     else
@@ -223,7 +255,7 @@ static inline bool cns_count_down(int64_t *refs) {
 #ifdef CNS_ONE_TASK
     return --*refs == 0;
 #else
-    int64_t count = *refs - 1;
+    int64_t count = CNS_COUNT(refs) - 1;
     if (cns_rare(count <= 0)) return count == 0 || cns_count_down_marked(refs);
     *refs = count;
     return false;
@@ -265,6 +297,9 @@ typedef struct cns_list {
     const struct cns_kind *kind;
 } cns_list;
 
+/* How much of that comes after the first field. */
+enum { CNS_AFTER_REFS = sizeof(cns_list) - offsetof(cns_list, size) };
+
 /* What is the same for all Lists or Maps of a type. */
 typedef struct cns_kind {
     /* The size of an element. */
@@ -298,29 +333,30 @@ static inline void cns_drop(void *list) {
 void cns_mark_list(cns_list *list);
 
 static inline void cns_mark(void *list) {
-    if (((cns_list *)list)->refs > 0) cns_mark_list(list);
+    if (CNS_COUNT(&((cns_list *)list)->refs) > 0) cns_mark_list(list);
 }
 
 #ifdef CNS_WATCH
-/* While this is true, it is only looked whether they are. */
-extern bool cns_must_be_marked;
+/* While somebody checks, it is only looked whether they are. */
+void cns_check_marks(bool checks);
+bool cns_checks_marks(void);
 _Noreturn void cns_not_marked(void);
 /* Looks whether an object is marked that has come from another task. */
-#define CNS_CAME(mark)              \
-    do {                            \
-        cns_must_be_marked = true;  \
-        mark;                       \
-        cns_must_be_marked = false; \
+#define CNS_CAME(mark)          \
+    do {                        \
+        cns_check_marks(true);  \
+        mark;                   \
+        cns_check_marks(false); \
     } while (0)
 #else
-enum { cns_must_be_marked = false };
+#define cns_checks_marks() false
 #define cns_not_marked()
 #define CNS_CAME(mark)
 #endif
 
 static inline void cns_mark_text(cns_text *text) {
-    if (text->refs <= 0) return;
-    if (cns_must_be_marked) cns_not_marked();
+    if (CNS_COUNT(&text->refs) <= 0) return;
+    if (cns_checks_marks()) cns_not_marked();
     text->refs = -text->refs;
 }
 
@@ -351,7 +387,8 @@ static inline size_t cns_list_size(const cns_kind *kind, int64_t room) {
 /* A copy with memory for `room` elements, for whoever wants to change one that is shared. */
 static __attribute__((noinline, unused)) cns_list *cns_copy(cns_list *list, int64_t room) {
     cns_list *copy = cns_allocate(cns_list_size(list->kind, room));
-    memcpy(copy, list, sizeof(cns_list) + list->size * list->kind->item);
+    /* All but how many have it, which others can change now. */
+    memcpy(&copy->size, &list->size, CNS_AFTER_REFS + list->size * list->kind->item);
     copy->refs = 1;
     copy->room = room;
     if (copy->kind->share) copy->kind->share(copy);
@@ -360,8 +397,15 @@ static __attribute__((noinline, unused)) cns_list *cns_copy(cns_list *list, int6
     return copy;
 }
 
-/* How many changes of marked Lists and Maps there were. */
-extern int64_t cns_marked_changes;
+#ifdef CNS_ONE_TASK
+/* Nothing is ever marked. */
+static inline bool cns_is_alone(cns_list *list) {
+    return false;
+}
+#else
+/* How many changes of marked Lists and Maps there were. Only functions that never become a part of others
+   may use this, as a task can go on in another thread. */
+extern _Thread_local int64_t cns_marked_changes;
 
 /* Whether nobody else has this List or Map, if `refs` is not 1.
 
@@ -376,6 +420,7 @@ static __attribute__((unused)) bool cns_is_alone(cns_list *list) {
     }
     return true;
 }
+#endif
 
 static __attribute__((noinline, unused)) cns_list *cns_own_far(cns_list *list) {
     return cns_is_alone(list) ? list : cns_copy(list, list->size);
@@ -384,7 +429,7 @@ static __attribute__((noinline, unused)) cns_list *cns_own_far(cns_list *list) {
 /* Makes room for more elements, and a copy if it is shared. */
 static __attribute__((noinline, unused)) cns_list *cns_grow(cns_list *list) {
     int64_t room = list->size < 2 ? 4 : 2 * list->size;
-    if (list->refs != 1 && !cns_is_alone(list)) return cns_copy(list, room);
+    if (CNS_COUNT(&list->refs) != 1 && !cns_is_alone(list)) return cns_copy(list, room);
     if (list->size < list->room) return list;
     list = cns_resize(list, cns_list_size(list->kind, list->room), cns_list_size(list->kind, room));
     list->room = room;
@@ -395,19 +440,19 @@ static __attribute__((noinline, unused)) cns_list *cns_grow(cns_list *list) {
    there is something to do, as this is in the shortest loops. */
 #define cns_own(list, place)                                       \
     do {                                                           \
-        if (cns_rare(list->head.refs != 1)) {                      \
+        if (cns_rare(CNS_COUNT(&list->head.refs) != 1)) {          \
             frame.at = place;                                      \
             list = (void *)cns_own_far(&list->head);               \
         }                                                          \
     } while (0)
 
 /* The same, with memory for one more element. */
-#define cns_make_room(list, place)                                                  \
-    do {                                                                            \
-        if (cns_rare(list->head.refs != 1 || list->head.size == list->head.room)) { \
-            frame.at = place;                                                       \
-            list = (void *)cns_grow(&list->head);                                   \
-        }                                                                           \
+#define cns_make_room(list, place)                                                               \
+    do {                                                                                         \
+        if (cns_rare(CNS_COUNT(&list->head.refs) != 1 || list->head.size == list->head.room)) { \
+            frame.at = place;                                                                    \
+            list = (void *)cns_grow(&list->head);                                                \
+        }                                                                                        \
     } while (0)
 
 /* Moves the elements from a position on. */
@@ -501,7 +546,7 @@ cns_map *cns_own_map_far(cns_map *map);
 
 #define cns_own_map(owned, place)                                          \
     do {                                                                   \
-        if (cns_rare(owned->head.refs != 1)) {                             \
+        if (cns_rare(CNS_COUNT(&owned->head.refs) != 1)) {                 \
             frame.at = place;                                              \
             owned = (void *)cns_own_map_far(&owned->map);                  \
         }                                                                  \
@@ -515,7 +560,7 @@ typedef struct {
     uint64_t id;
 } cns_link;
 
-/* Tasks. Each has a stack of its own, and they take turns.
+/* Tasks. Each has a stack of its own, and they take turns, or run in several threads.
 
    A task can be stopped at each point where another one can have its turn. Then its functions
    return one after another, and each frees what it still holds, as always. So all functions here
@@ -524,7 +569,7 @@ typedef struct {
 typedef struct cns_task cns_task;
 
 /* What a program has of a task: a List that gets its only element when the task is done. That is
-   what it gives. */
+   what it gives. The task has a reference too, so it can write its results there without anybody else. */
 typedef struct {
     cns_list head;
     /* Missing once it has ended. */
@@ -546,10 +591,12 @@ typedef struct {
 } cns_channel;
 
 struct cns_task {
-    /* The next three are only right while another task has its turn. */
-    const cns_frame *top;
-    char *limit;
+    /* First, so that a pointer to it is one to the task. */
+    cns_here here;
+    /* Where it goes on, while it does not run. */
     void *stack;
+    /* The thread that runs it, or whose stack this one uses at the moment. Missing while it waits. */
+    struct cns_worker *worker;
     /* Who this is for `tasks.rs`. */
     struct {
         size_t index;
@@ -558,7 +605,7 @@ struct cns_task {
     /* Runs the function that was called with `spawn`. */
     void (*run)(cns_task *);
     void *args;
-    /* Missing if the program has lost it, and for the first task. */
+    /* Missing for the first task. */
     cns_handle *handle;
     /* Where it was started. */
     cns_frame origin;
@@ -569,21 +616,28 @@ struct cns_task {
     bool is_done;
     /* The others that wait for the same channel, or the next one to stop. */
     cns_task *before, *after;
+    /* Set if another thread stops this task while it runs. That one waits until the task is gone. */
+    struct cns_worker *stopped_by;
+    /* Whether nothing is left on its stack of what is not kept. */
+    bool is_tidy;
+    /* Whether only the first thread may run it, as it can get to C or raw memory. */
+    bool stays;
+#ifdef __SANITIZE_THREAD__
+    void *fiber;
+#endif
 };
 
-/* How many steps are left of this turn: calls, loops, and uses of channels and files. */
-extern int64_t cns_turn;
-/* Whether the task that is running has been stopped. */
-extern bool cns_stopping;
+/* The first one, which runs `main`. */
+extern cns_task cns_main;
 
 /* Lets the others have their turns, before a step that needs this much. */
-bool cns_end_turn(int64_t needs);
+bool cns_end_turn(cns_here *me, int64_t needs);
 /* Lets them have their turns after a function has said that this task has to wait. */
-bool cns_go_on(void);
+bool cns_go_on(cns_here *me);
 
-static inline bool cns_steps(int64_t count) {
-    cns_turn -= count;
-    return cns_rare(cns_turn < 0) && cns_end_turn(count);
+static inline bool cns_steps(cns_here *me, int64_t count) {
+    me->turn -= count;
+    return cns_rare(me->turn < 0) && cns_end_turn(me, count);
 }
 
 /* About how many comparisons it takes to sort this many. */
@@ -592,8 +646,10 @@ static inline int64_t cns_sorting(int64_t size) {
 }
 
 /* To be called at the start of a program with tasks. There may be this many besides the first one, with
-   stacks of this size. */
-void cns_start_tasks(int64_t most, size_t stack);
+   stacks of this size. `is_free` says whether several threads can run them. */
+void cns_start_tasks(int64_t most, size_t stack, bool is_free);
+/* The same for `main`: whether it can run in any of them, and not only in the first one. */
+void cns_free_main(void);
 /* What they need if the program calls functions of others in C, which do not look how much is left. */
 enum { CNS_STACK = 1 << 20, CNS_STACK_FOR_C = 8 << 20 };
 /* Then follows what the program uses of these. The rest does not have to be in it. */
@@ -613,30 +669,34 @@ void cns_simulate_servers(void);
 void cns_simulate_input(void);
 void cns_simulate_files(void);
 
-void cns_open_scope(void);
-void cns_open_limited(int64_t limit);
+void cns_open_scope(cns_here *me);
+void cns_open_limited(cns_here *me, int64_t limit);
 /* Waits for the tasks in the scope. */
-bool cns_join_scope(void);
+bool cns_join_scope(cns_here *me);
 /* Stops them. */
-void cns_cancel_scope(void);
-/* Starts a task in the innermost scope that runs `run`, which finds `args` bytes at `task->args`. Gives
-   0 if the current task was stopped. */
-cns_task *cns_spawn(const cns_kind *kind, size_t args, void (*run)(cns_task *));
-/* Where the results of a task go, or 0 if nobody can ask for them. */
-void *cns_results(cns_task *task);
+void cns_cancel_scope(cns_here *me);
+/* Makes a task that runs `run`, which finds `args` bytes at `task->args`. Gives 0 if the current task was
+   stopped. Whoever calls this writes them there, and then lets the task begin. With `stays`, only the
+   first thread runs it. */
+cns_task *cns_spawn(cns_here *me, const cns_kind *kind, size_t args, void (*run)(cns_task *));
+void cns_launch(cns_here *me, cns_task *task, bool stays);
+/* Where a task writes its results. */
+static inline void *cns_results(cns_task *task) {
+    return task->handle + 1;
+}
 /* Waits until the task is done. Then its results are in the handle. */
-bool cns_wait(cns_handle *handle);
+bool cns_wait(cns_here *me, cns_handle *handle);
 /* The same, but not longer than this. */
-bool cns_wait_at_most(cns_handle *handle, int64_t duration, bool *is_done);
-void cns_cancel(cns_handle *handle);
-bool cns_sleep(int64_t duration);
+bool cns_wait_at_most(cns_here *me, cns_handle *handle, int64_t duration, bool *is_done);
+void cns_cancel(cns_here *me, cns_handle *handle);
+bool cns_sleep(cns_here *me, int64_t duration);
 
 cns_channel *cns_new_channel(const cns_kind *kind, int64_t size);
 /* These two give whether it happened. If not, there is nothing any more to receive, or this task was
    stopped. It can also be stopped after it happened. */
-bool cns_send(cns_channel *channel, void *value);
-bool cns_receive(cns_channel *channel, void *value);
-bool cns_close(cns_channel *channel);
+bool cns_send(cns_here *me, cns_channel *channel, void *value);
+bool cns_receive(cns_here *me, cns_channel *channel, void *value);
+bool cns_close(cns_here *me, cns_channel *channel);
 
 static inline void *cns_channel_item(const cns_channel *channel, int64_t at) {
     int64_t place = channel->first + at;
@@ -651,13 +711,8 @@ static inline void *cns_channel_item(const cns_channel *channel, int64_t at) {
 #define CNS_IN_C_QUOTED(what) CNS_IN_C_TEXT(what)
 #define CNS_IN_C(name) CNS_IN_C_QUOTED(__USER_LABEL_PREFIX__) name
 
-/* How many of them are active. As long as this is not 0, no other task has its turn, and an error stops the
-   whole program: nobody knows what the stack of C looks like. */
-extern int cns_in_c;
 /* Whether the program is over, and a function of it only shows the error. */
 extern bool cns_is_showing;
-/* Only true for the thread that runs the program. */
-extern _Thread_local bool cns_is_here;
 
 _Noreturn void cns_nothing_from_c(void);
 _Noreturn void cns_zero_in_text(void);
@@ -667,9 +722,9 @@ _Noreturn void cns_other_thread(const char *function);
 cns_text *cns_text_from_c(const char *text);
 
 /* To be called first in each function that C can call. */
-static inline void cns_called_back(const char *function) {
-    if (cns_rare(!cns_is_here)) cns_other_thread(function);
-    cns_in_c++;
+static inline void cns_called_back(cns_here *me, const char *function) {
+    if (cns_rare(!me)) cns_other_thread(function);
+    me->in_c++;
 }
 
 /* A String with a zero at its end, which is there until the call is over. */

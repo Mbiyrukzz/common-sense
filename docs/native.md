@@ -41,7 +41,7 @@ $ ./shop
 
 - Int overflow and positions in a List are always checked. There is no build without checks.
 - All errors when compiling are the same, also those for `allow`.
-- Tasks take turns in the same order as without a seed. Both use the same code to decide who is next, and who waits for which request or
+- On one core, tasks take turns in the same order as without a seed. Both use the same code to decide who is next, and who waits for which request or
   database.
 - An error in a request ends only that one. The client gets a 500, and the server goes on.
 
@@ -50,6 +50,7 @@ These are different:
 | | In the VM | Native |
 |---|---|---|
 | `--seed`, `--seeds`, `--faults`, `--now`, `--budget` | yes | no. Mistakes are looked for in the VM |
+| Tasks | take turns on one core | run on [all cores](cores.md), so two that print can do that in any order |
 | Nested calls | up to 200,000 | as many as fit in 256 MiB, and in 1 MiB for each other task. Then it is R0003 as well |
 | [Calls to C](language.md#calls-to-c) | stop the program | yes |
 | Memory | counted roughly | counted as allocated, so R0010 can come a little earlier or later. `--memory` is given when building |
@@ -180,6 +181,9 @@ longer true, so finding such mistakes is a part of each step:
   all of them are.
   For HTTP and databases, there were 47, and 19 were not noticed at first. Eight of these change what a program does, such as a transaction that stays open if
   there is no memory for its link. Now all eight are noticed. The other eleven only cost some memory for a moment, or change nothing.
+  For several cores, there were 49, see [the steps](cores.md#steps). All that can do harm are noticed.
+- **Several threads are tested with programs that must give one result.** Random ones start tasks, send, wait and cancel in all ways, and compare what comes out with what has to.
+  GCC watches some of them, and reports if two threads use the same place without a lock. See [Several cores](cores.md#how-to-trust-it).
 - **The tests of the real server, the client and real databases run twice,** the second time with native programs. This includes 10,000
   connections, clients that send nonsense or go away, and programs that are killed while they change a database.
 - **Memory runs out everywhere.** A service does a bit of everything for each request, while the program holds more and more memory. So at some
@@ -318,8 +322,8 @@ Each is finished with its tests and a part in the language reference before the 
 
 Steps 2 to 5 are version 0.3. Step 4 needs [SQLite in real runs](databases.md#steps), which comes before it.
 
-Left for later: Windows, phones and TVs, programs without an operating system, several cores, and the choice of another system than the
-one that `cns` runs on. WebAssembly, which some TVs need, cannot change stacks by itself, so tasks need another way there.
+Left for later: Windows, phones and TVs, and the choice of another system than the
+one that `cns` runs on. Programs without an operating system are [there now](language.md#programs-without-a-system), and [several cores](cores.md) are on their way. WebAssembly, which some TVs need, cannot change stacks by itself, so tasks need another way there.
 
 ## Not known yet
 

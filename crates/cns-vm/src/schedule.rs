@@ -2,6 +2,9 @@
 //!
 //! What a task consists of is up to whoever runs it: the VM has registers for each, and a native
 //! program a stack. Both use this, so tasks take turns in the same order.
+//!
+//! A native program can also have several threads that run tasks. Then each has a current task, and says
+//! which one that is before it uses this. See [`Schedule::share`].
 
 use std::collections::{BTreeMap, VecDeque};
 
@@ -10,10 +13,13 @@ use crate::requests::Links;
 
 /// How many calls, backward jumps and uses of channels a turn has, if nothing else
 /// is asked for.
-const TURN: u64 = 1_000;
+pub const TURN: u64 = 1_000;
 
 /// The first task, which runs the entry function.
 pub const MAIN: usize = 0;
+
+/// The current task of a thread that runs none.
+pub const NOBODY: usize = usize::MAX;
 
 /// How many of the tasks that wait are shown if all of them do.
 pub const SHOWN: usize = 10;
@@ -59,6 +65,8 @@ struct Alarm {
 struct Task<T> {
     stamp: u64,
     own: T,
+    /// Whether only the first thread may run it.
+    stays: bool,
     links: Links,
     waits: Waits,
     /// Set when an instruction that waits for some time first runs, and gone when
@@ -75,10 +83,11 @@ struct Task<T> {
 }
 
 impl<T> Task<T> {
-    fn new(stamp: u64, own: T, origin: Option<Origin>) -> Self {
+    fn new(stamp: u64, own: T, stays: bool, origin: Option<Origin>) -> Self {
         Task {
             stamp,
             own,
+            stays,
             links: Links::default(),
             waits: Waits::No,
             alarm: None,
@@ -130,6 +139,8 @@ pub struct Schedule<T> {
     free: Vec<usize>,
     /// Who gets a turn. Can still name tasks that were cancelled.
     ready: VecDeque<TaskId>,
+    /// The same for those that only the first thread may run, if there are several.
+    staying: Option<VecDeque<TaskId>>,
     /// Who gets a turn before all others, and how long that is.
     next: Option<(TaskId, u64)>,
     /// How long the turn is that was just given to somebody like that.
@@ -151,9 +162,10 @@ impl<T> Schedule<T> {
     /// `main` is the first task. It has its turn now.
     pub fn new(main: T, seed: Option<u64>) -> Self {
         Schedule {
-            all: vec![Some(Task::new(0, main, None))],
+            all: vec![Some(Task::new(0, main, true, None))],
             free: Vec::new(),
             ready: VecDeque::new(),
+            staying: None,
             next: None,
             fixed: None,
             changes: 0,
@@ -164,6 +176,32 @@ impl<T> Schedule<T> {
             stamps: 0,
             order: Order::new(seed),
         }
+    }
+
+    /// From now on, several threads run the tasks.
+    pub fn share(&mut self) {
+        self.staying = Some(VecDeque::new());
+    }
+
+    /// Whether only the first thread may run this task from now on.
+    pub fn stay(&mut self, index: usize, stays: bool) {
+        self.task_mut(index).stays = stays;
+    }
+
+    /// Which task has its turn, for a thread that has to say it later.
+    pub fn current_index(&self) -> usize {
+        self.current
+    }
+
+    /// This is the current task from now on, or [`NOBODY`].
+    pub fn go_on_as(&mut self, index: usize) {
+        self.current = index;
+    }
+
+    /// How many are in the queues: for any thread, and only for the first one. Some of them can have been cancelled.
+    pub fn ready(&self) -> (usize, usize) {
+        let staying = self.staying.as_ref().map_or(0, VecDeque::len);
+        (self.ready.len(), staying)
     }
 
     fn task(&self, index: usize) -> &Task<T> {
@@ -332,15 +370,20 @@ impl<T> Schedule<T> {
     /// Puts a task at the end of the queue.
     pub fn enqueue(&mut self, index: usize) {
         self.release(index);
+        let (id, stays) = (self.id(index), self.task(index).stays);
+        let ready = match &mut self.staying {
+            Some(staying) if stays => staying,
+            _ => &mut self.ready,
+        };
         // Keeps those that were cancelled from piling up.
-        if self.ready.len() > 2 * self.count + 16 {
+        if ready.len() > 2 * self.count + 16 {
             let all = &self.all;
-            self.ready.retain(|id| {
+            ready.retain(|id| {
                 let task = all[id.index].as_ref();
                 task.is_some_and(|task| task.stamp == id.stamp)
             });
         }
-        self.ready.push_back(self.id(index));
+        ready.push_back(id);
     }
 
     /// Puts all tasks in the queue whose alarm is due.
@@ -362,20 +405,16 @@ impl<T> Schedule<T> {
             self.change_to(id.index);
             return true;
         }
-        while !self.ready.is_empty() {
-            let place = self.order.pick(self.ready.len());
-            let id = match place {
-                0 => self.ready.pop_front(),
-                _ => self.ready.swap_remove_back(place),
-            };
-            if let Some(id) = id
-                && self.is_there(id)
-            {
-                self.change_to(id.index);
-                return true;
-            }
-        }
-        false
+        let next = self.order.next(&mut self.ready, &self.all);
+        next.map(|index| self.change_to(index)).is_some()
+    }
+
+    /// The same for one of several threads. The first one takes those that only it may run before all others.
+    pub fn pick_for(&mut self, is_first: bool) -> bool {
+        let staying = self.staying.as_mut().filter(|_| is_first);
+        let next = staying.and_then(|staying| self.order.next(staying, &self.all));
+        let next = next.or_else(|| self.order.next(&mut self.ready, &self.all));
+        next.map(|index| self.change_to(index)).is_some()
     }
 
     fn change_to(&mut self, index: usize) {
@@ -408,8 +447,8 @@ impl<T> Schedule<T> {
     }
 
     /// Adds a task to the innermost scope of the current one. `id` is the last result of
-    /// `new_id`.
-    pub fn add(&mut self, id: TaskId, own: T) {
+    /// `new_id`. If there are several threads, `stays` says whether only the first one may run it.
+    pub fn add(&mut self, id: TaskId, own: T, stays: bool) {
         let parent = self.current;
         let scopes = &mut self.current().scopes;
         let scope = scopes.len() - 1;
@@ -420,7 +459,7 @@ impl<T> Schedule<T> {
             scope,
             place,
         };
-        let task = Some(Task::new(id.stamp, own, Some(origin)));
+        let task = Some(Task::new(id.stamp, own, stays, Some(origin)));
         match self.free.pop() {
             Some(index) => self.all[index] = task,
             None => self.all.push(task),
@@ -556,10 +595,21 @@ impl Order {
         Order { random, short }
     }
 
-    /// A position in a queue of this length.
-    fn pick(&mut self, len: usize) -> usize {
-        let random = self.random.as_mut();
-        random.map_or(0, |random| random.below(len as u64) as usize)
+    /// Takes the next one out of a queue, unless all of them were cancelled.
+    fn next<T>(&mut self, ready: &mut VecDeque<TaskId>, all: &[Option<Task<T>>]) -> Option<usize> {
+        while !ready.is_empty() {
+            let random = self.random.as_mut();
+            let place = random.map_or(0, |random| random.below(ready.len() as u64) as usize);
+            let id = match place {
+                0 => ready.pop_front(),
+                _ => ready.swap_remove_back(place),
+            }?;
+            let task = all[id.index].as_ref();
+            if task.is_some_and(|task| task.stamp == id.stamp) {
+                return Some(id.index);
+            }
+        }
+        None
     }
 
     /// Short turns are as likely as long ones, since mistakes often need one

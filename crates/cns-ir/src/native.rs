@@ -134,7 +134,7 @@ pub fn generate(
     let all = All::new(bodies, collections, main, sources, &used, limits.has_system);
     let mut files = vec![CFile {
         name: START.to_string(),
-        code: start(&all.names[&main], limits, &uses),
+        code: start(&all, main, limits, &uses),
         is_own: false,
     }];
     for (&source, functions) in &all.functions {
@@ -197,9 +197,12 @@ const COMMON: [&str; 3] = ["cns", "cns_tasks", "cns_bare"];
 /// Whether `cns_tasks.c` knows how to change from one task to another on this processor.
 const HAS_TASKS: bool = cfg!(any(target_arch = "x86_64", target_arch = "aarch64"));
 
-const HEAD: &str = "/* Made by cns. */\n\n#include \"cns.h\"\n";
-/// The same for a program in which nothing is ever marked, see `All::marks`.
-const HEAD_FOR_ONE: &str = "/* Made by cns. */\n\n#define CNS_ONE_TASK\n#include \"cns.h\"\n";
+const HEAD: &str = "/* Made by cns. */\n\n";
+const INCLUDE: &str = "#include \"cns.h\"\n";
+/// Before that, for a program in which nothing is ever marked, see `All::marks`.
+const ONE_TASK: &str = "#define CNS_ONE_TASK\n";
+/// And for one that starts no tasks, see `cns_here` in `cns.h`.
+const NO_TASKS: &str = "#define CNS_NO_TASKS\n";
 
 /// What a program needs besides what all of them have.
 struct Uses {
@@ -254,24 +257,33 @@ impl Uses {
 }
 
 /// The C that starts a program, and has what is different for each of them.
-fn start(main: &str, limits: NativeLimits, uses: &Uses) -> String {
+fn start(all: &All, func: FuncId, limits: NativeLimits, uses: &Uses) -> String {
+    let main = &all.names[&func];
+    let (param, me) = match all.has_tasks {
+        true => ("cns_here *", "cns_mine()"),
+        false => ("void", ""),
+    };
     let NativeLimits {
         memory,
         tasks,
         has_system,
     } = limits;
-    let mut out = String::from(HEAD);
+    let mut out = format!("{HEAD}{INCLUDE}");
     line!(out, "\nsize_t cns_left = (size_t){memory};");
-    line!(out, "\nvoid {main}(void);");
+    line!(out, "\nvoid {main}({param});");
     line!(out, "\nstatic void cns_program(void) {{");
-    line!(out, "    cns_is_here = true;");
     if uses.tasks {
         let tasks = i64::try_from(tasks).unwrap_or(i64::MAX);
         let stack = match uses.calls_c {
             true => "CNS_STACK_FOR_C",
             false => "CNS_STACK",
         };
-        line!(out, "    cns_start_tasks({tasks}, {stack});");
+        // What comes from outside only arrives in one thread so far, and so does what has been read from a file.
+        let is_free = all.marks() && uses.outside.is_empty() && !uses.files;
+        line!(out, "    cns_start_tasks({tasks}, {stack}, {is_free});");
+        if is_free && !all.stays.contains(&func) {
+            line!(out, "    cns_free_main();");
+        }
     }
     line!(out, "#ifdef CNS_WATCH");
     if uses.files {
@@ -285,13 +297,13 @@ fn start(main: &str, limits: NativeLimits, uses: &Uses) -> String {
         line!(out, "    cns_use_{name}();");
     }
     line!(out, "#endif");
-    line!(out, "    {main}();");
+    line!(out, "    {main}({me});");
     if uses.tasks {
         line!(out, "    cns_end_tasks();");
     }
     // Only what the program still holds can be left now, and it holds nothing any more.
     line!(out, "#ifdef CNS_WATCH");
-    line!(out, "    size_t used = (size_t){memory} - cns_left;");
+    line!(out, "    size_t used = (size_t){memory} - cns_unused();");
     line!(out, "    if (cns_objects || used) {{");
     line!(
         out,
@@ -336,6 +348,8 @@ struct All<'a> {
     has_system: bool,
     /// The functions in which a turn can end, and a task be stopped.
     takes_steps: HashSet<FuncId>,
+    /// Those that can get to C or raw memory. As tasks, they stay in the first thread.
+    stays: HashSet<FuncId>,
     /// The parameters that a function only looks at.
     lent: Lent,
 }
@@ -410,6 +424,7 @@ impl<'a> All<'a> {
             has_tasks,
             has_system,
             takes_steps: takes_steps.collect(),
+            stays: stays(bodies, &used, show),
             lines: sources.files().iter().map(Lines::new).collect(),
             names,
             functions,
@@ -423,6 +438,24 @@ impl<'a> All<'a> {
     /// system, there is only one core.
     fn marks(&self) -> bool {
         self.has_tasks && self.has_system
+    }
+
+    /// The C that calls a function. If the program has tasks, each function gets what belongs to the one it runs
+    /// in, see `cns_here` in `cns.h`.
+    fn call(&self, func: FuncId, args: &str) -> String {
+        let name = &self.names[&func];
+        match self.has_tasks {
+            true => format!("{name}({})", with_me("cns_me", args)),
+            false => format!("{name}({args})"),
+        }
+    }
+}
+
+/// What a function gets if the first one is this.
+fn with_me(me: &str, others: &str) -> String {
+    match others.is_empty() {
+        true => me.to_string(),
+        false => format!("{me}, {others}"),
     }
 }
 
@@ -493,6 +526,36 @@ fn takes_steps_in(body: &Body) -> bool {
         kind => is_for_tasks(kind),
     };
     statements(body).any(takes_steps) || has_loop(body)
+}
+
+/// The functions that can get to C or raw memory by calling others. What they start as a task is one of its own.
+fn stays(bodies: &[Body], used: &[FuncId], show: Option<FuncId>) -> HashSet<FuncId> {
+    let is_near = |stmt: &Stmt| match &stmt.kind {
+        StmtKind::CallC(_) => true,
+        StmtKind::Native { func, .. } => func.effects().contains(&Effect::Raw),
+        _ => false,
+    };
+    let calls_one = |body: &Body, stays: &HashSet<FuncId>| {
+        let calls = statements(body).filter(|stmt| !matches!(stmt.kind, StmtKind::Spawn { .. }));
+        let mut called = calls.flat_map(|stmt| called_by(&stmt.kind, show));
+        called.any(|func| stays.contains(&func))
+    };
+    let mut stays = HashSet::new();
+    stays.extend(
+        used.iter()
+            .copied()
+            .filter(|&func| statements(&bodies[func]).any(is_near)),
+    );
+    loop {
+        let more = used.iter().copied().filter(|func| !stays.contains(func));
+        let more: Vec<FuncId> = more
+            .filter(|&func| calls_one(&bodies[func], &stays))
+            .collect();
+        if more.is_empty() {
+            return stays;
+        }
+        stays.extend(more);
+    }
 }
 
 /// The functions that this one calls, or starts as a task. Each can be there several times.
@@ -707,10 +770,14 @@ impl<'a> File<'a> {
         }
         let code: Vec<String> = functions.iter().map(|&func| self.function(func)).collect();
 
-        let mut out = String::from(match self.all.marks() {
-            true => HEAD,
-            false => HEAD_FOR_ONE,
-        });
+        let mut out = String::from(HEAD);
+        if !self.all.marks() {
+            out += ONE_TASK;
+        }
+        if !self.all.has_tasks {
+            out += NO_TASKS;
+        }
+        out += INCLUDE;
         self.lists(&mut out);
         for &func in &known {
             let types = &bodies[func].results;
@@ -755,6 +822,20 @@ impl<'a> File<'a> {
         }
     }
 
+    /// The name of the function that the library calls to print, which only knows the text.
+    fn printer(&mut self, show: FuncId) -> String {
+        let name = &self.all.names[&show];
+        if !self.all.has_tasks {
+            return name.clone();
+        }
+        let printer = format!("cns_print_{name}");
+        let code = format!(
+            "static void {printer}(cns_text *text) {{\n    {name}(cns_mine(), text);\n}}\n"
+        );
+        self.starts.insert(printer.clone(), code);
+        printer
+    }
+
     /// The number of a List or Map in this file.
     fn number(&self, idx: CollectionIdx) -> usize {
         let mut known = self.collections.iter();
@@ -791,9 +872,10 @@ impl<'a> File<'a> {
                 format!("{}{name}{i}", self.ty(*ty))
             })
             .collect();
-        let params = match params.is_empty() {
-            true => "void".to_string(),
-            false => params.join(", "),
+        let params = match (self.all.has_tasks, params.is_empty()) {
+            (true, _) => with_me("cns_here *cns_me", &params.join(", ")),
+            (false, true) => "void".to_string(),
+            (false, false) => params.join(", "),
         };
         let word = match self.all.shared.contains(&func) {
             true => "",
@@ -1191,7 +1273,7 @@ impl Emitter<'_, '_> {
     /// Lets other tasks have their turn before a step, if there can be any.
     fn steps(&mut self, count: &str) {
         if self.file.all.has_tasks {
-            self.or_stopped(&format!("cns_steps({count})"));
+            self.or_stopped(&format!("cns_steps(cns_me, {count})"));
         }
     }
 
@@ -1203,7 +1285,7 @@ impl Emitter<'_, '_> {
 
     /// The same, for what does not say it.
     fn unless_stopped(&mut self) {
-        self.or_stopped("cns_rare(cns_stopping)");
+        self.or_stopped("cns_rare(cns_me->stopping)");
     }
 
     /// Goes on with another block. In a loop, that is a step.
@@ -1469,20 +1551,20 @@ impl Emitter<'_, '_> {
                 results,
             } => self.native(*func, args, results, span),
             StmtKind::CallC(call) => self.call_c(call, span),
-            StmtKind::OpenScope { limit: None } => line!(self.out, "    cns_open_scope();"),
+            StmtKind::OpenScope { limit: None } => line!(self.out, "    cns_open_scope(cns_me);"),
             StmtKind::OpenScope { limit: Some(limit) } => {
                 self.at(span);
-                line!(self.out, "    cns_open_limited(v{limit});");
+                line!(self.out, "    cns_open_limited(cns_me, v{limit});");
             }
             StmtKind::JoinScope => {
                 self.at(span);
-                self.or_stopped("cns_join_scope()");
+                self.or_stopped("cns_join_scope(cns_me)");
             }
-            StmtKind::CancelScope => line!(self.out, "    cns_cancel_scope();"),
+            StmtKind::CancelScope => line!(self.out, "    cns_cancel_scope(cns_me);"),
             StmtKind::Spawn { task, func, args } => self.spawn(*task, *func, args, span),
             StmtKind::Wait { task, results } => {
                 self.at(span);
-                self.or_stopped(&format!("cns_wait(&v{task}->handle)"));
+                self.or_stopped(&format!("cns_wait(cns_me, &v{task}->handle)"));
                 for (i, &to) in results.iter().enumerate() {
                     self.came(to, &format!("v{task}->items->p{i}"));
                     self.set(to, &format!("v{task}->items->p{i}"));
@@ -1498,23 +1580,23 @@ impl Emitter<'_, '_> {
                 self.at(span);
                 line!(self.out, "    {{ bool is_done;");
                 self.or_stopped(&format!(
-                    "cns_wait_at_most(&v{task}->handle, v{duration}, &is_done)"
+                    "cns_wait_at_most(cns_me, &v{task}->handle, v{duration}, &is_done)"
                 ));
                 line!(self.out, "    v{done} = is_done; }}");
             }
             StmtKind::Cancel(task) => {
-                line!(self.out, "    cns_cancel(&v{task}->handle);");
+                line!(self.out, "    cns_cancel(cns_me, &v{task}->handle);");
                 line!(self.out, "    cns_drop(v{task}); v{task} = 0;");
             }
             StmtKind::Sleep(duration) => {
                 self.at(span);
-                self.or_stopped(&format!("cns_sleep(v{duration})"));
+                self.or_stopped(&format!("cns_sleep(cns_me, v{duration})"));
             }
             StmtKind::Send { channel, values } => self.send(*channel, values, span),
             StmtKind::Receive { channel, results } => self.receive(*channel, results, span),
             StmtKind::Close(channel) => {
                 self.at(span);
-                self.or_stopped(&format!("cns_close(&v{channel}->channel)"));
+                self.or_stopped(&format!("cns_close(cns_me, &v{channel}->channel)"));
             }
         }
     }
@@ -1644,7 +1726,7 @@ impl Emitter<'_, '_> {
         }
         line!(
             self.out,
-            "    {{ cns_task *task = cns_spawn(&cns_kind{id}, sizeof(A_{name}), cns_start_{name});"
+            "    {{ cns_task *task = cns_spawn(cns_me, &cns_kind{id}, sizeof(A_{name}), cns_start_{name});"
         );
         self.or_stopped("!task");
         self.mark(args);
@@ -1656,7 +1738,13 @@ impl Emitter<'_, '_> {
             "    *(A_{name} *)task->args = (A_{name}){{{}}};{moved}",
             args.join(", ")
         );
-        self.set(task, "(void *)task->handle");
+        // It can be gone as soon as it was launched, but this has a reference to the handle.
+        let stays = self.file.all.stays.contains(&func);
+        line!(
+            self.out,
+            "    void *handle = task->handle; cns_launch(cns_me, task, {stays});"
+        );
+        self.set(task, "handle");
         line!(self.out, "    }}");
     }
 
@@ -1673,8 +1761,9 @@ impl Emitter<'_, '_> {
         }
         line!(out, "}} A_{name};");
         line!(out, "static void cns_start_{name}(cns_task *task) {{");
+        line!(out, "    cns_here *cns_me = &task->here;");
         line!(out, "    A_{name} *args = task->args;");
-        line!(out, "    if (cns_stopping) {{");
+        line!(out, "    if (cns_me->stopping) {{");
         for (i, ty) in params().filter(|(_, ty)| ty.is_object()) {
             line!(out, "        {}", drop(*ty, &format!("args->p{i}")));
         }
@@ -1690,27 +1779,22 @@ impl Emitter<'_, '_> {
             [] => String::new(),
             _ => format!("{}r = ", self.file.result(func)),
         };
-        line!(out, "    {result}{name}({});", args.join(", "));
-        line!(out, "    if (cns_stopping) return;");
+        let call = self.file.all.call(func, &args.join(", "));
+        line!(out, "    {result}{call};");
+        line!(out, "    if (cns_me->stopping) return;");
         line!(out, "    E{id} *to = cns_results(task);");
         let value = |i: usize| match parts.len() {
             1 => "r".to_string(),
             _ => format!("r.p{i}"),
         };
-        line!(out, "    if (to) {{");
         for (i, ty) in parts.iter().enumerate().filter(|(_, ty)| ty.is_object()) {
             if self.file.all.marks() {
-                line!(out, "        {};", mark(*ty, &value(i)));
+                line!(out, "    {};", mark(*ty, &value(i)));
             }
         }
         for i in 0..parts.len() {
-            line!(out, "        to->p{i} = {};", value(i));
+            line!(out, "    to->p{i} = {};", value(i));
         }
-        line!(out, "    }} else {{");
-        for (i, ty) in parts.iter().enumerate().filter(|(_, ty)| ty.is_object()) {
-            line!(out, "        {}", drop(*ty, &value(i)));
-        }
-        line!(out, "    }}");
         line!(out, "}}");
         out
     }
@@ -1743,7 +1827,7 @@ impl Emitter<'_, '_> {
         // If it is not sent, all of it is still here.
         line!(
             self.out,
-            "    if (cns_send(&v{channel}->channel, &value)) {{{moved} }} }}"
+            "    if (cns_send(cns_me, &v{channel}->channel, &value)) {{{moved} }} }}"
         );
         self.unless_stopped();
     }
@@ -1757,7 +1841,7 @@ impl Emitter<'_, '_> {
         line!(self.out, "    {{ E{id} value;");
         line!(
             self.out,
-            "    if (cns_receive(&v{channel}->channel, &value)) {{"
+            "    if (cns_receive(cns_me, &v{channel}->channel, &value)) {{"
         );
         line!(self.out, "    v{tag} = 0;");
         for (i, &to) in values.iter().enumerate() {
@@ -1788,7 +1872,7 @@ impl Emitter<'_, '_> {
         self.values += results.len() + args.len();
         line!(self.out, "    {{");
         let (args, lent) = self.arguments(func, args);
-        let call = format!("{}({args})", self.file.all.names[&func]);
+        let call = self.file.all.call(func, &args);
         let can_stop = self.file.all.takes_steps.contains(&func);
         if results.is_empty() {
             line!(self.out, "    {call};{lent} }}");
@@ -1908,7 +1992,7 @@ impl Emitter<'_, '_> {
             let declaration = "void cns_set_printer(int64_t, void (*)(cns_text *));";
             let known = &mut self.file.natives;
             known.insert(native_name(func), declaration.to_string());
-            let show = &self.file.all.names[&show];
+            let show = self.file.printer(show);
             return line!(self.out, "    cns_set_printer(v{printer}, {show});");
         }
         let name = native_name(func);
@@ -1943,7 +2027,7 @@ impl Emitter<'_, '_> {
         if func.can_wait() {
             line!(self.out, "    do {{");
             self.steps("1");
-            line!(self.out, "    }} while ({call} && !cns_go_on());");
+            line!(self.out, "    }} while ({call} && !cns_go_on(cns_me));");
             self.unless_stopped();
         } else {
             line!(self.out, "    {call};");
@@ -2376,9 +2460,9 @@ impl Emitter<'_, '_> {
         if has_frame {
             line!(
                 out,
-                "    cns_frame frame = {{cns_top, &cns_function_{name}, 0}};"
+                "    cns_frame frame = {{cns_me->top, &cns_function_{name}, 0}};"
             );
-            line!(out, "    cns_top = &frame;");
+            line!(out, "    cns_me->top = &frame;");
         }
         out += &self.out;
         if self.stops {
@@ -2391,7 +2475,7 @@ impl Emitter<'_, '_> {
         }
         line!(out, "leave:;");
         if has_frame {
-            line!(out, "    cns_top = frame.up;");
+            line!(out, "    cns_me->top = frame.up;");
         }
         if !body.results.is_empty() {
             line!(out, "    return result;");

@@ -39,7 +39,7 @@ cargo build --release
 | `cns check [file]` | Reports errors without running. With `--database <url>`, also in queries for PostgreSQL and MySQL |
 | `cns fmt [file]` | Writes the code in [the usual form](docs/language.md#formatting) |
 | `cns build [file] [-o out]` | Compiles to bytecode |
-| `cns build --native [file] [-o out]` | Makes a program that needs no `cns` and is [much faster](docs/language.md#native-programs) |
+| `cns build --native [file] [-o out]` | Makes a program that needs no `cns`, is [much faster](docs/language.md#native-programs) and runs its tasks on [all cores](docs/language.md#several-cores) |
 | `cns run --native [file] [-- args]` | Makes such a program in less time, and starts it. Only these can [call C](docs/language.md#calls-to-c) |
 | `cns disasm [file]` | Shows the bytecode |
 | `cns lsp` | Tells an editor about mistakes while typing; the editor starts it |
@@ -110,8 +110,8 @@ What random transactions in many tasks see and do is the same as if one ran afte
 Queries and transactions do the same in real runs. A program that changes a database is killed again and again, and what it was told is
 always there. With a stand-in for the disk, this also holds if the power fails.
 Another test follows the tutorial step by step, and compares what each command prints with what stands there.
-Native programs do the same as the VM, also random ones, and watch their own memory while they are tested. Their tasks take turns
-in the same order, and leave nothing behind, wherever they are stopped. `CNS_PROGRAMS=1000 cargo test --test native random` tries
+Native programs do the same as the VM, also random ones, and watch their own memory while they are tested. On one core, their tasks take turns
+in the same order. On several, `native_threads` runs random programs that have only one right result, with GCC watching whether two threads use the same place without a lock. Tasks leave nothing behind, wherever they are stopped. `CNS_PROGRAMS=1000 cargo test --test native random` tries
 more programs, with `native_tasks` more of those with tasks, and with `native_outside` more with requests and databases. An error in a
 request frees all that the request had, also if memory runs out anywhere in it. All tests of the real server, the client and real databases
 run a second time with native programs. `tests/arm/run.sh` does all of this for ARM, in an emulator. The programs in `tests/speed` are for measuring.

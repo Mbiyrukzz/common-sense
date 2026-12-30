@@ -27,8 +27,9 @@ use std::hash::{BuildHasher, RandomState};
 use std::io::{self, ErrorKind, Write};
 use std::panic::resume_unwind;
 use std::process::exit;
-use std::sync::LazyLock;
 use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::{LazyLock, OnceLock};
+use std::thread::{self, ThreadId};
 
 use cns_bytecode::whole::Wrong;
 use cns_bytecode::{Decimal, Whole};
@@ -67,6 +68,25 @@ struct Frame {
     at: u32,
 }
 
+/// What `cns.h` calls `cns_here`.
+#[repr(C)]
+pub struct Here {
+    top: *const Frame,
+    limit: *mut c_char,
+    turn: i64,
+    stopping: bool,
+    _leaves_some: bool,
+    /// How many functions of others in C are active.
+    in_c: c_int,
+}
+
+/// What belongs to the task that runs in this thread. It has to be one of the program.
+fn here<'a>() -> &'a mut Here {
+    // SAFETY: C has one for each task, and only the task that runs uses it. Nobody here keeps this while something else
+    // of the program runs.
+    unsafe { &mut *cns_mine() }
+}
+
 /// If this is in `at`, the calls before it are those of a task that was started there.
 const STARTED: u32 = 1 << 31;
 
@@ -101,11 +121,10 @@ pub struct Part {
 }
 
 unsafe extern "C-unwind" {
-    static cns_top: *const Frame;
-    static mut cns_limit: *mut c_char;
+    fn cns_mine() -> *mut Here;
+    /// The program begins in this thread, which has a stack down to this address.
+    fn cns_begins(limit: *mut c_char);
     static mut cns_secret: [u64; 2];
-    /// How many functions of others in C are active.
-    static cns_in_c: c_int;
     /// Ends the program at once.
     fn _exit(code: c_int) -> !;
 }
@@ -154,19 +173,38 @@ impl Failed {
     }
 }
 
+/// The program is about to end, or somebody else is already doing that. Then this never returns, as only the first error
+/// counts, and nothing may be printed after it.
+fn be_last() {
+    static LAST: OnceLock<ThreadId> = OnceLock::new();
+    if !tasks::are_shared() {
+        return;
+    }
+    let me = thread::current().id();
+    // This thread can come here again, if showing the error leads to another one.
+    if *LAST.get_or_init(|| me) != me {
+        tasks::leave_to_others();
+        loop {
+            thread::park();
+        }
+    }
+    std::mem::forget(io::stdout().lock());
+}
+
 /// Stops the program because of an error, or only the request that the current task answers. Then
 /// this unwinds the stack. No table of tasks or objects may be in use, as this needs it.
 fn stop(kind: TrapKind) -> ! {
-    // SAFETY: only one thread runs the program, and it is here.
-    let mut lines = unsafe { trace(cns_top) };
+    be_last();
+    // SAFETY: C keeps this up to date.
+    let mut lines = unsafe { trace(here().top) };
     // The other tasks would fail with the same.
     let is_for_all = matches!(
         kind,
         TrapKind::Stuck | TrapKind::BudgetSpent | TrapKind::Output(_)
     );
     let request = tasks::request();
-    // SAFETY: as before. C does not know how to end its calls.
-    let is_in_c = unsafe { cns_in_c } != 0;
+    // C does not know how to end its calls.
+    let is_in_c = here().in_c != 0;
     let goes_on = request.is_some() && !is_for_all && !is_in_c && clock::goes_on();
     lines.extend(request.map(|request| answering(&request, goes_on)));
     report(&kind, lines);
@@ -221,7 +259,7 @@ pub extern "C-unwind" fn cns_start(program: extern "C-unwind" fn()) -> c_int {
         let top = (&raw const here).cast_mut().cast::<c_char>();
         // SAFETY: the program has not started yet, so nobody else uses these.
         unsafe {
-            cns_limit = top.wrapping_sub(STACK - RESERVE);
+            cns_begins(top.wrapping_sub(STACK - RESERVE));
             // Every multiple of 2 would lose a bit.
             cns_secret = [HASHES.hash_one(1), HASHES.hash_one(2) | 1];
         }
@@ -359,8 +397,9 @@ pub extern "C-unwind" fn cns_no_memory() -> ! {
 /// The system has no memory left, or gives none. That can be in the middle of a change.
 #[unsafe(no_mangle)]
 pub extern "C-unwind" fn cns_no_memory_at_all() -> ! {
+    be_last();
     // SAFETY: as in `stop`.
-    report(&TrapKind::OutOfMemory, unsafe { trace(cns_top) });
+    report(&TrapKind::OutOfMemory, unsafe { trace(here().top) });
     leave(3)
 }
 
@@ -394,7 +433,10 @@ fn print(value: impl Display) {
     match writeln!(io::stdout(), "{value}") {
         Ok(()) => {}
         // The reader went away, as in `./program | head`. Not an error.
-        Err(error) if error.kind() == ErrorKind::BrokenPipe => leave(0),
+        Err(error) if error.kind() == ErrorKind::BrokenPipe => {
+            be_last();
+            leave(0)
+        }
         Err(error) => stop(TrapKind::Output(error)),
     }
 }

@@ -654,7 +654,7 @@ impl<'m> Vm<'m, '_> {
         };
         self.tasks.registers += needed.total();
         let task = Task::new(stack, func, Some(origin));
-        self.tasks.schedule.add(id, task);
+        self.tasks.schedule.add(id, task, false);
         self.share_room();
         if self.tasks.schedule.count() == 1 {
             // Until now, there was no reason for the turn to end.

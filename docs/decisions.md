@@ -212,7 +212,7 @@ freed when it is overwritten. That made programs 1.1 to 1.8 times as fast, and l
 numbers half as large, without any `unsafe`. The price is that a mistake in the
 verifier can go unnoticed for numbers, which is why the tests run with tags.
 
-**Tasks take turns in one thread.** Reference counts that are safe between threads cost about 10% in programs with
+**In the VM, tasks take turns in one thread.** Reference counts that are safe between threads cost about 10% in programs with
 strings or JSON, and a run could not be repeated. The [design for tasks](tasks.md#choices) has the reasons for this and
 for the other rules.
 
@@ -723,6 +723,13 @@ at all. The price is that sending something means looking at all that is in it, 
 
 **The compiler finds out who only looks at a value.** In Rust, that is written in the program, as `&`, and then it is certain that nothing is counted. Here, nobody has to know about it, and nobody can get it wrong. The price
 is that it is not visible: if a value is needed after a change, it is counted, and the program says nothing about that.
+
+**A thread has the lock while it changes from one task to another.** Whoever goes on gives it back. So no other thread can go on with a task before it has really stopped where it was, which is where such
+schedulers often go wrong. It also means that nothing has to be said about the order in which single places in memory are written.
+
+**The first task moves between the cores too,** unless it can get to C. If it stayed on the first one, each result that it waits for would have to wake that thread, which takes longer than most small tasks.
+
+**Only one thread is woken at a time.** If there is still more to do when it comes, it wakes the next one. Waking all at once made tiny tasks 30% slower, as most of them came too late to get anything.
 
 ## Next, in order
 

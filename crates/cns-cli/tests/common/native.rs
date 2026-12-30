@@ -31,6 +31,28 @@ pub fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
 
+/// Runs a program on one core. Then its tasks take turns in the same order as in the VM. Each program gets another
+/// core, as tests run several at the same time. Without `taskset`, all of them get all cores.
+pub fn on_one_core(program: &Path) -> Command {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    static CORES: LazyLock<usize> = LazyLock::new(|| {
+        let cores = std::thread::available_parallelism().map_or(1, usize::from);
+        let works = |core: usize| {
+            let mut command = Command::new("taskset");
+            command.args(["-c", &core.to_string(), "true"]);
+            command.output().is_ok_and(|output| output.status.success())
+        };
+        (0..cores).take_while(|&core| works(core)).count()
+    });
+    if *CORES == 0 {
+        return Command::new(program);
+    }
+    let core = NEXT.fetch_add(1, Ordering::Relaxed) % *CORES;
+    let mut command = Command::new("taskset");
+    command.args(["-c", &core.to_string()]).arg(program);
+    command
+}
+
 /// A folder that is empty. Each file of tests has its own.
 pub fn scratch(name: &str) -> PathBuf {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
@@ -60,9 +82,14 @@ pub fn outcome(output: &Output) -> Outcome {
 
 /// Calls the C compiler such that the program watches itself.
 fn compile_watched(args: &[&Path]) -> Result<(), String> {
+    compile_with(&["-fsanitize=undefined", "-fsanitize-trap=undefined"], args)
+}
+
+/// The same with these options, which say what else it looks for.
+pub fn compile_with(options: &[&str], args: &[&Path]) -> Result<(), String> {
     let output = Command::new("cc")
         .args(["-std=gnu11", "-O1", "-w", "-fexceptions", "-DCNS_WATCH"])
-        .args(["-fsanitize=undefined", "-fsanitize-trap=undefined"])
+        .args(options)
         .args(["-fno-strict-aliasing", "-ffp-contract=off"])
         .args(args)
         .output()
@@ -281,7 +308,7 @@ pub fn check(program: &Path, folder: &Path, options: &[&str]) -> Result<Checked,
         if wanted.2.starts_with("[R0006]") {
             return Ok(Checked::Other);
         }
-        let output = Command::new(&native).output().unwrap();
+        let output = on_one_core(&native).output().unwrap();
         same(wanted, &outcome(&output), "native")?;
     }
 
@@ -290,7 +317,7 @@ pub fn check(program: &Path, folder: &Path, options: &[&str]) -> Result<Checked,
     let watched = folder.join("watched");
     build_watched(folder, &watched)?;
     if let Some(wanted) = &usual {
-        let output = Command::new(&watched).output().unwrap();
+        let output = on_one_core(&watched).output().unwrap();
         same(wanted, &outcome(&output), "native and watched")?;
     }
     let start = std::fs::read_to_string(folder.join("cns_start.c")).unwrap();

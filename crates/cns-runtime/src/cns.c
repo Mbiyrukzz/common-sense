@@ -3,17 +3,119 @@
 
 #include "cns.h"
 
-const cns_frame *cns_top;
-int cns_in_c;
+/* Without other tasks, a turn does not have to end. */
+cns_task cns_main = {.here = {.turn = INT64_MAX}};
 bool cns_is_showing;
-_Thread_local bool cns_is_here;
-char *cns_limit;
 uint64_t cns_secret[2];
-int64_t cns_marked_changes;
+_Thread_local int64_t cns_marked_changes;
+
+static _Thread_local cns_here *cns_running;
+
+/* These two are here, and with something that the C compiler does not look into. Otherwise it could find
+   the place in the thread once, and still use it after the task has gone on in another one. */
+__attribute__((noinline)) cns_here *cns_mine(void) {
+    __asm__ volatile("");
+    return cns_running;
+}
+
+/* Says which task this thread runs from now on. */
+__attribute__((noinline)) void cns_runs(cns_here *here) {
+    __asm__ volatile("");
+    cns_running = here;
+}
+
+/* For interrupts, which can also come before the program begins. */
+void cns_end_this_turn(void) {
+    if (cns_running) cns_running->turn = 0;
+}
+
+/* The program begins in this thread, and its stack may grow down to this address. */
+void cns_begins(char *limit) {
+    cns_main.here.limit = limit;
+    cns_runs(&cns_main.here);
+}
+
+/* The limit for memory. With several threads, `cns_left` is only what none of them has taken yet. They take
+   it in pieces, so that they do not have to wait for each other each time. */
+
+/* Whether several threads run tasks. This never changes while they do. */
+bool cns_many;
+/* How much a thread takes at once, besides what it needs. */
+static size_t cns_piece;
+static _Thread_local size_t cns_taken;
+
+/* Makes sure that this thread has this many bytes, if there are that many. */
+static __attribute__((noinline)) bool cns_take_piece(size_t size) {
+    size_t missing = size - cns_taken, left = __atomic_load_n(&cns_left, __ATOMIC_RELAXED), piece;
+    do {
+        if (missing > left) return false;
+        piece = left - missing < cns_piece ? left : missing + cns_piece;
+    } while (!__atomic_compare_exchange_n(&cns_left, &left, left - piece, true, __ATOMIC_RELAXED, __ATOMIC_RELAXED));
+    cns_taken += piece;
+    return true;
+}
+
+/* A thread that has nothing to do does not keep anything. */
+void cns_give_back_piece(size_t kept) {
+    if (cns_taken <= kept) return;
+    __atomic_fetch_add(&cns_left, cns_taken - kept, __ATOMIC_RELAXED);
+    cns_taken = kept;
+}
+
+/* From now on, there are this many threads. None of them keeps more than four pieces that it does not use: at most 1 MB, and
+   all of them together at most a quarter of the limit. */
+void cns_share_memory(int threads) {
+    cns_piece = cns_left / 16 / threads;
+    if (cns_piece > 256 << 10) cns_piece = 256 << 10;
+    if (cns_piece < 4 << 10) cns_piece = 4 << 10;
+    cns_many = true;
+}
+
+size_t cns_unused(void) {
+    return cns_many ? cns_taken + __atomic_load_n(&cns_left, __ATOMIC_RELAXED) : cns_left;
+}
+
+/* What is left of this thread's own, for somebody who has to have a bit more for a moment. */
+size_t *cns_purse(void) {
+    return cns_many ? &cns_taken : &cns_left;
+}
+
+/* Whether there are this many. After that, this thread can take them without being stopped. */
+static inline bool cns_has(size_t size) {
+    if (!cns_many) return size <= cns_left;
+    return size <= cns_taken || cns_take_piece(size);
+}
+
+static inline void cns_needs(size_t size) {
+    if (cns_rare(!cns_has(size))) cns_no_memory();
+}
+
+static inline void cns_charge(size_t size) {
+    cns_needs(size);
+    *(cns_many ? &cns_taken : &cns_left) -= size;
+}
+
+static inline void cns_discharge(size_t size) {
+    if (!cns_many) {
+        cns_left += size;
+        return;
+    }
+    cns_taken += size;
+    /* What one thread makes, another one can free. */
+    if (cns_rare(cns_taken > 4 * cns_piece)) cns_give_back_piece(2 * cns_piece);
+}
 
 #ifdef CNS_WATCH
 int64_t cns_objects;
-bool cns_must_be_marked;
+static _Thread_local bool cns_must_be_marked;
+
+void cns_check_marks(bool checks) {
+    cns_must_be_marked = checks;
+}
+
+bool cns_checks_marks(void) {
+    return cns_must_be_marked;
+}
 
 _Noreturn void cns_not_marked(void) {
     fprintf(stderr, "an object that other tasks can have is not marked\n");
@@ -28,19 +130,18 @@ typedef struct {
 
 enum { CNS_AFTER = 64 };
 
-void *cns_allocate(size_t size) {
-    cns_charge(size + CNS_OBJECT);
+static void *cns_make(size_t size) {
     cns_watched *object = malloc(sizeof(cns_watched) + size + CNS_AFTER);
     if (!object) cns_no_memory_at_all();
     object->size = size;
     object->freed = false;
-    cns_objects++;
+    __atomic_fetch_add(&cns_objects, 1, __ATOMIC_RELAXED);
     memset(object->bytes, 0xA5, size);
     memset(object->bytes + size, 0xFD, CNS_AFTER);
     return object->bytes;
 }
 
-void cns_free(void *bytes, size_t size) {
+static void cns_unmake(void *bytes, size_t size) {
     cns_watched *object = (cns_watched *)((char *)bytes - offsetof(cns_watched, bytes));
     const char *wrong = object->freed ? "freed twice" : object->size != size ? "freed as another size" : 0;
     for (int i = 0; !wrong && i < CNS_AFTER; i++)
@@ -50,26 +151,53 @@ void cns_free(void *bytes, size_t size) {
         abort();
     }
     object->freed = true;
-    cns_objects--;
-    cns_left += size + CNS_OBJECT;
+    __atomic_fetch_sub(&cns_objects, 1, __ATOMIC_RELAXED);
     /* It is not given back, so that whoever still uses it finds this. The system takes large
        ones back at once, and then using them is an error of its own. */
     memset(object->bytes, 0xDD, size);
     if (size > 1 << 20) free(object);
 }
 
-void *cns_resize(void *bytes, size_t from, size_t to) {
-    /* For a moment, both are there. That does not count, as it is not so in other programs. */
-    size_t old = from + CNS_OBJECT;
-    cns_needs(to - from);
-    cns_left += old;
-    void *larger = cns_allocate(to);
-    cns_left -= old;
+/* For a moment, both are there. That does not count, as it is not so in other programs. */
+static void *cns_remake(void *bytes, size_t from, size_t to) {
+    void *larger = cns_make(to);
     memcpy(larger, bytes, from);
-    cns_free(bytes, from);
+    cns_unmake(bytes, from);
+    return larger;
+}
+#else
+static inline void *cns_make(size_t size) {
+    void *object = malloc(size);
+    if (cns_rare(!object)) cns_no_memory_at_all();
+    return object;
+}
+
+static inline void cns_unmake(void *object, size_t size) {
+    free(object);
+}
+
+static inline void *cns_remake(void *object, size_t from, size_t to) {
+    void *larger = realloc(object, to);
+    if (cns_rare(!larger)) cns_no_memory_at_all();
     return larger;
 }
 #endif
+
+void *cns_allocate(size_t size) {
+    cns_charge(size + CNS_OBJECT);
+    return cns_make(size);
+}
+
+void cns_free(void *object, size_t size) {
+    cns_discharge(size + CNS_OBJECT);
+    cns_unmake(object, size);
+}
+
+/* Only ever makes it larger. */
+void *cns_resize(void *object, size_t from, size_t to) {
+    cns_charge(to - from);
+    return cns_remake(object, from, to);
+}
 
 /* The library makes Strings with this, and fills in the bytes. */
 cns_text *cns_new_text(size_t size) {
@@ -85,8 +213,6 @@ cns_text *cns_new_text(size_t size) {
 static void cns_free_map(cns_list *map);
 
 static void cns_free_handle(cns_handle *handle) {
-    /* The task goes on, but nobody can ask for its results. */
-    if (handle->task) handle->task->handle = 0;
     cns_free(handle, sizeof(cns_handle) + handle->head.kind->item);
 }
 
@@ -116,10 +242,10 @@ static void cns_free_memory(cns_list *list) {
 
 /* Neither this nor `cns_free_list` calls itself, as Lists can be nested deeper than the stack can go. */
 void cns_mark_list(cns_list *list) {
-    static cns_list **waiting;
-    static size_t count, room;
-    static bool busy;
-    if (cns_must_be_marked) cns_not_marked();
+    static _Thread_local cns_list **waiting;
+    static _Thread_local size_t count, room;
+    static _Thread_local bool busy;
+    if (cns_checks_marks()) cns_not_marked();
     list->refs = -list->refs;
     if (!list->kind->mark) return;
     if (!list->kind->nests) return list->kind->mark(list);
@@ -139,14 +265,10 @@ void cns_mark_list(cns_list *list) {
 }
 
 void cns_free_list(cns_list *list) {
-    static cns_list *waiting;
-    static bool busy;
+    static _Thread_local cns_list *waiting;
+    static _Thread_local bool busy;
 #ifdef CNS_WATCH
-    if (list->refs < 0 && list->kind->mark) {
-        cns_must_be_marked = true;
-        list->kind->mark(list);
-        cns_must_be_marked = false;
-    }
+    if (list->refs < 0 && list->kind->mark) CNS_CAME(list->kind->mark(list));
 #endif
     if (!list->kind->nests) {
         if (list->kind->drop) list->kind->drop(list);
@@ -229,7 +351,8 @@ cns_map *cns_copy_map(cns_map *map, int64_t room) {
     const cns_kind *kind = map->head.kind;
     cns_needs(cns_whole_map(kind, room));
     cns_map *copy = cns_allocate(cns_map_size(kind, room));
-    memcpy(copy, map, sizeof(cns_map) + map->used * kind->item);
+    size_t after = sizeof(cns_map) - offsetof(cns_map, head.size);
+    memcpy(&copy->head.size, &map->head.size, after + map->used * kind->item);
     copy->head.refs = 1;
     copy->head.room = room;
     cns_make_index(copy);
@@ -246,7 +369,7 @@ cns_map *cns_own_map_far(cns_map *map) {
 static cns_map *cns_make_room_in_map(cns_map *map) {
     int64_t room = map->head.room;
     if (map->used == room) room = room ? 2 * room : 4;
-    if (map->head.refs != 1 && !cns_is_alone(&map->head)) {
+    if (CNS_COUNT(&map->head.refs) != 1 && !cns_is_alone(&map->head)) {
         map = cns_copy_map(map, room);
     } else if (room > map->head.room) {
         const cns_kind *kind = map->head.kind;
@@ -279,7 +402,7 @@ cns_map *cns_remove_entry(cns_map *map, int64_t at) {
     int64_t room = 4;
     while (room < map->head.size) room *= 2;
     /* Removing something should always work. */
-    if (cns_whole_map(kind, room) > cns_left) return map;
+    if (!cns_has(cns_whole_map(kind, room))) return map;
     cns_map *closed = cns_allocate(cns_map_size(kind, room));
     *closed = *map;
     closed->used = 0;

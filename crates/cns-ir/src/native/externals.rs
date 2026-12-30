@@ -211,12 +211,18 @@ impl Emitter<'_, '_> {
             quoted(call.place.name.as_str())
         );
         let args = args.join(", ");
-        line!(self.out, "    cns_in_c++;");
+        if self.file.all.marks() {
+            line!(
+                self.out,
+                "    if (cns_rare(cns_me->leaves_some)) cns_call_for_others(cns_me);"
+            );
+        }
+        line!(self.out, "    cns_me->in_c++;");
         match result {
             Some(_) => line!(self.out, "    {ty}r = c_{name}({args});"),
             None => line!(self.out, "    c_{name}({args});"),
         }
-        line!(self.out, "    cns_in_c--;");
+        line!(self.out, "    cns_me->in_c--;");
         for (i, arg) in call.args.iter().enumerate().filter(|(_, arg)| arg.changes) {
             self.c_changed(i, arg);
         }
@@ -396,7 +402,16 @@ impl Emitter<'_, '_> {
         let ty = ty.map_or("void ".to_string(), |result| declared(result));
         let params = param_list(&func.params, received, "c");
         line!(out, "static {ty}{name}({params}) {{");
-        line!(out, "    cns_called_back({});", quoted(&body.name));
+        if all.has_tasks {
+            line!(out, "    cns_here *cns_me = cns_mine();");
+        }
+        // If it is another thread, it finds none.
+        let me = if all.has_tasks {
+            "cns_me"
+        } else {
+            "cns_mine()"
+        };
+        line!(out, "    cns_called_back({me}, {});", quoted(&body.name));
         let slots = |slot: usize| format!("s{slot}");
         for (slot, &ty) in body.locals[..body.params].iter().enumerate() {
             line!(out, "    {}s{slot};", self.file.ty(ty));
@@ -413,7 +428,7 @@ impl Emitter<'_, '_> {
             self.receive_back(&arg.value.form, &from, &body.locals, first, &mut out);
         }
         let args: Vec<String> = (0..body.params).map(slots).collect();
-        let call = format!("{}({})", all.names[&to], args.join(", "));
+        let call = all.call(to, &args.join(", "));
         match body.results.len() {
             0 => line!(out, "    {call};"),
             _ => line!(out, "    {}r = {call};", self.file.result(to)),
@@ -451,7 +466,7 @@ impl Emitter<'_, '_> {
             }
             next += arg.value.count;
         }
-        line!(out, "    cns_in_c--;");
+        line!(out, "    cns_me->in_c--;");
         if let Some(form) = &func.result {
             line!(out, "    return {};", given_back(form, &part, next));
         }

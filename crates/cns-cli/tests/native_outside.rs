@@ -266,7 +266,8 @@ fn memory_can_run_out_anywhere() {
     });
     let (failed, places) = all.into_inner().unwrap();
     println!("{failed} requests failed, at {} places", places.len());
-    assert!(failed > 1_000 && places.len() > 25, "{failed} {places:#?}");
+    // Some of them are only found once in all runs, so a few bytes more in one object can change how many there are.
+    assert!(failed > 1_000 && places.len() > 20, "{failed} {places:#?}");
 }
 
 /// Before each step, a certain number of bytes is left, and in each run a few more. So the memory runs

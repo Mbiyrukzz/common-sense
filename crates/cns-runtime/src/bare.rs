@@ -1,7 +1,7 @@
 //! What only a program without a system needs, and `print_with`. `cns_bare.c` has the rest of that.
 
-use std::cell::Cell;
-use std::ffi::{c_char, c_int};
+use std::ffi::c_char;
+use std::sync::{Mutex, PoisonError};
 
 use cns_vm::devices::Lines;
 use cns_vm::text::MakeText;
@@ -9,13 +9,13 @@ use cns_vm::{Clock, TrapKind};
 
 use crate::objects::{New, Text, for_c};
 use crate::tasks::with;
-use crate::{_exit, cns_limit, cns_top, leave, or_stop, report, trace};
+use crate::{_exit, here, leave, or_stop, report, trace};
 
 /// Shows an error that the processor has found, and where. The program was in the middle of something, so nothing that
 /// it uses can be used here.
 fn found(kind: &TrapKind) -> ! {
     // SAFETY: as in `stop`. This is no other thread, although it has a stack of its own.
-    report(kind, unsafe { trace(cns_top) });
+    report(kind, unsafe { trace(here().top) });
     // SAFETY: this can be called at any time.
     unsafe { _exit(3) }
 }
@@ -99,27 +99,29 @@ for_c! {
 /// `show` in `std/bare`. It gets the text, and frees it.
 pub type Show = extern "C-unwind" fn(*mut Text);
 
-thread_local! {
-    /// What `print` uses, and the number of the function that the program has given for that.
-    static SHOWN_BY: Cell<Option<(i64, Show)>> = const { Cell::new(None) };
+/// What `print` uses, and the number of the function that the program has given for that.
+static SHOWN_BY: Mutex<Option<(i64, Show)>> = Mutex::new(None);
+
+fn shown_by() -> Option<(i64, Show)> {
+    *SHOWN_BY.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 #[unsafe(no_mangle)]
 pub extern "C-unwind" fn cns_set_printer(number: i64, show: Show) {
-    SHOWN_BY.set(Some((number, show)));
+    *SHOWN_BY.lock().unwrap_or_else(PoisonError::into_inner) = Some((number, show));
 }
 
 for_c! {
     fn cns_get_printer(is_none: &mut i64, number: &mut i64) {
-        let found = SHOWN_BY.get();
+        let found = shown_by();
         *is_none = found.is_none().into();
         *number = found.map_or(0, |(number, _)| number);
     }
 }
 
 unsafe extern "C-unwind" {
-    static mut cns_in_c: c_int;
-    static mut cns_left: usize;
+    /// How many bytes this thread can still use without asking.
+    safe fn cns_purse() -> *mut usize;
     static mut cns_is_showing: bool;
 }
 
@@ -129,7 +131,7 @@ const MEMORY: usize = 64 << 10;
 
 /// If the program shows its texts itself, it gets this one too. That can be in the middle of anything that it did.
 pub fn show(text: &str) {
-    let Some((_, show)) = SHOWN_BY.get() else {
+    let Some((_, show)) = shown_by() else {
         return;
     };
     // SAFETY: only one thread runs the program, and it is here.
@@ -137,28 +139,28 @@ pub fn show(text: &str) {
         // This is an error in what shows the first one.
         return;
     }
-    let here = 0u8;
-    let end = (&raw const here).cast_mut().cast::<c_char>();
+    let last = 0u8;
+    let end = (&raw const last).cast_mut().cast::<c_char>();
     // SAFETY: as before. As with a function that C calls, no other task gets a
     // turn before this is over.
-    let before = unsafe {
-        let before = (cns_limit, cns_left);
-        cns_limit = end.wrapping_sub(STACK);
-        cns_left = cns_left.max(MEMORY);
-        cns_in_c += 1;
+    let left = unsafe {
+        let left = *cns_purse();
+        *cns_purse() = left.max(MEMORY);
         cns_is_showing = true;
-        before
+        left
     };
+    let limit = std::mem::replace(&mut here().limit, end.wrapping_sub(STACK));
+    here().in_c += 1;
     for line in text.lines() {
         show(or_stop(New.copy(line)));
     }
     // SAFETY: as before. A server goes on after an error in a request.
     unsafe {
-        cns_limit = before.0;
-        if before.1 < MEMORY {
-            cns_left = before.1;
+        if left < MEMORY {
+            *cns_purse() = left;
         }
-        cns_in_c -= 1;
         cns_is_showing = false;
     }
+    here().limit = limit;
+    here().in_c -= 1;
 }

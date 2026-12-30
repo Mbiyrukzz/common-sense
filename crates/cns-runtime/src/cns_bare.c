@@ -25,7 +25,8 @@ int main(void);
 /* How much memory the objects of the program can still use, how much of its turn the current task has, and whether an
    error is being shown, see `cns.h`. */
 extern size_t cns_left;
-extern int64_t cns_turn;
+/* The current task lets the others go on at its next step. */
+void cns_end_this_turn(void);
 extern bool cns_is_showing;
 
 /* The start. Whoever loads the program has read the numbers in front of this, and goes on here with 32 bits, see
@@ -853,8 +854,7 @@ static void cns_note(uint32_t line) {
         cns_quieten(cns_quiet | 1 << line);
         cns_noted |= 1 << line;
         cns_has_news = true;
-        /* The current task lets the others go on at its next step. */
-        cns_turn = 0;
+        cns_end_this_turn();
     }
     if (line >= 8) cns_out(0xA0, 0x20);
     cns_out(0x20, 0x20);

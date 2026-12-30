@@ -2,12 +2,12 @@
 
 *Status: approved. The [steps](#steps) say what is implemented.*
 
-A native program runs its tasks on one core, however many the computer has. Version 0.6 of the [roadmap](roadmap.md#06-more-systems-and-all-cores) begins with the
+Until version 0.5, a native program ran its tasks on one core, however many the computer has. Version 0.6 of the [roadmap](roadmap.md#06-more-systems-and-all-cores) begins with the
 others. This document says what changes for programs, how it works, and in which order to build it. [Choices](#choices) gives the reasons.
 
 ## For whoever writes programs
 
-There is no new word, and nothing to turn on. This program counts primes in 100 tasks, and would use all cores as it is:
+There is no new word, and nothing to turn on. This program counts primes in 100 tasks, and uses all cores as it is:
 
 ```
 fn count(from: Int, to: Int) -> Int {
@@ -31,7 +31,7 @@ fn main() {
 - **Only native programs do this.** `cns run`, `cns test` and `--seeds` still give one task after another its turn. So each run can be repeated, as before.
 - **`--seeds` still finds what can happen.** Tasks only notice each other where they meet: at the start and end of a task, at a channel, a file or a database, and when they print. Between
   two such points, nobody can tell who was faster. So whatever happens on four cores is also an order in which they could have taken turns, and the seeds try those.
-- **The order can differ from one run to the next.** If two tasks print, either can be first. Today, a native program always has the order of `cns run`. If it relies on
+- **The order can differ from one run to the next.** If two tasks print, either can be first. With one core, a native program always has the order of `cns run`. If it relies on
   that, it has a mistake, which `--seeds` can find now, and which would then also show in real runs.
 - **A single task does not get faster.** What takes long has to be divided into several.
 - What `cancel()` and the end of a `scope` promise stays: after that, the tasks are gone, and so is all that they held.
@@ -60,11 +60,15 @@ So with four real cores, I expect the second one to answer about three times as 
 
 ## How it works
 
-**One queue for all cores.** Each core has a thread. It takes the next task from the queue, and goes on with it until that has to wait or its turn is over, as today. What decides about tasks, channels and
+**One queue for all cores.** Each core has a thread. It takes the next task from the queue, and goes on with it until that has to wait or its turn is over, as before. Tasks that can get to C have a second queue, from which
+only the first thread takes any. `main` moves between the threads like all others, unless it can get to C, and goes back to the first one at the end. What decides about tasks, channels and
 time is still the same code, behind a lock. So everything that tasks do with each other happens one after another, and only what they calculate happens at the same time.
 
-**A thread only wakes another one if there is more to do than it can do itself.** If a task sends something and then waits, the one that receives it goes on in the same thread. Without this rule, sending a number back and
+**A thread only wakes another one if there is more to do than it can do itself,** and only one at a time. If there is still more when that one comes, it wakes the next. If a task sends something and then waits, the one that receives it goes on in the same thread. Without this rule, sending a number back and
 forth took 3 times as long.
+
+**While the first thread is in C, the others do the rest.** A call to C can take long, as when a game waits for the screen. So if a task has started another one or sent something, and then calls C, it wakes a thread
+for that before. And if a task waits for a certain time, another thread looks at the clock.
 
 **What goes to another task is marked.** A String, List or Map counts who has it. If two cores do so at the same moment, a count can be wrong, and then memory is freed too early. There are instructions that are safe, but
 they are slow. So there are three kinds:
@@ -80,7 +84,8 @@ through a channel for each change, and looking at everything in it each time wou
 
 A program without tasks has nothing to mark, so it does not even look whether something is.
 
-**The limit for memory** is divided. Each core takes a piece of what is left, and a new one when that is used up. So [R0010](language.md#stopping) can come earlier than today, by at most 1 MB for each core.
+**The limit for memory** is divided. Each core takes a piece of what is left, and a new one when that is used up. So [R0010](language.md#stopping) can come earlier than with one core, by at most 1 MB for each. If
+the limit is small or there are many cores, the pieces are smaller: all cores together never keep more than a quarter of the limit.
 
 **Stopping a task that runs on another core** takes until the end of its turn, which is at most 1,000 steps, as it does not look before that. Whoever stops it waits that long. An error that stops the program does not wait: the first one is reported,
 and nothing after it.
@@ -153,6 +158,22 @@ The queue, in a small model in C with the same stacks:
 
 So tasks that do next to nothing get slower, by about 0.1 µs each. It pays from a few microseconds of work on.
 
+The third step shows what it is in real programs. "Before" is the version without threads, and "one core" is the new one with only one:
+
+| | Before | One core | All cores |
+|---|---|---|---|
+| The primes from above, up to 2 million | 2,685 ms | 2,645 ms | 1,108 ms |
+| 20,000 tasks of 65 µs | 1,328 ms | 1,340 ms | 687 ms |
+| 50 tasks that look at the same Strings | 405 ms | 405 ms | 170 ms |
+| 100,000 tasks of 7 µs | 714 ms | 727 ms | 604 ms |
+| The 200 tasks with the Map, and the 50 that look through Strings | 83 ms | 93 ms | 101 ms |
+| 400,000 tasks that do nothing | 175 ms | 190 ms | 425 ms |
+| 500,000 numbers there and back, through channels | 105 ms | 124 ms | 193 ms |
+| 2,000,000 numbers in one direction | 66 ms | 85 ms | 204 ms |
+
+So with enough to calculate, the two cores do 2.4 times as much as one, as each can work on two things at once. With only one core, a task that calculates takes as long as before. Tiny steps cost more than in the model: a task that does nothing takes 1 µs from `spawn` to its result
+instead of 0.5 µs, and a value through a channel 0.1 µs instead of 0.04 µs. That is the lock, and memory that goes from one core to the other. So it pays from about 10 µs of work on, and not from a few as I had thought.
+
 ## Choices
 
 **One queue, and not one for each core.** With their own, cores have to take tasks from each other when they run out, and it is much harder to say that nothing is lost. The numbers above
@@ -184,13 +205,16 @@ Each is finished with its tests and a part in the language reference before the 
 
 1. **Counting that several cores can share.** Everything still runs on one. *Done.* *Test:* all native programs do the same as before. Those without tasks are as fast as before. In tests, they look whether all that another task gets is marked. I planted 15 mistakes in how it counts, and the tests notice all of them.
 2. **Looking without counting.** This was not in the first version of this document, see [What I measured](#what-i-measured). *Done.* *Test:* random programs do the same as in the VM, and nothing is used after it was freed. The 50 tasks above are as fast as before the first step. I planted 27 mistakes in the compiler. The tests notice 23. The other four do no harm: with two of them, programs only count more often, and with the other two, no program can go wrong.
-3. **Tasks and channels on all cores,** and C and raw memory on one of them. *Test:* what is under [How to trust it](#how-to-trust-it). The primes above take at most 60% of the time on this laptop.
+3. **Tasks and channels on all cores,** and C and raw memory on one of them. *Done,* for programs that use no HTTP, databases, files or input. Those keep one core until the next step. *Test:* what is under [How to trust it](#how-to-trust-it). The primes above take at most 60% of the time on this laptop, and now it is 41%.
+   I planted 49 mistakes. The tests notice 47, and the other two do no harm. Five were missed at first, and led to four more tests. One of these found a mistake of mine: while the first thread was in C for long, a task that slept could
+   oversleep.
 4. **HTTP, databases, files and the input.** *Test:* the tests of the server, the client and all databases pass with all cores. An error in a request still ends only that one.
 5. **The network in several threads,** if step 4 shows that it is the limit. *Test:* a service that only answers with a little JSON answers more requests than now.
 
 ## Not known yet
 
 - Whether it matters that a place in a function still counts because it is used for something else later. The compiler could divide it. That only pays if several cores look at the same thing there.
+- Whether tasks of a few microseconds matter to anybody. If so, a thread could take several of them out of the queue at once.
 - How it does with 8 or more cores. I can only try four, of which two are real.
 - How fast it is on ARM. Its cores see what others write in another order, which an emulator does not always show.
 - Whether SQLite should answer several queries at once. It can, if each has its own connection.

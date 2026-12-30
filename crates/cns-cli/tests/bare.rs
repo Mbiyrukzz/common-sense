@@ -641,7 +641,8 @@ impl Computer {
                 key if key.is_ascii_uppercase() => format!("shift-{}", key.to_ascii_lowercase()),
                 key => key.to_string(),
             };
-            self.command(&format!("sendkey {name} 5"));
+            // The keyboard has room for a few keys only. With less time, some are lost if this computer is busy.
+            self.command(&format!("sendkey {name} 15"));
         }
     }
 

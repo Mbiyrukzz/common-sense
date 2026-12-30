@@ -92,8 +92,10 @@ pub struct ListKind {
 }
 
 unsafe extern "C-unwind" {
-    /// How many bytes the program can still use.
-    static mut cns_left: usize;
+    /// How many bytes this thread can still use.
+    safe fn cns_unused() -> usize;
+    /// How many of them are its own already.
+    safe fn cns_purse() -> *mut usize;
     fn cns_new_text(size: usize) -> *mut Text;
     fn cns_new_list(kind: *const ListKind) -> *mut List;
     fn cns_new_map(kind: *const ListKind) -> *mut Map;
@@ -594,8 +596,9 @@ impl Memory for New {
 
     fn hold(&self, bytes: usize) -> Result<Charge, TrapKind> {
         self.check(bytes)?;
-        // SAFETY: there is one thread, and the C does not change it as long as this runs.
-        unsafe { cns_left -= bytes };
+        // SAFETY: only this thread uses it, and the C does not change it as long as this runs. Only programs with one
+        // thread hold something, and there it is all that is left.
+        unsafe { *cns_purse() -= bytes };
         Ok(Charge(bytes))
     }
 }
@@ -603,7 +606,7 @@ impl Memory for New {
 impl Drop for Charge {
     fn drop(&mut self) {
         // SAFETY: as in `hold`.
-        unsafe { cns_left += self.0 };
+        unsafe { *cns_purse() += self.0 };
     }
 }
 
@@ -689,8 +692,7 @@ impl MakeText for New {
     }
 
     fn left(&self) -> usize {
-        // SAFETY: there is one thread, and the C does not change it as long as this runs.
-        unsafe { cns_left }
+        cns_unused()
     }
 
     fn text(&self, size: usize, make: impl FnOnce() -> String) -> Result<*mut Text, TrapKind> {
