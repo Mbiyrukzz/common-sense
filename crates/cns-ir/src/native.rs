@@ -26,6 +26,8 @@ use crate::codegen::{Lines, reachable, redirect, skip_empty};
 use crate::layout::{Contents, Kind, Stored};
 use crate::mir::*;
 
+use views::{Lent, views};
+
 /// What C calls a type of whole numbers.
 fn c_type(of: Whole) -> &'static str {
     match of {
@@ -76,6 +78,7 @@ macro_rules! line {
 
 // After the macro, as it needs that.
 mod externals;
+mod views;
 
 /// A file of C.
 #[derive(Clone)]
@@ -333,6 +336,8 @@ struct All<'a> {
     has_system: bool,
     /// The functions in which a turn can end, and a task be stopped.
     takes_steps: HashSet<FuncId>,
+    /// The parameters that a function only looks at.
+    lent: Lent,
 }
 
 impl<'a> All<'a> {
@@ -398,6 +403,7 @@ impl<'a> All<'a> {
         let takes_steps = used.iter().copied();
         let takes_steps = takes_steps.filter(|&func| has_tasks && takes_steps_in(&bodies[func]));
         All {
+            lent: Lent::of(bodies, collections, &used, main, show),
             bodies,
             collections,
             sources,
@@ -1018,7 +1024,9 @@ impl<'a> File<'a> {
         let next = skip_empty(&body.blocks);
         let order = reachable(&body.blocks, &next);
         let source = self.all.sources.index(body.name_span);
+        let all = self.all;
         let mut emitter = Emitter {
+            is_view: views(all.bodies, all.collections, func, &order, &all.lent),
             name: self.all.names[&func].clone(),
             file: self,
             body,
@@ -1062,6 +1070,8 @@ struct Emitter<'a, 'p> {
     body: &'a Body,
     /// The file it is in.
     source: usize,
+    /// Which locals only look at an object, see `views.rs`. Nothing is counted or freed for them.
+    is_view: Vec<bool>,
     out: String,
     /// The places in the source where it can stop, or that are shown because of a call.
     places: Vec<Pos>,
@@ -1143,23 +1153,28 @@ impl Emitter<'_, '_> {
         )
     }
 
-    /// What to store somewhere else. A List is moved there, and a String is shared.
-    /// `moved` gets the C that has to come afterwards. Until then, nothing may stop the program.
+    /// What to store somewhere else. A List is moved there, and a String is shared, as is what this
+    /// local only looks at. `moved` gets the C that has to come afterwards. Until then, nothing may
+    /// stop the program.
     fn give(&self, local: LocalId, moved: &mut String) -> String {
         match self.body.locals[local] {
-            Ty::Str | Ty::Bytes => format!("cns_share_text(v{local})"),
-            Ty::Collection(_) => {
+            Ty::Collection(_) if !self.is_view[local] => {
                 let _ = write!(moved, " v{local} = 0;");
                 format!("v{local}")
             }
-            _ => format!("v{local}"),
+            _ => self.shared(local),
         }
+    }
+
+    /// A value for somebody else, while this local keeps it.
+    fn shared(&self, local: LocalId) -> String {
+        share(self.body.locals[local], &format!("v{local}"))
     }
 
     /// Writes a value to a local, and frees what was there.
     fn set(&mut self, dst: LocalId, value: &str) {
         let ty = self.body.locals[dst];
-        match ty.is_object() {
+        match ty.is_object() && !self.is_view[dst] {
             // The old one is freed last, as the new one may be a part of it.
             true => {
                 let drop = drop(ty, "old");
@@ -1247,15 +1262,12 @@ impl Emitter<'_, '_> {
             };
             // What is given back twice has to be counted twice.
             let again = values[i + 1..].contains(&value);
-            let ty = self.body.locals[value];
-            match (ty, again) {
-                (Ty::Str | Ty::Bytes, true) => {
-                    line!(self.out, "    {to} = cns_share_text(v{value});")
-                }
-                (Ty::Collection(_), true) => line!(self.out, "    {to} = cns_share(v{value});"),
-                _ => line!(self.out, "    {to} = v{value};"),
+            if again || self.is_view[value] {
+                line!(self.out, "    {to} = {};", self.shared(value));
+                continue;
             }
-            if ty.is_object() && !again {
+            line!(self.out, "    {to} = v{value};");
+            if self.body.locals[value].is_object() {
                 line!(self.out, "    v{value} = 0;");
             }
         }
@@ -1312,6 +1324,7 @@ impl Emitter<'_, '_> {
         let span = stmt.span;
         match &stmt.kind {
             StmtKind::Assign(dst, value) => self.assign(*dst, value, span),
+            StmtKind::Clear(local) if self.is_view[*local] => {}
             StmtKind::Clear(local) => {
                 let drop = drop(self.body.locals[*local], &format!("v{local}"));
                 line!(self.out, "    {drop} v{local} = 0;");
@@ -1578,12 +1591,7 @@ impl Emitter<'_, '_> {
                 true => key_part(i, ty),
                 false => format!("p{i}"),
             };
-            let value = format!("v{map}->items[from].{place}");
-            let value = match ty {
-                Ty::Str | Ty::Bytes => format!("cns_share_text({value})"),
-                Ty::Collection(_) => format!("cns_share({value})"),
-                _ => value,
-            };
+            let value = share(ty, &format!("v{map}->items[from].{place}"));
             line!(self.out, "    list->items[to].p{i} = {value};");
         }
         line!(self.out, "    to++; }}");
@@ -1601,16 +1609,12 @@ impl Emitter<'_, '_> {
         );
         line!(self.out, "    for (int64_t i = 0; i < v{count}; i++) {{");
         for (i, value) in values.iter().enumerate() {
-            let value = match self.body.locals[*value] {
-                Ty::Str | Ty::Bytes => format!("cns_share_text(v{value})"),
-                Ty::Collection(_) => format!("cns_share(v{value})"),
-                _ => format!("v{value}"),
-            };
+            let value = self.shared(*value);
             line!(self.out, "    list->items[i].p{i} = {value};");
         }
         line!(self.out, "    }}");
         for &value in values {
-            if self.list(value).is_some() {
+            if self.list(value).is_some() && !self.is_view[value] {
                 line!(self.out, "    cns_drop(v{value}); v{value} = 0;");
             }
         }
@@ -1721,16 +1725,14 @@ impl Emitter<'_, '_> {
         line!(self.out, "    {{");
         for (i, &value) in values.iter().enumerate() {
             let ty = self.body.locals[value];
-            let from = match ty {
-                Ty::Str | Ty::Bytes => {
-                    let held = held(ty);
-                    line!(
-                        self.out,
-                        "    {held}cns_text *s{i} = cns_share_text(v{value});"
-                    );
+            let from = match is_text(ty) || self.is_view[value] {
+                true => {
+                    let (held, in_c) = (held(ty), self.file.ty(ty));
+                    let shared = self.shared(value);
+                    line!(self.out, "    {held}{in_c}s{i} = {shared};");
                     format!("s{i}")
                 }
-                _ => format!("v{value}"),
+                false => format!("v{value}"),
             };
             if ty.is_object() {
                 let _ = write!(moved, " {from} = 0;");
@@ -1785,18 +1787,18 @@ impl Emitter<'_, '_> {
         self.calls = true;
         self.values += results.len() + args.len();
         line!(self.out, "    {{");
-        let args = self.arguments(args);
+        let (args, lent) = self.arguments(func, args);
         let call = format!("{}({args})", self.file.all.names[&func]);
         let can_stop = self.file.all.takes_steps.contains(&func);
         if results.is_empty() {
-            line!(self.out, "    {call}; }}");
+            line!(self.out, "    {call};{lent} }}");
             if can_stop {
                 self.unless_stopped();
             }
             return;
         }
         let ty = self.file.result(func);
-        line!(self.out, "    {ty}r = {call};");
+        line!(self.out, "    {ty}r = {call};{lent}");
         if can_stop {
             // Then there are no results.
             self.unless_stopped();
@@ -1811,11 +1813,20 @@ impl Emitter<'_, '_> {
         line!(self.out, "    }}");
     }
 
-    /// The arguments of a call. The function that gets them also frees them, even if it is stopped.
-    /// So the Lists must be gone from here before that.
-    fn arguments(&mut self, args: &[LocalId]) -> String {
+    /// The arguments of a call, and the C that has to come after it. The function that gets them also frees
+    /// them, even if it is stopped. So the Lists must be gone from here before that. What is only
+    /// lent to it stays here, and Lists that are not needed any more are freed afterwards.
+    fn arguments(&mut self, func: FuncId, args: &[LocalId]) -> (String, String) {
         let mut given = Vec::new();
+        let mut lent = String::new();
         for (i, &arg) in args.iter().enumerate() {
+            if self.file.all.lent.is(func, i) {
+                given.push(format!("v{arg}"));
+                if self.list(arg).is_some() && !self.is_view[arg] {
+                    let _ = write!(lent, " cns_drop(v{arg}); v{arg} = 0;");
+                }
+                continue;
+            }
             let mut moved = String::new();
             let value = self.give(arg, &mut moved);
             if moved.is_empty() {
@@ -1826,7 +1837,7 @@ impl Emitter<'_, '_> {
             line!(self.out, "    {ty}a{i} = {value};{moved}");
             given.push(format!("a{i}"));
         }
-        given.join(", ")
+        (given.join(", "), lent)
     }
 
     /// Calls a function of the library, which leaves its arguments as they are.
@@ -1965,19 +1976,22 @@ impl Emitter<'_, '_> {
     }
 
     fn assign(&mut self, dst: LocalId, value: &Rvalue, span: Span) {
+        // What this local gets without having made it.
+        let (ty, is_view) = (self.body.locals[dst], self.is_view[dst]);
+        let found = |value: &str| match is_view {
+            true => value.to_string(),
+            false => share(ty, value),
+        };
         let value = match value {
             Rvalue::Int(n) => c_int(*n),
             Rvalue::Float(f) => c_float(*f),
             Rvalue::Bool(value) => value.to_string(),
             Rvalue::Str(text) => {
                 let text = self.file.text(text);
-                format!("cns_share_text({text})")
+                found(&text)
             }
-            Rvalue::Copy(src) => match self.body.locals[*src] {
-                Ty::Str | Ty::Bytes => format!("cns_share_text(v{src})"),
-                Ty::Collection(_) => format!("cns_share(v{src})"),
-                _ => format!("v{src}"),
-            },
+            Rvalue::Copy(src) => found(&format!("v{src}")),
+            Rvalue::Move(src) if self.is_view[*src] => found(&format!("v{src}")),
             Rvalue::Move(src) => {
                 self.set(dst, &format!("v{src}"));
                 if self.body.locals[*src].is_object() {
@@ -1988,11 +2002,11 @@ impl Emitter<'_, '_> {
             Rvalue::New => {
                 let id = self.list(dst).expect("checked to be a list");
                 let id = self.file.number(id);
-                format!("cns_share((void *)&cns_empty{id})")
+                found(&format!("(void *)&cns_empty{id}"))
             }
             Rvalue::Table(table) => {
                 let table = self.file.table(table);
-                format!("cns_share({table})")
+                found(&table)
             }
             Rvalue::WithRoom(count) => {
                 self.at(span);
@@ -2049,9 +2063,7 @@ impl Emitter<'_, '_> {
             } => {
                 self.check(*from, *at, span);
                 let place = format!("v{from}->items[v{at}].p{part}");
-                match (self.body.locals[dst], take) {
-                    (Ty::Str | Ty::Bytes, _) => format!("cns_share_text({place})"),
-                    (Ty::Collection(_), false) => format!("cns_share({place})"),
+                match (ty, take) {
                     (Ty::Collection(idx), true) => {
                         self.own(*from, span);
                         self.set(dst, &place);
@@ -2060,7 +2072,7 @@ impl Emitter<'_, '_> {
                         line!(self.out, "    {place} = {empty};");
                         return;
                     }
-                    _ => place,
+                    _ => found(&place),
                 }
             }
             Rvalue::Unary(UnOp::Not, src) => format!("!v{src}"),
@@ -2350,7 +2362,8 @@ impl Emitter<'_, '_> {
                 (false, true) => " = 0".to_string(),
                 (false, false) => String::new(),
             };
-            line!(out, "    {}{}v{i}{start};", held(ty), file.ty(ty));
+            let held = if self.is_view[i] { "" } else { held(ty) };
+            line!(out, "    {held}{}v{i}{start};", file.ty(ty));
         }
         if !body.results.is_empty() {
             line!(out, "    {}result;", file.result(func));
@@ -2394,6 +2407,15 @@ fn held(ty: Ty) -> &'static str {
         Ty::Str | Ty::Bytes => "CNS_HELD_TEXT ",
         Ty::Collection(_) => "CNS_HELD ",
         _ => "",
+    }
+}
+
+/// The C for a value that is in this place and stays there, for somebody else.
+fn share(ty: Ty, place: &str) -> String {
+    match ty {
+        Ty::Str | Ty::Bytes => format!("cns_share_text({place})"),
+        Ty::Collection(_) => format!("cns_share({place})"),
+        _ => place.to_string(),
     }
 }
 

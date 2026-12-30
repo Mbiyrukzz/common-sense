@@ -721,6 +721,9 @@ and has the command `cns` and the ending `.cns` in it. Without the hyphen, it wo
 **Only what goes to another task is counted with the slow instructions.** Several cores can count at the same moment, and that takes up to 4 times as long if it is done for everything. A program without tasks has not become slower
 at all. The price is that sending something means looking at all that is in it, once.
 
+**The compiler finds out who only looks at a value.** In Rust, that is written in the program, as `&`, and then it is certain that nothing is counted. Here, nobody has to know about it, and nobody can get it wrong. The price
+is that it is not visible: if a value is needed after a change, it is counted, and the program says nothing about that.
+
 ## Next, in order
 
 The [roadmap](roadmap.md) has the goals and the order. The first step for [native programs](native.md) showed that they

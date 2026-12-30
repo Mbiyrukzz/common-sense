@@ -87,8 +87,18 @@ and nothing after it.
 
 **Files and databases.** Calls for files happen one after another, so nobody sees half of what somebody else writes. Tasks that do something else go on meanwhile, which they cannot today. SQLite still answers one query at a time for the whole program. PostgreSQL and MySQL already work on several queries at once.
 
-**Looking at something does not count.** If a function only reads an element of a List, or gets a String and only looks at it, the List or whoever called stays the owner. So there is nothing to count. That makes all programs faster. And
+**Looking at something does not count.** If a function only reads an element of a List, or gets a String and only looks at it, the List or whoever called stays the owner. So there is nothing to count. That makes many programs faster. And
 without it, several cores would be useless for data that they share: each look at a String would change its count, and only one core at a time can do that.
+
+The compiler looks at each function and finds out where that holds. It still counts if a value is needed after its owner was changed or is gone:
+
+```
+let old = names[0]      // counted, as it is needed after the change
+names[0] = "new"
+print(old)
+```
+
+It also counts what is kept somewhere else, or sent. And a function that gives a List away needs its own. Otherwise the List would have two owners, and be copied when somebody changes it.
 
 ## What I measured
 
@@ -111,13 +121,25 @@ Since then, the first step is built, and shows what it really costs:
 | A service that answers with a little JSON | 0.8 µs of 12, in the thread of the tasks |
 | 200 tasks that change a Map with 5,000 entries, one after another, and 50 that look through the same 1,000 Strings | 58% more instructions, which take 2.2 times as long |
 
-Nearly all of the last line comes from the 50 tasks. I had not thought of that in the design. On its own, with 8 million looks at 1,000 Strings, it looks like this:
+Nearly all of the last line came from the 50 tasks. I had not thought of that in the design. On its own, with 8 million looks at 1,000 Strings, it looks like this:
 
 | | One core | All cores |
 |---|---|---|
 | Each look counts as before | 14 ms | would be wrong |
 | Each look counts with the safe instructions | 113 ms | 87 ms |
 | Looking does not count | 13 ms | 7 ms |
+
+That is why the second step came in. With it, compared with the time before the first one:
+
+| | Before | First step | Second step |
+|---|---|---|---|
+| The 200 tasks with the Map, and the 50 | 72 ms | 163 ms | 68 ms |
+| Lists of structs with Strings, through many functions | 108 ms | 104 ms | 57 ms |
+| Reading and writing JSON | 240 ms | 238 ms | 237 ms |
+| A request to a service that answers with a little JSON, in the thread of the tasks | 12.0 µs | 12.9 µs | 12.2 µs |
+
+In all examples together, 1,321 places in functions get a part of something, or a copy. 1,117 of them do not count any more. Of the rest, 89
+are databases and channels, which always count. 35 are needed after a change. In the other 80, the compiler uses the same place for something else later.
 
 The queue, in a small model in C with the same stacks:
 
@@ -161,13 +183,14 @@ This is the most dangerous change so far. A mistake here shows once in a million
 Each is finished with its tests and a part in the language reference before the next one starts.
 
 1. **Counting that several cores can share.** Everything still runs on one. *Done.* *Test:* all native programs do the same as before. Those without tasks are as fast as before. In tests, they look whether all that another task gets is marked. I planted 15 mistakes in how it counts, and the tests notice all of them.
-2. **Looking without counting.** This was not in the first version of this document, see [What I measured](#what-i-measured). *Test:* random programs do the same as in the VM, and nothing is used after it was freed. The 50 tasks above are as fast as before the first step.
+2. **Looking without counting.** This was not in the first version of this document, see [What I measured](#what-i-measured). *Done.* *Test:* random programs do the same as in the VM, and nothing is used after it was freed. The 50 tasks above are as fast as before the first step. I planted 27 mistakes in the compiler. The tests notice 23. The other four do no harm: with two of them, programs only count more often, and with the other two, no program can go wrong.
 3. **Tasks and channels on all cores,** and C and raw memory on one of them. *Test:* what is under [How to trust it](#how-to-trust-it). The primes above take at most 60% of the time on this laptop.
 4. **HTTP, databases, files and the input.** *Test:* the tests of the server, the client and all databases pass with all cores. An error in a request still ends only that one.
 5. **The network in several threads,** if step 4 shows that it is the limit. *Test:* a service that only answers with a little JSON answers more requests than now.
 
 ## Not known yet
 
+- Whether it matters that a place in a function still counts because it is used for something else later. The compiler could divide it. That only pays if several cores look at the same thing there.
 - How it does with 8 or more cores. I can only try four, of which two are real.
 - How fast it is on ARM. Its cores see what others write in another order, which an emulator does not always show.
 - Whether SQLite should answer several queries at once. It can, if each has its own connection.

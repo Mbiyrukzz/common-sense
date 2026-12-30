@@ -1,0 +1,410 @@
+// Whoever only looks at a value needs no count of its own, see `views.rs`. Here, somebody looks at a value although
+// what it was a part of is changed, moved or gone by then.
+// The Strings are made here, as those in the source are always there.
+
+struct Person {
+    name: String
+    tags: List<String>
+}
+
+enum Tree {
+    Leaf(String)
+    Node(List<Tree>)
+}
+
+fn words(start: String, count: Int) -> List<String> {
+    var list: List<String> = []
+    for i in 0..count { list.push("${start}${i}") }
+    return list
+}
+
+fn person(name: String) -> Person { return Person { name: "${name}.", tags: words(name, 3) } }
+
+fn first(list: List<String>) -> String { return list[0] }
+
+fn all(list: List<String>) -> String { return list.join(" ") }
+
+fn same(list: List<String>) -> List<String> { return copy(list) }
+
+fn keep(list: take List<String>) -> List<String> { return list }
+
+// The List is gone at the first statement, and the word was in it.
+fn both(word: String, list: take List<String>) -> String {
+    var list = list
+    list[0] = "${list[0]}!"
+    list = []
+    list = words("other", 2)
+    return "${word} ${list[0]}"
+}
+
+fn grow(list: mut List<String>, word: String) {
+    for i in 0..20 { list.push("${word}${i}") }
+    list[0] = "gone"
+    print(word)
+}
+
+fn longest(list: List<String>) -> String {
+    var found = ""
+    for word in list { if word.len() > found.len() { found = word } }
+    return found
+}
+
+fn leaves(tree: Tree, found: mut List<String>) {
+    match tree {
+        Leaf(name) => found.push(name)
+        Node(parts) => { for part in parts { leaves(part, mut found) } }
+    }
+}
+
+fn deepest(tree: Tree) -> String {
+    match tree {
+        Leaf(name) => return name
+        Node(parts) => return deepest(parts[parts.len() - 1])
+    }
+}
+
+// Both only look at it, and call each other.
+fn even(list: List<String>, at: Int) -> String {
+    if at == 0 { return "even ${list[0]}" }
+    return odd(list, at - 1)
+}
+
+fn odd(list: List<String>, at: Int) -> String {
+    if at == 0 { return "odd ${list[0]}" }
+    return even(list, at - 1)
+}
+
+// Only one of them gives it away.
+fn there(list: take List<String>, at: Int) -> List<String> {
+    if at == 0 { return list }
+    return back(list, at - 1)
+}
+
+fn back(list: take List<String>, at: Int) -> List<String> {
+    if at == 0 { return ["${list.len()}"] }
+    return there(list, at - 1)
+}
+
+fn lists() {
+    var list = words("a", 4)
+    let old = list[0]
+    list[0] = "new${list.len()}"
+    print("${old} ${list[0]}")            // expect: a0 new4
+
+    // They change places.
+    let one = list[1]
+    list[1] = list[2]
+    list[2] = one
+    print(all(list))                      // expect: new4 a2 a1 a3
+
+    // An element gets another place, while the List moves to a larger one.
+    for _ in 0..40 { list.push(list[1]) }
+    for i in 0..40 { list.insert(0, list[i]) }
+    print("${list.len()} ${list[83]} ${list[0]}") // expect: 84 a2 new4
+
+    // The loop goes on with the List as it was.
+    var short = words("b", 3)
+    for word in short {
+        short.push("${word}+")
+        short[0] = word
+    }
+    print(all(short))                     // expect: b2 b1 b2 b0+ b1+ b2+
+
+    let last = short[5]
+    short = []
+    print(last)                           // expect: b2+
+
+    let gone = words("c", 2)[1]
+    print("${gone} ${first(words("d", 2))}") // expect: c1 d0
+
+    var sorted = words("z", 3)
+    let before = sorted[2]
+    sorted.push("a${sorted.len()}")
+    sorted.sort()
+    print("${before} ${sorted[0]}")       // expect: z2 a3
+
+    let removed = sorted.remove(1)
+    sorted = []
+    print("${removed} ${sorted.len()}")   // expect: z0 0
+}
+
+fn loops() {
+    var list = words("e", 3)
+    for i in 0..3 {
+        let word = list[i]
+        if i == 1 { list = words("f", 3) }
+        print(word)
+    }
+    // expect: e0
+    // expect: e1
+    // expect: f2
+
+    // What it looks at was changed by the round before.
+    var last = ""
+    for i in 0..3 {
+        print("last (${last})")
+        list[i] = "g${i}"
+        last = list[i]
+        list[i] = "h${i}"
+    }
+    // expect: last ()
+    // expect: last (g0)
+    // expect: last (g1)
+    print(last)                           // expect: g2
+
+    var found = ""
+    for word in list { if word.len() >= found.len() { found = word } }
+    list = []
+    print(found)                          // expect: h2
+
+    // Only one way leads past the change.
+    list = words("i", 3)
+    var i = 0
+    var held = list[0]
+    while i < 4 {
+        if i == 2 {
+            list = words("j", 3)
+        } else if i == 3 {
+            print(held)                   // expect: i1
+            held = list[2]
+        } else {
+            held = list[i]
+        }
+        i += 1
+    }
+    print(held)                           // expect: j2
+}
+
+fn structs() {
+    var people = [person("ann"), person("bo")]
+    let ann = copy(people[0])
+    people[0].name = "changed"
+    people[0].tags[1] = "changed too"
+    print("${ann.name} ${ann.tags[1]} ${people[0].tags[1]}") // expect: ann. ann1 changed too
+
+    // A List that is in a List moves out of it.
+    let tags = copy(people[1].tags)
+    people[1] = person("cy")
+    print(all(tags))                      // expect: bo0 bo1 bo2
+    let kept = keep(copy(people[1].tags))
+    people[1] = person("di")
+    print("${all(kept)} ${longest(people[1].tags)}") // expect: cy0 cy1 cy2 di0
+
+    var now = person("eve")
+    for _ in 0..3 {
+        let then = now
+        now = Person { name: "${then.name}.", tags: [then.tags[1], then.name, then.tags[0]] }
+    }
+    print("${now.name} ${all(now.tags)}") // expect: eve.... eve.. eve... eve.
+
+    let shared = same(now.tags)
+    now.tags.push("more")
+    print("${shared.len()} ${now.tags.len()}") // expect: 3 4
+}
+
+fn calls() {
+    var list = words("k", 3)
+    print(both(list[0], copy(list)))      // expect: k0 other0
+    print(both(list[1], list))            // expect: k1 other0
+    list = words("l", 2)
+    let word = list[1]
+    grow(mut list, word)                  // expect: l1
+    print("${word} ${list.len()} ${list[0]}") // expect: l1 22 gone
+    print(even(list, 7))                  // expect: odd gone
+    print(even(words("m", 1), 6))         // expect: even m0
+    print("${all(there(words("n", 2), 2))} ${all(there(words("n", 2), 3))}") // expect: n0 n1 2
+    list = same(list)
+    list = keep(list)
+    list[0] = first(list)
+    print(list[0])                        // expect: gone
+}
+
+fn trees() {
+    var parts: List<Tree> = []
+    for word in words("o", 3) { parts.push(Tree.Leaf(word)) }
+    let tree = Tree.Node([Tree.Leaf("p${parts.len()}"), Tree.Node(copy(parts)), Tree.Node(parts)])
+    var found: List<String> = []
+    leaves(tree, mut found)
+    print("${all(found)} ${deepest(tree)}") // expect: p3 o0 o1 o2 o0 o1 o2 o2
+
+    var at = tree
+    var way = ""
+    while true {
+        match at {
+            Leaf(name) => { way += name; break }
+            Node(inner) => {
+                way += "${inner.len()} "
+                let next = copy(inner[inner.len() - 1])
+                at = next
+            }
+        }
+    }
+    print(way)                            // expect: 3 3 o2
+}
+
+fn maps() {
+    var ages: Map<String, String> = [:]
+    for word in words("q", 5) { ages[word] = "${word}!" }
+    let age = ages["q1"]
+    ages["q1"] = "other"
+    ages.remove("q0")
+    print("${age} ${ages["q1"]}")         // expect: q1! other
+    // The key and the value come from the Map that they go to, which grows.
+    for i in 0..40 { ages["${ages["q2"]}${i}"] = ages["q3"] }
+    for name, value in ages {
+        if ages.len() < 60 { ages["${name}+"] = name }
+        ages[name] = value
+    }
+    print("${ages.len()} ${ages["q1+"]} ${ages["q2!39"]}") // expect: 60 q1 q3!
+    let names = ages.keys()
+    let one = names[3]
+    ages = [:]
+    ages[one] = one
+    print("${ages.len()} ${one}")         // expect: 1 q4
+}
+
+fn send(list: List<String>, words: Channel<String>, lists: Channel<List<String>>) {
+    for word in list { words.send(word) }
+    lists.send(copy(list))
+}
+
+fn tasks() {
+    let some: Channel<String> = Channel.new(1)
+    let lists: Channel<List<String>> = Channel.new(1)
+    var people = [person("r"), person("s")]
+    scope {
+        let task = spawn first(copy(people[0].tags))
+        spawn send(copy(people[1].tags), some, lists)
+        people[0] = person("t")
+        people = []
+        print(task.wait())                // expect: r0
+        var got = ""
+        for _ in 0..3 {
+            match some.receive() {
+                Some(word) => { got = "${got}${word} " }
+                None => {}
+            }
+        }
+        match lists.receive() {
+            Some(list) => print("${got}${list.len()}") // expect: s0 s1 s2 3
+            None => {}
+        }
+    }
+}
+
+// From here on, each function has only one case. In longer ones, the places for what is only needed for
+// a moment are used for several things, and those count.
+
+fn after_a_move() {
+    let list = words("u", 2)
+    let one = list[0]
+    var other = list
+    other[0] = "new"
+    other = []
+    print(one)                            // expect: u0
+}
+
+fn lose(list: take List<String>) {
+    var list = list
+    list = []
+    print(list.len())
+}
+
+fn after_giving_it_away() {
+    let list = words("v", 2)
+    let one = list[0]
+    lose(list)                            // expect: 0
+    print(one)                            // expect: v0
+}
+
+fn while_giving_it_away() {
+    let list = words("w", 2)
+    print(both(list[1], list))            // expect: w1 other0
+}
+
+fn after_putting_it_elsewhere() {
+    let list = words("x", 2)
+    let one = list[1]
+    var lists: List<Person> = []
+    lists.push(Person { name: "", tags: list })
+    lists = []
+    print(one)                            // expect: x1
+}
+
+fn after_nothing_is_left() {
+    var list = words("y", 2)
+    let one = list[1]
+    list = []
+    print(one)                            // expect: y1
+}
+
+fn a_part_of_a_part() {
+    var people = [person("z")]
+    let one = people[0].tags[1]
+    people[0] = person("new")
+    print(one)                            // expect: z1
+}
+
+fn after_another_part() {
+    let people = [person("a"), person("b")]
+    var tags = copy(people[0].tags)
+    for i in 5..8 { tags.push("${i}") }
+    let one = tags[3]
+    tags = copy(people[1].tags)
+    print("${one} ${tags.len()}")         // expect: 5 3
+}
+
+struct Kid {
+    kids: List<Kid>
+}
+
+fn count(kids: List<Kid>) -> Int {
+    var all = kids.len()
+    for kid in kids { all += count(kid.kids) }
+    return all
+}
+
+// The List goes into itself, as it was before.
+fn a_part_of_itself() {
+    var kids: List<Kid> = []
+    for _ in 0..8 { kids.push(Kid { kids: copy(kids) }) }
+    print(count(kids))                    // expect: 255
+    set_itself(mut kids)
+    print(count(kids))                    // expect: 503
+    insert_itself(mut kids)
+    print(count(kids))                    // expect: 1007
+    push_into_itself(mut kids)
+    print(count(kids))                    // expect: 2015
+}
+
+fn set_itself(kids: mut List<Kid>) { kids[3] = Kid { kids: copy(kids) } }
+
+fn insert_itself(kids: mut List<Kid>) { kids.insert(0, Kid { kids: copy(kids) }) }
+
+fn push_into_itself(kids: mut List<Kid>) { kids[0].kids.push(Kid { kids: copy(kids) }) }
+
+fn several_times(people: List<Person>) {
+    let each: Array<List<String>, 3> = Array.filled(copy(people[0].tags))
+    print("${each[0].len()} ${all(each[2])} ${all(people[0].tags)}") // expect: 3 c0 c1 c2 c0 c1 c2
+}
+
+fn main() {
+    lists()
+    loops()
+    structs()
+    calls()
+    trees()
+    maps()
+    tasks()
+    after_a_move()
+    after_giving_it_away()
+    while_giving_it_away()
+    after_putting_it_elsewhere()
+    after_nothing_is_left()
+    a_part_of_a_part()
+    after_another_part()
+    a_part_of_itself()
+    let people = [person("c")]
+    several_times(people)
+    print(all(people[0].tags))            // expect: c0 c1 c2
+}

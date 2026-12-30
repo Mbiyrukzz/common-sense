@@ -1,0 +1,20 @@
+// options: --memory 1
+// A List that a function only looks at is gone right after the call, if nobody else needs it. Two of them
+// do not fit.
+
+fn large(start: Int) -> List<Int> {
+    var list: List<Int> = []
+    for i in 0..65_536 { list.push(start + i) }
+    return list
+}
+
+fn last(list: List<Int>) -> Int { return list[list.len() - 1] }
+
+fn main() {
+    let first = last(large(0))
+    let second = last(large(1))
+    print(first + second) // expect: 131071
+    var sum = 0
+    for i in 0..5 { sum += last(large(i)) }
+    print(sum)            // expect: 327685
+}

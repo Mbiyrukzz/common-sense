@@ -234,6 +234,64 @@ fn text_arrives_as_it_was() {
     assert_eq!(check(&program, &dir, &[]), Ok(Checked::Same));
 }
 
+/// Whoever only looks at a value leaves its count alone, as that is slow once several cores have it. What
+/// the programs do does not show it.
+#[test]
+fn looking_does_not_count() {
+    let source = r#"
+struct Item {
+    name: String
+    tags: List<String>
+}
+
+fn has(item: Item, tag: String) -> Bool {
+    for each in item.tags { if each == tag { return true } }
+    return false
+}
+
+fn longest(items: List<Item>, tag: String) -> Int {
+    var found = "none"
+    for item in items {
+        let name = item.name
+        if has(item, tag) && name.len() > found.len() { found = name }
+    }
+    return found.len()
+}
+
+fn change(items: List<Item>) -> Int {
+    var items = copy(items)
+    let old = items[0].name
+    items[0].name = "new"
+    return old.len()
+}
+
+fn main() {
+    let items = [Item { name: "a${1}", tags: ["b${2}"] }]
+    print(longest(items, "b2") + change(items))
+}
+"#;
+    let dir = scratch("looking");
+    std::fs::write(dir.join("main.cns"), source).unwrap();
+    assert_eq!(build(&dir, &["--c", "c", "main.cns"], None).0, 0);
+    let all = std::fs::read_to_string(dir.join("c/main.c")).unwrap();
+    let counts = |function: &str| {
+        // Its name is also where it is declared, and where it is called.
+        let name = format!("cns_f_main_{function}(");
+        let mut functions = all.split("\n}\n");
+        let is_it = |code: &&str| {
+            let mut lines = code.lines();
+            lines.any(|line| line.contains(&name) && line.ends_with(") {"))
+        };
+        let code = functions.find(is_it).unwrap();
+        let code = &code[code.rfind(&name).unwrap()..];
+        ["CNS_HELD", "cns_share", "cns_drop"].map(|word| code.matches(word).count())
+    };
+    assert_eq!(counts("has"), [0; 3]);
+    assert_eq!(counts("longest"), [0; 3]);
+    // This one looks at a name after it was replaced.
+    assert_ne!(counts("change"), [0; 3]);
+}
+
 /// The exit code, stdout and stderr of `cns build` in a folder.
 fn build(dir: &Path, args: &[&str], cc: Option<&str>) -> (i32, String, String) {
     build_with(dir, args, cc, &CACHE)
