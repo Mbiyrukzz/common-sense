@@ -3,6 +3,7 @@
 //! That takes much longer than everything before. So each file of C becomes an object file, which
 //! is kept for the next time.
 
+use std::collections::BTreeSet;
 use std::io::{self, ErrorKind};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -31,6 +32,13 @@ const COMMON: [(&str, &str); 2] = [
     ),
 ];
 
+/// What a program without a system has instead of one, and where everything in it is.
+const BARE: (&str, &str) = ("cns_bare", include_str!("../../cns-runtime/src/cns_bare.c"));
+const PLACES: (&str, &str) = (
+    "cns_bare.ld",
+    include_str!("../../cns-runtime/src/cns_bare.ld"),
+);
+
 /// The functions that are in Rust, as an object file or a library.
 const RUNTIME: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/cns_runtime.o"));
 
@@ -51,6 +59,23 @@ const OPTIONS: &[&str] = &[
 /// The same for C that somebody else has written.
 const OPTIONS_FOR_OTHERS: &[&str] = &["-O2", "-g1"];
 
+/// What all of the C also gets for a program without a system. The compilers of some systems would otherwise add
+/// checks that need one.
+const OPTIONS_WITHOUT_SYSTEM: &[&str] =
+    &["-DCNS_BARE", "-U_FORTIFY_SOURCE", "-fno-stack-protector"];
+
+/// And `cns_bare.c`, which has functions such as `memcpy`. A loop in one of them must not become a call of it.
+const OPTIONS_FOR_BARE: &[&str] = &["-fno-builtin", "-fno-tree-loop-distribute-patterns"];
+
+/// How to put such a program together.
+const LINK_WITHOUT_SYSTEM: &[&str] = &[
+    "-nostdlib",
+    "-static",
+    "-no-pie",
+    "-Wl,-z,max-page-size=4096",
+    "-Wl,--build-id=none",
+];
+
 /// How much time the C compiler may take to make a program fast.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Speed {
@@ -63,7 +88,10 @@ pub enum Speed {
 impl Speed {
     fn option(self, file: &CFile) -> &'static str {
         // Those that never change are only made once.
-        let is_common = COMMON.iter().any(|(name, _)| *name == file.name);
+        let is_common = COMMON
+            .iter()
+            .chain([&BARE])
+            .any(|(name, _)| *name == file.name);
         match self {
             Speed::Now if !is_common => "-O1",
             _ => "-O2",
@@ -84,31 +112,37 @@ impl From<String> for Trouble {
     }
 }
 
-fn with_common(mut files: Vec<CFile>) -> Vec<CFile> {
-    files.extend(COMMON.map(|(name, code)| CFile {
+fn with_common(mut program: CProgram) -> CProgram {
+    program.files.extend(COMMON.map(|(name, code)| CFile {
         name: name.to_string(),
         code: code.to_string(),
         is_own: false,
     }));
-    files
+    program
 }
 
 /// Writes the C into a folder, and returns the paths of the files.
-pub fn write(folder: &Path, files: Vec<CFile>) -> Result<Vec<PathBuf>, String> {
-    write_all(folder, &with_common(files))
+pub fn write(folder: &Path, program: CProgram) -> Result<Vec<PathBuf>, String> {
+    write_all(folder, &with_common(program))
 }
 
-fn write_all(folder: &Path, files: &[CFile]) -> Result<Vec<PathBuf>, String> {
+fn write_all(folder: &Path, program: &CProgram) -> Result<Vec<PathBuf>, String> {
     let cannot = |path: &Path, error| format!("cannot write {}: {error}", path.display());
     fs::create_dir_all(folder).map_err(|error| cannot(folder, error))?;
-    let code = files.iter();
+    let code = program.files.iter();
     let code = code.map(|file| (format!("{}.c", file.name), file.code.as_bytes()));
+    let (name, places) = PLACES;
+    let bare = [
+        (format!("{}.c", BARE.0), BARE.1.as_bytes()),
+        (name.to_string(), places.as_bytes()),
+    ];
+    let bare = bare.into_iter().filter(|_| !program.limits.has_system);
     let others = [
         ("cns.h".to_string(), HEADER.as_bytes()),
         ("cns_runtime.o".to_string(), RUNTIME),
     ];
     let mut paths = Vec::new();
-    for (name, content) in code.chain(others) {
+    for (name, content) in code.chain(others).chain(bare) {
         let path = folder.join(name);
         fs::write(&path, content).map_err(|error| cannot(&path, error))?;
         paths.push(path);
@@ -122,20 +156,21 @@ pub fn build(program: CProgram, sources: &Sources, out: &Path) -> Result<(), Tro
         let message = format!("{} is a folder; name another file with -o", out.display());
         return Err(Trouble::Other(message));
     }
-    let compiler = Compiler::new();
+    let compiler = Compiler::new(program.limits.has_system)?;
     let cache = Cache::open(&compiler);
     Builder::new(program, sources, compiler, Speed::Program)?.build(cache.as_ref(), out)
 }
 
 /// Compiles the C and starts the program, which takes the place of this one. It is kept, so if nothing has changed, it
-/// starts at once. `name` is what the program is known by.
+/// starts at once. `name` is what the program is known by. One without a system starts in QEMU.
 pub fn run(
     program: CProgram,
     sources: &Sources,
     name: &Path,
     args: &[String],
 ) -> Result<u8, Trouble> {
-    let compiler = Compiler::new();
+    let limits = program.limits;
+    let compiler = Compiler::new(limits.has_system)?;
     let cache = Cache::open(&compiler);
     let builder = Builder::new(program, sources, compiler, Speed::Now)?;
     let temporary = TemporaryFolder::new(false);
@@ -171,6 +206,9 @@ pub fn run(
             path
         }
     };
+    if !limits.has_system {
+        return Ok(emulate(&path, limits.memory)?);
+    }
     let mut command = Command::new(&path);
     command.args(args);
     let cannot = |error| Trouble::Other(format!("cannot start the program: {error}"));
@@ -180,6 +218,37 @@ pub fn run(
     let status = command.status().map_err(cannot)?;
     let code = status.code().and_then(|code| u8::try_from(code).ok());
     Ok(code.unwrap_or(1))
+}
+
+/// How much more memory QEMU gets than the program says. The program itself has to be there too, and what comes before it.
+const MORE_MEMORY: usize = 32 << 20;
+
+/// Starts a program without a system in QEMU, and gives its exit code. Its serial port is this terminal.
+fn emulate(program: &Path, memory: usize) -> Result<u8, String> {
+    const QEMU: &str = "qemu-system-x86_64";
+    let mut command = Command::new(QEMU);
+    // With this, the program runs on this processor as it is, and otherwise more slowly.
+    let is_fast = fs::File::options().read(true).write(true).open("/dev/kvm");
+    command.args(["-accel", if is_fast.is_ok() { "kvm" } else { "tcg" }]);
+    command.args(["-cpu", "max", "-nic", "none", "-no-reboot"]);
+    command.args(["-display", "none", "-serial", "stdio", "-monitor", "none"]);
+    // This is how the program can end QEMU, see `cns_bare.c`.
+    command.args(["-device", "isa-debug-exit,iobase=0xf4,iosize=0x04"]);
+    command.args(["-m", &format!("{}k", (memory + MORE_MEMORY) >> 10)]);
+    command.arg("-kernel").arg(program);
+    let status = command.status().map_err(|error| match error.kind() {
+        ErrorKind::NotFound => format!(
+            "a program without a system runs in QEMU, and there is no `{QEMU}`. Install it, as with \
+             `sudo dnf install qemu-system-x86` or `sudo apt install qemu-system-x86`"
+        ),
+        _ => format!("cannot start `{QEMU}`: {error}"),
+    })?;
+    match status.code() {
+        // See `_exit` there.
+        Some(255) => Ok(0),
+        Some(code) if code & 1 == 1 && code > 1 => Ok((code >> 1) as u8),
+        _ => Err("QEMU has ended, but not because of the program".to_string()),
+    }
 }
 
 /// What a program is made from.
@@ -203,12 +272,8 @@ impl Builder {
         }
         let libraries = libraries::find(&program.libraries, sources, &compiler);
         let libraries = libraries.map_err(Trouble::Mistakes)?;
-        let program = CProgram {
-            files: with_common(program.files),
-            ..program
-        };
         Ok(Builder {
-            program,
+            program: with_common(program),
             libraries,
             compiler,
             speed,
@@ -219,12 +284,18 @@ impl Builder {
         let temporary = TemporaryFolder::new(false);
         let folder = temporary.new_path();
         let folder = folder.map_err(|error| format!("cannot make a temporary folder: {error}"))?;
-        write_all(&folder, &self.program.files)?;
+        write_all(&folder, &self.program)?;
+        if !self.program.limits.has_system {
+            self.hide(&folder, cache)?;
+        }
         let objects = self.compile(&folder, cache)?;
         let mut linked = self.link(&objects, &folder, out);
         if linked.is_err() && cache.is_some() {
             // Something may have damaged what was kept, such as a power cut. So this makes all of it
             // again.
+            if !self.program.limits.has_system {
+                self.hide(&folder, None)?;
+            }
             let objects = self.compile(&folder, None)?;
             linked = self.link(&objects, &folder, out);
             if let (Ok(()), Some(cache)) = (&linked, cache) {
@@ -245,6 +316,44 @@ impl Builder {
     fn link(&self, objects: &[PathBuf], folder: &Path, out: &Path) -> Result<(), String> {
         self.compiler
             .link(objects, folder, &self.libraries.args, out)
+    }
+
+    /// Puts the library and what there is instead of a system into one object file, in the place of the library.
+    /// After that, nobody else sees what `cns_bare.c` hides.
+    fn hide(&self, folder: &Path, cache: Option<&Cache>) -> Result<(), String> {
+        let bare = CFile {
+            name: BARE.0.to_string(),
+            code: BARE.1.to_string(),
+            is_own: false,
+        };
+        let path = cache.map(|cache| {
+            let mut all = cache.common.clone();
+            add(&mut all, RUNTIME);
+            add(&mut all, BARE.1.as_bytes());
+            cache.folder.join(hex(all.finish().as_ref()) + ".o")
+        });
+        let runtime = folder.join("cns_runtime.o");
+        let made = kept(cache, path, || {
+            let object = self.compiler.compile(&bare, self.speed, folder)?;
+            let hidden = BARE.1.split("CNS_HIDDEN(").skip(1);
+            let hidden = hidden.map(|rest| rest.split(')').next().unwrap_or_default());
+            let both = folder.join("cns_both.o");
+            let mut command = self.compiler.command();
+            command.args(["-r", "-nostdlib", "-Wl,--unique"]);
+            // The definition in `CNS_HIDDEN` itself has another name.
+            for name in hidden
+                .filter(|name| *name != "name")
+                .collect::<BTreeSet<_>>()
+            {
+                command.arg(format!("-Wl,--wrap={name}"));
+            }
+            command.arg(&runtime).arg(object).arg("-o").arg(&both);
+            self.compiler.run(command)?;
+            Ok(both)
+        })?;
+        fs::copy(made, runtime)
+            .map(drop)
+            .map_err(|error| format!("cannot copy the library: {error}"))
     }
 
     /// Gives all object files. First come those of the program.
@@ -282,7 +391,9 @@ impl Builder {
         let all = own.chain(others).map(|path| path.display().to_string());
         // `cns` itself has a part of the program in it.
         let runtime = digest::digest(&digest::SHA256, RUNTIME);
-        let all = all.chain([hex(runtime.as_ref())]);
+        let bare = [BARE.1, PLACES.1].concat();
+        let bare = digest::digest(&digest::SHA256, bare.as_bytes());
+        let all = all.chain([hex(runtime.as_ref()), hex(bare.as_ref())]);
         all.chain(self.libraries.args.clone())
             .collect::<Vec<_>>()
             .join("\n")
@@ -347,16 +458,33 @@ pub struct Compiler {
     program: String,
     /// What comes before all other arguments.
     args: Vec<String>,
+    /// Whether the program has one.
+    pub has_system: bool,
 }
 
 impl Compiler {
-    fn new() -> Self {
+    fn new(has_system: bool) -> Result<Self, String> {
+        if !has_system && !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+            return Err(
+                "a program without a system is for processors by Intel and AMD, and can only be \
+                 built on a computer with one of them and Linux"
+                    .to_string(),
+            );
+        }
         let named = env::var("CC").unwrap_or_default();
         let mut words = named.split_whitespace().map(str::to_string);
-        Compiler {
+        Ok(Compiler {
             program: words.next().unwrap_or("cc".to_string()),
             args: words.collect(),
-        }
+            has_system,
+        })
+    }
+
+    /// The options for the C of the program, or for that of somebody else.
+    fn options(&self, own: bool) -> Vec<&'static str> {
+        let options = if own { OPTIONS } else { OPTIONS_FOR_OTHERS };
+        let bare = (!self.has_system).then_some(OPTIONS_WITHOUT_SYSTEM);
+        [options, bare.unwrap_or_default()].concat()
     }
 
     pub fn command(&self) -> Command {
@@ -370,12 +498,15 @@ impl Compiler {
         let mut command = self.command();
         command
             .arg(speed.option(file))
-            .args(OPTIONS)
+            .args(self.options(true))
             // The folder is another one each time, and should not show in the program.
             .arg(format!("-fdebug-prefix-map={}=cns", folder.display()));
         // A debugger looks for the source from here. The rest has none.
         if let (false, Ok(here)) = (file.is_own, env::current_dir()) {
             command.arg(format!("-fdebug-prefix-map={}=cns", here.display()));
+        }
+        if file.name == BARE.0 {
+            command.args(OPTIONS_FOR_BARE);
         }
         command
             .arg("-c")
@@ -388,7 +519,7 @@ impl Compiler {
     /// Compiles a C file that somebody has written. What the compiler says about it is shown.
     fn compile_other(&self, file: &Path, object: &Path) -> Result<PathBuf, String> {
         let mut command = self.command();
-        command.args(OPTIONS_FOR_OTHERS).arg("-c").arg(file);
+        command.args(self.options(false)).arg("-c").arg(file);
         command.arg("-o").arg(object);
         let said = self.run(command)?.stderr;
         eprint!("{}", String::from_utf8_lossy(&said));
@@ -411,12 +542,19 @@ impl Compiler {
     ) -> Result<(), String> {
         let mut command = self.command();
         command.args(objects).arg(folder.join("cns_runtime.o"));
+        if !self.has_system {
+            command.args(LINK_WITHOUT_SYSTEM).arg("-T");
+            command.arg(folder.join(PLACES.0));
+        }
         // HTTP and databases take up much more than everything else. Without them, a program does
         // not have to contain that.
         if cfg!(target_os = "linux") {
             command.arg("-Wl,--gc-sections");
         }
-        command.args(libraries).arg("-o").arg(out).arg("-lm");
+        command.args(libraries).arg("-o").arg(out);
+        if self.has_system {
+            command.arg("-lm");
+        }
         self.run(command).map(|_| ())
     }
 
@@ -465,7 +603,7 @@ impl Cache {
         let version = compiler.version().ok()?;
 
         let mut common = digest::Context::new(&digest::SHA256);
-        let options = OPTIONS.join(" ");
+        let options = compiler.options(true).join(" ");
         let words = format!("{} {}", compiler.program, compiler.args.join(" "));
         for part in [
             &version,
@@ -496,9 +634,10 @@ impl Cache {
     /// compiler gets after that.
     fn path_of_other(&self, file: &Path, compiler: &Compiler) -> Result<PathBuf, String> {
         let mut command = compiler.command();
-        command.args(OPTIONS_FOR_OTHERS).arg("-E").arg(file);
+        let options = compiler.options(false);
+        command.args(&options).arg("-E").arg(file);
         let mut all = self.common.clone();
-        add(&mut all, OPTIONS_FOR_OTHERS.join(" ").as_bytes());
+        add(&mut all, options.join(" ").as_bytes());
         add(&mut all, &compiler.run(command)?.stdout);
         Ok(self.folder.join(hex(all.finish().as_ref()) + ".o"))
     }

@@ -265,6 +265,7 @@ impl Packages {
                 Op::Use(Effect::Network) => "let _ = http.get(\"x\")".to_string(),
                 Op::Use(Effect::Databases) => "let _ = sql.memory([])".to_string(),
                 Op::Use(Effect::Environment) => "let _ = Env.get(\"x\")".to_string(),
+                Op::Use(Effect::Input) => unreachable!("every package can do this"),
                 Op::Use(Effect::Raw) => match (body + i).is_multiple_of(2) {
                     true => "unsafe { in_c() }".to_string(),
                     false => "let _: Pointer<Int> = unsafe { raw.allocate(1) }".to_string(),

@@ -181,7 +181,8 @@ impl Effects {
         for &Use { by, span, ref what } in uses {
             let offer = match what {
                 &What::Native(native) => {
-                    for &effect in native.effects() {
+                    let input = (native == Native::ReadLine).then_some(&Effect::Input);
+                    for &effect in native.effects().iter().chain(input) {
                         let why = Why::Reaches(Reached::Native(native), span);
                         search.offer(1, span, Offer::Fact(by, Fact::Has(effect), why));
                     }
@@ -209,7 +210,7 @@ impl Effects {
         effects
     }
 
-    /// The effects of a function, in a fixed order.
+    /// The effects of a function that a package can be allowed, in a fixed order.
     pub fn of(&self, func: usize) -> impl Iterator<Item = Effect> + '_ {
         let all = Effect::ALL.into_iter();
         all.filter(move |&effect| self.has.contains_key(&(func, effect)))

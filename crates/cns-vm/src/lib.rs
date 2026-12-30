@@ -218,6 +218,12 @@ pub enum TrapKind {
     },
     /// A mistake with raw memory that only the VM finds.
     Memory(WrongMemory),
+    /// The processor has found a mistake, in a program that has no system. With its number for that, and the address
+    /// that is not there.
+    Processor {
+        error: u64,
+        address: u64,
+    },
 }
 
 impl From<Wrong> for TrapKind {
@@ -274,6 +280,7 @@ impl TrapKind {
             TrapKind::OtherThread(_) => "R0031",
             TrapKind::NoAddress { .. } => "R0032",
             TrapKind::Memory(wrong) => wrong.code(),
+            TrapKind::Processor { .. } => "R0037",
         }
     }
 }
@@ -376,6 +383,14 @@ impl fmt::Display for TrapKind {
                 return write!(f, "there cannot be {count} elements");
             }
             TrapKind::Memory(wrong) => return write!(f, "{wrong}"),
+            TrapKind::Processor { error, address } => {
+                return match error {
+                    6 => write!(f, "the processor does not know this instruction"),
+                    13 => write!(f, "the processor does not allow this, or there can be no such address"),
+                    14 => write!(f, "there is no memory at the address {address:#x}"),
+                    _ => write!(f, "the processor has found the error {error}"),
+                };
+            }
             TrapKind::Whole(wrong) => return write!(f, "{wrong}"),
         })
     }

@@ -201,7 +201,6 @@ fn command(args: &[String]) -> Result<(), Failure> {
             if options.has("--native") {
                 return run_native(&options, args);
             }
-            let limits = options.limits()?;
             let (seed, seeds) = options.seeds()?;
             let faults = options.has("--faults");
             if faults && seed.or(seeds).is_none() {
@@ -221,7 +220,9 @@ fn command(args: &[String]) -> Result<(), Failure> {
                                connects to the server that the program names";
                 return Err(Failure::Other(message.to_string()));
             }
-            let module = load(&options.program()?)?;
+            let target = options.program()?;
+            let limits = options.limits(&target)?;
+            let module = load(&target)?;
             let simulation = Simulation {
                 module: &module,
                 entry: module.module().entry,
@@ -338,15 +339,12 @@ fn command(args: &[String]) -> Result<(), Failure> {
                     "{limit} is for --native and --c; give it to `cns run` for bytecode"
                 )));
             }
-            let limits = NativeLimits {
-                memory: options.memory()?,
-                tasks: options.tasks()?,
-            };
             if options.value("--c").is_some() && (native || options.value("-o").is_some()) {
                 let message = "--c only writes C; use it without --native and -o";
                 return Err(Failure::Other(message.to_string()));
             }
             let target = options.program()?;
+            let limits = options.native_limits(&target)?;
             let extension = if native { "" } else { "csbc" };
             let out = match (options.value("-o"), &target.project) {
                 (Some(path), _) => PathBuf::from(path),
@@ -360,11 +358,12 @@ fn command(args: &[String]) -> Result<(), Failure> {
             }
             if let Some(folder) = options.value("--c") {
                 let (program, _) = to_c(&target, limits)?;
-                for path in native::write(Path::new(folder), program.files)? {
+                let names = program.libraries.iter().map(|library| library.name.clone());
+                let names: BTreeSet<String> = names.collect();
+                for path in native::write(Path::new(folder), program)? {
                     println!("wrote {}", path.display());
                 }
-                let names = program.libraries.into_iter().map(|library| library.name);
-                for name in names.collect::<BTreeSet<_>>() {
+                for name in names {
                     println!("it also needs {name}");
                 }
                 return Ok(());
@@ -433,11 +432,12 @@ fn run_native(options: &Options, args: &[String]) -> Result<(), Failure> {
             "{other} is for runs in the VM; leave out --native, or {other}"
         )));
     }
-    let limits = NativeLimits {
-        memory: options.memory()?,
-        tasks: options.tasks()?,
-    };
     let target = options.program()?;
+    let limits = options.native_limits(&target)?;
+    if !limits.has_system && !args.is_empty() {
+        let message = "a program without a system gets no arguments";
+        return Err(Failure::Other(message.to_string()));
+    }
     let (program, sources) = to_c(&target, limits)?;
     let ended = native::run(program, &sources, &target.file, args);
     match ended.map_err(|trouble| no_program(trouble, &sources))? {
@@ -500,12 +500,12 @@ impl Options {
     }
 
     /// What a run may use.
-    fn limits(&self) -> Result<Limits, String> {
+    fn limits(&self, target: &Target) -> Result<Limits, String> {
         let budget = self.value("--budget");
         let budget = budget.map(|n| n.parse().map_err(|_| format!("invalid budget `{n}`")));
         Ok(Limits {
             budget: budget.transpose()?,
-            max_memory: self.memory()?,
+            max_memory: self.memory(target)?,
             max_tasks: self.tasks()?,
             ..Limits::default()
         })
@@ -529,10 +529,19 @@ impl Options {
         }
     }
 
+    /// The same for a program of its own.
+    fn native_limits(&self, target: &Target) -> Result<NativeLimits, String> {
+        Ok(NativeLimits {
+            memory: self.memory(target)?,
+            tasks: self.tasks()?,
+            has_system: target.area.is_none(),
+        })
+    }
+
     /// How many bytes a program may use.
-    fn memory(&self) -> Result<usize, String> {
+    fn memory(&self, target: &Target) -> Result<usize, String> {
         let Some(n) = self.value("--memory") else {
-            return Ok(Limits::default().max_memory);
+            return Ok(target.area.unwrap_or(Limits::default().max_memory));
         };
         let bytes = n.parse().ok().and_then(|n: usize| n.checked_mul(1 << 20));
         bytes.ok_or(format!("invalid memory size `{n}`"))
@@ -547,10 +556,7 @@ impl Options {
 
     fn target(&self) -> Result<Target, Problem> {
         match &self.file {
-            Some(file) => Ok(Target {
-                file: file.clone(),
-                project: None,
-            }),
+            Some(file) => Ok(Target::file(file.clone())),
             None => project::current(),
         }
     }
@@ -592,7 +598,6 @@ fn test(mut options: Options, mut names: Vec<String>) -> Result<(), Failure> {
         return Err(Failure::Other(message.to_string()));
     }
     let wanted = names.first();
-    let limits = options.limits()?;
     let seeds = match options.seeds()? {
         (Some(seed), _) => Seeds::Only(seed),
         (None, Some(seeds)) => Seeds::UpTo(seeds),
@@ -602,6 +607,7 @@ fn test(mut options: Options, mut names: Vec<String>) -> Result<(), Failure> {
     let server = server.transpose()?;
 
     let target = options.target()?;
+    let limits = options.limits(&target)?;
     let whole = target.project.is_some();
     let Input::Source(text) = read(&target)? else {
         let file = target.file.display();
@@ -766,6 +772,7 @@ fn accepted(
     server: Option<&Rc<TestServer>>,
 ) -> Result<Compiled, Problem> {
     let mut diags = effects::not_allowed(&compiled);
+    diags.extend(effects::without_system(&compiled));
     let queries = queries::check(&compiled, whole, server)?;
     diags.extend(queries.mistakes);
     match diags.is_empty() {

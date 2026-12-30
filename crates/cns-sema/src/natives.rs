@@ -584,7 +584,8 @@ impl Checker<'_, '_> {
     }
 
     pub fn note_effect(&mut self, func: Native, span: Span) {
-        if !func.effects().is_empty() {
+        // The input is no effect of a package, but some programs have none, see `Effect::Input`.
+        if !func.effects().is_empty() || func == Native::ReadLine {
             self.note_use(What::Native(func), span);
         }
     }

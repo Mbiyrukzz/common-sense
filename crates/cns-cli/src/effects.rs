@@ -3,7 +3,7 @@
 use cns_bytecode::Effect;
 use cns_sema::allow::Allowed;
 use cns_sema::effects::Written;
-use cns_syntax::{Diagnostic, ENTRY, Program};
+use cns_syntax::{Diagnostic, ENTRY, Program, Span};
 use cns_vm::TRACE_ENDS;
 
 use crate::Compiled;
@@ -88,6 +88,53 @@ pub fn not_allowed(compiled: &Compiled) -> Vec<Diagnostic> {
     diags.collect()
 }
 
+/// If the program runs without a system: an error for each effect that needs one.
+pub fn without_system(compiled: &Compiled) -> Vec<Diagnostic> {
+    let effects = &compiled.checked.effects;
+    // Tests do not run in such a program, so they can do all of this.
+    let is_main = |func: &Written| func.module == 0 && func.name == "main";
+    let main = effects.funcs.iter().position(is_main);
+    let Some(main) = main.filter(|_| compiled.root.area.is_some()) else {
+        return Vec::new();
+    };
+    let needing = [
+        Effect::Files,
+        Effect::Network,
+        Effect::Databases,
+        Effect::Environment,
+        Effect::Input,
+    ];
+    let ways = needing.into_iter().filter_map(|effect| {
+        let way = effects.way(main, effect)?;
+        Some((effect, way))
+    });
+    let mut diags: Vec<Diagnostic> = ways
+        .map(|(effect, way)| {
+            let names = way.steps.iter().map(|&(func, _)| {
+                let func = &effects.funcs[func];
+                func_name(0, func, &compiled.source)
+            });
+            let names: Vec<String> = names.chain([way.target.clone()]).collect();
+            let message = format!("a program without a system cannot {}", what_it_is(effect));
+            let label = format!("this leads to `{}`", way.target);
+            let first = way.steps.first().map_or(Span::new(0, 0), |&(_, span)| span);
+            let diag = Diagnostic::new("E0603", first, message, label);
+            let diag = match &way.steps[..] {
+                [_, .., (_, last)] => diag.note(*last, "here"),
+                _ => diag,
+            };
+            let file = compiled.root.manifest_of(0);
+            diag.help(format!(
+                "the way there is `{}`, and {} says `system = \"none\"`",
+                names.join(" > "),
+                file.display()
+            ))
+        })
+        .collect();
+    diags.sort_by_key(|diag| diag.span.start);
+    diags
+}
+
 fn what_it_is(effect: Effect) -> &'static str {
     match effect {
         Effect::Files => "use files",
@@ -95,6 +142,7 @@ fn what_it_is(effect: Effect) -> &'static str {
         Effect::Databases => "use databases",
         Effect::Environment => "read environment variables or arguments",
         Effect::Raw => "use C or raw memory, which can do anything",
+        Effect::Input => "read what somebody types",
     }
 }
 

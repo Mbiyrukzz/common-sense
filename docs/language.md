@@ -2784,6 +2784,7 @@ These stop the program and show the active calls:
 | R0034 | In the VM: reading raw memory that nobody has written |
 | R0035 | In the VM: freeing something else than `raw.allocate` gave |
 | R0036 | In the VM: a number in raw memory at an address that is no multiple of its size |
+| R0037 | In a [program without a system](#programs-without-a-system): the processor has found an error, such as an address where there is no memory |
 
 The limits on nested calls, on memory and on the budget count for all tasks together.
 
@@ -3156,6 +3157,63 @@ struct Buffer<T: Layout> {
     }
 }
 ```
+
+## Programs without a system
+
+A program can also be the first one that a computer starts: a small kernel, or what runs on a device. `common.toml` says so:
+
+```
+[package]
+name = "tiny"
+system = "none"
+memory = "16 MiB"
+```
+
+`cns build --native` makes a file from this that QEMU can start, or a real computer with GRUB. `cns run --native` starts it in QEMU at once, and what it prints is in the terminal:
+
+```
+$ cns run --native
+hello
+```
+
+- **It is the same language,** with Lists, Strings, JSON, decimals, tasks, channels, `sleep` and `Time.now()`. The part that starts the processor is in `cns`, so the program needs no
+  assembly and no linker script. It takes up 0.5 MB.
+- **There are no files, network, databases, environment or input,** and no libraries. A [C file](#calls-to-c) next to the source can be a part of it. What does not work is an error of the compiler, which shows the way there.
+  Only what `main` reaches counts, so tests can still use files:
+
+```
+[E0603] Error: a program without a system cannot use files
+   ╭─[ src/main.cns:4:5 ]
+   │
+ 4 │     report.save("x")
+   │     ────────┬───────
+   │             ╰───────── this leads to `File.write`
+   │
+   ├─[ src/report.cns:2:11 ]
+   │
+ 2 │     match File.write("orders.txt", text) {
+   │           ───────────────┬──────────────
+   │                          ╰──────────────── here
+   │
+   │ Help: the way there is `main > report.save > File.write`, and common.toml says `system = "none"`
+```
+
+- `memory` is all that it can use, from `1 MiB` to `2 GiB`, with `KiB`, `MiB` or `GiB`. Without this line, there are 16 MiB. Lists, Strings and the stacks of tasks come from it. If it is used up, the program stops with R0010 and the active calls.
+  In the VM, `memory` is the limit too.
+- `print` writes to the serial port, and so does the report when it stops. That is the first one of a PC, with 115,200 bits a second.
+- When `main` is over, or the program was stopped, the processor halts. In QEMU, `cns run --native` ends then, with the exit code of the program. QEMU cannot tell more than 126 of them apart, so larger ones become 126.
+- If the processor finds an error, there is no system that would end the program. So this is a report like any other, with the calls:
+
+```
+[R0037] Stopped: there is no memory at the address 0x5000000000
+  in at (src/main.cns:10:21)
+  in main (src/main.cns:17:11)
+```
+
+- The first 4 GB of addresses are those of the computer, so a [Pointer](#raw-memory) to `0xb8000` is the screen of a PC. Only the first 4 KB are missing, to find mistakes.
+- This is for processors by Intel and AMD with 64 bits, and can be built on such a computer with Linux. QEMU is a package of its own, such as `qemu-system-x86`.
+
+`cns run` and `cns test` run it in the VM, as every other program.
 
 ## Reserved words
 

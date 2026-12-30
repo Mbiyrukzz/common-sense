@@ -7,10 +7,18 @@
 
 #if defined(__x86_64__) || defined(__aarch64__)
 
+#ifdef CNS_BARE
+/* These are in `cns_bare.c`. */
+char *cns_take_stacks(size_t size);
+void cns_give_back_pages(char *at, size_t size);
+/* Whether there is memory at this address. */
+bool cns_has_page(uint64_t address);
+#else
 #ifndef _DEFAULT_SOURCE
 #define _DEFAULT_SOURCE
 #endif
 #include <sys/mman.h>
+#endif
 
 /* What `tasks.rs` has. A function that says that a task must wait has also noted what for, so another
    one has to get its turn then. */
@@ -61,8 +69,11 @@ enum {
     CNS_STACKS = 64,
     /* How many of those that nobody uses keep their memory, and how much of it. Most tasks need less.
        Getting it again takes much longer than everything else about a new task. */
-#ifdef CNS_WATCH
+#if defined(CNS_WATCH)
     CNS_WARM = 0,
+#elif defined(CNS_BARE)
+    /* There is much less memory, and it takes less time. */
+    CNS_WARM = 16,
 #else
     CNS_WARM = 1024,
 #endif
@@ -91,6 +102,9 @@ static char *cns_find_stack(void) {
     if (cns_cold_count) return cns_cold[--cns_cold_count];
     if (!cns_new_count) {
         size_t size = CNS_STACKS * cns_stack_size;
+#ifdef CNS_BARE
+        cns_new_stacks = cns_take_stacks(size);
+#else
         int flags = MAP_PRIVATE | MAP_ANONYMOUS;
 #ifdef MAP_NORESERVE
         flags |= MAP_NORESERVE;
@@ -100,6 +114,7 @@ static char *cns_find_stack(void) {
 #ifdef MADV_NOHUGEPAGE
         /* Otherwise the system may give 2 MB to each of them. */
         madvise(cns_new_stacks, size, MADV_NOHUGEPAGE);
+#endif
 #endif
         cns_new_count = CNS_STACKS;
     }
@@ -120,12 +135,18 @@ static char *cns_take_stack(void) {
    after that, such as where to return to. Before, there were only zeros. */
 static bool cns_was_deep(const char *stack) {
     const char *below = stack + cns_stack_size - CNS_KEPT - CNS_LOOK;
+#ifdef CNS_BARE
+    /* Looking there would need memory. */
+    if (!cns_has_page((uintptr_t)below)) return false;
+#endif
     return *below || memcmp(below, below + 1, CNS_LOOK - 1);
 }
 
 /* Gives the memory of the first bytes of a stack back to the system. After that, there are zeros. */
 static void cns_give_back_memory(char *stack, size_t size) {
-#ifdef __linux__
+#if defined(CNS_BARE)
+    cns_give_back_pages(stack, size);
+#elif defined(__linux__)
     madvise(stack, size, MADV_DONTNEED);
 #else
     /* Elsewhere, that does not have to give anything back, or can leave what was there. */

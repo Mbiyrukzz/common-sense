@@ -121,6 +121,20 @@ any two steps, each object has to belong to exactly one variable or to another o
 When memory runs out, that is such an error too. So each function first makes sure that there is enough for all that it does, and only then
 changes anything.
 
+## Without a system
+
+A [program without a system](language.md#programs-without-a-system) is made from the same C and with the same library. That library was made for Linux, and also calls about 60 functions of it, such as `write` and `malloc`. A file in C has what is
+there instead, `cns_bare.c`: the start of the processor, memory, time, the serial port and these functions. So there is no second version of the library, and what works on Linux works here too.
+
+- **The start** is as in the [Multiboot](https://www.gnu.org/software/grub/manual/multiboot/) standard, which QEMU and GRUB know. The file is still an ELF file, so `gdb` can use it.
+- **Memory** is given out in pages of 4 KB. Small blocks share one with others of the same size. Large ones have addresses with much room after them, so a List can become larger without a copy: only the addresses of its pages change. A page of a stack is
+  there from the first time that somebody uses it.
+- **The last 256 KB are kept back.** If only these are left, the next object is an error, and the report can still be made.
+- **An error of the processor** has a stack of its own, and shows the calls as any other error. For that, each use of raw memory says where it is, which other native programs leave out.
+- **Names.** C that belongs to the program can have functions called `read` or `write`. So these are renamed in the library when it is put together with `cns_bare.c`, which is done once and kept.
+
+`cns run --native` needs 0.25 s for a program that has not changed, most of it for the start of QEMU. After that, it is as fast as on Linux: `tests/speed` takes the same time, and 0.15 s more for the start.
+
 ## Calls to C
 
 What a program can do with them is in the [language reference](language.md#calls-to-c). In the C that `cns` writes, each function that somebody declares becomes a small function that

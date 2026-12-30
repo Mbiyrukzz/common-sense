@@ -27,6 +27,8 @@ pub struct Root {
     pub lines: Vec<Vec<Line>>,
     /// Where they are, as written there.
     paths: Vec<Vec<String>>,
+    /// How much memory the program has, if it runs without a system.
+    pub area: Option<usize>,
     open: Rc<Open>,
 }
 
@@ -42,9 +44,22 @@ pub struct Target {
     pub file: PathBuf,
     /// The project, if the command was given no file: its folder and name.
     pub project: Option<(PathBuf, String)>,
+    /// How much memory it has, if it runs without a system.
+    pub area: Option<usize>,
 }
 
 impl Target {
+    /// For a command that was given a file.
+    pub fn file(file: PathBuf) -> Self {
+        // If something is wrong there, whoever reads the file finds it too.
+        let area = Root::of(&file).ok().and_then(|(root, _)| root.area);
+        Target {
+            file,
+            project: None,
+            area,
+        }
+    }
+
     /// True for a project that has code but no place to start.
     pub fn is_library(&self) -> bool {
         let src = self.file.parent().filter(|_| self.project.is_some());
@@ -66,10 +81,11 @@ pub fn current() -> Result<Target, Problem> {
     let mut shown = PathBuf::new();
     for dir in here.ancestors() {
         if dir.join(MANIFEST).is_file() {
-            let name = manifest(&shown.join(MANIFEST))?;
+            let Manifest { name, area, .. } = manifest(&shown.join(MANIFEST))?;
             return Ok(Target {
                 file: shown.join("src/main.cns"),
                 project: Some((shown, name)),
+                area,
             });
         }
         shown.push("..");
@@ -127,6 +143,7 @@ impl Root {
             packages: vec![package],
             lines: vec![Vec::new()],
             paths: vec![Vec::new()],
+            area: None,
             open: Rc::clone(open),
         };
         Ok((root, name.into_owned()))
@@ -364,7 +381,12 @@ pub fn to_text(bytes: Vec<u8>, shown: &Path) -> Result<Text, String> {
 struct Manifest {
     name: String,
     dependencies: Vec<Dependency>,
+    /// As in `Root`.
+    area: Option<usize>,
 }
+
+/// What a program without a system has if `common.toml` does not say it.
+const USUAL_AREA: usize = 16 << 20;
 
 /// `name = { path = "../name", allow = ["fs"] }`
 struct Dependency {
@@ -375,11 +397,9 @@ struct Dependency {
     path_span: Span,
 }
 
-/// Reads `common.toml` and returns the name of the project.
-fn manifest(file: &Path) -> Result<String, Problem> {
+fn manifest(file: &Path) -> Result<Manifest, Problem> {
     let (name, text) = read_text(file, file).map_err(Problem::Other)?;
-    let checked = check_manifest(&text, 0).map(|manifest| manifest.name);
-    checked.map_err(|diags| {
+    check_manifest(&text, 0).map_err(|diags| {
         let mut sources = Sources::default();
         sources.add(name, text);
         Problem::Mistakes(sources, diags)
@@ -395,6 +415,7 @@ fn packages(dir: &Path, shown: &Path) -> Result<Root, Problem> {
     let mut folders = vec![(dir.to_path_buf(), shown.to_path_buf())];
     let mut packages = vec![Package::default()];
     let (mut lines, mut paths) = (Vec::new(), Vec::new());
+    let mut area = None;
     // Where each dependency is written.
     let mut spans: Vec<Vec<Span>> = Vec::new();
     // This loop makes the list longer.
@@ -414,6 +435,8 @@ fn packages(dir: &Path, shown: &Path) -> Result<Root, Problem> {
                 // The others are called what those who use them write.
                 if next == 0 {
                     packages[0].name = manifest.name;
+                    // It is the program that has a system or not, and with it all that it uses.
+                    area = manifest.area;
                 }
                 manifest.dependencies
             }
@@ -478,6 +501,7 @@ fn packages(dir: &Path, shown: &Path) -> Result<Root, Problem> {
         packages,
         lines,
         paths,
+        area,
         open: Rc::default(),
     })
 }
@@ -534,6 +558,9 @@ fn check_manifest(text: &str, start: usize) -> Result<Manifest, Vec<Diagnostic>>
     let mut diags = Vec::new();
     let mut name = None;
     let mut dependencies = Vec::new();
+    let mut has_system = true;
+    // How much there is, and where that is written.
+    let mut memory: Option<(usize, Range<usize>)> = None;
     for (section, content) in table.get_ref() {
         let section_name = section.get_ref().as_ref();
         if !["package", "dependencies"].contains(&section_name) {
@@ -573,13 +600,36 @@ fn check_manifest(text: &str, start: usize) -> Result<Manifest, Vec<Diagnostic>>
         }
         for (key, value) in settings {
             let key_name = key.get_ref().as_ref();
-            if !["name", "version"].contains(&key_name) {
+            if !["name", "version", "system", "memory"].contains(&key_name) {
                 let message = format!("unknown setting `{key_name}`");
-                let label = "there are `name` and `version`";
+                let label = "there are `name`, `version`, `system` and `memory`";
                 diags.push(problem(key.span(), message, label));
                 continue;
             }
             let given = value.get_ref().as_str();
+            match key_name {
+                "system" => {
+                    has_system = given != Some("none");
+                    if has_system {
+                        let message = "unknown system".to_string();
+                        let label = "there is only \"none\", for a program that runs without one";
+                        diags.push(problem(value.span(), message, label));
+                    }
+                    continue;
+                }
+                "memory" => {
+                    match given.and_then(size) {
+                        Some(bytes) => memory = Some((bytes, key.span())),
+                        None => {
+                            let message = "this cannot be the memory of a program".to_string();
+                            let label = "from \"1 MiB\" to \"2 GiB\", in quotes";
+                            diags.push(problem(value.span(), message, label));
+                        }
+                    }
+                    continue;
+                }
+                _ => {}
+            }
             let (fits, label) = match key_name {
                 "name" => (
                     given.is_some_and(|name| is_name(name, '-')),
@@ -604,8 +654,17 @@ fn check_manifest(text: &str, start: usize) -> Result<Manifest, Vec<Diagnostic>>
         let diag = problem(0..0, message, "needed in this file");
         diags.push(diag.help("write `[package]`, and below it `name = \"my-api\"`"));
     }
+    if let (true, Some((_, at)), true) = (has_system, &memory, diags.is_empty()) {
+        let message = "only a program without a system has its own memory".to_string();
+        let diag = problem(at.clone(), message, "the system decides about this");
+        diags.push(diag.help("write `system = \"none\"` too, or use `--memory` for a limit"));
+    }
     match name {
-        Some(name) if diags.is_empty() => Ok(Manifest { name, dependencies }),
+        Some(name) if diags.is_empty() => Ok(Manifest {
+            name,
+            dependencies,
+            area: (!has_system).then(|| memory.map_or(USUAL_AREA, |(bytes, _)| bytes)),
+        }),
         _ => {
             diags.sort_by_key(|diag| diag.span.start);
             Err(diags)
@@ -701,6 +760,21 @@ pub fn is_name(name: &str, mark: char) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == mark)
 }
 
+/// The bytes in `16 MiB`.
+fn size(text: &str) -> Option<usize> {
+    let (number, unit) = text.split_once(' ')?;
+    let unit = match unit {
+        "KiB" => 1 << 10,
+        "MiB" => 1 << 20,
+        "GiB" => 1 << 30,
+        _ => return None,
+    };
+    let is_number = !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit());
+    let number: usize = is_number.then(|| number.parse().ok())??;
+    let bytes = number.checked_mul(unit)?;
+    (1 << 20..=2 << 30).contains(&bytes).then_some(bytes)
+}
+
 fn is_version(version: &str) -> bool {
     let parts: Vec<&str> = version.split('.').collect();
     let number = |part: &&str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
@@ -742,6 +816,16 @@ mod tests {
             let manifest = check_manifest(&format!("{name}{section}"), 0).unwrap();
             assert_eq!(manifest.dependencies.len(), count, "{section}");
         }
+        for (rest, area) in [
+            ("", None),
+            ("system = \"none\"", Some(16 << 20)),
+            ("system = \"none\"\nmemory = \"1 MiB\"", Some(1 << 20)),
+            ("memory = \"2 GiB\"\nsystem = \"none\"", Some(2 << 30)),
+            ("system = \"none\"\nmemory = \"1500 KiB\"", Some(1500 << 10)),
+        ] {
+            let manifest = check_manifest(&format!("{name}{rest}"), 0).unwrap();
+            assert_eq!(manifest.area, area, "{rest}");
+        }
         for wrong in [
             "",
             "[package]",
@@ -753,6 +837,13 @@ mod tests {
             "[package]\nname = \"a\"\nversion = \"1..2\"",
             "[package]\nname = \"a\"\nother = 1",
             "[package]\nname = \"a\"\n[security]",
+            "[package]\nname = \"a\"\nsystem = \"linux\"",
+            "[package]\nname = \"a\"\nmemory = \"16 MiB\"",
+            "[package]\nname = \"a\"\nsystem = \"none\"\nmemory = 16",
+            "[package]\nname = \"a\"\nsystem = \"none\"\nmemory = \"16\"",
+            "[package]\nname = \"a\"\nsystem = \"none\"\nmemory = \"1023 KiB\"",
+            "[package]\nname = \"a\"\nsystem = \"none\"\nmemory = \"3 GiB\"",
+            "[package]\nname = \"a\"\nsystem = \"none\"\nmemory = \"+16 MiB\"",
             "dependencies = 1\n[package]\nname = \"a\"",
             "[package]\nname = \"a\"\n[dependencies]\nb = \"1.0\"",
             "[package]\nname = \"a\"\n[dependencies]\nb = {}",

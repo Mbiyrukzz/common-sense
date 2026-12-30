@@ -5,6 +5,7 @@
 //! `cns.h` says, as nothing can check that. The C comes from the compiler, and never from
 //! somebody else.
 
+mod bare;
 mod bytes;
 mod calendar;
 mod clock;

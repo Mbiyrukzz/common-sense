@@ -49,6 +49,14 @@ pub fn find(
             }
             continue;
         }
+        if !compiler.has_system {
+            missing.push(mistake(
+                "there are no libraries without a system".to_string(),
+                "this one would need one".to_string(),
+                "a C file next to this one can be a part of the program, as in `extern \"screen.c\"`".to_string(),
+            ));
+            continue;
+        }
         match find_library(name, compiler) {
             Some(arg) => found.args.push(arg),
             None => missing.push(mistake(

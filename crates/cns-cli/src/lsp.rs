@@ -569,6 +569,7 @@ impl Place {
         match self {
             Place::Project(_) => project::current(),
             Place::File(file) => Ok(Target {
+                area: None,
                 file: file.file_name().unwrap_or_default().into(),
                 project: None,
             }),

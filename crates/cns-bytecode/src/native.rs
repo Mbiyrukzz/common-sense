@@ -355,9 +355,13 @@ pub enum Effect {
     Environment,
     /// Whatever C does.
     Raw,
+    /// Reads what somebody types. This is for whoever runs the program to decide, so no package needs to be allowed
+    /// to do it. But without a system there is nobody.
+    Input,
 }
 
 impl Effect {
+    /// Those that a package can be allowed.
     pub const ALL: [Effect; 5] = [
         Effect::Files,
         Effect::Network,
@@ -375,6 +379,7 @@ impl fmt::Display for Effect {
             Effect::Databases => "sql",
             Effect::Environment => "env",
             Effect::Raw => "raw",
+            Effect::Input => "input",
         })
     }
 }

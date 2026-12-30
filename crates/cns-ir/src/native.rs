@@ -102,6 +102,7 @@ pub struct Library {
 pub struct CProgram {
     pub files: Vec<CFile>,
     pub libraries: Vec<Library>,
+    pub limits: NativeLimits,
 }
 
 /// What a native program may use.
@@ -111,6 +112,9 @@ pub struct NativeLimits {
     pub memory: usize,
     /// How many tasks at once, besides the first one.
     pub tasks: usize,
+    /// Without one, there is no other memory than that, and the program starts the processor itself, see
+    /// `cns_bare.c`.
+    pub has_system: bool,
 }
 
 pub fn generate(
@@ -121,7 +125,7 @@ pub fn generate(
     limits: NativeLimits,
 ) -> Result<CProgram, Vec<Diagnostic>> {
     let used = used(bodies, main, sources)?;
-    let all = All::new(bodies, collections, main, sources, &used);
+    let all = All::new(bodies, collections, main, sources, &used, limits.has_system);
     let mut files = vec![CFile {
         name: START.to_string(),
         code: start(&all.names[&main], limits, &Uses::of(bodies, &used)),
@@ -136,7 +140,11 @@ pub fn generate(
         });
     }
     let libraries = libraries(bodies, &used, sources);
-    Ok(CProgram { files, libraries })
+    Ok(CProgram {
+        files,
+        libraries,
+        limits,
+    })
 }
 
 /// The libraries of the functions in C, in the order of the source.
@@ -175,9 +183,9 @@ fn libraries(bodies: &[Body], used: &[FuncId], sources: &Sources) -> Vec<Library
     all
 }
 
-/// The files that are in every program. The last two are in `cns-runtime`.
+/// The files that are in every program, or only in those without a system. All but the first are in `cns-runtime`.
 const START: &str = "cns_start";
-const COMMON: [&str; 2] = ["cns", "cns_tasks"];
+const COMMON: [&str; 3] = ["cns", "cns_tasks", "cns_bare"];
 
 /// Whether `cns_tasks.c` knows how to change from one task to another on this processor.
 const HAS_TASKS: bool = cfg!(any(target_arch = "x86_64", target_arch = "aarch64"));
@@ -233,7 +241,11 @@ impl Uses {
 
 /// The C that starts a program, and has what is different for each of them.
 fn start(main: &str, limits: NativeLimits, uses: &Uses) -> String {
-    let NativeLimits { memory, tasks } = limits;
+    let NativeLimits {
+        memory,
+        tasks,
+        has_system,
+    } = limits;
     let mut out = String::from(HEAD);
     line!(out, "\nsize_t cns_left = (size_t){memory};");
     line!(out, "\nvoid {main}(void);");
@@ -277,7 +289,9 @@ fn start(main: &str, limits: NativeLimits, uses: &Uses) -> String {
     line!(out, "#endif");
     line!(out, "}}\n");
     line!(out, "int main(void) {{");
-    line!(out, "    signal(SIGPIPE, SIG_IGN);");
+    if has_system {
+        line!(out, "    signal(SIGPIPE, SIG_IGN);");
+    }
     line!(out, "#ifdef CNS_WATCH");
     line!(out, "    cns_simulate();");
     line!(out, "#endif");
@@ -302,6 +316,8 @@ struct All<'a> {
     shared: BTreeSet<FuncId>,
     /// Whether the program starts tasks. Only then does a turn have to end.
     has_tasks: bool,
+    /// Without one, the program shows where it is if the processor finds an error, as with a wrong address.
+    has_system: bool,
     /// The functions in which a turn can end, and a task be stopped.
     takes_steps: HashSet<FuncId>,
 }
@@ -313,6 +329,7 @@ impl<'a> All<'a> {
         main: FuncId,
         sources: &'a Sources,
         used: &[FuncId],
+        has_system: bool,
     ) -> Self {
         let source = |func: FuncId| sources.index(bodies[func].name_span);
         // The numbers of functions change with every new one, but this order does not. Versions of
@@ -371,6 +388,7 @@ impl<'a> All<'a> {
             collections,
             sources,
             has_tasks,
+            has_system,
             takes_steps: takes_steps.collect(),
             lines: sources.files().iter().map(Lines::new).collect(),
             names,
@@ -1706,7 +1724,13 @@ impl Emitter<'_, '_> {
         use Native::{ByteAt, ByteCount, CheckAddress, MoveAddress};
         use Native::{LoadFloat, LoadWhole, StoreFloat, StoreWhole};
         match func {
-            LoadWhole | LoadFloat | StoreWhole | StoreFloat => {}
+            LoadWhole | LoadFloat | StoreWhole | StoreFloat => {
+                if !self.file.all.has_system {
+                    self.at(span);
+                    // The C compiler does not know that somebody may look before the function goes on.
+                    line!(self.out, "    __asm__ volatile(\"\" : : : \"memory\");");
+                }
+            }
             ByteCount | ByteAt | CheckAddress | MoveAddress => {}
             _ => self.at(span),
         }
