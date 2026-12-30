@@ -103,6 +103,8 @@ pub struct CProgram {
     pub files: Vec<CFile>,
     pub libraries: Vec<Library>,
     pub limits: NativeLimits,
+    /// Whether it uses the computer itself, so that somebody may want to see it, or its keyboard.
+    pub uses_computer: bool,
 }
 
 /// What a native program may use.
@@ -125,10 +127,11 @@ pub fn generate(
     limits: NativeLimits,
 ) -> Result<CProgram, Vec<Diagnostic>> {
     let used = used(bodies, main, sources)?;
+    let uses = Uses::of(bodies, &used);
     let all = All::new(bodies, collections, main, sources, &used, limits.has_system);
     let mut files = vec![CFile {
         name: START.to_string(),
-        code: start(&all.names[&main], limits, &Uses::of(bodies, &used)),
+        code: start(&all.names[&main], limits, &uses),
         is_own: false,
     }];
     for (&source, functions) in &all.functions {
@@ -144,6 +147,7 @@ pub fn generate(
         files,
         libraries,
         limits,
+        uses_computer: uses.computer,
     })
 }
 
@@ -199,6 +203,8 @@ struct Uses {
     /// Whether it calls functions of others in C.
     calls_c: bool,
     files: bool,
+    /// Interrupts, ports and raw memory.
+    computer: bool,
     /// What it has to be given, in this order: the network first, as databases and the input tell it
     /// that there is something new.
     outside: Vec<&'static str>,
@@ -225,15 +231,18 @@ impl Uses {
             true => "servers",
             false => "databases",
         };
+        let has_lines = natives.contains(&Native::WaitForLine);
         let outside = [
             has_network.then_some("network"),
             has(Effect::Databases).then_some(databases),
             natives.contains(&Native::ReadLine).then_some("input"),
+            has_lines.then_some("lines"),
         ];
         Uses {
             tasks: statements().any(|stmt| is_for_tasks(&stmt.kind)),
             calls_c: statements().any(|stmt| matches!(stmt.kind, StmtKind::CallC(_))),
             files: has(Effect::Files),
+            computer: has(Effect::Raw) || has_lines,
             outside: outside.into_iter().flatten().collect(),
         }
     }
@@ -314,6 +323,8 @@ struct All<'a> {
     files: HashMap<usize, String>,
     /// Those that are called from another file.
     shared: BTreeSet<FuncId>,
+    /// What `print` calls in a program that uses `std/bare`.
+    show: Option<FuncId>,
     /// Whether the program starts tasks. Only then does a turn have to end.
     has_tasks: bool,
     /// Without one, the program shows where it is if the processor finds an error, as with a wrong address.
@@ -336,6 +347,7 @@ impl<'a> All<'a> {
         // a generic function have the same place, and other names.
         let mut used = used.to_vec();
         used.sort_by_key(|&func| (bodies[func].name_span.start, &bodies[func].name));
+        let show = show(bodies, sources);
 
         let mut taken = HashSet::from([START.to_string()]);
         taken.extend(COMMON.map(str::to_string));
@@ -368,14 +380,14 @@ impl<'a> All<'a> {
         let mut shared = BTreeSet::from([main]);
         for &func in used.iter().filter(|func| !small.contains(func)) {
             functions.entry(source(func)).or_default().push(func);
-            let mut called = calls(&bodies[func]);
+            let mut called = calls(&bodies[func], show);
             called.retain(|&called| source(called) != source(func) && !small.contains(&called));
             shared.extend(called);
         }
         for functions in functions.values_mut() {
             let called: BTreeSet<FuncId> = functions
                 .iter()
-                .flat_map(|&func| calls(&bodies[func]))
+                .flat_map(|&func| calls(&bodies[func], show))
                 .filter(|func| small.contains(func))
                 .collect();
             functions.extend(used.iter().filter(|func| called.contains(func)));
@@ -395,6 +407,7 @@ impl<'a> All<'a> {
             functions,
             files,
             shared,
+            show,
         }
     }
 }
@@ -409,7 +422,8 @@ const LARGE: usize = 16 << 10;
 /// Whether to copy a function to where it is called. It must not call others, which would then
 /// be needed there as well. With a loop in it, the call itself takes no time that matters.
 fn is_small(body: &Body) -> bool {
-    statements(body).count() <= SMALL && calls(body).is_empty() && !has_loop(body)
+    let calls_others = || statements(body).any(|stmt| calls_others(&stmt.kind));
+    statements(body).count() <= SMALL && !calls_others() && !has_loop(body)
 }
 
 /// All that can be reached.
@@ -468,14 +482,38 @@ fn takes_steps_in(body: &Body) -> bool {
 }
 
 /// The functions that this one calls, or starts as a task. Each can be there several times.
-fn calls(body: &Body) -> Vec<FuncId> {
-    let called = statements(body).flat_map(|stmt| match &stmt.kind {
+fn calls(body: &Body, show: Option<FuncId>) -> Vec<FuncId> {
+    let called = statements(body).flat_map(|stmt| called_by(&stmt.kind, show));
+    called.collect()
+}
+
+fn called_by(stmt: &StmtKind, show: Option<FuncId>) -> Vec<FuncId> {
+    match stmt {
         StmtKind::Call { func, .. } | StmtKind::Spawn { func, .. } => vec![*func],
         // It gets these, and can call them.
         StmtKind::CallC(call) => call.functions().collect(),
+        // So does the library here, to show an error.
+        StmtKind::Native { func, .. } if *func == Native::SetPrinter => show.into_iter().collect(),
         _ => Vec::new(),
-    });
-    called.collect()
+    }
+}
+
+fn calls_others(stmt: &StmtKind) -> bool {
+    let sets_printer = matches!(
+        stmt,
+        StmtKind::Native {
+            func: Native::SetPrinter,
+            ..
+        }
+    );
+    sets_printer || !called_by(stmt, None).is_empty()
+}
+
+/// The function in `std/bare` for `print`, if the program has that module.
+fn show(bodies: &[Body], sources: &Sources) -> Option<FuncId> {
+    let is_bare = |body: &Body| sources.files()[sources.index(body.name_span)].name == "<std/bare>";
+    let is_it = |body: &Body| body.name == "show" && is_bare(body);
+    bodies.iter().position(is_it)
 }
 
 /// A text as a part of a name in C.
@@ -499,6 +537,7 @@ fn new_name(name: &str, taken: &mut HashSet<String>) -> String {
 /// The functions that `main` leads to, or an error if one of them needs tasks and there are none on
 /// this processor.
 fn used(bodies: &[Body], main: FuncId, sources: &Sources) -> Result<Vec<FuncId>, Vec<Diagnostic>> {
+    let show = show(bodies, sources);
     let in_std = |span: Span| is_std(&sources.files()[sources.index(span)].name);
     let mut seen = vec![false; bodies.len()];
     seen[main] = true;
@@ -515,12 +554,7 @@ fn used(bodies: &[Body], main: FuncId, sources: &Sources) -> Result<Vec<FuncId>,
                 let first = missing.filter(|known| known.start < at.start);
                 missing = Some(first.unwrap_or(at));
             }
-            let functions = match &stmt.kind {
-                StmtKind::Call { func, .. } | StmtKind::Spawn { func, .. } => vec![*func],
-                StmtKind::CallC(call) => call.functions().collect(),
-                _ => Vec::new(),
-            };
-            for func in functions {
+            for func in called_by(&stmt.kind, show) {
                 if !std::mem::replace(&mut seen[func], true) {
                     let is_in_std = in_std(bodies[func].name_span);
                     work.push((func, is_in_std.then_some(at)));
@@ -637,7 +671,11 @@ impl<'a> File<'a> {
     fn code(mut self, functions: &[FuncId]) -> String {
         let bodies = self.all.bodies;
         let mut known: Vec<FuncId> = functions.to_vec();
-        for func in functions.iter().flat_map(|&func| calls(&bodies[func])) {
+        let show = self.all.show;
+        for func in functions
+            .iter()
+            .flat_map(|&func| calls(&bodies[func], show))
+        {
             if !known.contains(&func) {
                 known.push(func);
             }
@@ -1777,6 +1815,13 @@ impl Emitter<'_, '_> {
         }
         if let (Native::FloatToBits, [float], &[to]) = (func, &args[..], &results[..]) {
             return line!(self.out, "    memcpy(&v{to}, &v{float}, sizeof v{to});");
+        }
+        if let (Native::SetPrinter, [printer], Some(show)) = (func, &args[..], self.file.all.show) {
+            let declaration = "void cns_set_printer(int64_t, void (*)(cns_text *));";
+            let known = &mut self.file.natives;
+            known.insert(native_name(func), declaration.to_string());
+            let show = &self.file.all.names[&show];
+            return line!(self.out, "    cns_set_printer(v{printer}, {show});");
         }
         let name = native_name(func);
         if !matches!(func, LoadWhole | LoadFloat | StoreWhole | StoreFloat) {

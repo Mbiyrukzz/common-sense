@@ -50,7 +50,7 @@ fn changed(name: &str, copy: &str, change: impl Fn(&str, String) -> String) -> P
 #[test]
 fn their_tests_pass() {
     std::thread::scope(|scope| {
-        for name in ["site", "caves", "rooms", "blocks"] {
+        for name in ["site", "caves", "rooms", "blocks", "tiny"] {
             scope.spawn(move || {
                 let (code, out, err) = cns(&example(name), &["test"]);
                 assert_eq!((code, err.as_str()), (0, ""), "{name}: {out}");
@@ -295,6 +295,56 @@ fn blocks_with_a_mistake() {
             }
             assert_eq!(text.matches(from).count(), 1, "{from}");
             text.replace(from, to)
+        });
+        let (code, out, err) = cns(&dir, &["test"]);
+        assert!(
+            code == 3 && out.contains("] Stopped: "),
+            "{name}: {out}{err}"
+        );
+    }
+}
+
+/// The driver for the keyboard is right in a thousand orders, and mistakes in it are found.
+#[test]
+fn tiny_with_a_mistake() {
+    let (code, out, err) = cns(&example("tiny"), &["test", "--seeds", "1000"]);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    let look = "(unsafe { bare.read_port(STATUS) } & 1) == 1";
+    let first = "let key = code & ~LET_GO";
+    let (while_there, look_after) = (
+        format!("while {look} {{"),
+        format!("more = {look}\n            {first}"),
+    );
+    for (name, changes) in [
+        // An interrupt can come for a key that the last round has already read.
+        (
+            "too-soon",
+            &[
+                (
+                    while_there.as_str(),
+                    "var more = true\n        while more {",
+                ),
+                (first, &look_after),
+            ][..],
+        ),
+        ("shift", &[("shift = code < LET_GO", "shift = true")]),
+        ("let-go", &[("} else if code < LET_GO {", "} else {")]),
+        (
+            "wrong-line",
+            &[(
+                "bare.wait_for(bare.Line.Keyboard)",
+                "bare.wait_for(bare.Line.Mouse)",
+            )],
+        ),
+    ] {
+        let dir = changed("tiny", &format!("tiny-{name}"), |place, mut text| {
+            if place == "src/keyboard.cns" {
+                for (from, to) in changes {
+                    assert_eq!(text.matches(from).count(), 1, "{from}");
+                    text = text.replace(from, to);
+                }
+            }
+            text
         });
         let (code, out, err) = cns(&dir, &["test"]);
         assert!(

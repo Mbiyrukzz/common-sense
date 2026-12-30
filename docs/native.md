@@ -131,6 +131,8 @@ there instead, `cns_bare.c`: the start of the processor, memory, time, the seria
   there from the first time that somebody uses it.
 - **The last 256 KB are kept back.** If only these are left, the next object is an error, and the report can still be made.
 - **An error of the processor** has a stack of its own, and shows the calls as any other error. For that, each use of raw memory says where it is, which other native programs leave out.
+- **An interrupt** only notes from which line it came, keeps that line quiet, and sets the rest of the turn to 0. The function for that is the same for all, and never runs code of the program. When the turn ends, the task that waits for the line goes to the front of the
+  queue. If all tasks wait, the processor rests until the next one.
 - **Names.** C that belongs to the program can have functions called `read` or `write`. So these are renamed in the library when it is put together with `cns_bare.c`, which is done once and kept.
 
 `cns run --native` needs 0.25 s for a program that has not changed, most of it for the start of QEMU. After that, it is as fast as on Linux: `tests/speed` takes the same time, and 0.15 s more for the start.

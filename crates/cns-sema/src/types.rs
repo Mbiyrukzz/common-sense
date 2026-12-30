@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 
 use cns_syntax::ast::{self, Ident, Path, TypeExpr};
-use cns_syntax::{Diagnostic, HIDDEN, Program, SQL, STD_LISTS, STD_RAW, STD_SQL, Span};
+use cns_syntax::{Diagnostic, HIDDEN, Program, SQL, STD_BARE, STD_LISTS, STD_RAW, STD_SQL, Span};
 
 use crate::hir::{
     Array, Channel, Compound, Constraint, Enum, EnumId, EnumKind, Field, FuncType, List, Map, Mode,
@@ -170,6 +170,8 @@ pub struct Types<'a> {
     ordered: Option<Type>,
     /// The module for raw memory, if the program has it.
     pub raw: Option<usize>,
+    /// The one for programs without a system.
+    pub bare: Option<usize>,
     /// What the type parameters around the current code stand for.
     pub scope: HashMap<String, Type>,
     /// The type `Json`, if it was used before.
@@ -362,6 +364,7 @@ impl<'a> Types<'a> {
             column,
             ordered,
             raw: program.std_module(STD_RAW),
+            bare: program.std_module(STD_BARE),
             scope: HashMap::new(),
             json: None,
             file_error: None,

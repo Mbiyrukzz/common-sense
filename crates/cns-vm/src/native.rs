@@ -667,6 +667,18 @@ pub fn call(
         | Native::AskDatabase
         | Native::BeginTransaction
         | Native::CommitTransaction
-        | Native::FailTransaction => unreachable!("the main loop hands these over"),
+        | Native::FailTransaction
+        | Native::WaitForLine
+        | Native::ReadPort
+        | Native::ReadPort16
+        | Native::ReadPort32
+        | Native::WritePort
+        | Native::WritePort16
+        | Native::WritePort32
+        | Native::Halt
+        | Native::NextAccess
+        | Native::RaiseLine
+        | Native::SetPrinter
+        | Native::GetPrinter => unreachable!("the main loop hands these over"),
     }
 }

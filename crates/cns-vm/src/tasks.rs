@@ -15,7 +15,7 @@ use crate::channel::Channel;
 use crate::heap::{Blob, Given, Handle, Object, Results, Slot, Text, give, object};
 use crate::schedule::{MAIN, SHOWN, Schedule, Stopping, TaskId, Waits};
 use crate::word::Word;
-use crate::{Call, Caller, Host, Stop, TrapKind, Vm};
+use crate::{Call, Caller, Host, LISTENING, Stop, TrapKind, Vm};
 
 /// Where a task is in the code.
 #[derive(Clone, Copy)]
@@ -183,7 +183,11 @@ impl<'m> Vm<'m, '_> {
             let result = match self.turn(&mut at) {
                 Pause::Trap(kind) => Err(kind),
                 Pause::Spent(amount) => self.spent(amount, &mut at),
-                Pause::Task => self.task(&mut at),
+                Pause::Task => match self.task(&mut at) {
+                    // Nothing is left of its other tasks either.
+                    Ok(()) if self.is_halted => return Ok(()),
+                    result => result,
+                },
                 Pause::Done(_) if self.tasks.schedule.me().index == MAIN => {
                     if cfg!(debug_assertions) {
                         self.stack = Stack::default();
@@ -241,7 +245,7 @@ impl<'m> Vm<'m, '_> {
                     .requests
                     .request(&self.tasks.schedule)
                     .map(str::to_string),
-                listening: false,
+                note: None,
             };
         }
         let tasks = &self.tasks;
@@ -251,8 +255,15 @@ impl<'m> Vm<'m, '_> {
             calls: trace(MAIN),
             waiting: tasks.schedule.others().take(SHOWN).map(trace).collect(),
             request: None,
-            listening: self.requests.are_expected(),
+            note: self.note(),
         }
+    }
+
+    /// What to say if all tasks wait forever.
+    fn note(&self) -> Option<&'static str> {
+        let is_server = self.requests.are_expected();
+        let device = || self.devices.note(self.requests.need_lines());
+        is_server.then_some(LISTENING).or_else(device)
     }
 
     /// Keeps what the current task needs to go on later.
@@ -350,7 +361,7 @@ impl<'m> Vm<'m, '_> {
         self.later = left - self.budget;
     }
 
-    fn spent(&mut self, amount: u64, at: &mut At<'m>) -> Result<(), TrapKind> {
+    pub fn spent(&mut self, amount: u64, at: &mut At<'m>) -> Result<(), TrapKind> {
         if amount > self.budget + self.later {
             return Err(TrapKind::BudgetSpent);
         }
@@ -374,14 +385,20 @@ impl<'m> Vm<'m, '_> {
     /// Kept out of the main loop, like everything here.
     fn task(&mut self, at: &mut At<'m>) -> Result<(), TrapKind> {
         let instr = at.func.code[at.pc - 1];
+        let mut spends = false;
         // A turn can also end before any of these. Channels and the network are where
         // tasks meet, so this is where their order makes a difference.
         if let Instr::Spawn { .. }
         | Instr::Send { .. }
         | Instr::Receive { .. }
-        | Instr::Close { .. }
-        | Instr::Native { .. } = instr
+        | Instr::Close { .. } = instr
         {
+            spends = true;
+        }
+        if let Instr::Native { func, .. } = instr {
+            spends = func.can_wait() || func.takes_turns();
+        }
+        if spends {
             let Some(left) = self.budget.checked_sub(1) else {
                 return self.spent(1, at);
             };

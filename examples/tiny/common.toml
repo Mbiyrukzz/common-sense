@@ -1,0 +1,5 @@
+[package]
+name = "tiny"
+version = "0.1.0"
+system = "none"
+memory = "16 MiB"

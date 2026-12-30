@@ -488,6 +488,9 @@ void cns_use_network(void);
 void cns_use_databases(void);
 void cns_use_servers(void);
 void cns_use_input(void);
+/* Interrupts, in `cns_bare.c`. A program that watches itself never uses them. */
+void cns_use_lines(void);
+void cns_simulate_lines(void);
 /* To be called at the end. It frees what may still arrive, and closes everything. */
 void cns_end_tasks(void);
 /* For tests: the same without a real network, databases, files or input, if the environment says so. */
@@ -538,6 +541,8 @@ static inline void *cns_channel_item(const cns_channel *channel, int64_t at) {
 /* How many of them are active. As long as this is not 0, no other task has its turn, and an error stops the
    whole program: nobody knows what the stack of C looks like. */
 extern int cns_in_c;
+/* Whether the program is over, and a function of it only shows the error. */
+extern bool cns_is_showing;
 /* Only true for the thread that runs the program. */
 extern _Thread_local bool cns_is_here;
 

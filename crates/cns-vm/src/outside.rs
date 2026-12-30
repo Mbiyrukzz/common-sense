@@ -10,6 +10,7 @@ use crate::bytes::MakeBytes;
 use crate::databases::{
     Cell, Done, Link, Query, Refused, SqlError, Value, Wants, no_such_database, outcome,
 };
+use crate::devices::{Access, Moment};
 use crate::heap::{Blob, Charge, List, Meter, Object, Slot, Text, object};
 use crate::http::{Headers, Request, Response};
 use crate::native::{Registers, Room};
@@ -80,8 +81,26 @@ fn pairs(headers: Headers, meter: &Rc<Meter>) -> Result<Slot> {
     Ok(Object::List(list).into())
 }
 
+/// Whether a function without effects is one of those here.
+#[inline]
+pub fn is_there(func: Native) -> bool {
+    use Native::*;
+    matches!(
+        func,
+        ReadLine
+            | Exit
+            | ExitWithError
+            | WaitForLine
+            | Halt
+            | NextAccess
+            | RaiseLine
+            | SetPrinter
+            | GetPrinter
+    )
+}
+
 impl<'m> Vm<'m, '_> {
-    /// Runs one of the native functions that use the network or a database, read a line, or say how
+    /// Runs one of the native functions that use the network, a database or a device, read a line, or say how
     /// the program ends.
     pub fn outside(
         &mut self,
@@ -92,6 +111,7 @@ impl<'m> Vm<'m, '_> {
     ) -> Result<()> {
         match func.effects() {
             [] => self.with_whoever_runs_it(func, args, results, at),
+            [Effect::Raw] => self.port(func, args, results, at),
             [Effect::Network] => self.network(func, args, results, at),
             _ => self.databases(func, args, results, at),
         }
@@ -117,9 +137,86 @@ impl<'m> Vm<'m, '_> {
             }
             Native::Exit => self.exit = Exit::with(regs.int(0))?,
             Native::ExitWithError => self.exit = Exit::Error(regs.str(0).to_string()),
+            Native::WaitForLine => {
+                let schedule = &mut self.tasks.schedule;
+                let lines = &self.devices.lines;
+                match self.requests.wait_for_line(regs.int(0), schedule, lines) {
+                    Ok(result) => result?,
+                    Err(waits) => return self.wait(waits, at),
+                }
+            }
+            Native::RaiseLine => self.devices.raise(regs.int(0))?,
+            Native::NextAccess => return self.next_access(args, results, at),
+            Native::Halt => {
+                self.exit = Exit::default();
+                self.is_halted = true;
+            }
+            Native::SetPrinter => self.printer = Some(regs.int(0)),
+            Native::GetPrinter => regs.give_option(self.printer.map(|show| [show]), 0)?,
             _ => unreachable!("only for functions without effects"),
         }
         Ok(())
+    }
+
+    /// Uses a port. The device is another task, so this one waits for it.
+    fn port(
+        &mut self,
+        func: Native,
+        args: ArgsIdx,
+        results: ArgsIdx,
+        at: &mut At<'m>,
+    ) -> Result<()> {
+        use Native::{ReadPort, ReadPort16, ReadPort32};
+        let (words, objects) = self.stack.window(*at);
+        let mut regs = Registers::new(func, args, results, at.func, words, objects);
+        let port = regs.int(0);
+        // Only as many bits arrive as were asked for.
+        let bits = match func {
+            ReadPort => 0xFF,
+            ReadPort16 => 0xFFFF,
+            _ => 0xFFFF_FFFF,
+        };
+        let access = match func {
+            ReadPort | ReadPort16 | ReadPort32 => Access::Read { port },
+            _ => {
+                let value = regs.int(1);
+                Access::Write { port, value }
+            }
+        };
+        let schedule = &mut self.tasks.schedule;
+        match (self.devices.access(access, self.budget, schedule), access) {
+            (Some(answer), Access::Read { .. }) => regs.give_all([answer & bits], []),
+            (Some(_), Access::Write { .. }) => {}
+            (None, _) => return self.wait(Waits::ForDevice, at),
+        }
+        Ok(())
+    }
+
+    /// Runs `next_access` of the device. If that has to wait, it runs again.
+    fn next_access(&mut self, args: ArgsIdx, results: ArgsIdx, at: &mut At<'m>) -> Result<()> {
+        let (words, objects) = self.stack.window(*at);
+        let mut regs = Registers::new(Native::NextAccess, args, results, at.func, words, objects);
+        let (schedule, devices) = (&mut self.tasks.schedule, &mut self.devices);
+        if !devices.enter(schedule) {
+            return Err(TrapKind::SecondDevice);
+        }
+        devices.answer(regs.int(0), schedule);
+        if let Some(access) = devices.next(schedule) {
+            regs.give_all(access, []);
+            // Nobody else has a turn before the answer.
+            self.budget += std::mem::take(&mut self.later);
+            return Ok(());
+        }
+        let is_alone = !self.requests.need_network() && self.host.databases.next_event().is_none();
+        let now = self.host.clock.elapsed();
+        match devices.moment(now, is_alone, schedule) {
+            Moment::Now => {
+                regs.give_all([0; 3], []);
+                Ok(())
+            }
+            Moment::Later => self.wait(Waits::ForDevice, at),
+            Moment::AfterOthers => self.spent(1, at),
+        }
     }
 
     fn network(
@@ -232,6 +329,7 @@ impl<'m> Vm<'m, '_> {
         } = &self.host;
         self.requests
             .take_events(now, schedule, *network, databases, *input, &self.meter);
+        self.requests.take_interrupts(schedule, &self.devices.lines);
     }
 
     /// Ends a request because of an error, and everything that was done for it. The
@@ -246,6 +344,7 @@ impl<'m> Vm<'m, '_> {
     pub fn let_go(&mut self, links: Links) {
         let (network, databases) = (self.host.network, &self.host.databases);
         self.requests.let_go(links, network, &**databases);
+        self.devices.let_go(links, &mut self.tasks.schedule);
     }
 
     fn databases(

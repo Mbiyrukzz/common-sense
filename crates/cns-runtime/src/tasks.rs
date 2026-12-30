@@ -18,6 +18,7 @@ use cns_vm::{
     TrapKind,
 };
 
+use crate::bare::RealLines;
 use crate::clock::{seed, with_clock};
 use crate::objects::{Charge, New};
 use crate::{Failed, Frame, leave, or_stop, report, stop, trace};
@@ -48,6 +49,8 @@ pub struct Tasks {
     pub network: Box<dyn Network>,
     pub databases: Rc<dyn Databases>,
     pub input: Box<dyn Input>,
+    /// Only a program without a system has these.
+    pub lines: Option<RealLines>,
     /// What comes next in looking for a task that can go on.
     next: Next,
 }
@@ -152,6 +155,9 @@ impl Tasks {
             &*self.input,
             &New,
         );
+        if let Some(lines) = &self.lines {
+            self.requests.take_interrupts(&mut self.schedule, lines);
+        }
     }
 
     /// Goes on with looking for the next task, exactly as the VM does it.
@@ -199,6 +205,12 @@ impl Tasks {
     fn wait_outside(&self, clock: &dyn Clock) -> bool {
         let alarm = self.schedule.next_alarm();
         let until = alarm.into_iter().chain(self.requests.deadline()).min();
+        if let Some(lines) = &self.lines
+            && self.requests.need_lines()
+        {
+            lines.wait(until, clock);
+            return true;
+        }
         match self.requests.need_network() {
             true => self.network.wait(until, clock),
             false => until.map(|time| clock.wait_until(time)).is_some(),
@@ -248,6 +260,7 @@ pub extern "C-unwind" fn cns_first_task(main: *mut Task, most: i64) {
         network: Box::new(NoNetwork(nothing)),
         databases: Rc::new(NoDatabases),
         input: Box::new(NoInput),
+        lines: None,
         next: Next::Wake,
     };
     TASKS.set(Some(tasks));

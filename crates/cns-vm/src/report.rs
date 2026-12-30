@@ -23,9 +23,7 @@ impl Trap {
         if let Some(request) = &self.request {
             lines.push(answering(request, goes_on));
         }
-        if self.listening {
-            lines.push(LISTENING.to_string());
-        }
+        lines.extend(self.note.map(str::to_string));
         lines.join("\n")
     }
 }

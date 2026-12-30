@@ -1,4 +1,4 @@
-# CSBC and CSVM, version 22
+# CSBC and CSVM, version 23
 
 The instruction set is defined in one table in
 `crates/cns-bytecode/src/instr.rs`. This document covers what the table does not.
@@ -119,6 +119,10 @@ The instruction set is defined in one table in
 - Raw memory is simulated in `memory.rs`. A Pointer is an Int with its address, and `LoadWhole`, `StoreFloat` and the like read and write one number each, of which the type is the letter that `Number` has for it. A
   struct or an Array becomes several of these. The VM knows each part that was allocated, and for each of its bytes whether somebody has written it. Addresses start at 2^40, there are 2 MiB without an owner between
   two parts, and none is ever used again. So whatever is wrong with one is noticed, and it is the same in each run.
+- Interrupts and ports are in `devices.rs`. The first `NextAccess` of a task makes it the device. It waits there, and gets the next turn as soon as another task uses a port, which gets its answer in the turn after that and keeps
+  what was left of its own. So nobody else is in between. Without that, `NextAccess` comes back at the next moment, which the seed decides, and `RaiseLine` sends the interrupt. As with the input, `requests.rs` knows who waits for which line.
+  Native programs use that too, and the lines there are real.
+- If the program has `std/bare`, `print` is a call of the function `show` in there. It asks `GetPrinter` for the number of the function that the program has named, and otherwise uses `Print`.
 - The functions for files give a Result: 0 and the value, or 1 and a FileError. That is an enum with the variants not
   found, not allowed, not text, and failed, which has a String.
 - The functions for the network belong to the task that calls them. `NextRequest` and `Exchange` wait like `Receive`, and

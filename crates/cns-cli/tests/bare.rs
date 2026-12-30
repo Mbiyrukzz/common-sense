@@ -12,9 +12,12 @@ mod programs;
 #[path = "common/tasks.rs"]
 mod tasks;
 
+use std::io::{Read, Write};
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 use common::Random;
 use native::{CACHE, in_parallel, outcome, scratch, text};
@@ -48,6 +51,8 @@ fn has_qemu() -> bool {
 fn cns(dir: &Path, args: &[&str]) -> (i32, String) {
     let mut command = Command::new(env!("CARGO_BIN_EXE_cns"));
     command.args(args).current_dir(dir);
+    // A program that uses the computer itself would open a window.
+    command.env_remove("DISPLAY").env_remove("WAYLAND_DISPLAY");
     command.env("XDG_CACHE_HOME", &*CACHE);
     let (code, out, err) = outcome(&command.output().unwrap());
     let all = out + &err;
@@ -555,4 +560,355 @@ fn what_can_go_wrong_when_starting() {
         );
         assert_eq!(output.status.code(), Some(2));
     }
+}
+
+/// A computer that QEMU simulates, with a keyboard and a screen that this can use.
+struct Computer {
+    qemu: Child,
+    monitor: UnixStream,
+    dir: PathBuf,
+}
+
+impl Drop for Computer {
+    fn drop(&mut self) {
+        // It may have ended already.
+        let _ = self.qemu.kill();
+        let _ = self.qemu.wait();
+    }
+}
+
+impl Computer {
+    /// If it `can_end`, QEMU ends with the program. Otherwise, one can still look at the screen.
+    fn start(program: &Path, dir: &Path, can_end: bool) -> Self {
+        let place = dir.join(format!("monitor-{can_end}"));
+        let mut command = Command::new("qemu-system-x86_64");
+        let is_fast = std::fs::File::options()
+            .read(true)
+            .write(true)
+            .open("/dev/kvm");
+        command.args(["-accel", if is_fast.is_ok() { "kvm" } else { "tcg" }]);
+        command.args(["-cpu", "max", "-nic", "none", "-no-reboot", "-m", "48M"]);
+        command.args(["-display", "none", "-serial", "stdio", "-monitor"]);
+        command.arg(format!("unix:{},server,nowait", place.display()));
+        if can_end {
+            command.args(["-device", "isa-debug-exit,iobase=0xf4,iosize=0x04"]);
+        }
+        command.arg("-kernel").arg(program).stdin(Stdio::null());
+        command.stdout(Stdio::piped()).stderr(Stdio::piped());
+        let qemu = command.spawn().unwrap();
+        let start = Instant::now();
+        let monitor = loop {
+            match UnixStream::connect(&place) {
+                Ok(monitor) => break monitor,
+                Err(error) if start.elapsed() > Duration::from_secs(20) => panic!("{error}"),
+                Err(_) => std::thread::sleep(Duration::from_millis(20)),
+            }
+        };
+        monitor
+            .set_read_timeout(Some(Duration::from_secs(20)))
+            .unwrap();
+        let dir = dir.to_path_buf();
+        let mut computer = Computer { qemu, monitor, dir };
+        computer.answer();
+        computer
+    }
+
+    /// Waits until the monitor takes the next command.
+    fn answer(&mut self) {
+        let mut found = Vec::new();
+        while !found.ends_with(b"(qemu) ") {
+            let mut some = [0; 4096];
+            match self.monitor.read(&mut some) {
+                Ok(count) if count > 0 => found.extend(&some[..count]),
+                _ => return,
+            }
+        }
+    }
+
+    fn command(&mut self, command: &str) {
+        // After the end of the program, there is nobody.
+        if writeln!(self.monitor, "{command}").is_ok() {
+            self.answer();
+        }
+    }
+
+    fn press(&mut self, text: &str) {
+        for key in text.chars() {
+            let name = match key {
+                ' ' => "spc".to_string(),
+                '\n' => "ret".to_string(),
+                '<' => "backspace".to_string(),
+                key if key.is_ascii_uppercase() => format!("shift-{}", key.to_ascii_lowercase()),
+                key => key.to_string(),
+            };
+            self.command(&format!("sendkey {name} 5"));
+        }
+    }
+
+    /// The lines on the screen, without the spaces at their ends.
+    fn screen(&mut self) -> Vec<String> {
+        let file = self.dir.join("screen");
+        self.command(&format!("pmemsave 0xb8000 4000 \"{}\"", file.display()));
+        let bytes = std::fs::read(&file).unwrap();
+        let lines = bytes.chunks(160).map(|line| {
+            let text: String = line.iter().step_by(2).map(|&byte| byte as char).collect();
+            text.trim_end().to_string()
+        });
+        lines.collect()
+    }
+
+    /// Looks again until the screen is right.
+    fn wait_until(&mut self, what: &str, is_right: impl Fn(&[String]) -> bool) -> Vec<String> {
+        let start = Instant::now();
+        loop {
+            let screen = self.screen();
+            if is_right(&screen) {
+                return screen;
+            }
+            if start.elapsed() > Duration::from_secs(30) {
+                panic!("{what} never comes:\n{}", screen.join("\n"));
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Types this line, and waits until the last ones on the screen are these.
+    fn ask(&mut self, line: &str, wanted: &[&str]) -> Vec<String> {
+        self.press(line);
+        self.wait_until(line, |screen| screen[24 - wanted.len()..24] == *wanted)
+    }
+
+    /// How it has ended, and what has come from the serial port.
+    fn end(mut self) -> (Option<i32>, String) {
+        let start = Instant::now();
+        let code = loop {
+            if let Some(status) = self.qemu.try_wait().unwrap() {
+                break status.code();
+            }
+            assert!(start.elapsed() < Duration::from_secs(30), "it goes on");
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        let mut out = String::new();
+        let mut serial = self.qemu.stdout.take().unwrap();
+        serial.read_to_string(&mut out).unwrap();
+        (code, out)
+    }
+}
+
+/// How far the two programs are that never end.
+fn progress(screen: &[String]) -> Option<(u64, u64)> {
+    let mut words = screen[0].split_whitespace();
+    let primes = words.next()?.parse().ok()?;
+    Some((primes, words.next_back()?.parse().ok()?))
+}
+
+/// The kernel in `examples` answers what somebody types, while two programs that never end take turns.
+#[test]
+fn the_kernel() {
+    if !has_qemu() {
+        return;
+    }
+    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/tiny");
+    let dir = scratch("kernel");
+    let program = dir.join("tiny");
+    let out = program.to_str().unwrap();
+    let (code, said) = cns(&example, &["build", "--native", "-o", out]);
+    assert_eq!(code, 0, "{said}");
+
+    let mut computer = Computer::start(&program, &dir, true);
+    let help = "help, time, sum 1 2 3, divide 7 2, stop";
+    let greeting = format!("This is tiny. It knows: {help}");
+    let first = computer.wait_until("the start", |screen| {
+        screen[23] == greeting && screen[24] == "> _" && progress(screen).is_some()
+    });
+    computer.ask("help\n", &["> help", help]);
+    computer.ask("sum 1 2 39\n", &["> sum 1 2 39", "42"]);
+    computer.ask(
+        "Ax<bcC\n",
+        &["> AbcC", "nobody knows `AbcC`, but `help` does"],
+    );
+    computer.press("  12<");
+    computer.wait_until("what is being typed", |screen| screen[24] == ">   1_");
+    computer.ask("<<<<<<divide 100 7\n", &["> divide 100 7", "14"]);
+    computer.press("time\n");
+    computer.wait_until("the time", |screen| {
+        let line = &screen[23];
+        line.starts_with("20") && line.ends_with(" seconds after the start")
+    });
+    // Faster than anybody types, and more than fits on the screen. QEMU itself has room for 256 keys.
+    for number in 0..25 {
+        computer.press(&format!("sum {number} 1000\n"));
+        if number % 12 == 0 {
+            let sum = (1000 + number).to_string();
+            computer.wait_until("a sum", |screen| screen[23] == sum);
+        }
+    }
+    let last = computer.screen();
+    let sums: Vec<&String> = last[2..24].iter().skip(1).step_by(2).collect();
+    let wanted: Vec<String> = (1014..=1024).map(|sum| sum.to_string()).collect();
+    assert_eq!(sums, wanted.iter().collect::<Vec<_>>());
+    // Each of them was given many turns.
+    let first = progress(&first).unwrap();
+    computer.wait_until("the progress", |screen| {
+        progress(screen).is_some_and(|now| now.0 > first.0 + 1000 && now.1 > first.1 + 100_000)
+    });
+    computer.press("stop\n");
+    assert_eq!(computer.end(), (Some(255), String::new()));
+
+    // An error is on the screen as well, and stays there.
+    let mut computer = Computer::start(&program, &dir, false);
+    computer.wait_until("the start", |screen| screen[23] == greeting);
+    let report = [
+        "> divide 1 0",
+        "[R0002] Stopped: division by zero",
+        "  in result (src/main.cns:81:48)",
+        "  in answer (src/main.cns:57:27)",
+        "  in main (src/main.cns:29:9)",
+    ];
+    let screen = computer.ask("divide 1 0\n", &report);
+    computer.press("a\n");
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(computer.screen(), screen);
+}
+
+/// Interrupts come in the middle of calculations, of others that wait for some time, and of changes to Lists. None of
+/// them is lost, and nothing else changes.
+#[test]
+fn interrupts_in_the_middle() {
+    if !has_qemu() {
+        return;
+    }
+    let main = r#"import std/bare
+
+const KEYS = 3000
+
+fn driver(keys: Channel<Int>) {
+    while true {
+        bare.wait_for(bare.Line.Keyboard)
+        while (unsafe { bare.read_port(0x64) } & 1) == 1 {
+            keys.send(to_int(unsafe { bare.read_port(0x60) }))
+        }
+    }
+}
+
+// The controller has a command that is as if somebody had pressed a key.
+fn press(keys: Channel<Int>) -> Int {
+    var sum = 0
+    for number in 0..KEYS {
+        for i in 0..number % 97 { sum = (sum * 31 + i) % 1000003 }
+        unsafe {
+            bare.write_port(0x64, 0xd2)
+            bare.write_port(0x60, to_uint8(number % 128))
+        }
+        for i in 0..number % 89 { sum = (sum * 31 + i) % 1000003 }
+        match keys.receive() {
+            Some(key) => assert(key == number % 128)
+            None => assert(false)
+        }
+    }
+    return sum
+}
+
+fn floats() -> Float {
+    var sum = 0.0
+    for i in 1..3000000 { sum += 1.0 / to_float(i) }
+    return sum
+}
+
+fn lists() -> Int {
+    var all = 0
+    for round in 0..600 {
+        var words: List<String> = []
+        for i in 0..100 { words.push("${round * i}") }
+        for word in words { all += word.len() }
+    }
+    return all
+}
+
+fn sleeps() -> Int {
+    var count = 0
+    while count < 50 {
+        sleep(Duration.milliseconds(1))
+        count += 1
+    }
+    return count
+}
+
+fn main() {
+    let keys: Channel<Int> = Channel.new(1)
+    scope {
+        spawn driver(keys)
+        let pressed = spawn press(keys)
+        let first = spawn floats()
+        let second = spawn floats()
+        let words = spawn lists()
+        let slept = spawn sleeps()
+        print("${pressed.wait()} ${first.wait()} ${second.wait()} ${words.wait()} ${slept.wait()}")
+        return
+    }
+}
+"#;
+    let dir = project("middle", "16 MiB", &[("main.cns", main)]);
+    // The same without the interrupts.
+    let alone = main.replace("spawn driver(keys)", "");
+    let (before, after) = alone.split_once("        unsafe {").unwrap();
+    let after = after.split_once("        }\n").unwrap().1;
+    let alone = format!("{before}{after}");
+    let alone = alone.replace(
+        "match keys.receive()",
+        "keys.send(number % 128)\n        match keys.receive()",
+    );
+    let wanted = project("alone", "16 MiB", &[("main.cns", &alone)]);
+    let wanted = cns(&wanted, &["run"]);
+    assert_eq!(wanted.0, 0, "{}", wanted.1);
+    assert_eq!(cns(&dir, &["run", "--native"]), wanted);
+}
+
+/// Only a program that uses the computer itself has a window, and only if there is a screen for that.
+#[test]
+fn when_there_is_a_window() {
+    if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        return;
+    }
+    // This one only says how it was started.
+    let tools = scratch("qemu");
+    let known = r#"#!/bin/sh
+if [ "$1 $2" = "-display help" ]; then printf 'none\ngtk\nsdl\n'; exit; fi
+echo "$@"
+exit ${CODE:-255}
+"#;
+    let qemu = tools.join("qemu-system-x86_64");
+    std::fs::write(&qemu, known).unwrap();
+    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    std::fs::set_permissions(&qemu, mode).unwrap();
+    let paths = std::env::var_os("PATH").unwrap();
+    let paths = [tools].into_iter().chain(std::env::split_paths(&paths));
+    let paths = std::env::join_paths(paths).unwrap();
+
+    let plain = project("plain", "1 MiB", &[("main.cns", "fn main() { print(1) }")]);
+    let port = "import std/bare\n\nfn main() { unsafe { bare.write_port(0x80, 1) } }";
+    let port = project("port", "1 MiB", &[("main.cns", port)]);
+    let run = |dir: &Path, screen: &[(&str, &str)], code: &str| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_cns"));
+        command.args(["run", "--native"]).current_dir(dir);
+        command.env_remove("DISPLAY").env_remove("WAYLAND_DISPLAY");
+        command.envs(screen.iter().copied());
+        command.env("PATH", &paths).env("CODE", code);
+        command.env("XDG_CACHE_HOME", &*CACHE);
+        outcome(&command.output().unwrap())
+    };
+    for (dir, screen, wanted) in [
+        (&plain, &[("DISPLAY", ":0")][..], "-display none "),
+        (&port, &[], "-display none "),
+        (&port, &[("DISPLAY", "")], "-display none "),
+        (&port, &[("DISPLAY", ":0")], "-display gtk "),
+        (&port, &[("WAYLAND_DISPLAY", "wayland-0")], "-display gtk "),
+    ] {
+        let (code, out, err) = run(dir, screen, "255");
+        assert_eq!((code, err.as_str()), (Some(0), ""));
+        assert!(out.contains(wanted), "{screen:?}: {out}");
+    }
+    // QEMU itself says 0 if somebody closes the window.
+    assert_eq!(run(&port, &[("DISPLAY", ":0")], "0").0, Some(0));
+    assert_eq!(run(&port, &[], "0").0, Some(2));
 }

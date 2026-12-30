@@ -1,0 +1,115 @@
+// The keyboard of a PC. It has a number for each key, and another one for letting go of it, in the order in which the
+// keys are next to each other.
+
+import std/bare
+
+pub enum Key {
+    Text(String)
+    Enter
+    Back
+}
+
+const DATA: UInt16 = 0x60
+const STATUS: UInt16 = 0x64
+
+const SHIFT_LEFT = 0x2a
+const SHIFT_RIGHT = 0x36
+const LET_GO = 0x80
+
+// What the keys stand for, from the number 2 on. There is nothing for those with a space.
+const PLAIN = "1234567890-=  qwertyuiop[]  asdfghjkl;'` \\zxcvbnm,./ *"
+const WITH_SHIFT = "!@#$%^&*()_+  QWERTYUIOP{}  ASDFGHJKL:\"~ |ZXCVBNM<>? *"
+
+// Sends all keys that somebody presses.
+pub fn driver(keys: Channel<Key>) {
+    var shift = false
+    while true {
+        // There can be several, or none if the last round had them all. At the start, something can be left from before:
+        // then the keyboard does not send an interrupt until somebody reads it.
+        while (unsafe { bare.read_port(STATUS) } & 1) == 1 {
+            let code = to_int(unsafe { bare.read_port(DATA) })
+            let key = code & ~LET_GO
+            if key == SHIFT_LEFT || key == SHIFT_RIGHT {
+                shift = code < LET_GO
+            } else if code < LET_GO {
+                match meaning(key, shift) {
+                    Some(key) => keys.send(key)
+                    None => {}
+                }
+            }
+        }
+        bare.wait_for(bare.Line.Keyboard)
+    }
+}
+
+fn meaning(key: Int, shift: Bool) -> Option<Key> {
+    if key == 0x1c { return Some(Key.Enter) }
+    if key == 0x0e { return Some(Key.Back) }
+    if key == 0x39 { return Some(Key.Text(" ")) }
+    let all = if shift { WITH_SHIFT } else { PLAIN }
+    if key < 2 || key - 2 >= all.len() { return None }
+    let text = all.slice(key - 2, key - 1)
+    return if text == " " { None } else { Some(Key.Text(text)) }
+}
+
+// A keyboard that is only simulated. As the real one, it has room for one number, and sends an interrupt when there is a
+// new one. If nobody has looked at that, the next one has to wait.
+struct Typed: bare.Device {
+    codes: List<Int>
+    next: Int
+    is_new: Bool
+    last: Int
+
+    fn interrupt(mut self) -> Option<bare.Line> {
+        if self.is_new || self.next == self.codes.len() { return None }
+        self.last = self.codes[self.next]
+        self.next += 1
+        self.is_new = true
+        return Some(bare.Line.Keyboard)
+    }
+
+    fn read(mut self, port: UInt16) -> Int {
+        if port == STATUS { return if self.is_new { 1 } else { 0 } }
+        self.is_new = false
+        return self.last
+    }
+
+    fn write(mut self, port: UInt16, value: Int) {}
+}
+
+// What the driver makes of these, as soon as it has sent this many.
+fn typed(codes: take List<Int>, count: Int) -> String {
+    let keys: Channel<Key> = Channel.new(2)
+    var text = ""
+    scope {
+        spawn bare.simulate(Typed { codes: codes, next: 0, is_new: false, last: 0 })
+        spawn driver(keys)
+        var left = count
+        for key in keys {
+            match key {
+                Text(key) => text = "${text}${key}"
+                Enter => text = "${text}/"
+                Back => text = "${text}<"
+            }
+            left -= 1
+            if left == 0 { break }
+        }
+        return text
+    }
+}
+
+test "every key comes once and in order" {
+    // Two are down at the same time, and one is held.
+    let codes = [0x23, 0x17, 0xa3, 0x97, 0x1e, 0x1e, 0x1e, 0x9e, 0x0e, 0x8e, 0x39, 0xb9, 0x1c, 0x9c]
+    assert(typed(codes, 8) == "hiaaa< /")
+}
+
+test "shift" {
+    let codes = [SHIFT_LEFT, 0x23, 0xa3, SHIFT_LEFT | LET_GO, 0x23, 0xa3, SHIFT_RIGHT, 0x02, 0x82, SHIFT_RIGHT | LET_GO, 0x02]
+    assert(typed(codes, 4) == "Hh!1")
+}
+
+test "keys that mean nothing are left out" {
+    // Esc, F1, the control key, and one that no keyboard has.
+    assert(typed([0x01, 0x81, 0x3b, 0xbb, 0x1d, 0x9d, 0x7f, 0x10], 1) == "q")
+}

@@ -5,6 +5,7 @@
 
 const cns_frame *cns_top;
 int cns_in_c;
+bool cns_is_showing;
 _Thread_local bool cns_is_here;
 char *cns_limit;
 uint64_t cns_secret[2];

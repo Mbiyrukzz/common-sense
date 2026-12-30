@@ -448,7 +448,7 @@ impl Checker<'_, '_> {
         }
         let ret = self.types.replace(signature.ret, &found, span, self.diags);
         let kind = match signature.builtin {
-            Some(Builtin::Native(func)) => self.native_call(func, checked, span),
+            Some(Builtin::Native(func)) => self.native_call(func, &name.name, checked, span),
             Some(Builtin::Raw(op)) => self.raw_call(op, &name.name, checked, span),
             None => ExprKind::Call(self.function_for(index, types, name, span), checked),
         };

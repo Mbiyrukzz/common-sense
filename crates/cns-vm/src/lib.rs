@@ -11,6 +11,7 @@ mod clock;
 mod database_faults;
 pub mod databases;
 pub mod decimal;
+pub mod devices;
 mod disk;
 mod faults;
 mod heap;
@@ -39,7 +40,7 @@ use std::rc::Rc;
 use cns_bytecode::whole::{Wrong, round};
 use cns_bytecode::{
     ArgsIdx, Collection, Const, ConstIdx, Decimal, Effect, Files, FuncIdx, Function, Instr, Module,
-    Native, Reg, Ty, VerifiedModule, Whole,
+    Reg, Ty, VerifiedModule, Whole,
 };
 
 pub use calendar::{http_time, parse_date, parse_time, time_text};
@@ -49,6 +50,7 @@ pub use cns_bytecode::Pos;
 pub use database_faults::DatabasesWithFaults;
 use databases::Link;
 pub use databases::{Answer, Databases, Done, NoDatabases, Query, Refused, SqlError, Value, Wants};
+use devices::Devices;
 pub use disk::{Disk, FileError, NoDisk, read_bytes, read_text};
 pub use faults::Line;
 use heap::{Given, Handle, Key, List, Map, Meter, Object, Slot, Text, give, object};
@@ -218,6 +220,12 @@ pub enum TrapKind {
     },
     /// A mistake with raw memory that only the VM finds.
     Memory(WrongMemory),
+    /// No interrupt can come from the line with this number.
+    NoSuchLine {
+        line: i64,
+    },
+    /// Two tasks simulate a device.
+    SecondDevice,
     /// The processor has found a mistake, in a program that has no system. With its number for that, and the address
     /// that is not there.
     Processor {
@@ -281,6 +289,8 @@ impl TrapKind {
             TrapKind::NoAddress { .. } => "R0032",
             TrapKind::Memory(wrong) => wrong.code(),
             TrapKind::Processor { .. } => "R0037",
+            TrapKind::NoSuchLine { .. } => "R0038",
+            TrapKind::SecondDevice => "R0039",
         }
     }
 }
@@ -383,6 +393,13 @@ impl fmt::Display for TrapKind {
                 return write!(f, "there cannot be {count} elements");
             }
             TrapKind::Memory(wrong) => return write!(f, "{wrong}"),
+            TrapKind::NoSuchLine { line } => {
+                return write!(
+                    f,
+                    "no interrupt comes from the line {line}, only from 1 to 15 without 2"
+                );
+            }
+            TrapKind::SecondDevice => "another task simulates the device already",
             TrapKind::Processor { error, address } => {
                 return match error {
                     6 => write!(f, "the processor does not know this instruction"),
@@ -407,8 +424,8 @@ pub struct Trap {
     pub waiting: Vec<Vec<Location>>,
     /// The request that the program was answering, such as `GET /stock`.
     pub request: Option<String>,
-    /// True if all tasks are waiting, and one of them for requests.
-    pub listening: bool,
+    /// If all tasks are waiting: what that has to do with a server or a device.
+    pub note: Option<&'static str>,
 }
 
 #[derive(Debug)]
@@ -494,7 +511,7 @@ struct Stop<'m> {
     calls: Vec<Call<'m>>,
     waiting: Vec<Vec<Call<'m>>>,
     request: Option<String>,
-    listening: bool,
+    note: Option<&'static str>,
 }
 
 /// A function, and the instruction it is at.
@@ -521,7 +538,7 @@ impl Stop<'_> {
             trace: locate(self.calls),
             waiting: self.waiting.into_iter().map(locate).collect(),
             request: self.request,
-            listening: self.listening,
+            note: self.note,
         }
     }
 }
@@ -603,6 +620,11 @@ struct Vm<'m, 'o> {
     stack: Stack<'m>,
     tasks: Tasks<'m>,
     requests: Requests<heap::Charge>,
+    devices: Devices,
+    /// The number of the function that shows the text of `print`, if the program has one.
+    printer: Option<i64>,
+    /// Whether the program has ended itself, in the middle of what it did.
+    is_halted: bool,
     /// What is left of the budget for this turn, and what is left after it.
     budget: u64,
     later: u64,
@@ -625,7 +647,7 @@ impl<'m, 'o> Vm<'m, 'o> {
             trace: Vec::new(),
             waiting: Vec::new(),
             request: None,
-            listening: false,
+            note: None,
         };
         let empty = module.collections.iter().map(|ty| empty(ty, &meter));
         Ok(Vm {
@@ -643,6 +665,9 @@ impl<'m, 'o> Vm<'m, 'o> {
             stack: Stack::default(),
             tasks: Tasks::new(entry, host.seed),
             requests: Requests::default(),
+            devices: Devices::new(host.seed),
+            printer: None,
+            is_halted: false,
             budget: limits.budget.unwrap_or(u64::MAX),
             later: 0,
             exit: Exit::default(),
@@ -929,14 +954,11 @@ impl<'m> Vm<'m, '_> {
                     results,
                 } => {
                     match function.effects() {
-                        [] if !matches!(
-                            function,
-                            Native::ReadLine | Native::Exit | Native::ExitWithError
-                        ) => {}
+                        [] if !outside::is_there(function) => {}
                         // Tasks share the files, so it matters when they use them.
                         [Effect::Files | Effect::Environment] => spend!(1),
                         // Nobody else has a turn in the middle of this.
-                        [Effect::Raw] => {}
+                        [Effect::Raw] if !function.is_port() => {}
                         _ => pause!(Pause::Task),
                     }
                     let room = Room::new(&self.meter, &self.memory, self.limits, &self.host);

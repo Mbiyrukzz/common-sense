@@ -649,10 +649,12 @@ fn main() { let _ = File.remove("x") }
     assert_eq!(diags[0].message, message);
 }
 
-/// The functions of `File`, some of `http` and some of `sql` have an effect, and nothing else has.
+/// The functions of `File`, some of `http` and some of `sql` have an effect, and those for memory and ports as they are.
+/// Nothing else has.
 #[test]
 fn only_some_functions_have_an_effect() {
-    let source = r#"import std/http
+    let source = r#"import std/bare
+import std/http
 import std/raw
 import std/sql
 
@@ -707,6 +709,13 @@ struct Place {
 
 fn allocate() { let _: Pointer<Int> = unsafe { raw.allocate(1) } }
 
+fn read_port() { let _ = unsafe { bare.read_port(1) } }
+fn read_port16() { let _ = unsafe { bare.read_port16(1) } }
+fn read_port32() { let _ = unsafe { bare.read_port32(1) } }
+fn write_port() { unsafe { bare.write_port(1, 2) } }
+fn write_port16() { unsafe { bare.write_port16(1, 2) } }
+fn write_port32() { unsafe { bare.write_port32(1, 2) } }
+
 enum Color: sql.Row { Red }
 struct Row: sql.Row { color: Color }
 
@@ -724,6 +733,8 @@ struct Shop: http.Service {
     }
 }
 
+fn shown(text: String) { }
+
 fn others(shop: Shop) {
     let _ = shop.answer(http.Request.new("GET", "/"))
     print(Time.now())
@@ -734,6 +745,8 @@ fn others(shop: Shop) {
     var list = ["b", "a"]
     list.sort()
     let _ = "a".to_bytes().to_text()
+    bare.wait_for(bare.Line.Keyboard)
+    bare.print_with(shown)
     let place: Pointer<Int> = raw.at(80)
     print(place.plus(1).address())
     let query = sql"a ${1}" + sql"b ${list}" + sql"c ${Color.Red}"
@@ -781,6 +794,12 @@ fn main() { }
         "raw Pointer.read_bytes",
         "raw Pointer.write",
         "raw Pointer.write_bytes",
+        "raw bare.read_port",
+        "raw bare.read_port16",
+        "raw bare.read_port32",
+        "raw bare.write_port",
+        "raw bare.write_port16",
+        "raw bare.write_port32",
         "raw raw.allocate",
         "raw raw.copy",
         "raw raw.fill",

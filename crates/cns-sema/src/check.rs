@@ -2345,6 +2345,26 @@ impl<'a> Checker<'a, '_> {
         error(span)
     }
 
+    /// In a program that uses `std/bare`, a function there decides who shows the text.
+    fn print(&mut self, arg: Expr, span: Span) -> ExprKind {
+        let module = self.types.bare;
+        let module = module.filter(|&module| module != self.types.module);
+        let Some((show, _)) = module.and_then(|module| self.signature_in(module, "show")) else {
+            return ExprKind::Print(Box::new(arg));
+        };
+        let text = Expr {
+            span: arg.span,
+            ty: Type::String,
+            kind: ExprKind::Format(vec![arg]),
+        };
+        let name = Ident {
+            name: "print".to_string(),
+            span,
+        };
+        let show = self.function_for(show, Vec::new(), &name, span);
+        ExprKind::Call(show, vec![Arg::Value(text)])
+    }
+
     fn builtin(&mut self, name: &str, arg: Expr, span: Span) -> Expr {
         if let Some(to) = conversion(name) {
             return self.number_as(to, arg, span);
@@ -2352,7 +2372,7 @@ impl<'a> Checker<'a, '_> {
         let (kind, ty) = match name {
             "print" => {
                 let arg = self.printable(arg);
-                (ExprKind::Print(Box::new(arg)), Type::Unit)
+                (self.print(arg, span), Type::Unit)
             }
             "to_string" => {
                 let arg = self.printable(arg);

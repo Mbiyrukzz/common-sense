@@ -701,6 +701,14 @@ stay hidden until something else goes wrong. It costs nothing natively: there, a
 
 **`Layout` can be asked for by a type parameter.** Without that, everybody would write a buffer again for each type.
 
+**In the VM, the device is a task of the program.** It could have been a function that `cns test` knows, or a file that says when which key comes. But a device remembers things, such as what nobody has read yet, and a test
+wants to say what it does. As a task, it needs no rules of its own, and the seed also decides when it has its turn. That is the moment of the interrupt.
+
+**An error is shown by the program itself, if it shows its own texts.** Most computers have no serial port that somebody looks at, and a kernel that stands still says nothing. The function gets the report after it has gone to
+the serial port, and if it fails, that is all. So it cannot hide an error.
+
+**`print` changes for the whole program, and not for a task or a file.** A package does not know that there is a screen, and its texts would otherwise be missing there.
+
 **The tutorial has a comment in front of each block of code.** Readers do not see it. It says whether the block is a file, a change or a command, so a test can follow the tutorial as
 they do, and compare each output. Without that, the first change of a message or a function would make it wrong, and those who notice are the ones who know the language least.
 
@@ -723,5 +731,5 @@ are in `examples`. They found a bug, and what is missing in the language. The fi
 folders, errors of another type, more ways to choose, more for Lists, and small structs. The [tutorial](tutorial.md) is written, and people have to
 try it. 0.5 has started with constants, as the size of an array will be one, with functions as values, and with small numbers, `Float32` and
 operations on bits. `Bytes` came next, for files, HTTP and databases, and then arrays, and structs whose layout in memory is fixed. Now native
-programs can call C, and `examples/blocks` is a small game in a window. Raw memory is there too, and the VM checks each access to it. Next are
-programs without a system, with a small kernel.
+programs can call C, and `examples/blocks` is a small game in a window. Raw memory is there too, and the VM checks each access to it. Programs without a system start
+in QEMU, and `examples/tiny` is a small kernel. With that, 0.5 is done.

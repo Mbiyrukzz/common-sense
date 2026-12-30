@@ -123,10 +123,15 @@ impl Checker<'_, '_> {
     fn check_raw(&mut self, op: RawOp, name: &str, span: Span) {
         let Some(func) = op.reaches() else { return };
         self.note_effect(func, span);
+        self.need_unsafe(name, "the memory", span);
+    }
+
+    /// Reports a call that is not in `unsafe`. `to` is what it can harm.
+    pub fn need_unsafe(&mut self, name: &str, to: &str, span: Span) {
         if self.is_in_unsafe() {
             return;
         }
-        let message = format!("nobody can check what `{name}` does to the memory");
+        let message = format!("nobody can check what `{name}` does to {to}");
         let help = "if you are sure that this is the right place, write `unsafe { ... }` around it";
         self.diags
             .push(Diagnostic::new("E0367", span, message, "not in `unsafe`").help(help));

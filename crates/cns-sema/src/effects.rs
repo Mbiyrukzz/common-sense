@@ -181,8 +181,8 @@ impl Effects {
         for &Use { by, span, ref what } in uses {
             let offer = match what {
                 &What::Native(native) => {
-                    let input = (native == Native::ReadLine).then_some(&Effect::Input);
-                    for &effect in native.effects().iter().chain(input) {
+                    let effects = native.effects().iter().copied();
+                    for effect in effects.chain(native.needs()) {
                         let why = Why::Reaches(Reached::Native(native), span);
                         search.offer(1, span, Offer::Fact(by, Fact::Has(effect), why));
                     }

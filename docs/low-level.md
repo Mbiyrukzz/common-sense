@@ -317,12 +317,14 @@ Each is finished with its tests and a part in the language reference before the 
    without a screen, so that its pictures can be compared. A change to it shows in less than a second.
 6. **[Raw memory](language.md#raw-memory).** *Done.* *Test:* random programs write, copy and read values of all types, in the VM and natively, and C looks at the same memory. A device that notes each access sees all of them once, in order,
    and with the right size. In the VM, each kind of mistake stops the program.
-7. **[Programs without a system](language.md#programs-without-a-system). The kernel:** they start in QEMU, with Lists, Strings and tasks. *This half is done:* 150 test programs do the same there as in the VM. Interrupts, ports and the kernel come next: it starts in QEMU, answers keys, and two programs that never end take turns. *Test:* a script presses keys and reads what it
-   answers. Its driver runs with 1,000 seeds, and a mistake that is put into it is found.
+7. **[Programs without a system](language.md#programs-without-a-system). The kernel:** they start in QEMU, with Lists, Strings and tasks. Interrupts and ports: `examples/tiny` answers the keyboard, and two programs that never end take turns. *Done.* 150 test programs do the same there as in the VM. A script presses keys and reads the
+   screen. The driver runs with 1,000 seeds, and four mistakes that a test puts into it are found.
+
+   Different from above: in the VM, the device is not a function, but a type with the trait `bare.Device`, as it has to remember what it has sent. The task that waited for an interrupt gets the next turn, before all others. And an error is also shown by the
+   function that the program has named for `print`.
 
 ## Not known yet
 
-- How long it takes from an interrupt to the task that waits for it. In my kernel, the timer switched programs at once, and not at the end of a turn.
 - How much memory a `List<UInt8>` may take in the VM, where each element has 8 bytes. If a program needs a large one, it can get a form of its own there.
 - Whether macOS lets a program open a window. It wants that from the first thread, and a program runs in another one, for its stack.
 - Whether sound works without a function that SDL calls from another thread. SDL 3 can also be given the sound piece by piece.

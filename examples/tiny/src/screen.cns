@@ -1,0 +1,82 @@
+// The screen of a PC when it shows text: 25 lines with 80 characters each. Each of them is a number with 16 bits: the
+// character, and then its colors.
+
+import std/raw
+
+pub const WIDTH = 80
+pub const HEIGHT = 25
+
+pub const GRAY = 7
+pub const GREEN = 10
+pub const YELLOW = 14
+pub const ON_BLUE = 31
+
+pub struct Screen {
+    private cells: Pointer<UInt16>
+
+    // The one of the computer.
+    pub fn new() -> Screen { return Screen.at(raw.at(0xb8000)) }
+
+    // Any memory with room for all characters, as for a test.
+    pub fn at(cells: Pointer<UInt16>) -> Screen { return Screen { cells: cells } }
+
+    // Writes a text into a line, and spaces after it until the column `end`. What has no room is left out.
+    pub fn write(self, line: Int, start: Int, end: Int, text: String, colors: Int) {
+        let bytes = text.to_bytes()
+        for column in start..end {
+            let at = column - start
+            // This screen has a font of its own, which only agrees with others about these.
+            let byte = if at < bytes.len() { bytes[at] } else { 32 }
+            let shown = if byte < 32 || byte > 126 { 63 } else { byte }
+            unsafe { self.cells.write(line * WIDTH + column, to_uint16((colors << 8) | shown)) }
+        }
+    }
+
+    // Moves the lines from `first` to `last` up by one. The first one is gone, and the last one can be written.
+    pub fn scroll(self, first: Int, last: Int) {
+        let to = self.cells.plus(first * WIDTH)
+        unsafe { raw.copy(to.plus(WIDTH), to, (last - first) * WIDTH) }
+        self.write(last, 0, WIDTH, "", GRAY)
+    }
+
+    // What is in a line, without the spaces at its end.
+    pub fn read(self, line: Int) -> String {
+        var bytes: List<UInt8> = []
+        for column in 0..WIDTH {
+            bytes.push(UInt8.low(to_int(unsafe { self.cells.read(line * WIDTH + column) })))
+        }
+        while bytes.len() > 0 && bytes[bytes.len() - 1] == 32 { bytes.pop() }
+        return match bytes.to_bytes().to_text() {
+            Some(text) => text
+            None => "?"
+        }
+    }
+}
+
+fn empty() -> Screen {
+    let cells: Pointer<UInt16> = unsafe { raw.allocate(WIDTH * HEIGHT) }
+    unsafe { raw.fill(cells, 0, WIDTH * HEIGHT) }
+    let screen = Screen.at(cells)
+    for line in 0..HEIGHT { screen.write(line, 0, WIDTH, "", GRAY) }
+    return screen
+}
+
+test "a text stays in its place" {
+    let screen = empty()
+    screen.write(3, 10, 15, "too long", GREEN)
+    screen.write(4, 78, 80, "ab", GREEN)
+    assert(screen.read(3) == "          too l")
+    assert(screen.read(4).len() == 80)
+    assert(screen.read(5) == "")
+    screen.write(3, 10, 15, "é", GREEN)
+    assert(screen.read(3) == "          ??")
+}
+
+test "lines move up" {
+    let screen = empty()
+    for line in 0..5 { screen.write(line, 0, WIDTH, "line ${line}", GRAY) }
+    screen.scroll(1, 3)
+    var all = ""
+    for line in 0..5 { all = "${all}${screen.read(line)}/" }
+    assert(all == "line 0/line 2/line 3//line 4/")
+}

@@ -22,8 +22,11 @@ int main(void);
 #define CNS_HIDDEN(name) __wrap_##name
 #define CNS_OF_C __attribute__((weak))
 
-/* How much memory the objects of the program can still use, see `cns.h`. */
+/* How much memory the objects of the program can still use, how much of its turn the current task has, and whether an
+   error is being shown, see `cns.h`. */
 extern size_t cns_left;
+extern int64_t cns_turn;
+extern bool cns_is_showing;
 
 /* The start. Whoever loads the program has read the numbers in front of this, and goes on here with 32 bits, see
    https://www.gnu.org/software/grub/manual/multiboot/. `%ebx` says where to find how much memory there is. This
@@ -192,7 +195,7 @@ static size_t cns_page_count;
 
 static void *cns_take_page(void) {
     /* The next object stops the program. What others free by then can be used again. */
-    if (cns_page_count <= CNS_KEPT_BACK) cns_left = 0;
+    if (cns_page_count <= CNS_KEPT_BACK && !cns_is_showing) cns_left = 0;
     if (!cns_page_count) return 0;
     cns_page_count--;
     void *page = cns_old_pages;
@@ -673,11 +676,17 @@ int CNS_HIDDEN(clock_gettime)(clockid_t clock, struct timespec *time) {
     return 0;
 }
 
-/* Lets the processor rest until then, or until there is an interrupt. */
-static void cns_rest(uint64_t until) {
+/* Whether a device has sent something since `cns_rest_for` last looked. */
+static volatile bool cns_has_news;
+
+/* Lets the processor rest until then, or until there is an interrupt. If `for_news` is true, not if there was one that
+   nobody has looked at. */
+static void cns_rest(uint64_t until, bool for_news) {
     __asm__ volatile("cli");
     uint64_t now = cns_now();
-    if (now < until) {
+    bool is_there = for_news && cns_has_news;
+    if (for_news) cns_has_news = false;
+    if (now < until && !is_there) {
         /* It cannot wait longer than 55 ms. */
         uint64_t left = until - now, count = 65535;
         if (left < 50000000) count = left * CNS_TIMER / 1000000000 + 1;
@@ -693,7 +702,7 @@ static void cns_rest(uint64_t until) {
 int CNS_HIDDEN(clock_nanosleep)(clockid_t clock, int flags, const struct timespec *time, struct timespec *left) {
     uint64_t until = time->tv_sec * 1000000000 + time->tv_nsec;
     if (!(flags & 1)) until += cns_now();
-    while (cns_now() < until) cns_rest(until);
+    while (cns_now() < until) cns_rest(until, false);
     return 0;
 }
 
@@ -820,20 +829,111 @@ static void cns_start_interrupts(void) {
     __asm__ volatile("sti");
 }
 
+/* Interrupts from devices. Each has a line of its own, and each of these numbers has a bit for each line. A line that has
+   sent one is quiet until somebody waits for the next one. */
+static volatile uint32_t cns_noted, cns_quiet = 0xFFFA;
+
+static void cns_quieten(uint32_t lines) {
+    cns_quiet = lines;
+    cns_out(0x21, lines);
+    cns_out(0xA1, lines >> 8);
+}
+
+static void cns_note(uint32_t line) {
+    uint16_t place = line < 8 ? 0x20 : 0xA0;
+    if (line % 8 == 7) {
+        /* This is also what comes if a device has changed its mind. */
+        cns_out(place, 0x0B);
+        if (!(cns_in(place) & 0x80)) {
+            if (line == 15) cns_out(0x20, 0x20);
+            return;
+        }
+    }
+    if (line) {
+        cns_quieten(cns_quiet | 1 << line);
+        cns_noted |= 1 << line;
+        cns_has_news = true;
+        /* The current task lets the others go on at its next step. */
+        cns_turn = 0;
+    }
+    if (line >= 8) cns_out(0xA0, 0x20);
+    cns_out(0x20, 0x20);
+}
+
+/* What `Lines` in `devices.rs` says about these. */
+
+static bool cns_has_line(uint32_t line) {
+    return cns_noted >> line & 1;
+}
+
+static bool cns_take_line(uint32_t line) {
+    __asm__ volatile("cli" : : : "memory");
+    bool is_there = cns_has_line(line);
+    cns_noted &= ~(1 << line);
+    __asm__ volatile("sti" : : : "memory");
+    return is_there;
+}
+
+/* If there was something while the line was quiet, that comes at once. */
+static void cns_open_line(uint32_t line) {
+    __asm__ volatile("cli" : : : "memory");
+    if (!cns_has_line(line)) cns_quieten(cns_quiet & ~(1 << line));
+    __asm__ volatile("sti" : : : "memory");
+}
+
+/* Rests for this many microseconds, or until a device sends something. */
+static void cns_rest_for(int64_t micros) {
+    int64_t most = 1000000;
+    cns_rest(cns_now() + (micros < most ? micros : most) * 1000, true);
+}
+
+/* Lets the tasks wait for these. */
+void cns_know_lines(void (*open)(uint32_t), bool (*take)(uint32_t), bool (*has)(uint32_t), void (*rest_for)(int64_t));
+
+void cns_use_lines(void) {
+    cns_know_lines(cns_open_line, cns_take_line, cns_has_line, cns_rest_for);
+}
+
+/* Ports for the program. */
+
+int64_t cns_read_port(int64_t port) {
+    return cns_in(port);
+}
+
+int64_t cns_read_port16(int64_t port) {
+    uint16_t value;
+    __asm__ volatile("inw %1, %0" : "=a"(value) : "Nd"((uint16_t)port));
+    return value;
+}
+
+int64_t cns_read_port32(int64_t port) {
+    uint32_t value;
+    __asm__ volatile("inl %1, %0" : "=a"(value) : "Nd"((uint16_t)port));
+    return value;
+}
+
+void cns_write_port(int64_t port, int64_t value) {
+    cns_out(port, value);
+}
+
+void cns_write_port16(int64_t port, int64_t value) {
+    __asm__ volatile("outw %0, %1" : : "a"((uint16_t)value), "Nd"((uint16_t)port));
+}
+
+void cns_write_port32(int64_t port, int64_t value) {
+    __asm__ volatile("outl %0, %1" : : "a"((uint32_t)value), "Nd"((uint16_t)port));
+}
+
 /* These show the calls and end the program, as with any other error. */
 _Noreturn void cns_found_error(uint64_t error, uint64_t address);
 _Noreturn void cns_found_no_memory(void);
 
 __attribute__((used)) void cns_interrupt(cns_interruption *found) {
-    if (found->number >= 32) {
-        if (found->number >= 40) cns_out(0xA0, 0x20);
-        cns_out(0x20, 0x20);
-        return;
-    }
+    if (found->number >= 32) return cns_note(found->number - 32);
     uint64_t address;
     __asm__ volatile("movq %%cr2, %0" : "=r"(address));
     bool is_lazy = found->number == 14 && !(found->error & 1) && cns_is_lazy(address);
-    if (is_lazy && cns_page_count > CNS_KEPT_BACK && cns_add_page(address)) {
+    if (is_lazy && (cns_page_count > CNS_KEPT_BACK || cns_is_showing) && cns_add_page(address)) {
         memset((void *)(address & -(uint64_t)CNS_PAGE), 0, CNS_PAGE);
         return;
     }

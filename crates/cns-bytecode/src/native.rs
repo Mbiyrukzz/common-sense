@@ -344,6 +344,31 @@ natives! {
     /// This many bytes from an address on.
     0x9b LoadBytes(Int, Int) -> (Bytes)
     0x9c StoreBytes(Int, Bytes) -> ()
+
+    // What a program without a system does itself, see `std/bare.cns`. In the VM, one of its tasks answers as the
+    // device.
+
+    /// Waits for an interrupt from the line with this number, unless there was one since the last call.
+    0xa0 WaitForLine(Int) -> ()
+    /// Reads 8, 16 or 32 bits from a port of the processor.
+    0xa1 ReadPort(Int) -> (Int)
+    0xa2 ReadPort16(Int) -> (Int)
+    0xa3 ReadPort32(Int) -> (Int)
+    /// Writes to a port: which one, and the number.
+    0xa4 WritePort(Int, Int) -> ()
+    0xa5 WritePort16(Int, Int) -> ()
+    0xa6 WritePort32(Int, Int) -> ()
+    /// Ends the program with all of its tasks, and stops the processor.
+    0xa7 Halt() -> ()
+    /// Makes the current task the device, and waits for the next thing that it has to do. This gets what it answered
+    /// to the last one. Gives 0 if a moment passes, 1 if somebody reads a port and 2 if somebody writes to one,
+    /// then which port, and the number.
+    0xa8 NextAccess(Int) -> (Int, Int, Int)
+    /// The device sends an interrupt on this line.
+    0xa9 RaiseLine(Int) -> ()
+    /// Says which function shows the text of `print`, by its number. The other one gives that as an Option.
+    0xaa SetPrinter(Int) -> ()
+    0xab GetPrinter() -> (Int, Int)
 }
 
 /// What a program can do to the world outside of it.
@@ -358,6 +383,9 @@ pub enum Effect {
     /// Reads what somebody types. This is for whoever runs the program to decide, so no package needs to be allowed
     /// to do it. But without a system there is nobody.
     Input,
+    /// Uses the processor in a way that only a program without a system can. The next one is only for the VM.
+    Processor,
+    Device,
 }
 
 impl Effect {
@@ -380,6 +408,8 @@ impl fmt::Display for Effect {
             Effect::Environment => "env",
             Effect::Raw => "raw",
             Effect::Input => "input",
+            Effect::Processor => "processor",
+            Effect::Device => "device",
         })
     }
 }
@@ -400,8 +430,28 @@ impl Native {
             GetVariable | Arguments => &[Effect::Environment],
             LoadWhole | LoadFloat | StoreWhole | StoreFloat | CopyRaw | RepeatRaw | AllocateRaw
             | FreeRaw | LoadBytes | StoreBytes => &[Effect::Raw],
+            _ if self.is_port() => &[Effect::Raw],
             _ => &[],
         }
+    }
+
+    /// What it needs besides that. This is no effect of a package, but not every program has it.
+    pub fn needs(self) -> Option<Effect> {
+        match self {
+            Native::ReadLine => Some(Effect::Input),
+            Native::WaitForLine | Native::Halt => Some(Effect::Processor),
+            Native::NextAccess | Native::RaiseLine => Some(Effect::Device),
+            _ => self.is_port().then_some(Effect::Processor),
+        }
+    }
+
+    /// Whether this uses a port of the processor.
+    pub fn is_port(self) -> bool {
+        use Native::*;
+        matches!(
+            self,
+            ReadPort | ReadPort16 | ReadPort32 | WritePort | WritePort16 | WritePort32
+        )
     }
 
     /// Whether it matters which task calls this first, although none has to wait. Then others can have their turn
@@ -414,8 +464,10 @@ impl Native {
     /// Whether a task can have to wait for this, while others go on.
     pub fn can_wait(self) -> bool {
         let mut effects = self.effects().iter();
-        self == Native::ReadLine
-            || effects.any(|effect| matches!(effect, Effect::Network | Effect::Databases))
+        matches!(
+            self,
+            Native::ReadLine | Native::WaitForLine | Native::NextAccess
+        ) || effects.any(|effect| matches!(effect, Effect::Network | Effect::Databases))
     }
 }
 

@@ -37,7 +37,7 @@ fn programs() -> Vec<PathBuf> {
             }
         }
     }
-    programs.retain(|program| !calls_c(program));
+    programs.retain(|program| !calls_c(program) && !is_the_system(program));
     if let Ok(only) = std::env::var("CNS_ONLY") {
         programs.retain(|program| program.to_string_lossy().contains(&only));
     }
@@ -52,6 +52,13 @@ fn calls_c(program: &Path) -> bool {
     }
     let mut files = std::fs::read_dir(program.parent().unwrap()).unwrap();
     files.any(|file| has_extern(&file.unwrap().path()))
+}
+
+/// Such a program needs a computer of its own. `bare.rs` is about them.
+fn is_the_system(program: &Path) -> bool {
+    let project = program.parent().unwrap().with_file_name("common.toml");
+    let project = std::fs::read_to_string(project).unwrap_or_default();
+    project.lines().any(|line| line == "system = \"none\"")
 }
 
 fn has_extern(file: &Path) -> bool {

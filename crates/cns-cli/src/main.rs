@@ -684,6 +684,10 @@ fn to_c(target: &Target, limits: NativeLimits) -> Result<(CProgram, Sources), Fa
     };
     let compiled = compile(target, text)?;
     let sources = &compiled.source.sources;
+    let diags = effects::not_native(&compiled);
+    if !diags.is_empty() {
+        return Err(reject(&diags, sources));
+    }
     let code = cns_ir::to_c(&compiled.checked, sources, limits);
     let code = code.map_err(|diags| reject(&diags, sources))?;
     verify(compiled.module, &target.file)?;

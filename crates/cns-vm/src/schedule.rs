@@ -39,10 +39,12 @@ pub enum Waits {
     ForChannel,
     /// To start another task in its innermost scope, which has a limit.
     ForRoom,
-    /// For a request or an answer, also from a database, or for a line of the input.
+    /// For a request or an answer, also from a database, for a line of the input, or for an interrupt.
     ForNetwork,
     /// For others who change the same database.
     ForDatabase,
+    /// For the device that one of the tasks simulates, or as this device for what comes next.
+    ForDevice,
 }
 
 /// A moment at which a task goes on, whatever it waits for.
@@ -128,6 +130,12 @@ pub struct Schedule<T> {
     free: Vec<usize>,
     /// Who gets a turn. Can still name tasks that were cancelled.
     ready: VecDeque<TaskId>,
+    /// Who gets a turn before all others, and how long that is.
+    next: Option<(TaskId, u64)>,
+    /// How long the turn is that was just given to somebody like that.
+    fixed: Option<u64>,
+    /// How often the turn went to another task than before.
+    changes: u64,
     /// The alarms of all tasks that are waiting.
     alarms: BTreeMap<Alarm, usize>,
     alarm_count: u64,
@@ -146,6 +154,9 @@ impl<T> Schedule<T> {
             all: vec![Some(Task::new(0, main, None))],
             free: Vec::new(),
             ready: VecDeque::new(),
+            next: None,
+            fixed: None,
+            changes: 0,
             alarms: BTreeMap::new(),
             alarm_count: 0,
             current: MAIN,
@@ -286,13 +297,41 @@ impl<T> Schedule<T> {
         self.enqueue(self.current);
     }
 
-    /// Puts a task at the end of the queue.
-    pub fn enqueue(&mut self, index: usize) {
+    /// A task no longer waits.
+    fn release(&mut self, index: usize) {
         let task = self.task_mut(index);
         task.waits = Waits::No;
         if let Some(alarm) = task.alarm {
             self.alarms.remove(&alarm);
         }
+    }
+
+    /// Gives the next turn to this task, and no matter who else is in the queue. It takes this long.
+    pub fn go_next(&mut self, id: TaskId, turn: u64) {
+        self.release(id.index);
+        self.ready.retain(|other| *other != id);
+        self.next = Some((id, turn));
+    }
+
+    /// Puts a task at the start of the queue. Without a seed, it is the next one.
+    pub fn hurry(&mut self, index: usize) {
+        self.release(index);
+        self.ready.push_front(self.id(index));
+    }
+
+    /// Whether nobody is in the queue.
+    pub fn all_wait(&self) -> bool {
+        self.ready.is_empty() && self.next.is_none()
+    }
+
+    /// How often the turn went to another task than before.
+    pub fn changes(&self) -> u64 {
+        self.changes
+    }
+
+    /// Puts a task at the end of the queue.
+    pub fn enqueue(&mut self, index: usize) {
+        self.release(index);
         // Keeps those that were cancelled from piling up.
         if self.ready.len() > 2 * self.count + 16 {
             let all = &self.all;
@@ -316,6 +355,13 @@ impl<T> Schedule<T> {
     /// Gives the turn to the next task in the queue, if there is one. The current one is in the
     /// queue as well, waits, or has ended.
     pub fn pick(&mut self) -> bool {
+        if let Some((id, turn)) = self.next.take()
+            && self.is_there(id)
+        {
+            self.fixed = Some(turn);
+            self.change_to(id.index);
+            return true;
+        }
         while !self.ready.is_empty() {
             let place = self.order.pick(self.ready.len());
             let id = match place {
@@ -325,16 +371,24 @@ impl<T> Schedule<T> {
             if let Some(id) = id
                 && self.is_there(id)
             {
-                self.current = id.index;
+                self.change_to(id.index);
                 return true;
             }
         }
         false
     }
 
+    fn change_to(&mut self, index: usize) {
+        self.changes += u64::from(self.current != index);
+        self.current = index;
+    }
+
     /// How long the turn is that starts now. Without other tasks it does not have to end.
     pub fn turn(&mut self) -> Option<u64> {
         let needs = std::mem::take(&mut self.current().needs);
+        if let Some(turn) = self.fixed.take() {
+            return Some(turn);
+        }
         (self.count > 0).then(|| self.order.turn().max(needs))
     }
 

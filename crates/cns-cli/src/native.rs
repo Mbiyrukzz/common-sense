@@ -169,7 +169,7 @@ pub fn run(
     name: &Path,
     args: &[String],
 ) -> Result<u8, Trouble> {
-    let limits = program.limits;
+    let (limits, uses_computer) = (program.limits, program.uses_computer);
     let compiler = Compiler::new(limits.has_system)?;
     let cache = Cache::open(&compiler);
     let builder = Builder::new(program, sources, compiler, Speed::Now)?;
@@ -207,7 +207,7 @@ pub fn run(
         }
     };
     if !limits.has_system {
-        return Ok(emulate(&path, limits.memory)?);
+        return Ok(emulate(&path, limits.memory, uses_computer)?);
     }
     let mut command = Command::new(&path);
     command.args(args);
@@ -223,15 +223,34 @@ pub fn run(
 /// How much more memory QEMU gets than the program says. The program itself has to be there too, and what comes before it.
 const MORE_MEMORY: usize = 32 << 20;
 
-/// Starts a program without a system in QEMU, and gives its exit code. Its serial port is this terminal.
-fn emulate(program: &Path, memory: usize) -> Result<u8, String> {
-    const QEMU: &str = "qemu-system-x86_64";
+const QEMU: &str = "qemu-system-x86_64";
+
+/// How QEMU can show a window here, if it can.
+fn window() -> Option<&'static str> {
+    let has_screen = |name| std::env::var_os(name).is_some_and(|value| !value.is_empty());
+    if !["WAYLAND_DISPLAY", "DISPLAY"].into_iter().any(has_screen) {
+        return None;
+    }
+    let known = Command::new(QEMU)
+        .args(["-display", "help"])
+        .output()
+        .ok()?;
+    let known = String::from_utf8_lossy(&known.stdout);
+    let mut wanted = ["gtk", "sdl"].into_iter();
+    wanted.find(|name| known.lines().any(|line| line.trim() == *name))
+}
+
+/// Starts a program without a system in QEMU, and gives its exit code. Its serial port is this terminal. If it uses the
+/// computer itself, somebody may want to see its screen and use the keyboard, so there is a window.
+fn emulate(program: &Path, memory: usize, uses_computer: bool) -> Result<u8, String> {
+    let window = if uses_computer { window() } else { None };
     let mut command = Command::new(QEMU);
     // With this, the program runs on this processor as it is, and otherwise more slowly.
     let is_fast = fs::File::options().read(true).write(true).open("/dev/kvm");
     command.args(["-accel", if is_fast.is_ok() { "kvm" } else { "tcg" }]);
     command.args(["-cpu", "max", "-nic", "none", "-no-reboot"]);
-    command.args(["-display", "none", "-serial", "stdio", "-monitor", "none"]);
+    command.args(["-display", window.unwrap_or("none")]);
+    command.args(["-serial", "stdio", "-monitor", "none"]);
     // This is how the program can end QEMU, see `cns_bare.c`.
     command.args(["-device", "isa-debug-exit,iobase=0xf4,iosize=0x04"]);
     command.args(["-m", &format!("{}k", (memory + MORE_MEMORY) >> 10)]);
@@ -246,6 +265,8 @@ fn emulate(program: &Path, memory: usize) -> Result<u8, String> {
     match status.code() {
         // See `_exit` there.
         Some(255) => Ok(0),
+        // Somebody has closed the window.
+        Some(0) if window.is_some() => Ok(0),
         Some(code) if code & 1 == 1 && code > 1 => Ok((code >> 1) as u8),
         _ => Err("QEMU has ended, but not because of the program".to_string()),
     }

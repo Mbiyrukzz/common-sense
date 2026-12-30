@@ -186,6 +186,7 @@ fn report(kind: &TrapKind, lines: Vec<String>) {
     report.push('\n');
     // There is nowhere left to report a failure to write to stderr.
     let _ = io::stderr().write_all(report.as_bytes());
+    bare::show(&report);
 }
 
 /// Ends the program. The responses that it has already given still go out.
@@ -205,7 +206,9 @@ for_c! {
 
     fn cns_exit_with_error(why: Str) {
         let (code, line) = Exit::Error(why.str().to_string()).parts();
-        say(&line.unwrap_or_default());
+        let line = line.unwrap_or_default();
+        say(&line);
+        bare::show(&line);
         EXIT.store(code, Ordering::Relaxed);
     }
 }
@@ -428,29 +431,31 @@ pub unsafe extern "C-unwind" fn cns_print_text(value: *const Text) {
 #[unsafe(no_mangle)]
 pub unsafe extern "C-unwind" fn cns_format(parts: *const Part, count: usize) -> *mut Text {
     thread_local! {
-        /// Kept, so that not each String is allocated twice.
+        /// Kept, so that not each String is allocated twice. While somebody uses it, there is an empty one here, as
+        /// an error can call a function that shows it.
         static TEXT: RefCell<String> = const { RefCell::new(String::new()) };
     }
     // SAFETY: the caller promises this.
     let parts = unsafe { std::slice::from_raw_parts(parts, count) };
-    TEXT.with_borrow_mut(|text| {
-        text.clear();
-        for part in parts {
-            // SAFETY: `kind` says which of the values is there.
-            unsafe {
-                match part.kind {
-                    Kind::Int => *text += &part.value.int.to_string(),
-                    Kind::Float => append_float(part.value.float, text),
-                    Kind::Bool => *text += if part.value.bool { "true" } else { "false" },
-                    Kind::Text => *text += Str::new(part.value.text).str(),
-                }
-            }
-            if text.len() > MAX_TEXT {
-                stop(TrapKind::StringTooLong);
+    let mut text = TEXT.take();
+    text.clear();
+    for part in parts {
+        // SAFETY: `kind` says which of the values is there.
+        unsafe {
+            match part.kind {
+                Kind::Int => text += &part.value.int.to_string(),
+                Kind::Float => append_float(part.value.float, &mut text),
+                Kind::Bool => text += if part.value.bool { "true" } else { "false" },
+                Kind::Text => text += Str::new(part.value.text).str(),
             }
         }
-        or_stop(New.copy(text))
-    })
+        if text.len() > MAX_TEXT {
+            stop(TrapKind::StringTooLong);
+        }
+    }
+    let made = or_stop(New.copy(&text));
+    TEXT.set(text);
+    made
 }
 
 /// What Maps have as the hash of a String.

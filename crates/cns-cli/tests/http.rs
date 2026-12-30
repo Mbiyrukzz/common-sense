@@ -60,7 +60,7 @@ fn run_with(
             trace: Vec::new(),
             waiting: Vec::new(),
             request: trap.request.clone(),
-            listening: trap.listening,
+            note: trap.note,
         });
     };
     let host = Host {

@@ -1,0 +1,140 @@
+// A small kernel. It starts the computer by itself, shows two programs that never end, and answers what somebody types.
+//
+//     cns run --native
+//
+// This opens a window with the screen of the computer. `cns test` tries its parts without one.
+
+import std/bare
+import keyboard
+import screen
+
+// The programs have the first line, what was printed the others, and the last one is for typing.
+const FIRST = 2
+const LAST = 23
+const INPUT = 24
+
+const HELP = "help, time, sum 1 2 3, divide 7 2, stop"
+
+fn main() {
+    let shown = screen.Screen.new()
+    for line in 0..screen.HEIGHT { shown.write(line, 0, screen.WIDTH, "", screen.GRAY) }
+    bare.print_with(show)
+    print("This is tiny. It knows: ${HELP}")
+
+    let keys: Channel<keyboard.Key> = Channel.new(16)
+    scope {
+        spawn keyboard.driver(keys)
+        spawn count_primes(shown)
+        spawn approach_pi(shown)
+        answer(keys, shown)
+        // This stops the others.
+        return
+    }
+}
+
+// `print` calls this. It remembers nothing, so everything new comes at the bottom.
+fn show(text: String) {
+    let shown = screen.Screen.new()
+    shown.scroll(FIRST, LAST)
+    shown.write(LAST, 0, screen.WIDTH, text, screen.GRAY)
+}
+
+// Does what somebody types, until that is `stop`.
+fn answer(keys: Channel<keyboard.Key>, shown: screen.Screen) {
+    let start = Time.now()
+    var line = ""
+    shown.write(INPUT, 0, screen.WIDTH, "> _", screen.YELLOW)
+    for key in keys {
+        match key {
+            Text(key) => { if line.len() < 70 { line = "${line}${key}" } }
+            Back => { if line != "" { line = line.slice(0, line.len() - 1) } }
+            Enter => {
+                print("> ${line}")
+                if line.trim() == "stop" { return }
+                if line.trim() == "time" {
+                    print("${Time.now()}, ${(Time.now() - start).in_seconds()} seconds after the start")
+                } else {
+                    print(result(line))
+                }
+                line = ""
+            }
+        }
+        shown.write(INPUT, 0, screen.WIDTH, "> ${line}_", screen.YELLOW)
+    }
+}
+
+// What a line gives that is nothing but text.
+fn result(line: String) -> String {
+    var words: List<String> = []
+    for word in line.split(" ") { if word != "" { words.push(word) } }
+    if words.len() == 0 { return "" }
+    var numbers: List<Int> = []
+    for word in words.slice(1, words.len()) {
+        match word.parse_int() {
+            Some(number) => numbers.push(number)
+            None => return "`${word}` is no number"
+        }
+    }
+    return match words[0] {
+        "help" => HELP
+        "sum" => "${sum(numbers)}"
+        "divide" => if numbers.len() == 2 { "${numbers[0] / numbers[1]}" } else { "this needs two numbers" }
+        _ => "nobody knows `${words[0]}`, but `help` does"
+    }
+}
+
+fn sum(numbers: List<Int>) -> Int {
+    var sum = 0
+    for number in numbers { sum += number }
+    return sum
+}
+
+// The two programs. Neither of them ever waits, and both go on.
+
+fn count_primes(shown: screen.Screen) {
+    var count = 0
+    var number = 2
+    while true {
+        if is_prime(number) {
+            count += 1
+            shown.write(0, 0, 40, " ${count} primes up to ${number}", screen.ON_BLUE)
+        }
+        number += 1
+    }
+}
+
+fn is_prime(number: Int) -> Bool {
+    var by = 2
+    while by * by <= number {
+        if number % by == 0 { return false }
+        by += 1
+    }
+    return true
+}
+
+fn approach_pi(shown: screen.Screen) {
+    var sum = 0.0
+    var steps = 0
+    while true {
+        for _ in 0..10000 {
+            sum += 4.0 / to_float(4 * steps + 1) - 4.0 / to_float(4 * steps + 3)
+            steps += 1
+        }
+        shown.write(0, 40, 80, "pi is ${sum} after ${steps}", screen.ON_BLUE)
+    }
+}
+
+test "what the lines give" {
+    assert(result("sum 1 2 39") == "42")
+    assert(result("  divide  7 2 ") == "3")
+    assert(result("divide 7") == "this needs two numbers")
+    assert(result("sum x") == "`x` is no number")
+    assert(result("") == "")
+    assert(result("dance") == "nobody knows `dance`, but `help` does")
+}
+
+test "primes" {
+    var found = ""
+    for number in 2..30 { if is_prime(number) { found = "${found} ${number}" } }
+    assert(found == " 2 3 5 7 11 13 17 19 23 29")
+}

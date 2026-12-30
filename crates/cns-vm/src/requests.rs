@@ -12,11 +12,12 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::rc::Rc;
 
 use crate::databases::{Asked, Databases, Done, Kept, Refused};
+use crate::devices::Lines;
 use crate::http::{Headers, Request, Response, SendError, path};
 use crate::network::{Event, Listen, Network, Outgoing};
 use crate::schedule::{Schedule, TaskId, Waits};
 use crate::text::MakeText;
-use crate::{Input, NoLine, TrapKind, calendar};
+use crate::{Input, NoLine, TrapKind, calendar, devices};
 
 type Result<T> = std::result::Result<T, TrapKind>;
 
@@ -44,6 +45,10 @@ pub struct Links {
     in_line: bool,
     /// Its place among those that wait for a line of the input.
     reads: Option<u64>,
+    /// The same for an interrupt.
+    line: Option<u64>,
+    /// Whether it simulates the device, see [`Devices`](crate::devices::Devices).
+    pub simulates: bool,
 }
 
 /// Everything that is going on. `C` is what `Memory` gives.
@@ -58,7 +63,9 @@ pub struct Requests<C> {
     asked: BTreeMap<u64, Asked<C>>,
     /// Those that wait for a line of the input. The first one gets the next line.
     readers: BTreeMap<u64, TaskId>,
-    /// How many servers, sent requests and readers there have been.
+    /// Those that wait for an interrupt, and the number of the line. The first one for a line gets the next one.
+    interrupted: BTreeMap<u64, (u32, TaskId)>,
+    /// How many of all of these there have been.
     count: u64,
     /// Those that wait for others who change a database, in the order in which they came. Can
     /// still name tasks that do something else now.
@@ -76,6 +83,7 @@ impl<C> Default for Requests<C> {
             sent: BTreeMap::new(),
             asked: BTreeMap::new(),
             readers: BTreeMap::new(),
+            interrupted: BTreeMap::new(),
             count: 0,
             line: Vec::new(),
             seen_over: 0,
@@ -190,6 +198,12 @@ impl<C> Requests<C> {
             && self.sent.is_empty()
             && self.asked.is_empty()
             && self.readers.is_empty()
+            && self.interrupted.is_empty()
+    }
+
+    /// Whether somebody waits for an interrupt.
+    pub fn need_lines(&self) -> bool {
+        !self.interrupted.is_empty()
     }
 
     /// Whether there is a server that could get some.
@@ -415,6 +429,61 @@ impl<C> Requests<C> {
         Ok(line)
     }
 
+    /// The current task waits for an interrupt from this line. Fails if there was none yet.
+    pub fn wait_for_line<T>(
+        &mut self,
+        line: i64,
+        schedule: &mut Schedule<T>,
+        lines: &dyn Lines,
+    ) -> std::result::Result<Result<()>, Waits> {
+        let Some(line) = devices::known_line(line) else {
+            return Ok(Err(TrapKind::NoSuchLine { line }));
+        };
+        let mine = schedule.links().line;
+        let first = self.first_for(line);
+        let mut is_there = first == mine && lines.take(line);
+        if first == mine && !is_there {
+            lines.open(line);
+            is_there = lines.take(line);
+        }
+        if !is_there {
+            if mine.is_none() {
+                let number = self.number();
+                self.interrupted.insert(number, (line, schedule.me()));
+                schedule.links().line = Some(number);
+            }
+            return Err(Waits::ForNetwork);
+        }
+        if let Some(mine) = schedule.links().line.take() {
+            self.interrupted.remove(&mine);
+        }
+        // The next one waits already, and does not ask again before there is something.
+        if self.first_for(line).is_some() {
+            lines.open(line);
+        }
+        Ok(Ok(()))
+    }
+
+    /// Who gets the next interrupt from this line, by its place.
+    fn first_for(&self, line: u32) -> Option<u64> {
+        let mut waiting = self.interrupted.iter();
+        let first = waiting.find(|(_, (other, _))| *other == line);
+        first.map(|(&number, _)| number)
+    }
+
+    /// Lets those go on for which there was an interrupt. They do so before all others, as a device can have little
+    /// room for what comes next.
+    pub fn take_interrupts<T>(&mut self, schedule: &mut Schedule<T>, lines: &dyn Lines) {
+        let mut seen = 0;
+        for &(line, task) in self.interrupted.values() {
+            let is_first = seen & 1 << line == 0;
+            seen |= 1 << line;
+            if is_first && lines.has(line) && schedule.waits(task) == Some(Waits::ForNetwork) {
+                schedule.hurry(task.index);
+            }
+        }
+    }
+
     /// The current task wants something from a database. This says whether it can, or what it has
     /// to wait for.
     pub fn before_call<T>(
@@ -635,6 +704,9 @@ impl<C> Requests<C> {
         }
         if let Some(reader) = links.reads {
             self.readers.remove(&reader);
+        }
+        if let Some(line) = links.line {
+            self.interrupted.remove(&line);
         }
         if let Some(server) = links.listens {
             self.close(server, network);

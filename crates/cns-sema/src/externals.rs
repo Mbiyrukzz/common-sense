@@ -318,7 +318,7 @@ impl Checker<'_, '_> {
         if !is_needed && self.diags.len() == before {
             let end = span.start + "unsafe".len() as u32;
             let message = "nothing in this `unsafe` needs it";
-            let label = "there is no call to C in it, and nothing with raw memory";
+            let label = "there is no call to C in it, no port, and nothing with raw memory";
             let help = "leave out `unsafe`, so that whoever looks for a mistake in memory does not look here";
             let diag = Diagnostic::new("E0368", Span { end, ..span }, message, label);
             self.diags.push(diag.help(help));

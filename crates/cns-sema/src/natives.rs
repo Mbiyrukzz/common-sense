@@ -2,7 +2,7 @@
 //! functions that are called on the type, and arithmetic with times.
 
 use cns_syntax::ast::{self, Ident};
-use cns_syntax::{Diagnostic, PROGRAM, Span};
+use cns_syntax::{Diagnostic, PROGRAM, STD_BARE, Span};
 
 use crate::check::{Checker, error};
 use crate::effects::What;
@@ -319,11 +319,28 @@ pub fn full_name(func: Native) -> Option<String> {
         let (name, _) = functions.iter().find(|(_, usage)| is_wanted(usage))?;
         Some(format!("{base}.{name}"))
     });
-    outside.or_else(|| raw::full_name(func))
+    let in_bare = || {
+        let mut all = IN_STD.iter().filter(|(home, ..)| *home == STD_BARE);
+        let (_, name, _) = all.find(|(.., known)| *known == func)?;
+        Some(format!("bare.{name}"))
+    };
+    outside.or_else(|| raw::full_name(func)).or_else(in_bare)
 }
 
 /// The functions that the modules of the standard library declare without a body.
 const IN_STD: &[(&str, &str, Native)] = &[
+    ("std/bare", "wait_for_line", Native::WaitForLine),
+    ("std/bare", "read_port", Native::ReadPort),
+    ("std/bare", "read_port16", Native::ReadPort16),
+    ("std/bare", "read_port32", Native::ReadPort32),
+    ("std/bare", "write_port", Native::WritePort),
+    ("std/bare", "write_port16", Native::WritePort16),
+    ("std/bare", "write_port32", Native::WritePort32),
+    ("std/bare", "halt", Native::Halt),
+    ("std/bare", "next_access", Native::NextAccess),
+    ("std/bare", "raise", Native::RaiseLine),
+    ("std/bare", "set_printer", Native::SetPrinter),
+    ("std/bare", "printer", Native::GetPrinter),
     ("std/http", "listen", Native::Listen),
     ("std/http", "next_request", Native::NextRequest),
     ("std/http", "take_request", Native::TakeRequest),
@@ -584,15 +601,23 @@ impl Checker<'_, '_> {
     }
 
     pub fn note_effect(&mut self, func: Native, span: Span) {
-        // The input is no effect of a package, but some programs have none, see `Effect::Input`.
-        if !func.effects().is_empty() || func == Native::ReadLine {
+        if !func.effects().is_empty() || func.needs().is_some() {
             self.note_use(What::Native(func), span);
         }
     }
 
     /// Calls a function of the standard library that is part of the VM.
-    pub fn native_call(&mut self, func: Native, args: Vec<Arg>, span: Span) -> ExprKind {
+    pub fn native_call(
+        &mut self,
+        func: Native,
+        name: &str,
+        args: Vec<Arg>,
+        span: Span,
+    ) -> ExprKind {
         self.note_effect(func, span);
+        if func.is_port() {
+            self.need_unsafe(name, "the computer", span);
+        }
         let values = args.into_iter().map(|arg| match arg {
             Arg::Value(value) => value,
             Arg::Mut(_) => unreachable!("the standard library declares no such parameter"),

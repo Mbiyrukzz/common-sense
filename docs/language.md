@@ -1104,7 +1104,7 @@ fn main() {
   the name given with `as`. A variable with the same name hides the module.
 - Names of modules consist of `a` to `z`, digits and `_`.
 - `import std/http` imports a module of the standard library. There are three so far: `std/http` for [HTTP](#http),
-  `std/sql` for [databases](#databases), and `std/raw` for [raw memory](#raw-memory).
+  `std/sql` for [databases](#databases), `std/raw` for [raw memory](#raw-memory), and `std/bare` for [interrupts and ports](#interrupts-and-ports).
 - Files can import each other.
 
 Other modules can use only what is declared with `pub`:
@@ -2785,6 +2785,8 @@ These stop the program and show the active calls:
 | R0035 | In the VM: freeing something else than `raw.allocate` gave |
 | R0036 | In the VM: a number in raw memory at an address that is no multiple of its size |
 | R0037 | In a [program without a system](#programs-without-a-system): the processor has found an error, such as an address where there is no memory |
+| R0038 | `bare.wait_for` for a line from which no [interrupt](#interrupts-and-ports) comes. They have the numbers 1 to 15, without 2 |
+| R0039 | A second `bare.simulate` while the first one is still there |
 
 The limits on nested calls, on memory and on the budget count for all tasks together.
 
@@ -3200,7 +3202,7 @@ hello
 
 - `memory` is all that it can use, from `1 MiB` to `2 GiB`, with `KiB`, `MiB` or `GiB`. Without this line, there are 16 MiB. Lists, Strings and the stacks of tasks come from it. If it is used up, the program stops with R0010 and the active calls.
   In the VM, `memory` is the limit too.
-- `print` writes to the serial port, and so does the report when it stops. That is the first one of a PC, with 115,200 bits a second.
+- `print` writes to the serial port, and so does the report when it stops. That is the first one of a PC, with 115,200 bits a second. A program can also [show both itself](#text-on-the-screen).
 - When `main` is over, or the program was stopped, the processor halts. In QEMU, `cns run --native` ends then, with the exit code of the program. QEMU cannot tell more than 126 of them apart, so larger ones become 126.
 - If the processor finds an error, there is no system that would end the program. So this is a report like any other, with the calls:
 
@@ -3213,7 +3215,109 @@ hello
 - The first 4 GB of addresses are those of the computer, so a [Pointer](#raw-memory) to `0xb8000` is the screen of a PC. Only the first 4 KB are missing, to find mistakes.
 - This is for processors by Intel and AMD with 64 bits, and can be built on such a computer with Linux. QEMU is a package of its own, such as `qemu-system-x86`.
 
-`cns run` and `cns test` run it in the VM, as every other program.
+`cns run` and `cns test` run it in the VM, as every other program. `examples/tiny` is a small kernel: it has a driver for the keyboard, a screen, and two programs that never end and take turns.
+
+### Interrupts and ports
+
+A device says with an interrupt that it has something new. For the program, this is one more thing that a task can wait for:
+
+```
+import std/bare
+
+fn driver(keys: Channel<UInt8>) {
+    while true {
+        while (unsafe { bare.read_port(0x64) } & 1) == 1 {
+            keys.send(unsafe { bare.read_port(0x60) })
+        }
+        bare.wait_for(bare.Line.Keyboard)
+    }
+}
+```
+
+| | |
+|---|---|
+| `bare.wait_for(line)` | waits for an interrupt from there. If one came since the last call, it returns at once |
+| `bare.Line` | `Keyboard`, `Mouse`, `Serial1`, `Serial2`, and `Other(n)` with a number from 1 to 15. There is no 2, and the timer has 0 |
+| `bare.read_port(port)` | reads a `UInt8` from a port of the processor. `read_port16` and `read_port32` read a `UInt16` and a `UInt32` |
+| `bare.write_port(port, value)` | writes one, as do `write_port16` and `write_port32` |
+| `bare.halt()` | ends the program with all of its tasks, and stops the processor. The exit code is 0 |
+
+- **No code of the program runs in the middle of something else.** The task that is running lets the others go on at its next call or loop iteration, and the one that waited is the first of them. In QEMU, it took 0.02 ms from
+  the interrupt to that task in half of the cases, and at most 0.08 ms, while three others never waited.
+- **No interrupt is lost.** A line is quiet after an interrupt, until somebody waits for it again. What came in between comes then. Several can count as one, and there can be one for something that was already read. So a driver
+  asks the device what there is, as above. It does so before it waits for the first time: what was there before the program can keep a device from sending more.
+- Nobody else has a turn between two uses of ports, unless there is a call, a loop or something else to wait for.
+- Ports need `unsafe`, as a device can do anything, also to the memory. A package needs [`allow = ["raw"]`](#packages) for them. Without `unsafe`, this is the error E0367.
+- `cns` itself uses the first serial port, the timer and the part that hands on the interrupts, which are the ports `0x20`, `0x21`, `0x40` to `0x43`, `0x61`, `0xa0`, `0xa1` and `0x3f8` to `0x3ff`.
+- If a program uses ports, interrupts or raw memory, `cns run --native` opens a window with the screen of the computer, as long as there is a desktop.
+
+A native program for a system can do none of this, and gets the error E0604 with the way there.
+
+### Trying a driver
+
+In the VM, there is no keyboard, so a task of the program is the device. What it does is up to a type with the trait `bare.Device`:
+
+```
+struct Typed: bare.Device {
+    codes: List<Int>
+    is_new: Bool
+    last: Int
+
+    // Called again and again, at any moment. Gives the line for an interrupt, if there is one now.
+    fn interrupt(mut self) -> Option<bare.Line> {
+        if self.is_new || self.codes.len() == 0 { return None }
+        self.last = self.codes.remove(0)
+        self.is_new = true
+        return Some(bare.Line.Keyboard)
+    }
+
+    fn read(mut self, port: UInt16) -> Int {
+        if port == 0x64 { return if self.is_new { 1 } else { 0 } }
+        self.is_new = false
+        return self.last
+    }
+
+    fn write(mut self, port: UInt16, value: Int) {}
+}
+
+test "every key comes once" {
+    let keys: Channel<UInt8> = Channel.new(4)
+    scope {
+        spawn bare.simulate(Typed { codes: [30, 158, 48], is_new: false, last: 0 })
+        spawn driver(keys)
+        for code in [30, 158, 48] {
+            match keys.receive() {
+                Some(key) => assert(to_int(key) == code)
+                None => {}
+            }
+        }
+        return
+    }
+}
+```
+
+- `cns test` runs this with 100 seeds, and each has other moments for the interrupts: right after another task, or up to 16 ms later. So it finds a driver that reads the first key without asking whether there is one.
+- `read` gives an Int, of which the lowest 8, 16 or 32 bits count.
+- There is one device at a time, for all ports and lines. A second one stops the program with R0039.
+- If a task uses a port and there is no device, it waits for one. If then all tasks wait, the program stops with R0017. The same happens if a device had 1,000 moments in which nothing else went on, and sent nothing.
+- This works in every program, also with a system, and only in the VM. In a native program, `bare.simulate` is the error E0604.
+
+### Text on the screen
+
+```
+fn show(text: String) {
+    // writes it to the screen
+}
+
+fn main() {
+    bare.print_with(show)
+    print("hello")
+}
+```
+
+- From then on, `print` calls this function, in the whole program and its packages. As a function [remembers nothing](#functions-as-values), it can write to the last line of the screen, for example, and move the others up before that.
+- If an error stops a native program, the report goes to the serial port, and then line by line to this function. It cannot wait for other tasks then.
+- `bare.to_serial(text)` always writes to the serial port. A `print` in the function itself would call it again, without an end.
 
 ## Reserved words
 
