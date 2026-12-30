@@ -309,6 +309,50 @@ fn build_with(dir: &Path, args: &[&str], cc: Option<&str>, cache: &Path) -> (i32
     (output.status.code().unwrap(), out, err)
 }
 
+/// Zig needs to be told a few things that others do by themselves. This one is GCC, and writes down what it was told.
+#[test]
+fn zig_can_be_the_c_compiler() {
+    let files = [("main.cns", "fn main() { print(\"hello\") }")];
+    let dir = common::folder("native_zig", &files);
+    let script = r#"#!/bin/sh
+echo "$*" >> said
+[ "$1" = cc ] && shift
+for arg; do
+    shift
+    case $arg in -mcpu=*|-lunwind) ;; *) set -- "$@" "$arg" ;; esac
+done
+exec cc "$@"
+"#;
+    let zig = dir.join("zig");
+    std::fs::write(&zig, script).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&zig, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let zig = zig.display();
+    for (args, wanted) in [
+        ("", "cc -mcpu=baseline "),
+        (" -mcpu=native", "cc -mcpu=native "),
+    ] {
+        let cc = format!("{zig} cc{args}");
+        let out = (0, "wrote main\n".to_string(), String::new());
+        assert_eq!(build(&dir, &["--native", "main.cns"], Some(&cc)), out);
+        let output = Command::new(dir.join("main")).output().unwrap();
+        assert_eq!(text(&output.stdout), "hello\n");
+        let said = std::fs::read_to_string(dir.join("said")).unwrap();
+        // Without this, a program would only start on processors that can do as much as this one.
+        assert!(said.lines().all(|line| line.starts_with(wanted)), "{said}");
+        assert!(said.lines().last().unwrap().contains(" -lunwind"), "{said}");
+        std::fs::remove_file(dir.join("said")).unwrap();
+    }
+    let bare = dir.join("bare");
+    std::fs::create_dir_all(bare.join("src")).unwrap();
+    std::fs::write(bare.join("src/main.cns"), files[0].1).unwrap();
+    let settings = "[package]\nname = \"bare\"\nsystem = \"none\"\nmemory = \"16 MiB\"\n";
+    std::fs::write(bare.join("common.toml"), settings).unwrap();
+    let (code, _, err) = build(&bare, &["--native"], Some(&format!("{zig} cc")));
+    let why = "error: a program without a system needs GCC, and `CC` names Zig; leave out `CC`\n";
+    assert_eq!((code, err.as_str()), (2, why));
+}
+
 #[test]
 fn where_a_program_goes() {
     let dir = common::folder(

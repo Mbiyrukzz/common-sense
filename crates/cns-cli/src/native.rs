@@ -494,11 +494,29 @@ impl Compiler {
         }
         let named = env::var("CC").unwrap_or_default();
         let mut words = named.split_whitespace().map(str::to_string);
-        Ok(Compiler {
+        let mut compiler = Compiler {
             program: words.next().unwrap_or("cc".to_string()),
             args: words.collect(),
             has_system,
-        })
+        };
+        if !has_system && compiler.is_zig() {
+            return Err(
+                "a program without a system needs GCC, and `CC` names Zig; leave out `CC`"
+                    .to_string(),
+            );
+        }
+        let says_which = |arg: &String| arg.starts_with("-mcpu") || arg.starts_with("-march");
+        if compiler.is_zig() && !compiler.args.iter().any(says_which) {
+            // Otherwise, the program would only start on a computer that has all that the processor of this one can do.
+            compiler.args.push("-mcpu=baseline".to_string());
+        }
+        Ok(compiler)
+    }
+
+    /// Zig is another language, but `zig cc` is also Clang, with the headers and libraries of many systems.
+    fn is_zig(&self) -> bool {
+        let name = Path::new(&self.program).file_stem();
+        name == Some("zig".as_ref()) && self.args.first().is_some_and(|arg| arg == "cc")
     }
 
     /// The options for the C of the program, or for that of somebody else.
@@ -575,6 +593,10 @@ impl Compiler {
         command.args(libraries).arg("-o").arg(out);
         if self.has_system {
             command.arg("-lm");
+        }
+        if self.is_zig() {
+            // This is what ends the calls of a task after an error. Others add it by themselves.
+            command.arg("-lunwind");
         }
         self.run(command).map(|_| ())
     }

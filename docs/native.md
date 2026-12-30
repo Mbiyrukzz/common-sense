@@ -22,7 +22,7 @@ $ ./shop
 | `cns run --native [file] [-- arguments]` | makes it in less time, and starts it. For trying it while writing |
 | `cns build --c folder [file]` | writes the C, and stops there |
 
-`cns` turns the program into C, and the C compiler of the computer does the rest. That is `cc`, or what `CC` names. Only
+`cns` turns the program into C, and the C compiler of the computer does the rest. That is `cc`, or what `CC` names. GCC and Clang [give the same results](other-systems.md#clang-and-gcc). Only
 `cns build --native` needs one. If there is none, the error says how to install it.
 
 ## What stays the same
@@ -328,7 +328,6 @@ one that `cns` runs on. Programs without an operating system are [there now](lan
 
 ## Not known yet
 
-- Whether Clang gives the same results. Only GCC is installed on the computer where I tried this. Macs only have Clang.
 - How fast native programs are on ARM. An emulator cannot tell.
 - Whether short loops can count their rounds with less effort, for example several at a time.
 - Where the library is for another system than the one that `cns` runs on. It has to be there for each of them, and is 12 MB.

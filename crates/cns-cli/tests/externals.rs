@@ -250,7 +250,7 @@ impl Programs {
                 let wanted = self.types.in_c(ty, "wanted");
                 format!(
                     "    {{ static const {wanted} = {there};
-      if (!{name} || (uintptr_t){name} % _Alignof(__typeof__(wanted)) || memcmp({name}, &wanted, sizeof wanted)) {wrong}    }}\n"
+      const void *at = {name};\n      if (!at || (uintptr_t)at % _Alignof(__typeof__(wanted)) || memcmp(at, &wanted, sizeof wanted)) {wrong}    }}\n"
                 )
             }
             Kind::Back(at) => {
@@ -990,6 +990,10 @@ int is_null(const void *at) { return at ? 0 : 256; }
 
 #[test]
 fn a_run_starts_at_once_if_nothing_has_changed() {
+    if std::env::var_os("CC").is_some() {
+        // This puts another one in the place of `cc`.
+        return;
+    }
     let dir = scratch("again");
     let main = r#"
 import other/sums
