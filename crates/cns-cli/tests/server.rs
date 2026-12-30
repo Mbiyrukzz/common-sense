@@ -1006,8 +1006,14 @@ fn ten_thousand_connections() {
         // Whoever was idle for the longest time has to go if there are too many.
         let more: Vec<TcpStream> = (0..100).map(|_| server.connect()).collect();
         assert_eq!(get(&server, "/fast").body, "fast");
-        let open = idle.iter().filter(|stream| is_open(stream)).count();
-        assert_eq!(idle.len() - open, 51);
+        // Several threads take new connections, and some may not have come to that yet.
+        let closed = || idle.iter().filter(|stream| !is_open(stream)).count();
+        let end = Instant::now() + Duration::from_secs(5);
+        while closed() < 51 && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(closed(), 51);
         assert!(more.iter().all(is_open));
     }
     server.stop();

@@ -1,8 +1,9 @@
-//! Makes native programs: writes the C, and lets the C compiler of this computer do the rest.
+//! Makes native programs: writes the C, and lets a C compiler do the rest.
 //!
 //! That takes much longer than everything before. So each file of C becomes an object file, which
 //! is kept for the next time.
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::io::{self, ErrorKind};
 use std::os::unix::process::CommandExt;
@@ -15,10 +16,12 @@ use std::{env, fs};
 
 use aws_lc_rs::digest;
 use cns_ir::{CFile, CProgram};
+use cns_library::{EVERY_PROCESSOR, System, ZIG};
 use cns_syntax::{Diagnostic, Sources};
 use cns_system::databases::TemporaryFolder;
 
 use crate::libraries::{self, Libraries};
+use crate::systems::{self, RUNTIME};
 
 /// What the C of every program starts with.
 const HEADER: &str = include_str!("../../cns-runtime/src/cns.h");
@@ -38,9 +41,6 @@ const PLACES: (&str, &str) = (
     "cns_bare.ld",
     include_str!("../../cns-runtime/src/cns_bare.ld"),
 );
-
-/// The functions that are in Rust, as an object file or a library.
-const RUNTIME: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/cns_runtime.o"));
 
 /// What the C compiler has to know. With `-g1`, a debugger shows the lines of the source. Without
 /// the last three, the compiler could assume that something never happens which does, or calculate
@@ -123,10 +123,10 @@ fn with_common(mut program: CProgram) -> CProgram {
 
 /// Writes the C into a folder, and returns the paths of the files.
 pub fn write(folder: &Path, program: CProgram) -> Result<Vec<PathBuf>, String> {
-    write_all(folder, &with_common(program))
+    write_all(folder, &with_common(program), RUNTIME)
 }
 
-fn write_all(folder: &Path, program: &CProgram) -> Result<Vec<PathBuf>, String> {
+fn write_all(folder: &Path, program: &CProgram, runtime: &[u8]) -> Result<Vec<PathBuf>, String> {
     let cannot = |path: &Path, error| format!("cannot write {}: {error}", path.display());
     fs::create_dir_all(folder).map_err(|error| cannot(folder, error))?;
     let code = program.files.iter();
@@ -139,7 +139,7 @@ fn write_all(folder: &Path, program: &CProgram) -> Result<Vec<PathBuf>, String> 
     let bare = bare.into_iter().filter(|_| !program.limits.has_system);
     let others = [
         ("cns.h".to_string(), HEADER.as_bytes()),
-        ("cns_runtime.o".to_string(), RUNTIME),
+        ("cns_runtime.o".to_string(), runtime),
     ];
     let mut paths = Vec::new();
     for (name, content) in code.chain(others).chain(bare) {
@@ -150,13 +150,18 @@ fn write_all(folder: &Path, program: &CProgram) -> Result<Vec<PathBuf>, String> 
     Ok(paths)
 }
 
-/// Compiles the C into a program at `out`.
-pub fn build(program: CProgram, sources: &Sources, out: &Path) -> Result<(), Trouble> {
+/// Compiles the C into a program at `out`, for this system or another one.
+pub fn build(
+    program: CProgram,
+    sources: &Sources,
+    system: Option<&'static System>,
+    out: &Path,
+) -> Result<(), Trouble> {
     if out.is_dir() {
         let message = format!("{} is a folder; name another file with -o", out.display());
         return Err(Trouble::Other(message));
     }
-    let compiler = Compiler::new(program.limits.has_system)?;
+    let compiler = Compiler::new(program.limits.has_system, system)?;
     let cache = Cache::open(&compiler);
     Builder::new(program, sources, compiler, Speed::Program)?.build(cache.as_ref(), out)
 }
@@ -170,7 +175,7 @@ pub fn run(
     args: &[String],
 ) -> Result<u8, Trouble> {
     let (limits, uses_computer) = (program.limits, program.uses_computer);
-    let compiler = Compiler::new(limits.has_system)?;
+    let compiler = Compiler::new(limits.has_system, None)?;
     let cache = Cache::open(&compiler);
     let builder = Builder::new(program, sources, compiler, Speed::Now)?;
     let temporary = TemporaryFolder::new(false);
@@ -276,6 +281,8 @@ fn emulate(program: &Path, memory: usize, uses_computer: bool) -> Result<u8, Str
 struct Builder {
     program: CProgram,
     libraries: Libraries,
+    /// The functions that are in Rust.
+    runtime: Cow<'static, [u8]>,
     compiler: Compiler,
     speed: Speed,
 }
@@ -287,6 +294,7 @@ impl Builder {
         compiler: Compiler,
         speed: Speed,
     ) -> Result<Self, Trouble> {
+        let runtime = systems::library(compiler.system)?;
         // So that this is not said about a library first.
         if !program.libraries.is_empty() {
             compiler.version()?;
@@ -296,6 +304,7 @@ impl Builder {
         Ok(Builder {
             program: with_common(program),
             libraries,
+            runtime,
             compiler,
             speed,
         })
@@ -305,7 +314,7 @@ impl Builder {
         let temporary = TemporaryFolder::new(false);
         let folder = temporary.new_path();
         let folder = folder.map_err(|error| format!("cannot make a temporary folder: {error}"))?;
-        write_all(&folder, &self.program)?;
+        write_all(&folder, &self.program, &self.runtime)?;
         if !self.program.limits.has_system {
             self.hide(&folder, cache)?;
         }
@@ -349,7 +358,7 @@ impl Builder {
         };
         let path = cache.map(|cache| {
             let mut all = cache.common.clone();
-            add(&mut all, RUNTIME);
+            add(&mut all, &self.runtime);
             add(&mut all, BARE.1.as_bytes());
             cache.folder.join(hex(all.finish().as_ref()) + ".o")
         });
@@ -411,7 +420,7 @@ impl Builder {
         });
         let all = own.chain(others).map(|path| path.display().to_string());
         // `cns` itself has a part of the program in it.
-        let runtime = digest::digest(&digest::SHA256, RUNTIME);
+        let runtime = digest::digest(&digest::SHA256, &self.runtime);
         let bare = [BARE.1, PLACES.1].concat();
         let bare = digest::digest(&digest::SHA256, bare.as_bytes());
         let all = all.chain([hex(runtime.as_ref()), hex(bare.as_ref())]);
@@ -474,17 +483,23 @@ fn at_once(
     results.into_iter().collect()
 }
 
-/// The C compiler of this computer.
+/// The C compiler of this computer, or one that makes programs for another system.
 pub struct Compiler {
     program: String,
     /// What comes before all other arguments.
     args: Vec<String>,
     /// Whether the program has one.
     pub has_system: bool,
+    /// The one that the program is for, if somebody has named it. Then nothing on this computer belongs to it.
+    pub system: Option<&'static System>,
 }
 
 impl Compiler {
-    fn new(has_system: bool) -> Result<Self, String> {
+    fn new(has_system: bool, system: Option<&'static System>) -> Result<Self, String> {
+        if !has_system && system.is_some() {
+            let message = "a program without a system is not for one, so leave out --for";
+            return Err(message.to_string());
+        }
         if !has_system && !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
             return Err(
                 "a program without a system is for processors by Intel and AMD, and can only be \
@@ -493,11 +508,14 @@ impl Compiler {
             );
         }
         let named = env::var("CC").unwrap_or_default();
-        let mut words = named.split_whitespace().map(str::to_string);
+        let is_named = !named.trim().is_empty();
+        let usual = if system.is_some() { "zig cc" } else { "cc" };
+        let mut words = if is_named { &named } else { usual }.split_whitespace();
         let mut compiler = Compiler {
-            program: words.next().unwrap_or("cc".to_string()),
-            args: words.collect(),
+            program: words.next().unwrap_or(usual).to_string(),
+            args: words.map(str::to_string).collect(),
             has_system,
+            system,
         };
         if !has_system && compiler.is_zig() {
             return Err(
@@ -505,18 +523,76 @@ impl Compiler {
                     .to_string(),
             );
         }
-        let says_which = |arg: &String| arg.starts_with("-mcpu") || arg.starts_with("-march");
-        if compiler.is_zig() && !compiler.args.iter().any(says_which) {
+        let says = |start: &[&str]| {
+            let is_it = |arg: &String| start.iter().any(|start| arg.starts_with(start));
+            compiler.args.iter().any(is_it)
+        };
+        let (says_which, says_where) = (says(&["-mcpu", "-march"]), says(&["-target", "--target"]));
+        if compiler.is_zig() && !says_which {
             // Otherwise, the program would only start on a computer that has all that the processor of this one can do.
-            compiler.args.push("-mcpu=baseline".to_string());
+            compiler.args.push(EVERY_PROCESSOR.to_string());
+        }
+        if let Some(system) = system {
+            if compiler.is_zig() && !says_where {
+                let target = ["-target", system.zig];
+                compiler.args.extend(target.map(str::to_string));
+            } else {
+                compiler.has_to_be_for(system)?;
+            }
         }
         Ok(compiler)
     }
 
+    /// Somebody has named a compiler. If it is for another system, the linker would say something that nobody
+    /// understands, or there would be a program that does not start.
+    fn has_to_be_for(&self, system: &System) -> Result<(), String> {
+        let mut ask = self.command();
+        // All names that it knows before a program has any. This header is everywhere, and with it, the C library has
+        // said which one it is.
+        ask.args(["-E", "-dM", "-include", "limits.h", "-x", "c", "/dev/null"]);
+        let known = self.run(ask)?.stdout;
+        let known = String::from_utf8_lossy(&known);
+        let has = |name: &str| {
+            let mut lines = known.lines();
+            lines.any(|line| line.split(' ').nth(1) == Some(name))
+        };
+        let processors = [("__x86_64__", "x86_64"), ("__aarch64__", "arm64")];
+        let processor = processors.iter().find(|(name, _)| has(name));
+        let found = match processor {
+            Some((_, processor)) if has("__linux__") => format!("linux-{processor}"),
+            Some((_, processor)) if has("__APPLE__") => format!("macos-{processor}"),
+            _ => "another system".to_string(),
+        };
+        let (compiler, wanted) = (&self.program, system.name);
+        let instead = "Leave out `CC` to use Zig, or name another one, such as";
+        let example = system.rust.replace("-unknown", "");
+        if found != wanted {
+            return Err(format!(
+                "`{compiler}` makes programs for {found}, and not for {wanted}. {instead} \
+                 `CC={example}-gcc`"
+            ));
+        }
+        if !has("__GLIBC__") {
+            return Err(format!(
+                "`{compiler}` makes programs for {wanted}, but without the C library glibc. \
+                 {instead} `CC={example}-gcc`"
+            ));
+        }
+        Ok(())
+    }
+
     /// Zig is another language, but `zig cc` is also Clang, with the headers and libraries of many systems.
-    fn is_zig(&self) -> bool {
+    pub fn is_zig(&self) -> bool {
         let name = Path::new(&self.program).file_stem();
         name == Some("zig".as_ref()) && self.args.first().is_some_and(|arg| arg == "cc")
+    }
+
+    /// Whether the program is for Linux.
+    fn is_for_linux(&self) -> bool {
+        match self.system {
+            Some(system) => system.name.starts_with("linux-"),
+            None => cfg!(target_os = "linux"),
+        }
     }
 
     /// The options for the C of the program, or for that of somebody else.
@@ -587,7 +663,7 @@ impl Compiler {
         }
         // HTTP and databases take up much more than everything else. Without them, a program does
         // not have to contain that.
-        if cfg!(target_os = "linux") {
+        if self.is_for_linux() {
             command.arg("-Wl,--gc-sections");
         }
         command.args(libraries).arg("-o").arg(out);
@@ -603,8 +679,19 @@ impl Compiler {
 
     fn run(&self, mut command: Command) -> Result<Output, String> {
         let compiler = &self.program;
-        let output = command.output().map_err(|error| match error.kind() {
-            ErrorKind::NotFound => format!(
+        let output = command.output().map_err(|error| match (error.kind(), self.system) {
+            (ErrorKind::NotFound, Some(system)) if !self.is_zig() => format!(
+                "there is no `{compiler}`, which `CC` names as the C compiler for {}. Leave out `CC` to \
+                 use Zig",
+                system.name
+            ),
+            (ErrorKind::NotFound, Some(system)) => format!(
+                "programs for another system need Zig as their C compiler, and there is no `{compiler}`. \
+                 It is one download from https://ziglang.org/download, and `cns` was tried with version \
+                 {ZIG}. If you have another compiler for {}, name it in the variable CC",
+                system.name
+            ),
+            (ErrorKind::NotFound, None) => format!(
                 "native programs need a C compiler, and there is no `{compiler}`. Install one, \
                  as with `sudo dnf install gcc` or `sudo apt install gcc`, or name one in the \
                  variable CC"
@@ -615,7 +702,23 @@ impl Compiler {
             return Ok(output);
         }
         let said = String::from_utf8_lossy(&output.stderr);
-        Err(format!("`{compiler}` failed:\n{}", said.trim_end()))
+        let said = format!("`{compiler}` failed:\n{}", said.trim_end());
+        Err(match self.other_zig() {
+            Some(version) => {
+                format!("{said}\nThis is Zig {version}, and `cns` was tried with {ZIG}")
+            }
+            None => said,
+        })
+    }
+
+    /// Its version, if nobody has tried this one. Until 1.0, each can change how `zig cc` works.
+    fn other_zig(&self) -> Option<String> {
+        if !self.is_zig() {
+            return None;
+        }
+        let output = Command::new(&self.program).arg("version").output().ok()?;
+        let version = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        (output.status.success() && version != ZIG).then_some(version)
     }
 }
 

@@ -1,0 +1,66 @@
+//! Finds the library for programs that are for another system. `cns` only has the one for its own inside.
+
+use std::borrow::Cow;
+use std::io::{ErrorKind, Read};
+use std::path::{Path, PathBuf};
+use std::{env, fs};
+
+use cns_library::{SYSTEMS, System};
+use flate2::read::GzDecoder;
+
+/// The functions that are in Rust, as an object file or a library.
+pub const RUNTIME: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/cns_runtime.o"));
+
+/// What this `cns` and its library were made from.
+const MADE_FROM: &str = env!("CNS_MADE_FROM");
+
+/// What comes after `--for`.
+pub fn named(name: &str) -> Result<&'static System, String> {
+    let known = SYSTEMS.map(|system| system.name).join(" and ");
+    System::named(name).ok_or(format!(
+        "programs can be made for {known}, and not for `{name}`"
+    ))
+}
+
+/// The library for this system, or for the one that `cns` runs on.
+pub fn library(system: Option<&System>) -> Result<Cow<'static, [u8]>, String> {
+    match system {
+        Some(system) => read(system, &folder()?.join(system.file())).map(Cow::Owned),
+        None => Ok(Cow::Borrowed(RUNTIME)),
+    }
+}
+
+/// The folder next to `cns`, also if somebody starts that by a link.
+fn folder() -> Result<PathBuf, String> {
+    let cns = env::current_exe().and_then(|cns| cns.canonicalize());
+    let cns = cns.map_err(|error| format!("cannot find out where `cns` is: {error}"))?;
+    Ok(cns.with_file_name("systems"))
+}
+
+fn read(system: &System, path: &Path) -> Result<Vec<u8>, String> {
+    let name = system.name;
+    let again = format!(
+        "It comes with the download of `cns`, in the folder `systems`. If you have built `cns` yourself, run \
+         `release/system.sh {name}`"
+    );
+    let packed = fs::read(path).map_err(|error| match error.kind() {
+        ErrorKind::NotFound => format!(
+            "programs for {name} need a library that is not there: {}. {again}",
+            path.display()
+        ),
+        _ => format!("cannot read {}: {error}", path.display()),
+    })?;
+    let mut library = Vec::new();
+    let unpacked = GzDecoder::new(&packed[..]).read_to_end(&mut library);
+    unpacked.map_err(|error| format!("{} is damaged: {error}. {again}", path.display()))?;
+    // They call each other without checking anything, so a program would do something wrong.
+    let end = system.end(MADE_FROM);
+    if !library.ends_with(end.as_bytes()) {
+        return Err(format!(
+            "{} is from another version of `cns`, or for another system. {again}",
+            path.display()
+        ));
+    }
+    library.truncate(library.len() - end.len());
+    Ok(library)
+}

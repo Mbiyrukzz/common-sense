@@ -52,17 +52,20 @@ Three things in a native program depend on the system. Two of them are there alr
 **The compiler** is `zig cc` with the name of the system. It is Clang with the headers and libraries of each system, and can be told which version of the C library to expect. If `CC` is set, `cns` takes that instead, such as `CC=aarch64-linux-gnu-gcc`. It asks the compiler what it builds for, so that
 a wrong one gives an error, and not a program that does not start.
 
-**Our library** has files, HTTP, databases and all else that is written in Rust. It is one file of 13 MB for each system, or 3 MB compressed. Today, `cns` has the one for its own system inside. The others are files next to it, in the archive that people download:
+**Our library** has files, HTTP, databases and all else that is written in Rust. It is one file of 18 MB for each system, or 5 MB compressed. `cns` has the one for its own system inside. The others are files next to it, in the archive that people download:
 
 ```
 cns-0.2.0-linux-x86_64/
     cns
-    systems/linux-x86_64.o.gz      for Linux since 2018
-    systems/linux-arm64.o.gz
-    systems/macos-arm64.o.gz
+    systems/linux-x86_64.a.gz      for Linux since 2018
+    systems/linux-arm64.a.gz
+    systems/macos-arm64.a.gz
 ```
 
 The library and the C of a program have to fit together exactly. So `cns` and each of these files know from which source they were made, and one from another version is an error.
+
+The library inside of `cns` is smaller, as the linker of GCC has left out half of it. The one that comes with Rust, which knows all processors, did that too. But then it also left out the table that says how to end the calls of a task.
+Everything worked, until an error in one request ended the whole server. So these are libraries as the compiler makes them. What a program does not need is left out when it is linked, so programs are not larger.
 
 Whoever builds `cns` from source gets none of them, as that takes a compiler for each system. `release/system.sh linux-arm64` makes one, with Rust and Zig.
 
@@ -83,7 +86,7 @@ Zig is not at version 1.0 yet, and may change how `zig cc` works. So `cns` says 
 
 **`cns` does not download Zig by itself.** Nobody expects a compiler to load 57 MB, or to run a program that it has loaded. A message with the right command is enough.
 
-**The libraries are in the archive, and are not downloaded either.** It gets about 3 MB larger for each system. For that, building works without a network, and there is no question of whether a file is the right one and who has made it. All of them inside of `cns` would be the simplest for whoever
+**The libraries are in the archive, and are not downloaded either.** It gets about 5 MB larger for each system. For that, building works without a network, and there is no question of whether a file is the right one and who has made it. All of them inside of `cns` would be the simplest for whoever
 downloads it. But then nobody could build `cns` from source without compilers for all systems.
 
 **An old C library, and not a program without any.** With another C library, `musl`, a program could contain all that it needs, and would also start on Alpine and in an empty container. But then it could not use libraries of the system, such as SDL, and there would be two kinds of programs for
@@ -124,12 +127,13 @@ These include the start of the program and what it prints, and the computer had 
 
 Each is finished with its tests and a part in the language reference before the next one starts.
 
-1. **Programs made with Clang do the same.** *Done.* Before, only GCC had made any. This is for this computer, so it needs no emulator. *Test:* all tests of native programs pass with `CC="zig cc"`, and the programs in [native.md](native.md) are about as fast. They are, see [below](#clang-and-gcc).
-2. **`--for linux-x86_64` and `--for linux-arm64`,** with `release/system.sh`, and errors for everything that can be missing. *Test:* all test programs do the same as in the VM, those for ARM in an emulator. A program that was made here starts on a Linux from 2018, which is a download of about 50 MB.
+1. **Programs made with Clang do the same.** *Done.* Before, only GCC had made any. This is for this computer, so it needs no emulator. *Test:* all tests of native programs pass with `CC="zig cc"`, and the programs in [native.md](native.md) are about as fast. They are, see [above](#clang-and-gcc).
+2. **`--for linux-x86_64` and `--for linux-arm64`,** with `release/system.sh`, and errors for everything that can be missing. *Done.* *Test:* all test programs do the same as in the VM, those for ARM in an emulator. A program that was made here starts on a Linux
+   from 2018. `tests/systems/run.sh` does this with Ubuntu 18.10, for both processors: more than 160 test programs, random ones, the tests of the real server, of the client with TLS and of SQLite. Another
+   test has a script in the place of Zig, and looks at each error. Nobody has tried a real computer with ARM yet.
 3. **Libraries of others,** with `--libraries`. *Test:* a program for ARM that calls a library, in the emulator. The right errors for one that is missing, or for another system.
 4. **The archives have all systems,** also `macos-arm64`. *Test:* a program for each system, made on Linux from what is in the archive. GitHub's computers with macOS start the one for macOS, which somebody has to allow first by running the workflow.
 
 ## Not known yet
 
-- Whether all libraries that ours contains can be built with Zig. One of them has a lot of assembly, for encryption.
 - Whether programs for macOS work at all. Everything for it is written, but there was never a Mac to try it on.

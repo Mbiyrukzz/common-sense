@@ -4,15 +4,15 @@
 #
 # This needs podman, and Rust for ARM: rustup target add aarch64-unknown-linux-gnu
 #
-# Without arguments, it takes about an hour, as nearly everything runs in an emulator. Two tests are left
+# Without arguments, it takes about an hour, as nearly everything runs in an emulator. Three tests are left
 # out: one needs Python, and the emulator does not tell a program that another one is missing.
 set -eu
 cd "$(dirname "$0")/../.."
 podman image exists cns-arm || podman build -t cns-arm tests/arm
 mkdir -p target/arm
 [ $# -gt 0 ] || set -- --no-fail-fast --test native --test native_tasks --test native_threads --test native_threads_outside --test native_outside \
-    --test native_server --test native_client --test native_real_databases --test conformance \
-    -- --skip what_can_go_wrong_when_building --skip the_server_of_python
+    --test native_server --test native_client --test native_real_databases --test conformance --test systems \
+    -- --skip what_can_go_wrong_when_building --skip there_is_no_compiler --skip the_server_of_python
 
 # The programs that the tests build and start are for ARM too, and the system has to know who runs
 # those. It only does in containers of this user, and until the computer starts again.

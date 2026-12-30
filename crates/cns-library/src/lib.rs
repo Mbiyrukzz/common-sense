@@ -1,0 +1,185 @@
+//! The library that is linked into native programs, which is `cns-runtime`: for which systems there is one, and how it
+//! is made.
+//!
+//! `cns` has the one for its own system inside, from its build script. Those for others are files next to it, from
+//! `release/system.sh`. Both of them, and `cns` itself, have to know the same about these files, so it is all here.
+
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::{fs, io};
+
+/// A system that programs can be made for.
+#[derive(Debug, PartialEq)]
+pub struct System {
+    /// What comes after `--for`. The downloads of `cns` have the same names.
+    pub name: &'static str,
+    /// What Rust calls it.
+    pub rust: &'static str,
+    /// What Zig calls it. At the end is the version of the C library that every program needs at least.
+    pub zig: &'static str,
+}
+
+/// All that `--for` knows. Version 2.28 of the C library is from August 2018.
+pub const SYSTEMS: [System; 2] = [
+    System {
+        name: "linux-x86_64",
+        rust: "x86_64-unknown-linux-gnu",
+        zig: "x86_64-linux-gnu.2.28",
+    },
+    System {
+        name: "linux-arm64",
+        rust: "aarch64-unknown-linux-gnu",
+        zig: "aarch64-linux-gnu.2.28",
+    },
+];
+
+/// With which version of Zig all of this was tried.
+pub const ZIG: &str = "0.17.1";
+
+/// Without this, Zig uses all that the processor of this computer can do, and a program would not start on an older one.
+pub const EVERY_PROCESSOR: &str = "-mcpu=baseline";
+
+impl System {
+    pub fn named(name: &str) -> Option<&'static System> {
+        SYSTEMS.iter().find(|system| system.name == name)
+    }
+
+    /// The name of its file in the folder `systems`.
+    pub fn file(&self) -> String {
+        format!("{}.a.gz", self.name)
+    }
+
+    /// What this file ends with, once it is unpacked. It is no part of the library.
+    pub fn end(&self, made_from: &str) -> String {
+        format!("\ncns-library for {} from {made_from}\n", self.name)
+    }
+}
+
+/// The packages with the library in them.
+const PACKAGES: [&str; 4] = ["cns-runtime", "cns-system", "cns-vm", "cns-bytecode"];
+
+/// Where everything is that the library is made from, and the C that belongs to it: files, and folders with more of them.
+/// `root` is the folder of the workspace.
+pub fn places(root: &Path) -> Vec<PathBuf> {
+    let packages = PACKAGES.map(|package| root.join("crates").join(package));
+    let packages = packages.iter();
+    let packages = packages.flat_map(|folder| [folder.join("Cargo.toml"), folder.join("src")]);
+    let all = [root.join("Cargo.toml"), root.join("Cargo.lock")];
+    all.into_iter().chain(packages).collect()
+}
+
+/// All of these files.
+pub fn sources(root: &Path) -> io::Result<Vec<PathBuf>> {
+    let (mut folders, mut all): (Vec<_>, Vec<_>) =
+        places(root).into_iter().partition(|place| place.is_dir());
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(folder)? {
+            let path = entry?.path();
+            let end = path.extension().and_then(OsStr::to_str);
+            if path.is_dir() {
+                folders.push(path);
+            } else if end.is_some_and(|end| ["rs", "c", "h", "ld"].contains(&end)) {
+                // An editor can have files of its own there.
+                all.push(path);
+            }
+        }
+    }
+    all.sort();
+    Ok(all)
+}
+
+/// Something that is different for every version of these files. The library and the C of a program have to fit together
+/// exactly, and nothing else would notice if they do not.
+pub fn made_from(root: &Path) -> io::Result<String> {
+    let mut all = Vec::new();
+    for path in sources(root)? {
+        let name = path.strip_prefix(root).unwrap_or(&path);
+        for part in [name.as_os_str().as_encoded_bytes(), &fs::read(&path)?] {
+            all.extend((part.len() as u64).to_le_bytes());
+            all.extend(part);
+        }
+    }
+    Ok(short(&all))
+}
+
+/// The same bytes always give the same 32 digits. This is FNV-1a with 128 bits: it only has to find mistakes, and nobody
+/// who wants to deceive.
+pub fn short(bytes: &[u8]) -> String {
+    let start: u128 = 0x6c62272e07bb014262b821756295c58d;
+    let add = |sum: u128, byte: &u8| {
+        (sum ^ u128::from(*byte)).wrapping_mul(0x0000000001000000000000000000013b)
+    };
+    format!("{:032x}", bytes.iter().fold(start, add))
+}
+
+/// Prepares to compile the library in a folder of its own, as Cargo has locked the usual one. `target` is what Rust calls
+/// another system than this one. Also gives the path where it will be.
+pub fn compile(
+    root: &Path,
+    cargo: &OsStr,
+    folder: &Path,
+    target: Option<&str>,
+) -> (Command, PathBuf) {
+    let mut command = Command::new(cargo);
+    command
+        // Always optimized, as programs are too.
+        .args(["build", "--release", "--quiet", "--package", "cns-runtime"])
+        // An error in a request ends the calls of its task like a panic. The rest of `cns` does
+        // not need that, see `Cargo.toml`.
+        .args(["--config", "profile.release.panic=\"unwind\""])
+        .arg("--manifest-path")
+        .arg(root.join("crates/cns-runtime/Cargo.toml"))
+        .arg("--target-dir")
+        .arg(folder);
+    let mut made = folder.to_path_buf();
+    if let Some(target) = target {
+        command.args(["--target", target]);
+        made.push(target);
+    }
+    (command, made.join("release/libcns_runtime.a"))
+}
+
+/// Runs a command that has to work.
+pub fn run(mut command: Command) -> Result<(), String> {
+    let status = command.status();
+    let status = status.map_err(|error| format!("cannot start {command:?}: {error}"))?;
+    match status.success() {
+        true => Ok(()),
+        false => Err(format!("{command:?} failed")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn root() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+    }
+
+    /// These are from the description of FNV.
+    #[test]
+    fn short_is_fnv() {
+        assert_eq!(short(b""), "6c62272e07bb014262b821756295c58d");
+        assert_eq!(short(b"a"), "d228cb696f1a8caf78912b704e4a8964");
+        assert_eq!(short(b"foobar"), "343e1662793c64bf6f0d3597ba446f18");
+    }
+
+    #[test]
+    fn all_that_belongs_to_the_library_counts() {
+        let root = root();
+        let sources = sources(&root).unwrap();
+        for wanted in [
+            "Cargo.lock",
+            "crates/cns-runtime/src/cns.h",
+            "crates/cns-runtime/src/cns_tasks.c",
+            "crates/cns-runtime/src/lib.rs",
+            "crates/cns-system/src/sqlite.rs",
+            "crates/cns-vm/Cargo.toml",
+        ] {
+            assert!(sources.contains(&root.join(wanted)), "{wanted}");
+        }
+        assert_eq!(made_from(&root).unwrap(), made_from(&root).unwrap());
+    }
+}

@@ -1,0 +1,12 @@
+[package]
+name = "cns-library"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+# The build script of `cns` needs this, so it should stay small.
+[dependencies]

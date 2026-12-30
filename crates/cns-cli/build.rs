@@ -8,15 +8,18 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::{env, fs};
 
+use cns_library::run;
+
 fn main() {
-    let crates = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("..");
+    let root = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("../..");
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
-    for name in ["cns-runtime", "cns-system", "cns-vm", "cns-bytecode"] {
-        let folder = crates.join(name);
-        println!("cargo::rerun-if-changed={}", folder.join("src").display());
-        let manifest = folder.join("Cargo.toml");
-        println!("cargo::rerun-if-changed={}", manifest.display());
+    for place in cns_library::places(&root) {
+        println!("cargo::rerun-if-changed={}", place.display());
     }
+    // The libraries for other systems have to be from the same.
+    let made_from = cns_library::made_from(&root).unwrap();
+    println!("cargo::rustc-env=CNS_MADE_FROM={made_from}");
+
     let system = env::var("TARGET").unwrap();
     let is_other = system != env::var("HOST").unwrap();
     // For another system than this one, the C compiler is named as for all packages with C in them.
@@ -26,40 +29,19 @@ fn main() {
     let compiler = is_other.then(|| env::var_os(named)).flatten();
     let compiler = compiler.or_else(|| env::var_os("CC"));
 
-    // Always optimized, as programs are too. A folder of its own, because Cargo has locked
-    // the usual one.
-    let target = out.join("runtime");
-    let mut cargo = Command::new(env::var_os("CARGO").unwrap());
-    cargo
-        .args(["build", "--release", "--quiet", "--package", "cns-runtime"])
-        // An error in a request ends the calls of its task like a panic. The rest of `cns` does
-        // not need that, see `Cargo.toml`.
-        .args(["--config", "profile.release.panic=\"unwind\""])
-        .arg("--manifest-path")
-        .arg(crates.join("cns-runtime/Cargo.toml"))
-        .arg("--target-dir")
-        .arg(&target)
-        // Clippy is only for the build around this one.
+    let cargo = env::var_os("CARGO").unwrap();
+    let target = is_other.then_some(system.as_str());
+    let (mut command, library) = cns_library::compile(&root, &cargo, &out.join("runtime"), target);
+    // Clippy is only for the build around this one.
+    command
         .env_remove("RUSTC_WORKSPACE_WRAPPER")
         .env_remove("CLIPPY_ARGS");
-    let mut made = target;
-    if is_other {
-        cargo.args(["--target", &system]);
-        made.push(&system);
-    }
-    run(cargo);
+    run(command).unwrap();
 
-    let library = made.join("release/libcns_runtime.a");
-    let sources = fs::read_dir(crates.join("cns-runtime/src")).unwrap();
-    let sources = sources.map(|entry| entry.unwrap().path());
-    let mut sources: Vec<PathBuf> = sources
-        .filter(|path| path.extension() == Some("rs".as_ref()))
-        .collect();
-    sources.sort();
     let small = out.join("cns_runtime.o");
     if env::var("CARGO_CFG_TARGET_OS").unwrap() == "linux" {
         let compiler = compiler.unwrap_or("cc".into());
-        shrink(&sources, &library, &small, &compiler);
+        shrink(&root, &library, &small, &compiler);
     } else {
         fs::copy(library, small).unwrap();
     }
@@ -68,9 +50,14 @@ fn main() {
 /// Leaves out everything that the functions for C do not need, which is half of it. What a program
 /// does not need is left out when that is linked. So parts with the same name stay apart, as one
 /// that is needed would keep all others: every program with HTTP would contain SQLite.
-fn shrink(sources: &[PathBuf], library: &Path, small: &Path, compiler: &OsStr) {
-    let read = |path: &PathBuf| fs::read_to_string(path).unwrap();
-    let source: String = sources.iter().map(read).collect();
+fn shrink(root: &Path, library: &Path, small: &Path, compiler: &OsStr) {
+    let sources = cns_library::sources(root).unwrap().into_iter();
+    let folder = root.join("crates/cns-runtime/src");
+    let sources =
+        sources.filter(|path| path.starts_with(&folder) && path.extension() == Some("rs".as_ref()));
+    let source: String = sources
+        .map(|path| fs::read_to_string(path).unwrap())
+        .collect();
     // Some of them are what the library needs from C, and stay missing.
     let functions = source.split("fn cns_").skip(1);
     let functions = functions.map(|rest| rest.split('(').next().unwrap());
@@ -84,11 +71,5 @@ fn shrink(sources: &[PathBuf], library: &Path, small: &Path, compiler: &OsStr) {
         linker.arg(format!("-Wl,-u,cns_{function}"));
     }
     linker.arg("-o").arg(small).arg(library);
-    run(linker);
-}
-
-fn run(mut command: Command) {
-    let status = command.status();
-    let status = status.unwrap_or_else(|error| panic!("cannot start {command:?}: {error}"));
-    assert!(status.success(), "{command:?} failed");
+    run(linker).unwrap();
 }

@@ -59,6 +59,13 @@ pub fn find(
         }
         match find_library(name, compiler) {
             Some(arg) => found.args.push(arg),
+            None if let Some(system) = compiler.system => missing.push(mistake(
+                format!("there is no library `{name}` for {}", system.name),
+                "those on this computer are only for this one".to_string(),
+                "for another system, a program can only call `c`, `m` and C files next to the source yet, as in \
+                 `extern \"screen.c\"`"
+                    .to_string(),
+            )),
             None => missing.push(mistake(
                 format!("there is no library `{name}` on this computer"),
                 format!("neither {} nor {}", file_name(name), static_name(name)),
@@ -88,8 +95,16 @@ fn static_name(library: &str) -> String {
     format!("lib{library}.a")
 }
 
+/// What belongs to the C library of every Linux. Zig brings these for each system.
+const OF_C: [&str; 6] = ["c", "m", "dl", "pthread", "rt", "util"];
+
 /// What to give to the linker for a library.
 fn find_library(name: &str, compiler: &Compiler) -> Option<String> {
+    let is_other = compiler.system.is_some();
+    if is_other && compiler.is_zig() {
+        // It would answer the question below with what this computer has.
+        return OF_C.contains(&name).then(|| format!("-l{name}"));
+    }
     let is_there = |file: String| {
         // The compiler gives a path if it knows this file, and otherwise only the name again.
         let mut ask = compiler.command();
@@ -101,6 +116,9 @@ fn find_library(name: &str, compiler: &Compiler) -> Option<String> {
     let known = is_there(file_name(name)).or_else(|| is_there(static_name(name)));
     if known.is_some() {
         return Some(format!("-l{name}"));
+    }
+    if is_other {
+        return None;
     }
     if cfg!(target_os = "macos") {
         let folders = ["/opt/homebrew/lib", "/usr/local/lib"].iter();

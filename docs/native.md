@@ -323,13 +323,12 @@ Each is finished with its tests and a part in the language reference before the 
 
 Steps 2 to 5 are version 0.3. Step 4 needs [SQLite in real runs](databases.md#steps), which comes before it.
 
-Left for later: Windows, phones and TVs, and the choice of another system than the
+Left for later: Windows, phones and TVs. Programs can be made [for another system](other-systems.md) than the
 one that `cns` runs on. Programs without an operating system are [there now](language.md#programs-without-a-system), and [several cores](cores.md) are on their way. WebAssembly, which some TVs need, cannot change stacks by itself, so tasks need another way there.
 
 ## Not known yet
 
 - How fast native programs are on ARM. An emulator cannot tell.
 - Whether short loops can count their rounds with less effort, for example several at a time.
-- Where the library is for another system than the one that `cns` runs on. It has to be there for each of them, and is 12 MB.
 - How much faster Strings could be. In `words`, each of them is an allocation of its own, as in the VM. I have not looked yet at what takes the
   most time there.

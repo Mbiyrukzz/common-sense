@@ -40,6 +40,7 @@ cargo build --release
 | `cns fmt [file]` | Writes the code in [the usual form](docs/language.md#formatting) |
 | `cns build [file] [-o out]` | Compiles to bytecode |
 | `cns build --native [file] [-o out]` | Makes a program that needs no `cns`, is [much faster](docs/language.md#native-programs) and runs its tasks on [all cores](docs/language.md#several-cores) |
+| `cns build --native --for linux-arm64 [file]` | Makes it for [another system](docs/language.md#for-other-systems), and for every Linux since 2018 |
 | `cns run --native [file] [-- args]` | Makes such a program in less time, and starts it. Only these can [call C](docs/language.md#calls-to-c) |
 | `cns disasm [file]` | Shows the bytecode |
 | `cns lsp` | Tells an editor about mistakes while typing; the editor starts it |
@@ -80,6 +81,7 @@ For VS Code, there is an [extension](editors/vscode/README.md) with colours, mis
 | `cns-bytecode` | Bytecode format, verifier, disassembler |
 | `cns-vm` | Interpreter; depends only on `cns-bytecode` |
 | `cns-runtime` | What native programs need besides the C that is made from them |
+| `cns-library` | Builds `cns-runtime` as a library, for `cns` itself and for other systems |
 | `cns-cli` | The `cns` command |
 
 Only `cns-runtime` contains `unsafe` code, as Rust and C cannot call each other without it. The workspace
@@ -114,7 +116,8 @@ Native programs do the same as the VM, also random ones, and watch their own mem
 in the same order. On several, `native_threads` runs random programs that have only one right result, with GCC watching whether two threads use the same place without a lock. Tasks leave nothing behind, wherever they are stopped. `CNS_PROGRAMS=1000 cargo test --test native random` tries
 more programs, with `native_tasks` more of those with tasks, and with `native_outside` more with requests and databases. An error in a
 request frees all that the request had, also if memory runs out anywhere in it. All tests of the real server, the client and real databases
-run a second time with native programs. `tests/arm/run.sh` does all of this for ARM, in an emulator. The programs in `tests/speed` are for measuring.
+run a second time with native programs. `tests/arm/run.sh` does all of this for ARM, in an emulator. `tests/systems/run.sh` makes
+programs with `--for`, and runs them on a Linux from 2018. The programs in `tests/speed` are for measuring.
 
 `tests/postgres/run.sh` starts a server with PostgreSQL and runs the tests that need one, and `tests/mysql/run.sh` does this with MySQL.
 Without them, `cargo test` leaves these tests out. Both also run the tests of simulated runs with a server: random programs give

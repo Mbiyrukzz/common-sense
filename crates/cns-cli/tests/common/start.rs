@@ -3,6 +3,9 @@
 //! The files `native_*.rs` that include another one have the same tests as that, but with native
 //! programs. The only difference is here.
 
+#[path = "systems.rs"]
+mod systems;
+
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -72,12 +75,14 @@ fn native(dir: &Path, args: &[&str]) -> PathBuf {
         .args(["build", "--native", "-o"])
         .arg(&made)
         .args(args)
+        .args(systems::options())
         .current_dir(dir)
         .env("XDG_CACHE_HOME", place().join("cache"))
         .output()
         .unwrap();
     let report = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{}: {report}", dir.display());
+    systems::made(&made);
     *known = Some(from);
     made
 }

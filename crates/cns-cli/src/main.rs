@@ -9,6 +9,7 @@ mod new;
 mod project;
 mod queries;
 mod simulation;
+mod systems;
 mod testing;
 
 use std::collections::BTreeSet;
@@ -64,6 +65,9 @@ Options for check:
 Options for build:
   --native                Make a program that runs without cns, and is much
                           faster. This needs a C compiler
+  --for <system>          With --native: make it for another system, which is
+                          linux-x86_64 or linux-arm64. It starts on every Linux
+                          since 2018. This needs Zig as the C compiler
   --c <folder>            Only write the C for that, and what it needs
   --memory <mb>, --tasks <n>
                           As for run, for a program of its own
@@ -327,8 +331,11 @@ fn command(args: &[String]) -> Result<(), Failure> {
         }
         "build" => {
             let limits = ["--memory", "--tasks"];
-            let options =
-                Options::parse(rest, &[&["-o", "--c"][..], &limits].concat(), &["--native"])?;
+            let options = Options::parse(
+                rest,
+                &[&["-o", "--c", "--for"][..], &limits].concat(),
+                &["--native"],
+            )?;
             let native = options.has("--native");
             let limit = limits.iter().find(|limit| options.value(limit).is_some());
             if let Some(limit) = limit
@@ -343,6 +350,12 @@ fn command(args: &[String]) -> Result<(), Failure> {
                 let message = "--c only writes C; use it without --native and -o";
                 return Err(Failure::Other(message.to_string()));
             }
+            let system = options.value("--for");
+            if system.is_some() && !native {
+                let message = "--for is for --native; bytecode is the same for all systems";
+                return Err(Failure::Other(message.to_string()));
+            }
+            let system = system.map(systems::named).transpose()?;
             let target = options.program()?;
             let limits = options.native_limits(&target)?;
             let extension = if native { "" } else { "csbc" };
@@ -370,7 +383,7 @@ fn command(args: &[String]) -> Result<(), Failure> {
             }
             if native {
                 let (program, sources) = to_c(&target, limits)?;
-                let built = native::build(program, &sources, &out);
+                let built = native::build(program, &sources, system, &out);
                 built.map_err(|trouble| no_program(trouble, &sources))?;
                 println!("wrote {}", out.display());
                 return Ok(());

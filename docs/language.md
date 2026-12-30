@@ -2998,14 +2998,38 @@ starts tasks, short loops can take up to twice as long, because they count their
 HTTP and databases are inside of the program too, so a service is a single file. Requests, errors in them and the end by Ctrl-C are as
 [described above](#http), and so are [databases](#databases).
 
-Native programs can be made on Linux, for a processor by Intel or AMD or one of the ARM family with 64 bits. It is always the one that `cns`
-itself runs on. On others, a program that uses tasks, HTTP, databases or the input is an error:
+Native programs can be made on Linux, for a processor by Intel or AMD or one of the ARM family with 64 bits. Without `--for`, it is always the one
+that `cns` itself runs on. On others, a program that uses tasks, HTTP, databases or the input is an error:
 
 ```
 [E0701] Error: native programs cannot use tasks, HTTP, databases or the input on this processor yet
 ```
 
 Functions that the program never calls do not count. A debugger such as `gdb` shows the lines of the `.cns` files.
+
+### For other systems
+
+```
+$ cns build --native --for linux-arm64 game.cns
+wrote game
+```
+
+Without `--for`, a program is for this computer. It may not start on another one with an older Linux, and never on one with another kind of processor. With `--for`, it does the same there as here:
+
+| `--for` | Starts on |
+|---|---|
+| `linux-x86_64` | Linux with a processor by Intel or AMD |
+| `linux-arm64` | Linux with an ARM processor and a system of 64 bits, such as a Raspberry Pi from version 3 on |
+
+Both need version 2.28 of the C library glibc or a newer one, which every usual Linux since the end of 2018 has. `ldd --version` shows it. Alpine has another C library, so they do
+not start there. Use `--for` for all programs that you pass on, also if they are for the same kind of computer.
+
+- **It needs [Zig](https://ziglang.org/download),** whose `zig cc` is a C compiler for all of these systems. `cns` was tried with version 0.17.1. It is found if `zig` starts it. The first program for each
+  system takes about half a minute longer, as Zig prepares the C library then.
+- **It needs a file for the system,** such as `systems/linux-arm64.a.gz` next to `cns`. It has to be from exactly the same version. If you have built `cns` yourself, `release/system.sh linux-arm64` makes it.
+- If `CC` names another compiler, `cns` takes that, such as `CC=aarch64-linux-gnu-gcc`. It is an error if that makes programs for something else. Which Linux they need is up to this compiler.
+- Of what is in C, a program can only call `"c"`, `"m"` and [C files](#calls-to-c) of the project yet. Other libraries on this computer are for this one.
+- It cannot be used with `cns run`, or for a [program without a system](#programs-without-a-system).
 
 ## Calls to C
 

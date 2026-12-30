@@ -1,0 +1,203 @@
+//! Makes the library for other systems, with Zig as the C compiler. This is behind `release/system.sh`.
+
+use std::fs::{self, File};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode, Stdio};
+use std::{env, io};
+
+use cns_library::{EVERY_PROCESSOR, SYSTEMS, System, ZIG, run};
+
+fn main() -> ExitCode {
+    let names: Vec<String> = env::args().skip(1).collect();
+    match make_all(&names) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(message) => {
+            eprintln!("error: {message}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn make_all(names: &[String]) -> Result<(), String> {
+    let known = SYSTEMS.map(|system| system.name).join(", ");
+    if names.is_empty() {
+        return Err(format!("name one or more of these systems: {known}"));
+    }
+    let find = |name: &String| {
+        let system = System::named(name);
+        system.ok_or(format!("unknown system `{name}`; there are {known}"))
+    };
+    let systems = names.iter().map(find).collect::<Result<Vec<_>, _>>()?;
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let root = root.canonicalize().map_err(|error| error.to_string())?;
+    let target = env::var_os("CARGO_TARGET_DIR").map(|folder| root.join(folder));
+    let target = target.unwrap_or(root.join("target"));
+    let tools = Tools::find()?;
+    for system in systems {
+        let path = tools
+            .make(&root, &target.join("systems"), system)
+            .map_err(|why| format!("{}: {why}", system.name))?;
+        println!("wrote {}", path.display());
+    }
+    link(&target).map_err(|error| format!("cannot make a link to these files: {error}"))
+}
+
+/// `cns` looks for the folder `systems` next to itself, and Cargo puts it in one of these.
+fn link(target: &Path) -> io::Result<()> {
+    for folder in ["debug", "release"] {
+        let folder = target.join(folder);
+        let link = folder.join("systems");
+        if folder.is_dir() && link.symlink_metadata().is_err() {
+            std::os::unix::fs::symlink("../systems", link)?;
+        }
+    }
+    Ok(())
+}
+
+/// What all of it is made with.
+struct Tools {
+    zig: PathBuf,
+    zig_version: String,
+    /// The folder where Rust is.
+    rust: PathBuf,
+    /// What leaves out the names of lines and variables. This one comes with Rust and knows the processors of all systems, which
+    /// the one of this computer may not.
+    strip: PathBuf,
+}
+
+impl Tools {
+    fn find() -> Result<Self, String> {
+        let named = env::var_os("ZIG").unwrap_or("zig".into());
+        let mut ask = Command::new(&named);
+        let zig_version = said(ask.arg("version")).map_err(|error| {
+            format!(
+                "this needs Zig, and `{}` does not start: {error}. It was tried with version {ZIG} from \
+                 https://ziglang.org/download; the variable ZIG can name it",
+                named.display()
+            )
+        })?;
+        // A script calls it later, from other folders.
+        let zig = match Path::new(&named).components().count() {
+            1 => PathBuf::from(named),
+            _ => Path::new(&named)
+                .canonicalize()
+                .map_err(|error| error.to_string())?,
+        };
+        let version = said(Command::new("rustc").arg("-vV"))?;
+        let host = version.lines().find_map(|line| line.strip_prefix("host: "));
+        let host = host.ok_or("rustc does not say which system this is")?;
+        let rust = said(Command::new("rustc").args(["--print", "sysroot"]))?;
+        let rust = PathBuf::from(rust);
+        let strip = rust.join("lib/rustlib").join(host).join("bin/rust-objcopy");
+        Ok(Tools {
+            zig,
+            zig_version,
+            rust,
+            strip,
+        })
+    }
+
+    /// Makes the library for this system, and gives its path in the folder.
+    fn make(&self, root: &Path, folder: &Path, system: &System) -> Result<PathBuf, String> {
+        let there = self.rust.join("lib/rustlib").join(system.rust);
+        if !there.is_dir() {
+            return Err(format!(
+                "Rust cannot compile for it yet; run `rustup target add {}`",
+                system.rust
+            ));
+        }
+        let build = folder.join("build");
+        let cannot = |error: io::Error| format!("cannot write to {}: {error}", folder.display());
+        fs::create_dir_all(&build).map_err(cannot)?;
+        let source = || cns_library::made_from(root).map_err(|error| error.to_string());
+        let made_from = source()?;
+
+        let cargo = env::var_os("CARGO").unwrap_or("cargo".into());
+        let (mut command, library) = cns_library::compile(root, &cargo, &build, Some(system.rust));
+        let (cc, ar) = self.scripts(&build, system).map_err(cannot)?;
+        let name = system.rust.replace('-', "_");
+        command.arg("--locked");
+        command.env(format!("CC_{name}"), cc);
+        command.env(format!("AR_{name}"), ar);
+        // These would be for all systems.
+        for other in ["CC", "AR", "CFLAGS", "RUSTFLAGS"] {
+            command.env_remove(other);
+        }
+        run(command)?;
+        if source()? != made_from {
+            return Err("somebody has changed the source meanwhile; start this again".to_string());
+        }
+
+        // It stays a library, and is not put into one object file like the one in `cns`. The linker that comes with Rust would
+        // lose the table for ending the calls of a task, or keep it in a form that other linkers do not understand.
+        let small = build.join(system.name).with_added_extension("a");
+        let mut strip = Command::new(&self.strip);
+        strip.env("LD_LIBRARY_PATH", self.rust.join("lib"));
+        strip.arg("--strip-debug").arg(library).arg(&small);
+        run(strip)?;
+
+        let mut content = fs::read(&small).map_err(cannot)?;
+        content.extend(system.end(&made_from).bytes());
+        let path = folder.join(system.file());
+        // Nobody may find half of it.
+        let part = path.with_added_extension("part");
+        pack(&content, &part)?;
+        fs::rename(&part, &path).map_err(cannot)?;
+        fs::remove_file(small).map_err(cannot)?;
+        Ok(path)
+    }
+
+    /// The C compiler and `ar`, as the packages with C in them call these. They always name the system as Rust does, which
+    /// Zig does not understand. If one is compiled without optimization, Zig would add checks that need a library.
+    fn scripts(&self, folder: &Path, system: &System) -> io::Result<(PathBuf, PathBuf)> {
+        let zig = format!(
+            "'{}'",
+            self.zig.display().to_string().replace('\'', r"'\''")
+        );
+        let cc = format!(
+            "#!/bin/sh\n# With Zig {}.\nfor arg; do\n    shift\n    \
+             case $arg in --target=*) ;; *) set -- \"$@\" \"$arg\" ;; esac\ndone\n\
+             exec {zig} cc -target {} {EVERY_PROCESSOR} -fno-sanitize=undefined \"$@\"\n",
+            self.zig_version, system.zig
+        );
+        let ar = format!("#!/bin/sh\nexec {zig} ar \"$@\"\n");
+        // Cargo only compiles again if the path has changed, and not if the script has.
+        let write = |name: &str, script: &str| {
+            let short = cns_library::short(script.as_bytes());
+            let path = folder.join(format!("{name}-{short}"));
+            fs::write(&path, script)?;
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755))?;
+            Ok::<_, io::Error>(path)
+        };
+        Ok((write("zig-cc", &cc)?, write("zig-ar", &ar)?))
+    }
+}
+
+/// What a command prints.
+fn said(command: &mut Command) -> Result<String, String> {
+    let output = command.output().map_err(|error| error.to_string())?;
+    match output.status.success() {
+        true => Ok(String::from_utf8_lossy(&output.stdout).trim().to_string()),
+        false => Err(String::from_utf8_lossy(&output.stderr).trim().to_string()),
+    }
+}
+
+/// The same content always gives the same file.
+fn pack(content: &[u8], path: &Path) -> Result<(), String> {
+    let cannot = |error: io::Error| format!("cannot write {}: {error}", path.display());
+    let mut gzip = Command::new("gzip")
+        .args(["-9", "-n", "-c"])
+        .stdin(Stdio::piped())
+        .stdout(File::create(path).map_err(cannot)?)
+        .spawn()
+        .map_err(|error| format!("cannot start gzip: {error}"))?;
+    let mut input = gzip.stdin.take().ok_or("gzip has no input")?;
+    input.write_all(content).map_err(cannot)?;
+    drop(input);
+    match gzip.wait().map_err(cannot)?.success() {
+        true => Ok(()),
+        false => Err("gzip failed".to_string()),
+    }
+}

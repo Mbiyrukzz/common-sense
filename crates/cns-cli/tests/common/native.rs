@@ -1,5 +1,8 @@
 //! Building native programs, and comparing them with the VM.
 
+#[path = "systems.rs"]
+mod systems;
+
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::rc::Rc;
@@ -19,12 +22,19 @@ pub fn cns(args: &[&str]) -> Output {
 }
 
 fn cns_in(dir: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_cns"))
-        .args(args)
-        .current_dir(dir)
-        .env("XDG_CACHE_HOME", &*CACHE)
-        .output()
-        .expect("cns should start")
+    let makes = args.first() == Some(&"build") && args.contains(&"--native");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_cns"));
+    command.args(args);
+    if makes {
+        command.args(systems::options());
+    }
+    command.current_dir(dir).env("XDG_CACHE_HOME", &*CACHE);
+    let output = command.output().expect("cns should start");
+    let out = args.iter().position(|arg| *arg == "-o");
+    if let Some(out) = out.filter(|_| makes && output.status.success()) {
+        systems::made(&dir.join(args[out + 1]));
+    }
+    output
 }
 
 pub fn text(bytes: &[u8]) -> String {
@@ -310,6 +320,14 @@ pub fn check(program: &Path, folder: &Path, options: &[&str]) -> Result<Checked,
         }
         let output = on_one_core(&native).output().unwrap();
         same(wanted, &outcome(&output), "native")?;
+    }
+    if systems::are_wanted() {
+        // What follows is about programs that the C compiler of this computer makes.
+        std::fs::remove_file(native.with_added_extension("real")).unwrap();
+        return Ok(match usual {
+            Some(_) => Checked::Same,
+            None => Checked::Other,
+        });
     }
 
     let written = build(&["--c", folder.to_str().unwrap()]);
