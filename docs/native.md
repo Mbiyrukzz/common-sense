@@ -65,7 +65,7 @@ and check is written out.
 - **Functions.** Each version of a generic function is a C function. One that gives several values, such as a function with a `mut`
   parameter, returns a C struct.
 - **Lists.** The elements are in one piece, as C structs with exactly the types they need. A Bool takes 1 byte there and not 8 as in the VM.
-- **Strings, lists and maps** count references, and are copied when they are changed while somebody else has them. Programs cannot
+- **Strings, lists and maps** [count references](cores.md#how-it-works), and are copied when they are changed while somebody else has them. Programs cannot
   tell, as in the VM.
 - **Checks.** Each operation that can fail is followed by its check, with the place in the source.
 - **Places.** The C says for each line which line of the source it is from. So a debugger shows the `.cns` files.
@@ -168,7 +168,8 @@ longer true, so finding such mistakes is a part of each step:
 - **The bytecode is still made and verified** for each native build. So whatever the verifier finds in the VM's version, it also
   finds here.
 - **In tests, programs watch themselves.** They count all objects, which have to be gone at the end, overwrite memory that was
-  freed, and look whether anything was written after the end of an object. The C is also compiled with the checks that C compilers
+  freed, and look whether anything was written after the end of an object, and whether all that another task gets is
+  [marked](cores.md#how-it-works). The C is also compiled with the checks that C compilers
   have for undefined behaviour.
 - **Planted mistakes.** As for the steps before, the tests have to notice them. For the first step, I planted 38 in the compiler, the
   C and the library. Eight were not noticed at first, and led to `tests/conformance/shared_values.cns`. One still is not: freeing

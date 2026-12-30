@@ -195,6 +195,8 @@ const COMMON: [&str; 3] = ["cns", "cns_tasks", "cns_bare"];
 const HAS_TASKS: bool = cfg!(any(target_arch = "x86_64", target_arch = "aarch64"));
 
 const HEAD: &str = "/* Made by cns. */\n\n#include \"cns.h\"\n";
+/// The same for a program in which nothing is ever marked, see `All::marks`.
+const HEAD_FOR_ONE: &str = "/* Made by cns. */\n\n#define CNS_ONE_TASK\n#include \"cns.h\"\n";
 
 /// What a program needs besides what all of them have.
 struct Uses {
@@ -409,6 +411,12 @@ impl<'a> All<'a> {
             shared,
             show,
         }
+    }
+
+    /// Whether what another task gets is marked, so that both can count at the same moment, see `cns.h`. Without a
+    /// system, there is only one core.
+    fn marks(&self) -> bool {
+        self.has_tasks && self.has_system
     }
 }
 
@@ -693,7 +701,10 @@ impl<'a> File<'a> {
         }
         let code: Vec<String> = functions.iter().map(|&func| self.function(func)).collect();
 
-        let mut out = String::from(HEAD);
+        let mut out = String::from(match self.all.marks() {
+            true => HEAD,
+            false => HEAD_FOR_ONE,
+        });
         self.lists(&mut out);
         for &func in &known {
             let types = &bodies[func].results;
@@ -838,8 +849,15 @@ impl<'a> File<'a> {
             let has_objects = !objects.is_empty() || !texts.is_empty();
             // Nobody makes a copy of the others.
             let is_copied = matches!(kind, Kind::List | Kind::Array(..) | Kind::Map(_));
-            for verb in ["share", "drop"] {
-                if !has_objects || (verb == "share" && !is_copied) {
+            // What a task sends or gives is marked before it gets into one of the others.
+            let is_marked = is_copied && self.all.marks();
+            for verb in ["share", "drop", "mark"] {
+                let is_needed = match verb {
+                    "share" => is_copied,
+                    "mark" => is_marked,
+                    _ => true,
+                };
+                if !has_objects || !is_needed {
                     continue;
                 }
                 line!(out, "static void cns_{verb}{id}(cns_list *head) {{");
@@ -872,11 +890,16 @@ impl<'a> File<'a> {
                 line!(out, "    }}");
                 line!(out, "}}");
             }
-            let functions = match (has_objects, is_copied) {
-                (true, true) => format!("cns_share{id}, cns_drop{id}"),
-                (true, false) => format!("0, cns_drop{id}"),
-                (false, _) => "0, 0".to_string(),
+            let function = |verb: &str, is_there: bool| match has_objects && is_there {
+                true => format!("cns_{verb}{id}"),
+                false => "0".to_string(),
             };
+            let functions = [
+                function("share", is_copied),
+                function("drop", true),
+                function("mark", is_marked),
+            ];
+            let functions = functions.join(", ");
             let nests = objects.iter().any(|(_, ty)| !is_text(*ty));
             let form = match kind {
                 Kind::List | Kind::Array(..) => "LIST",
@@ -892,12 +915,12 @@ impl<'a> File<'a> {
             );
             // All empty ones are this one, until something is added. Nothing ever comes out of
             // such a Channel, and nobody ends such a task.
-            let head = format!(".head = {{.refs = 1, .kind = &cns_kind{id}}}");
+            let head = format!(".head = {{.refs = CNS_FIXED, .kind = &cns_kind{id}}}");
             let empty = match kind {
                 Kind::Channel => format!(".channel = {{{head}, .most = 1, .closed = true}}"),
                 _ => head,
             };
-            line!(out, "static L{id} cns_empty{id} = {{{empty}}};");
+            line!(out, "CNS_CONSTANT L{id} cns_empty{id} = {{{empty}}};");
             if let Some(key @ [_, _, ..]) = key {
                 self.find(id, key, out);
             }
@@ -936,8 +959,8 @@ impl<'a> File<'a> {
             // The zero that C adds at the end does not count.
             line!(
                 self.constants,
-                "static struct {{ int64_t refs, size, length; char bytes[{}]; }} cns_t{id} = \
-                 {{1, {}, {}, {}}};",
+                "CNS_CONSTANT struct {{ int64_t refs, size, length; char bytes[{}]; }} cns_t{id} = \
+                 {{CNS_FIXED, {}, {}, {}}};",
                 text.len() + 1,
                 text.len(),
                 text.chars().count(),
@@ -951,7 +974,7 @@ impl<'a> File<'a> {
     fn table(&mut self, table: &Rc<Table>) -> String {
         let of = self.number(table.of);
         if table.size == 0 {
-            return format!("&cns_empty{of}");
+            return format!("(L{of} *)&cns_empty{of}");
         }
         if let Some(id) = self.tables.get(&Rc::as_ptr(table)) {
             return format!("(L{of} *)&cns_c{id}");
@@ -974,8 +997,8 @@ impl<'a> File<'a> {
         let out = &mut self.constants;
         line!(
             out,
-            "static struct {{ cns_list head; E{of} items[{size}]; }} cns_c{id} = \
-             {{{{.refs = 1, .size = {size}, .room = {size}, .kind = &cns_kind{of}}}, {{"
+            "CNS_CONSTANT struct {{ cns_list head; E{of} items[{size}]; }} cns_c{id} = \
+             {{{{.refs = CNS_FIXED, .size = {size}, .room = {size}, .kind = &cns_kind{of}}}, {{"
         );
         match &elements[..] {
             [one] => line!(out, "    [0 ... {}] = {one}", size - 1),
@@ -1312,6 +1335,7 @@ impl Emitter<'_, '_> {
             StmtKind::SetPart { to, at, part, src } => {
                 self.check(*to, *at, span);
                 self.own(*to, span);
+                self.mark_for(*to, &[*src]);
                 self.replace(&format!("v{to}->items[v{at}].p{part}"), *src);
             }
             StmtKind::Put { map, key, values } => {
@@ -1331,6 +1355,7 @@ impl Emitter<'_, '_> {
                     key[0]
                 );
                 line!(self.out, "    at = v{map}->map.used - 1;");
+                self.mark_for(*map, key);
                 for (i, part) in key.iter().enumerate() {
                     if i > 0 {
                         line!(self.out, "    v{map}->items[at].k{i} = v{part};");
@@ -1348,6 +1373,7 @@ impl Emitter<'_, '_> {
                 }
                 line!(self.out, "    }}");
                 self.own(*map, span);
+                self.mark_for(*map, values);
                 for (i, &value) in values.iter().enumerate() {
                     self.replace(&format!("v{map}->items[at].p{i}"), value);
                 }
@@ -1362,6 +1388,7 @@ impl Emitter<'_, '_> {
                     self.make_room(*list, span);
                 }
                 let to = format!("v{list}->items[v{list}->head.size]");
+                self.mark_for(*list, values);
                 self.fill(&to, values);
                 line!(self.out, "    v{list}->head.size++;");
             }
@@ -1374,6 +1401,7 @@ impl Emitter<'_, '_> {
                      cns_stop({place}, cns_no_position(v{at}, v{list}->head.size));"
                 );
                 self.make_room(*list, span);
+                self.mark_for(*list, values);
                 line!(self.out, "    cns_shift(v{list}, v{at}, 1);");
                 self.fill(&format!("v{list}->items[v{at}]"), values);
             }
@@ -1443,6 +1471,7 @@ impl Emitter<'_, '_> {
                 self.at(span);
                 self.or_stopped(&format!("cns_wait(&v{task}->handle)"));
                 for (i, &to) in results.iter().enumerate() {
+                    self.came(to, &format!("v{task}->items->p{i}"));
                     self.set(to, &format!("v{task}->items->p{i}"));
                 }
                 line!(self.out, "    v{task}->head.size = 0;");
@@ -1474,6 +1503,39 @@ impl Emitter<'_, '_> {
                 self.at(span);
                 self.or_stopped(&format!("cns_close(&v{channel}->channel)"));
             }
+        }
+    }
+
+    /// Marks these values, as another task gets them.
+    fn mark(&mut self, values: &[LocalId]) {
+        if !self.file.all.marks() {
+            return;
+        }
+        for &value in values {
+            match self.body.locals[value] {
+                ty if ty.is_object() => {
+                    line!(self.out, "    {};", mark(ty, &format!("v{value}")));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// In tests, looks whether what comes from another task for this local is marked.
+    fn came(&mut self, to: LocalId, value: &str) {
+        let ty = self.body.locals[to];
+        if self.file.all.marks() && ty.is_object() {
+            line!(self.out, "    CNS_CAME({});", mark(ty, value));
+        }
+    }
+
+    /// Marks what is in these if this List or Map is marked, as they get into it. That has to be the only one by now.
+    fn mark_for(&mut self, list: LocalId, values: &[LocalId]) {
+        let mut types = values.iter().map(|&value| self.body.locals[value]);
+        if self.file.all.marks() && types.any(Ty::is_object) {
+            line!(self.out, "    if (cns_rare(v{list}->head.refs < 0)) {{");
+            self.mark(values);
+            line!(self.out, "    }}");
         }
     }
 
@@ -1581,6 +1643,7 @@ impl Emitter<'_, '_> {
             "    {{ cns_task *task = cns_spawn(&cns_kind{id}, sizeof(A_{name}), cns_start_{name});"
         );
         self.or_stopped("!task");
+        self.mark(args);
         let mut moved = String::new();
         let args = args.iter().map(|&arg| self.give(arg, &mut moved));
         let args: Vec<String> = args.collect();
@@ -1613,6 +1676,11 @@ impl Emitter<'_, '_> {
         }
         line!(out, "        return;");
         line!(out, "    }}");
+        for (i, ty) in params().filter(|(_, ty)| ty.is_object()) {
+            if self.file.all.marks() {
+                line!(out, "    CNS_CAME({});", mark(*ty, &format!("args->p{i}")));
+            }
+        }
         let args: Vec<String> = params().map(|(i, _)| format!("args->p{i}")).collect();
         let result = match parts {
             [] => String::new(),
@@ -1626,6 +1694,11 @@ impl Emitter<'_, '_> {
             _ => format!("r.p{i}"),
         };
         line!(out, "    if (to) {{");
+        for (i, ty) in parts.iter().enumerate().filter(|(_, ty)| ty.is_object()) {
+            if self.file.all.marks() {
+                line!(out, "        {};", mark(*ty, &value(i)));
+            }
+        }
         for i in 0..parts.len() {
             line!(out, "        to->p{i} = {};", value(i));
         }
@@ -1644,6 +1717,7 @@ impl Emitter<'_, '_> {
         let (id, _) = self.parts(channel);
         let mut given = Vec::new();
         let mut moved = String::new();
+        self.mark(values);
         line!(self.out, "    {{");
         for (i, &value) in values.iter().enumerate() {
             let ty = self.body.locals[value];
@@ -1685,6 +1759,7 @@ impl Emitter<'_, '_> {
         );
         line!(self.out, "    v{tag} = 0;");
         for (i, &to) in values.iter().enumerate() {
+            self.came(to, &format!("value.p{i}"));
             self.set(to, &format!("value.p{i}"));
         }
         line!(self.out, "    }} else {{");
@@ -1693,7 +1768,9 @@ impl Emitter<'_, '_> {
         for &to in values {
             let nothing = match self.body.locals[to] {
                 Ty::Str | Ty::Bytes => format!("cns_share_text({})", self.file.text("")),
-                Ty::Collection(idx) => format!("cns_share(&cns_empty{})", self.file.number(idx)),
+                Ty::Collection(idx) => {
+                    format!("cns_share((void *)&cns_empty{})", self.file.number(idx))
+                }
                 _ => "0".to_string(),
             };
             self.set(to, &nothing);
@@ -1911,7 +1988,7 @@ impl Emitter<'_, '_> {
             Rvalue::New => {
                 let id = self.list(dst).expect("checked to be a list");
                 let id = self.file.number(id);
-                format!("cns_share(&cns_empty{id})")
+                format!("cns_share((void *)&cns_empty{id})")
             }
             Rvalue::Table(table) => {
                 let table = self.file.table(table);
@@ -1978,7 +2055,8 @@ impl Emitter<'_, '_> {
                     (Ty::Collection(idx), true) => {
                         self.own(*from, span);
                         self.set(dst, &place);
-                        let empty = format!("cns_share(&cns_empty{})", self.file.number(idx));
+                        let empty =
+                            format!("cns_share((void *)&cns_empty{})", self.file.number(idx));
                         line!(self.out, "    {place} = {empty};");
                         return;
                     }
@@ -2316,6 +2394,14 @@ fn held(ty: Ty) -> &'static str {
         Ty::Str | Ty::Bytes => "CNS_HELD_TEXT ",
         Ty::Collection(_) => "CNS_HELD ",
         _ => "",
+    }
+}
+
+/// The C that marks the object in a place, without the `;`.
+fn mark(ty: Ty, place: &str) -> String {
+    match is_text(ty) {
+        true => format!("cns_mark_text({place})"),
+        false => format!("cns_mark({place})"),
     }
 }
 

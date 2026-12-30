@@ -1,0 +1,46 @@
+// options: --memory 1
+// What comes from another task is changed where it is, if nobody else has it. There is no room for a copy.
+
+struct Box {
+    name: String
+    numbers: List<Int>
+}
+
+fn large() -> List<Int> {
+    var list: List<Int> = []
+    for i in 0..65_536 { list.push(i) }
+    return list
+}
+
+fn make() -> List<Int> { return large() }
+
+// Changes the only one, and passes it on.
+fn change(boxes: Channel<List<Box>>, by: Int) {
+    for _ in 0..3 {
+        match boxes.receive() {
+            Some(found) => {
+                var found = found
+                found[0].numbers[by] += by
+                found[0].name = "${found[0].name}${by}"
+                boxes.send(found)
+            }
+            None => return
+        }
+    }
+}
+
+fn main() {
+    scope {
+        let made = spawn make()
+        var numbers = made.wait()
+        for i in 0..100 { numbers[i] = 0 }
+        print(numbers[99] + numbers[100]) // expect: 100
+    }
+    let boxes: Channel<List<Box>> = Channel.new(1)
+    boxes.send([Box { name: "b", numbers: large() }])
+    scope { for by in 1..4 { spawn change(boxes, by) } }
+    match boxes.receive() {
+        Some(found) => print("${found[0].name.len()} ${found[0].numbers[1]} ${found[0].numbers[3]}") // expect: 10 4 12
+        None => {}
+    }
+}

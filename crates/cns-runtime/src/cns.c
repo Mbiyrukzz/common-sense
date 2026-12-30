@@ -9,9 +9,16 @@ bool cns_is_showing;
 _Thread_local bool cns_is_here;
 char *cns_limit;
 uint64_t cns_secret[2];
+int64_t cns_marked_changes;
 
 #ifdef CNS_WATCH
 int64_t cns_objects;
+bool cns_must_be_marked;
+
+_Noreturn void cns_not_marked(void) {
+    fprintf(stderr, "an object that other tasks can have is not marked\n");
+    abort();
+}
 
 typedef struct {
     size_t size;
@@ -107,10 +114,40 @@ static void cns_free_memory(cns_list *list) {
     }
 }
 
-/* Frees without recursion, as Lists can be nested deeper than the stack can go. */
+/* Neither this nor `cns_free_list` calls itself, as Lists can be nested deeper than the stack can go. */
+void cns_mark_list(cns_list *list) {
+    static cns_list **waiting;
+    static size_t count, room;
+    static bool busy;
+    if (cns_must_be_marked) cns_not_marked();
+    list->refs = -list->refs;
+    if (!list->kind->mark) return;
+    if (!list->kind->nests) return list->kind->mark(list);
+    if (count == room) {
+        room = room ? 2 * room : 64;
+        waiting = realloc(waiting, room * sizeof *waiting);
+        if (!waiting) cns_no_memory_at_all();
+    }
+    waiting[count++] = list;
+    if (busy) return;
+    busy = true;
+    while (count) {
+        list = waiting[--count];
+        list->kind->mark(list);
+    }
+    busy = false;
+}
+
 void cns_free_list(cns_list *list) {
     static cns_list *waiting;
     static bool busy;
+#ifdef CNS_WATCH
+    if (list->refs < 0 && list->kind->mark) {
+        cns_must_be_marked = true;
+        list->kind->mark(list);
+        cns_must_be_marked = false;
+    }
+#endif
     if (!list->kind->nests) {
         if (list->kind->drop) list->kind->drop(list);
         cns_free_memory(list);
@@ -197,16 +234,19 @@ cns_map *cns_copy_map(cns_map *map, int64_t room) {
     copy->head.room = room;
     cns_make_index(copy);
     if (kind->share) kind->share(&copy->head);
-    /* There are others, so this is not the last one. */
-    map->head.refs--;
+    cns_drop(map);
     return copy;
+}
+
+cns_map *cns_own_map_far(cns_map *map) {
+    return cns_is_alone(&map->head) ? map : cns_copy_map(map, map->head.room);
 }
 
 /* Makes room for one more entry. */
 static cns_map *cns_make_room_in_map(cns_map *map) {
     int64_t room = map->head.room;
     if (map->used == room) room = room ? 2 * room : 4;
-    if (map->head.refs > 1) {
+    if (map->head.refs != 1 && !cns_is_alone(&map->head)) {
         map = cns_copy_map(map, room);
     } else if (room > map->head.room) {
         const cns_kind *kind = map->head.kind;

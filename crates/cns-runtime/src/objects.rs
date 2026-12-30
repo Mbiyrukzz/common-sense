@@ -2,6 +2,7 @@
 //! for C get to them.
 
 use std::marker::PhantomData;
+use std::sync::atomic::{AtomicI64, Ordering};
 
 use cns_vm::TrapKind;
 use cns_vm::bytes::MakeBytes;
@@ -13,6 +14,27 @@ use crate::hash;
 
 /// The longest String, in bytes, as in the VM.
 pub const MAX_TEXT: usize = 64 << 20;
+
+/// The references of what is in the source: `CNS_FIXED` in `cns.h`.
+const FIXED: i64 = i64::MIN / 2;
+
+/// One more reference to an object, as `cns_count_up` there.
+///
+/// # Safety
+/// These have to be the references of an object that is there.
+unsafe fn count_up(refs: *mut i64) {
+    // SAFETY: the caller promises that they are there. If they are less than 0, other tasks can
+    // count at the same moment, and all do so like this. Otherwise there is only this one.
+    unsafe {
+        match *refs {
+            FIXED => {}
+            ..0 => {
+                AtomicI64::from_ptr(refs).fetch_sub(1, Ordering::Relaxed);
+            }
+            _ => *refs += 1,
+        }
+    }
+}
 
 /// A String, or Bytes. The bytes come right after it.
 #[repr(C)]
@@ -241,23 +263,23 @@ impl<'a> Str<'a> {
 
     pub fn counted(self) -> Counted<'a> {
         let text = self.str();
-        // SAFETY: `new` was promised a String. There is one thread, and nobody has a reference to
-        // the length.
-        let len = unsafe {
-            let length = (&raw const (*self.text).length).cast_mut();
-            if *length < 0 {
-                *length = text.chars().count() as i64;
-            }
-            *length as usize
-        };
+        // SAFETY: `new` was promised a String. Nobody has a reference to the length. If several
+        // tasks have the String, all of them find the same number.
+        let length = unsafe { AtomicI64::from_ptr((&raw const (*self.text).length).cast_mut()) };
+        let mut len = length.load(Ordering::Relaxed);
+        if len < 0 {
+            len = text.chars().count() as i64;
+            length.store(len, Ordering::Relaxed);
+        }
+        let len = len as usize;
         Counted { text, len }
     }
 
     /// Another reference to the same String.
     pub fn share(self) -> *mut Text {
         let text = self.text.cast_mut();
-        // SAFETY: as for the length.
-        unsafe { (*text).refs += 1 };
+        // SAFETY: `new` was promised a String.
+        unsafe { count_up(&raw mut (*text).refs) };
         text
     }
 
@@ -314,8 +336,8 @@ impl<'a> Blob<'a> {
     /// Another reference to the same Bytes. If they are UTF-8, it can be used as a String.
     pub fn share(self) -> *mut Text {
         let bytes = self.bytes.cast_mut();
-        // SAFETY: there is one thread, and nobody has a reference to the count.
-        unsafe { (*bytes).refs += 1 };
+        // SAFETY: `new` was promised that they are there.
+        unsafe { count_up(&raw mut (*bytes).refs) };
         bytes
     }
 }
@@ -395,8 +417,8 @@ impl<'a, T: Item> Items<'a, T> {
     /// Another reference to the same List.
     pub fn share(&self) -> *mut List {
         let list = self.list.cast_mut();
-        // SAFETY: there is one thread, and nobody has a reference to the count.
-        unsafe { (*list).refs += 1 };
+        // SAFETY: `new` was promised a List.
+        unsafe { count_up(&raw mut (*list).refs) };
         list
     }
 }
@@ -454,8 +476,8 @@ impl<'a, T: Item> Fields<'a, T> {
     /// Another reference to the same Map.
     pub fn share(&self) -> *mut Map {
         let map = self.map.cast_mut();
-        // SAFETY: there is one thread, and nobody has a reference to the count.
-        unsafe { (*map).head.refs += 1 };
+        // SAFETY: `new` was promised a Map.
+        unsafe { count_up(&raw mut (*map).head.refs) };
         map
     }
 }

@@ -1,0 +1,152 @@
+// What goes to another task and comes back can be changed there, in every way, and nobody else sees that.
+
+enum Note {
+    None
+    Words(List<String>)
+    Both(String, Map<String, Int>)
+}
+
+struct Page {
+    name: String
+    lines: List<String>
+    notes: Map<String, List<Note>>
+    grid: Array<String, 3>
+    counts: Map<Int, List<Int>>
+}
+
+const NAMES: Array<String, 2> = ["first", "second"]
+
+fn note(n: Int) -> Note {
+    if n % 3 == 0 { return Note.None }
+    if n % 3 == 1 { return Note.Words(["w${n}", "constant"]) }
+    return Note.Both("b${n}", ["k${n}": n, "constant": 1])
+}
+
+fn show(note: Note) -> String {
+    return match note {
+        None => "-"
+        Words(all) => all.join("+")
+        Both(text, map) => "${text}(${map.keys().join(",")})"
+    }
+}
+
+fn describe(page: Page) -> String {
+    var text = "${page.name}: ${page.lines.join(" ")} |"
+    for name, notes in page.notes {
+        text = "${text} ${name}="
+        for one in notes { text = "${text}${show(one)};" }
+    }
+    for cell in page.grid { text = "${text} ${cell}" }
+    for key, counts in page.counts {
+        var sum = 0
+        for count in counts { sum += count }
+        text = "${text} ${key}:${counts.len()}/${sum}"
+    }
+    return text
+}
+
+fn empty(name: String) -> Page {
+    return Page { name: name, lines: [], notes: [:], grid: ["a", "b", "c"], counts: [:] }
+}
+
+// Changes one that somebody else has made, in all ways that there are.
+fn change(page: take Page, n: Int) -> Page {
+    var page = page
+    page.lines.push("line ${n}")
+    page.lines.push("constant")
+    page.lines.insert(0, "top${n}")
+    page.lines[page.lines.len() / 2] = NAMES[n % 2]
+    if page.lines.len() > 6 { page.lines.remove(1) }
+    page.grid[n % 3] = "g${n}"
+    let key = "note${n % 4}"
+    var notes = match page.notes.get(key) { Some(found) => copy(found), None => [] }
+    notes.push(note(n))
+    page.notes[key] = notes
+    if n % 5 == 4 { page.notes.remove("note0") }
+    var counts = match page.counts.get(n % 2) { Some(found) => copy(found), None => [] }
+    counts.push(n)
+    page.counts[n % 2] = counts
+    page.counts[n + 10] = [n, n]
+    page.lines.sort()
+    return page
+}
+
+// The only page goes through this channel for each change.
+fn worker(pages: Channel<Page>, from: Int) {
+    for i in 0..4 {
+        match pages.receive() {
+            Some(page) => pages.send(change(page, from + i))
+            None => return
+        }
+    }
+}
+
+// Keeps what it has got, and changes its own.
+fn keeper(page: Page, n: Int) -> Page {
+    let before = describe(page)
+    let changed = change(copy(page), n)
+    assert(describe(page) == before)
+    return changed
+}
+
+fn relay(from: Channel<List<Page>>, to: Channel<List<Page>>) {
+    for pages in from {
+        var pages = pages
+        let first = copy(pages[0])
+        pages.push(change(first, pages.len()))
+        pages[0].name = "${pages[0].name}'"
+        to.send(pages)
+    }
+    to.close()
+}
+
+fn main() {
+    // One that wanders.
+    let pages: Channel<Page> = Channel.new(1)
+    pages.send(empty("wanders"))
+    scope { for i in 0..5 { spawn worker(pages, i * 4) } }
+    var last = empty("nothing")
+    match pages.receive() { Some(page) => last = page, None => {} }
+    print(last.lines.len())
+    print(last.counts.len())
+
+    // Several have the same one, and each changes it.
+    let shared = change(change(empty("shared"), 1), 2)
+    scope {
+        var all: List<Task<Page>> = []
+        for i in 0..4 { all.push(spawn keeper(shared, i)) }
+        for page in all.wait_all() { print(describe(page)) }
+    }
+    print(describe(shared))
+
+    // A List that gets longer at each stop.
+    let first: Channel<List<Page>> = Channel.new(1)
+    let second: Channel<List<Page>> = Channel.new(1)
+    let third: Channel<List<Page>> = Channel.new(1)
+    scope {
+        spawn relay(first, second)
+        spawn relay(second, third)
+        let mine = [change(empty("mine"), 7)]
+        first.send(copy(mine))
+        first.send(copy(mine))
+        first.close()
+        for pages in third {
+            for page in pages { print(describe(page)) }
+        }
+        print(describe(mine[0]))
+    }
+    // expect: 42
+    // expect: 22
+    // expect: shared: constant constant first first line 0 second top0 top2 | note1=w1+constant; note2=b2(k2,constant); note0=-; g0 g1 g2 1:1/1 11:2/2 0:2/2 12:2/4 10:2/0
+    // expect: shared: constant constant first line 1 second second top1 top2 | note1=w1+constant;w1+constant; note2=b2(k2,constant); a g1 g2 1:2/2 11:2/2 0:1/2 12:2/4
+    // expect: shared: constant constant first first line 2 second top2 top2 | note1=w1+constant; note2=b2(k2,constant);b2(k2,constant); a g1 g2 1:1/1 11:2/2 0:2/4 12:2/4
+    // expect: shared: constant constant first line 3 second second top2 top3 | note1=w1+constant; note2=b2(k2,constant); note3=-; g3 g1 g2 1:2/4 11:2/2 0:1/2 12:2/4 13:2/6
+    // expect: shared: constant constant first line 2 second top2 | note1=w1+constant; note2=b2(k2,constant); a g1 g2 1:1/1 11:2/2 0:1/2 12:2/4
+    // expect: mine'': constant second top7 | note3=w7+constant; a g7 c 1:1/7 17:2/14
+    // expect: mine: constant constant line 1 second second top1 | note3=w7+constant; note1=w1+constant; a g1 c 1:2/8 17:2/14 11:2/2
+    // expect: mine': constant constant first line 2 second top2 | note3=w7+constant; note2=b2(k2,constant); a g7 g2 1:1/7 17:2/14 0:1/2 12:2/4
+    // expect: mine'': constant second top7 | note3=w7+constant; a g7 c 1:1/7 17:2/14
+    // expect: mine: constant constant line 1 second second top1 | note3=w7+constant; note1=w1+constant; a g1 c 1:2/8 17:2/14 11:2/2
+    // expect: mine': constant constant first line 2 second top2 | note3=w7+constant; note2=b2(k2,constant); a g7 g2 1:1/7 17:2/14 0:1/2 12:2/4
+    // expect: mine: constant second top7 | note3=w7+constant; a g7 c 1:1/7 17:2/14
+}

@@ -718,6 +718,9 @@ with any seed, as both requests come at the same moment, and the second one with
 **The name is cns-lang, and Common Sense in full.** It started as Common Sense only. But that is an everyday phrase, so a search finds everything else first. `cns-lang` is easy to find,
 and has the command `cns` and the ending `.cns` in it. Without the hyphen, it would read as slang.
 
+**Only what goes to another task is counted with the slow instructions.** Several cores can count at the same moment, and that takes up to 4 times as long if it is done for everything. A program without tasks has not become slower
+at all. The price is that sending something means looking at all that is in it, once.
+
 ## Next, in order
 
 The [roadmap](roadmap.md) has the goals and the order. The first step for [native programs](native.md) showed that they
@@ -732,4 +735,4 @@ folders, errors of another type, more ways to choose, more for Lists, and small 
 try it. 0.5 has started with constants, as the size of an array will be one, with functions as values, and with small numbers, `Float32` and
 operations on bits. `Bytes` came next, for files, HTTP and databases, and then arrays, and structs whose layout in memory is fixed. Now native
 programs can call C, and `examples/blocks` is a small game in a window. Raw memory is there too, and the VM checks each access to it. Programs without a system start
-in QEMU, and `examples/tiny` is a small kernel. With that, 0.5 is done.
+in QEMU, and `examples/tiny` is a small kernel. With that, 0.5 is done. 0.6 has started with [several cores](cores.md#steps).

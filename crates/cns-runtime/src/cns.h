@@ -4,7 +4,7 @@
 
    A String, List or Map counts how many places refer to it, and is freed with the last one.
    Whoever changes a List or Map makes a copy first if there are others. So programs cannot tell
-   that it is shared, as in the VM.
+   that it is shared, as in the VM. There is more about that at `cns_count_up`.
 
    An error can end only the request that a task works for, while the program goes on. Then the calls
    of the task end where they are, as with an exception in C++, and each variable with CNS_HELD frees
@@ -71,6 +71,7 @@ extern char *cns_limit;
 
 /* A String. Bytes are the same, but nobody asks for characters. */
 typedef struct {
+    /* See `cns_count_up`. */
     int64_t refs;
     /* In bytes. */
     int64_t size;
@@ -173,16 +174,71 @@ static inline void *cns_resize(void *object, size_t from, size_t to) {
 }
 #endif
 
-/* Strings. Those in the source start with a reference that is never given back, and so are
-   never freed. */
+/* Counting references. As long as only one task has an object, `refs` is how many there are. Before
+   another one gets it, it is marked, with all that is in it: from then on, `refs` is less than 0, and
+   several tasks can count at the same moment. That takes much longer, so it is only done for these.
+
+   What is in the source belongs to all tasks from the start, and is never freed or written.
+
+   The C of a program without tasks defines CNS_ONE_TASK. Nothing is ever marked there, so it can count
+   without looking. What is in the source has so many references that they never run out. */
+#ifdef CNS_ONE_TASK
+#define CNS_FIXED (INT64_C(1) << 62)
+#define CNS_CONSTANT static
+#else
+/* Far enough from the lowest one that 1 less still fits. */
+#define CNS_FIXED (INT64_MIN / 2)
+#define CNS_CONSTANT static const
+#endif
+
+static __attribute__((noinline, cold, unused)) void cns_count_up_marked(int64_t *refs) {
+    if (__atomic_load_n(refs, __ATOMIC_RELAXED) != CNS_FIXED) __atomic_fetch_sub(refs, 1, __ATOMIC_RELAXED);
+}
+
+/* Gives whether that was the last one. Then all that the others did with the object has happened before
+   this. */
+static __attribute__((noinline, cold, unused)) bool cns_count_down_marked(int64_t *refs) {
+    int64_t now = __atomic_load_n(refs, __ATOMIC_ACQUIRE);
+    if (now == CNS_FIXED) return false;
+    /* If this is the only one, nobody else can make another one now. */
+    return now == -1 || __atomic_add_fetch(refs, 1, __ATOMIC_ACQ_REL) == 0;
+}
+
+/* These two calculate first, as the processor then knows the sign already. */
+
+static inline void cns_count_up(int64_t *refs) {
+#ifdef CNS_ONE_TASK
+    ++*refs;
+#else
+    int64_t count = *refs + 1;
+    if (cns_rare(count <= 0))
+        cns_count_up_marked(refs);
+    else
+        *refs = count;
+#endif
+}
+
+/* Gives whether that was the last one. */
+static inline bool cns_count_down(int64_t *refs) {
+#ifdef CNS_ONE_TASK
+    return --*refs == 0;
+#else
+    int64_t count = *refs - 1;
+    if (cns_rare(count <= 0)) return count == 0 || cns_count_down_marked(refs);
+    *refs = count;
+    return false;
+#endif
+}
+
+/* Strings. */
 
 static inline cns_text *cns_share_text(cns_text *text) {
-    text->refs++;
+    cns_count_up(&text->refs);
     return text;
 }
 
 static inline void cns_drop_text(cns_text *text) {
-    if (text && --text->refs == 0) cns_free(text, sizeof(cns_text) + text->size);
+    if (text && cns_count_down(&text->refs)) cns_free(text, sizeof(cns_text) + text->size);
 }
 
 static inline bool cns_same_text(const cns_text *a, const cns_text *b) {
@@ -216,6 +272,8 @@ typedef struct cns_kind {
     /* Count all objects in the elements up or down. Missing if there are none. */
     void (*share)(cns_list *);
     void (*drop)(cns_list *);
+    /* Marks them, see `cns_mark`. Also missing if all that is in it is marked anyway. */
+    void (*mark)(cns_list *);
     /* Whether there are other Lists or Maps in it. */
     bool nests;
     enum { CNS_LIST, CNS_MAP, CNS_TASK, CNS_CHANNEL, CNS_LINK } form;
@@ -227,12 +285,43 @@ void cns_free_list(cns_list *list);
 cns_list *cns_list_for(const cns_kind *kind, int64_t size);
 
 static inline void *cns_share(void *list) {
-    ((cns_list *)list)->refs++;
+    cns_count_up(&((cns_list *)list)->refs);
     return list;
 }
 
 static inline void cns_drop(void *list) {
-    if (list && --((cns_list *)list)->refs == 0) cns_free_list(list);
+    if (list && cns_count_down(&((cns_list *)list)->refs)) cns_free_list(list);
+}
+
+/* To be called before another task gets an object, and before anything is put into a marked one. So
+   all that is in a marked object is marked too. */
+void cns_mark_list(cns_list *list);
+
+static inline void cns_mark(void *list) {
+    if (((cns_list *)list)->refs > 0) cns_mark_list(list);
+}
+
+#ifdef CNS_WATCH
+/* While this is true, it is only looked whether they are. */
+extern bool cns_must_be_marked;
+_Noreturn void cns_not_marked(void);
+/* Looks whether an object is marked that has come from another task. */
+#define CNS_CAME(mark)              \
+    do {                            \
+        cns_must_be_marked = true;  \
+        mark;                       \
+        cns_must_be_marked = false; \
+    } while (0)
+#else
+enum { cns_must_be_marked = false };
+#define cns_not_marked()
+#define CNS_CAME(mark)
+#endif
+
+static inline void cns_mark_text(cns_text *text) {
+    if (text->refs <= 0) return;
+    if (cns_must_be_marked) cns_not_marked();
+    text->refs = -text->refs;
 }
 
 /* For variables: what is in one is freed when it is no longer there, whatever the reason. Whoever
@@ -266,15 +355,37 @@ static __attribute__((noinline, unused)) cns_list *cns_copy(cns_list *list, int6
     copy->refs = 1;
     copy->room = room;
     if (copy->kind->share) copy->kind->share(copy);
-    /* There are others, so this is not the last one. */
-    list->refs--;
+    /* There were others, but if it is marked, they can be gone by now. */
+    if (cns_count_down(&list->refs)) cns_free_list(list);
     return copy;
+}
+
+/* How many changes of marked Lists and Maps there were. */
+extern int64_t cns_marked_changes;
+
+/* Whether nobody else has this List or Map, if `refs` is not 1.
+
+   One that is marked could then count as before. But when it is sent again, somebody has to look at
+   all that is in it. A large Map that goes through a Channel for each change must not cost that each
+   time. So this only happens after as many changes as it has elements. */
+static __attribute__((unused)) bool cns_is_alone(cns_list *list) {
+    if (__atomic_load_n(&list->refs, __ATOMIC_ACQUIRE) != -1) return false;
+    if (!list->kind->mark || ++cns_marked_changes > list->size) {
+        list->refs = 1;
+        cns_marked_changes = 0;
+    }
+    return true;
+}
+
+static __attribute__((noinline, unused)) cns_list *cns_own_far(cns_list *list) {
+    return cns_is_alone(list) ? list : cns_copy(list, list->size);
 }
 
 /* Makes room for more elements, and a copy if it is shared. */
 static __attribute__((noinline, unused)) cns_list *cns_grow(cns_list *list) {
     int64_t room = list->size < 2 ? 4 : 2 * list->size;
-    if (list->refs > 1) return cns_copy(list, room);
+    if (list->refs != 1 && !cns_is_alone(list)) return cns_copy(list, room);
+    if (list->size < list->room) return list;
     list = cns_resize(list, cns_list_size(list->kind, list->room), cns_list_size(list->kind, room));
     list->room = room;
     return list;
@@ -284,16 +395,16 @@ static __attribute__((noinline, unused)) cns_list *cns_grow(cns_list *list) {
    there is something to do, as this is in the shortest loops. */
 #define cns_own(list, place)                                       \
     do {                                                           \
-        if (cns_rare(list->head.refs > 1)) {                       \
+        if (cns_rare(list->head.refs != 1)) {                      \
             frame.at = place;                                      \
-            list = (void *)cns_copy(&list->head, list->head.size); \
+            list = (void *)cns_own_far(&list->head);               \
         }                                                          \
     } while (0)
 
 /* The same, with memory for one more element. */
 #define cns_make_room(list, place)                                                  \
     do {                                                                            \
-        if (cns_rare(list->head.refs > 1 || list->head.size == list->head.room)) { \
+        if (cns_rare(list->head.refs != 1 || list->head.size == list->head.room)) { \
             frame.at = place;                                                       \
             list = (void *)cns_grow(&list->head);                                   \
         }                                                                           \
@@ -385,12 +496,14 @@ cns_map *cns_add_entry(cns_map *map, cns_key key, uint32_t hash);
 cns_map *cns_remove_entry(cns_map *map, int64_t at);
 /* A new Map with these entries, and memory for `room`. All positions stay the same. */
 cns_map *cns_copy_map(cns_map *map, int64_t room);
+/* A Map that nobody else has. */
+cns_map *cns_own_map_far(cns_map *map);
 
 #define cns_own_map(owned, place)                                          \
     do {                                                                   \
-        if (cns_rare(owned->head.refs > 1)) {                              \
+        if (cns_rare(owned->head.refs != 1)) {                             \
             frame.at = place;                                              \
-            owned = (void *)cns_copy_map(&owned->map, owned->head.room);   \
+            owned = (void *)cns_own_map_far(&owned->map);                  \
         }                                                                  \
     } while (0)
 

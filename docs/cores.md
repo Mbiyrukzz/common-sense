@@ -75,7 +75,10 @@ they are slow. So there are three kinds:
 | It was sent, given to `spawn`, or is the result of a task | with the safe instructions | marked when it leaves, with all that is in it |
 | It is in the source, as `"tea"` | not at all | it is never freed |
 
-If only one task has a marked List again and wants to change it, it is not copied, and counts as before from then on.
+If only one task has a marked List again and wants to change it, it is not copied. It stays marked at first, and so does all that is put into it: a large Map that keeps the state of a program often goes
+through a channel for each change, and looking at everything in it each time would be slow. After as many changes as it has elements, it counts as before again.
+
+A program without tasks has nothing to mark, so it does not even look whether something is.
 
 **The limit for memory** is divided. Each core takes a piece of what is left, and a new one when that is used up. So [R0010](language.md#stopping) can come earlier than today, by at most 1 MB for each core.
 
@@ -83,6 +86,9 @@ If only one task has a marked List again and wants to change it, it is not copie
 and nothing after it.
 
 **Files and databases.** Calls for files happen one after another, so nobody sees half of what somebody else writes. Tasks that do something else go on meanwhile, which they cannot today. SQLite still answers one query at a time for the whole program. PostgreSQL and MySQL already work on several queries at once.
+
+**Looking at something does not count.** If a function only reads an element of a List, or gets a String and only looks at it, the List or whoever called stays the owner. So there is nothing to count. That makes all programs faster. And
+without it, several cores would be useless for data that they share: each look at a String would change its count, and only one core at a time can do that.
 
 ## What I measured
 
@@ -96,6 +102,22 @@ Counting, compared with today. The programs have one task, so this is only what 
 | Reading and writing JSON | 34% longer | 4% longer |
 | Counting words | the same | the same |
 | Multiplying matrices | 65% longer | the same |
+
+Since then, the first step is built, and shows what it really costs:
+
+| | More than before |
+|---|---|
+| Programs without tasks | none at all |
+| A service that answers with a little JSON | 0.8 µs of 12, in the thread of the tasks |
+| 200 tasks that change a Map with 5,000 entries, one after another, and 50 that look through the same 1,000 Strings | 58% more instructions, which take 2.2 times as long |
+
+Nearly all of the last line comes from the 50 tasks. I had not thought of that in the design. On its own, with 8 million looks at 1,000 Strings, it looks like this:
+
+| | One core | All cores |
+|---|---|---|
+| Each look counts as before | 14 ms | would be wrong |
+| Each look counts with the safe instructions | 113 ms | 87 ms |
+| Looking does not count | 13 ms | 7 ms |
 
 The queue, in a small model in C with the same stacks:
 
@@ -138,10 +160,11 @@ This is the most dangerous change so far. A mistake here shows once in a million
 
 Each is finished with its tests and a part in the language reference before the next one starts.
 
-1. **Counting that several cores can share.** Everything still runs on one. *Test:* all native programs do the same as before, and none takes over 5% longer.
-2. **Tasks and channels on all cores,** and C and raw memory on one of them. *Test:* what is under [How to trust it](#how-to-trust-it). The primes above take at most 60% of the time on this laptop.
-3. **HTTP, databases, files and the input.** *Test:* the tests of the server, the client and all databases pass with all cores. An error in a request still ends only that one.
-4. **The network in several threads,** if step 3 shows that it is the limit. *Test:* a service that only answers with a little JSON answers more requests than now.
+1. **Counting that several cores can share.** Everything still runs on one. *Done.* *Test:* all native programs do the same as before. Those without tasks are as fast as before. In tests, they look whether all that another task gets is marked. I planted 15 mistakes in how it counts, and the tests notice all of them.
+2. **Looking without counting.** This was not in the first version of this document, see [What I measured](#what-i-measured). *Test:* random programs do the same as in the VM, and nothing is used after it was freed. The 50 tasks above are as fast as before the first step.
+3. **Tasks and channels on all cores,** and C and raw memory on one of them. *Test:* what is under [How to trust it](#how-to-trust-it). The primes above take at most 60% of the time on this laptop.
+4. **HTTP, databases, files and the input.** *Test:* the tests of the server, the client and all databases pass with all cores. An error in a request still ends only that one.
+5. **The network in several threads,** if step 4 shows that it is the limit. *Test:* a service that only answers with a little JSON answers more requests than now.
 
 ## Not known yet
 
