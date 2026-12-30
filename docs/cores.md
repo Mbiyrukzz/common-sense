@@ -1,0 +1,150 @@
+# Several cores
+
+*Status: approved. The [steps](#steps) say what is implemented.*
+
+A native program runs its tasks on one core, however many the computer has. Version 0.6 of the [roadmap](roadmap.md#06-more-systems-and-all-cores) begins with the
+others. This document says what changes for programs, how it works, and in which order to build it. [Choices](#choices) gives the reasons.
+
+## For whoever writes programs
+
+There is no new word, and nothing to turn on. This program counts primes in 100 tasks, and would use all cores as it is:
+
+```
+fn count(from: Int, to: Int) -> Int {
+    var found = 0
+    for number in from..to { if is_prime(number) { found += 1 } }
+    return found
+}
+
+fn main() {
+    scope {
+        var parts: List<Task<Int>> = []
+        for i in 0..100 { parts.push(spawn count(i * 10_000, (i + 1) * 10_000)) }
+        var sum = 0
+        for found in parts.wait_all() { sum += found }
+        print("${sum} primes")
+    }
+}
+```
+
+- **Tasks share nothing that changes.** That is so today, and it is why no new rules are needed: there is nothing that two of them could change at the same moment.
+- **Only native programs do this.** `cns run`, `cns test` and `--seeds` still give one task after another its turn. So each run can be repeated, as before.
+- **`--seeds` still finds what can happen.** Tasks only notice each other where they meet: at the start and end of a task, at a channel, a file or a database, and when they print. Between
+  two such points, nobody can tell who was faster. So whatever happens on four cores is also an order in which they could have taken turns, and the seeds try those.
+- **The order can differ from one run to the next.** If two tasks print, either can be first. Today, a native program always has the order of `cns run`. If it relies on
+  that, it has a mistake, which `--seeds` can find now, and which would then also show in real runs.
+- **A single task does not get faster.** What takes long has to be divided into several.
+- What `cancel()` and the end of a `scope` promise stays: after that, the tasks are gone, and so is all that they held.
+
+A program that should have one core can get it from the system, as with `taskset -c 0 ./game` on Linux.
+
+### C and raw memory
+
+Few libraries in C expect that two cores call them at the same moment. And with [raw memory](language.md#raw-memory), two tasks can very well change the same place. So for these, everything stays as it is:
+
+**All tasks that can get to C or raw memory take turns on one core.** The others run next to them on the rest. Nobody has to say which ones those are: the compiler knows from the
+[effects](effects.md) of each function, and `cns effects` shows why. In a game, the first task calls SDL and draws, while others that only calculate have the other cores.
+
+A [program without a system](language.md#programs-without-a-system) keeps one core. It would have to start the others by itself.
+
+### What a service gains
+
+This depends on what it does. I measured how long each thread of a native service works for a request:
+
+| | The tasks | The thread for the network |
+|---|---|---|
+| Answers with a little JSON | 11 µs | 43 µs |
+| Also calculates 100,000 rounds of a loop | 552 µs | 58 µs |
+
+So with four real cores, I expect the second one to answer about three times as many requests. The first one gains nothing, as its limit is the network. That needs a [step of its own](#steps).
+
+## How it works
+
+**One queue for all cores.** Each core has a thread. It takes the next task from the queue, and goes on with it until that has to wait or its turn is over, as today. What decides about tasks, channels and
+time is still the same code, behind a lock. So everything that tasks do with each other happens one after another, and only what they calculate happens at the same time.
+
+**A thread only wakes another one if there is more to do than it can do itself.** If a task sends something and then waits, the one that receives it goes on in the same thread. Without this rule, sending a number back and
+forth took 3 times as long.
+
+**What goes to another task is marked.** A String, List or Map counts who has it. If two cores do so at the same moment, a count can be wrong, and then memory is freed too early. There are instructions that are safe, but
+they are slow. So there are three kinds:
+
+| | Counted | |
+|---|---|---|
+| It has never left its task | as today | nearly everything |
+| It was sent, given to `spawn`, or is the result of a task | with the safe instructions | marked when it leaves, with all that is in it |
+| It is in the source, as `"tea"` | not at all | it is never freed |
+
+If only one task has a marked List again and wants to change it, it is not copied, and counts as before from then on.
+
+**The limit for memory** is divided. Each core takes a piece of what is left, and a new one when that is used up. So [R0010](language.md#stopping) can come earlier than today, by at most 1 MB for each core.
+
+**Stopping a task that runs on another core** takes until the end of its turn, which is at most 1,000 steps, as it does not look before that. Whoever stops it waits that long. An error that stops the program does not wait: the first one is reported,
+and nothing after it.
+
+**Files and databases.** Calls for files happen one after another, so nobody sees half of what somebody else writes. Tasks that do something else go on meanwhile, which they cannot today. SQLite still answers one query at a time for the whole program. PostgreSQL and MySQL already work on several queries at once.
+
+## What I measured
+
+All of this is on a laptop with two cores, each of which can work on two things at once. So twice as fast is about what one can expect.
+
+Counting, compared with today. The programs have one task, so this is only what it costs:
+
+| | Safe instructions everywhere | Marked |
+|---|---|---|
+| Lists of structs with Strings, through many functions | 3.8 times as long | the same |
+| Reading and writing JSON | 34% longer | 4% longer |
+| Counting words | the same | the same |
+| Multiplying matrices | 65% longer | the same |
+
+The queue, in a small model in C with the same stacks:
+
+| | One core | All cores |
+|---|---|---|
+| 16 tasks that calculate | 582 ms | 277 ms |
+| 20,000 tasks of 50 µs | 1,169 ms | 531 ms |
+| 100,000 tasks of 5 µs | 577 ms | 334 ms |
+| 1,000,000 tasks that do nothing | 87 ms | 211 ms |
+| A million numbers there and back, through channels | 85 ms | 132 ms |
+
+So tasks that do next to nothing get slower, by about 0.1 µs each. It pays from a few microseconds of work on.
+
+## Choices
+
+**One queue, and not one for each core.** With their own, cores have to take tasks from each other when they run out, and it is much harder to say that nothing is lost. The numbers above
+show that one is enough for four. With many more cores, it may not be. That can be changed later without anybody noticing.
+
+**The VM keeps one core.** It is there to try things out and to find mistakes, and for that, a run has to be repeatable. And it is written without `unsafe`, so all of its counts would have to be the slow kind.
+Whoever wants speed gets more from `--native` than from any number of cores.
+
+**Nothing to turn on.** An option would mean that nobody has it on, or that programs depend on it. As the rules of the language already allow any order, no correct program can tell.
+
+**Marking, and not copying.** In Erlang, each message is copied. Then tasks share nothing at all, but sending a List with a million elements takes milliseconds each time. Marking also has to look at each of them, but
+only once.
+
+**C stays on one core, without a way to change that.** Some libraries do allow several. But a mistake there cannot be found with `--seeds`, as C does not run in the VM. If somebody needs it,
+it could be a word in the declaration, next to `extern`.
+
+## How to trust it
+
+This is the most dangerous change so far. A mistake here shows once in a million runs, and then somewhere else. So:
+
+- With one core, everything has to do the same as before. All tests of native programs run like that too.
+- GCC can watch each access to memory and report if two cores use the same place without a lock (`-fsanitize=thread`). Random programs with tasks and channels run like that.
+- The programs that count each object run with all cores, and nothing may be left at the end.
+- Tests stop tasks at any moment while they run on another core.
+
+## Steps
+
+Each is finished with its tests and a part in the language reference before the next one starts.
+
+1. **Counting that several cores can share.** Everything still runs on one. *Test:* all native programs do the same as before, and none takes over 5% longer.
+2. **Tasks and channels on all cores,** and C and raw memory on one of them. *Test:* what is under [How to trust it](#how-to-trust-it). The primes above take at most 60% of the time on this laptop.
+3. **HTTP, databases, files and the input.** *Test:* the tests of the server, the client and all databases pass with all cores. An error in a request still ends only that one.
+4. **The network in several threads,** if step 3 shows that it is the limit. *Test:* a service that only answers with a little JSON answers more requests than now.
+
+## Not known yet
+
+- How it does with 8 or more cores. I can only try four, of which two are real.
+- How fast it is on ARM. Its cores see what others write in another order, which an emulator does not always show.
+- Whether SQLite should answer several queries at once. It can, if each has its own connection.
