@@ -136,7 +136,7 @@ A change to the game shows in less than a second.
 
 1. [Several cores](cores.md). As tasks share nothing that changes, they can run at the same time without new rules for programs. The design says
    what that costs, and has the steps. *Done.*
-2. Building for another system than one's own.
+2. [Building for another system](other-systems.md) than one's own.
 3. Windows and Android. Android TV comes with that.
 4. TVs that only run web apps, by way of WebAssembly. Samsung supports it since 2020. For LG, it has to be tried out.
 
