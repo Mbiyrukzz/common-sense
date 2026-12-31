@@ -1,0 +1,218 @@
+# Windows, Android and TVs
+
+*Status: approved. The [steps](#steps) say what is implemented.*
+
+`cns` can already [build for another system](other-systems.md), as long as that is Linux or macOS. Version 0.6 of the [roadmap](roadmap.md#06-more-systems-and-all-cores) wants more: the game in `examples/blocks` runs on Windows, a phone and a TV,
+from the same source.
+
+This document says what one gets there, how it works, and in which order to build it. The parts that could fail were [tried out](#what-i-tried) first, with small programs that do not belong to `cns`. [Choices](#choices) gives the reasons.
+
+## For whoever writes programs
+
+```
+$ cns build --native --for windows-x86_64
+wrote blocks.exe
+wrote SDL3.dll
+$ cns build --native --for android-arm64
+wrote blocks.apk
+$ cns build --native --for web
+wrote blocks-web/index.html
+```
+
+| `--for` | Makes | Runs on |
+|---|---|---|
+| `windows-x86_64` | a program | Windows 10 and later, with a processor by Intel or AMD |
+| `android-arm64` | an app | phones, tablets and TVs with Android 10 or later and a system of 64 bits |
+| `web` | a folder with a page | browsers, and TVs that only run web apps: those by Samsung since 2020, and maybe those by LG |
+
+- **It only needs Zig,** as for the other systems. That is one download of 57 MB. There is nothing to install by Microsoft or Google, and no Java.
+- **The source does not change,** and a program does the same there as here. What a browser does not have is [below](#what-is-not-there).
+- **`cns test` and `cns run` stay as they are.** They are for this computer.
+
+### Programs and apps
+
+An app has a name, an icon and a window. A few lines in `common.toml` make one out of a program:
+
+```
+[app]
+title = "Blocks"
+id = "org.example.blocks"
+icon = "icon.png"
+```
+
+| | Without `[app]` | With it |
+|---|---|---|
+| Windows | a program for the console, as on Linux | It has the icon and opens no console. If an error ends it, a small window says so |
+| Android | a program that `adb shell` can start, for trying things out | an app that one can install |
+| `web` | a page | also what TVs by Samsung and LG have to know about an app |
+
+On Linux and macOS, `[app]` changes nothing. What an app prints is in the log of Android, or in the console of the browser. In a browser, an error is on the page as well, as a TV has no console.
+
+On Android, an app has to ask for what it may do. `cns` knows from the [effects](effects.md) whether a program uses the network, so nobody has to write that down.
+
+### Libraries in C
+
+`--libraries` names a folder with them, [as before](other-systems.md#libraries-in-c). But [SDL](https://www.libsdl.org) comes with `cns` for these three, as none of them has packages from which one could take it. A game needs nothing else.
+
+For `web`, a library is a file in JavaScript. For `extern "SDL3"`, this is `SDL3.js`, with functions that have the same names as in C. The one that comes with `cns` has what a game such as ours needs: a window, keys, touches, coloured
+boxes and letters. Whoever needs more can add it, or write such a file for another library.
+
+### Keys, touches and remote controls
+
+A phone has no keys, and a TV only has a few. SDL reports all of them, but only the game knows what they should do. So this comes into `examples/blocks`:
+
+| | |
+|---|---|
+| A finger | A tap turns the piece. To the side moves it, down makes it faster, and a quick swipe down drops it |
+| The remote control | The arrows do the same as on a keyboard, and OK drops the piece |
+| The Back key of a phone or a TV | ends the game |
+
+### Passing it on
+
+- **Windows:** both files together, for example in a zip file. Windows warns about programs by authors that it does not know.
+- **Android:** whoever gets the `.apk` file can tap on it, and has to allow that once. Google has begun to ask for more: [authors have to register](https://developer.android.com/developer-verification), also for apps that are not in its shop. That is
+  so in four countries since September 2026, and will be everywhere in 2027. Putting an app on one's own phone with `adb` stays possible without that.
+- **Web:** the folder can go to any place for websites, or be opened from the disk. So one can try a game with a link, also on a phone.
+- **TVs by Samsung and LG:** both have tools that put such a folder on one's own TV, and both ask for an account.
+
+The shops are not a part of this. Google's wants another kind of file, and all of them check what they take.
+
+### What is not there
+
+- **In a browser, there are no files, no databases and no HTTP.** The effects of a program say whether it uses them. So `--for web` can say so when it builds the program, and where that is. Requests to a server could come later, as browsers can do that.
+- **Tasks in a browser take turns on one core,** as with `cns run`. And a turn only ends where a task waits. If one calculates for a second without waiting, the page stands still for a second.
+- **Files that belong to a program,** such as pictures and sounds. On Linux, they are next to it. On a phone or in a browser, there is no such place. This needs a way of its own, for all systems.
+- **Android with 32 bits,** which some TVs still have.
+- **Sound in a browser,** until somebody adds it to `SDL3.js`.
+
+Nobody types into a page, so `Input.line()` gives `None` there, as in a test. `Env.args()` has what comes after the `?` in its address.
+
+## How it works
+
+The C that `cns` writes stays the same for all systems, and Zig compiles it. Our library is one more file for each system in the folder `systems`. What is new is different for each of the three.
+
+### Web
+
+[WebAssembly](https://webassembly.org) is code for a processor that only exists in browsers. All of the program is in one file of the page, as text. So the page does not have to load anything, and also works from the disk, which is how TVs start an app.
+
+**A program must not wait there.** As long as it runs, the page stands still. So it has to return, and the page calls it again later. On other systems, a task that waits stays on its stack, and another one goes on with its own. But in a browser,
+nobody can change from one stack to another.
+
+Only few functions can wait, and the compiler knows which. In the game, these are 3 of 55. They get a second way out, and a second way in:
+
+```c
+again14:;
+    if (cns_sleep(cns_me, v31)) goto stopped;
+    if (cns_pausing) { at = 14; goto pause; }    // puts the variables away, and returns
+```
+
+Each of them puts its variables into a list that belongs to the task, and returns, until nothing is left on the stack. When the time has come, the first one is called again. Each takes its variables back, jumps to where it was, and calls the
+next one. For the program, it looks as if it had only waited.
+
+So a task needs no stack there. If it is stopped, it comes back in the same way, and then frees what it holds as everywhere else. On other systems, nothing of this is in a program.
+
+**Old browsers.** A TV mostly keeps the browser that it was sold with. So a program only uses what the first version of WebAssembly had. An `Int` becomes a number of JavaScript, as TVs from before 2022 cannot pass on 64 bits. That is exact up
+to 2^53, and a larger one stops the program.
+
+**TVs.** With `[app]`, the folder also has a `config.xml` for Samsung and an `appinfo.json` for LG. Their tools do the rest.
+
+### Android
+
+**The compiler.** Zig knows Android, but has none of its headers and libraries. Google has them in [a package of 739 MB](https://developer.android.com/ndk/downloads). Of this, 3 MB are enough: the headers for C, lists of what is in four
+libraries of the system, and two small helpers. They are open source, so they can come with `cns`.
+
+**The app** is a zip file: a description, the icon, the program as `libmain.so`, SDL, and a signature. `cns` writes it itself. The first app makes a key, and `cns` says where that is. Android only takes a newer version of an app if it is signed
+with the same one. So keep a copy before you give an app to others.
+
+**The window** comes from SDL. Android starts every app in Java, so SDL has a small part in Java that starts the program. Both parts have to be from the same version. That is the other reason why SDL comes with `cns`. If somebody leaves the app, SDL lets the program wait until they are back.
+
+**Calls to C.** Java compares the address of a call with the end of its thread's stack. If it is below that, Java [refuses the call](https://android.googlesource.com/platform/art/+/refs/heads/main/runtime/art_method.cc), as if there were no room left.
+The stacks of our tasks can be there, and SDL calls Java for some things. So for a call to C, a task changes to the thread's own stack. Nobody else can be there: [one thread](cores.md#c-and-raw-memory) runs all tasks that can get to C, and none of them can wait in the
+middle of C.
+
+**Files and certificates.** An app has a folder of its own, and starts in it. So a program writes its files as elsewhere, and nobody else sees them. The certificates that the system trusts are in another place than on Linux, and our library looks there.
+
+### Windows
+
+All C that `cns` writes compiles for Windows as it is. Two parts of what is the same for all programs have to be written:
+
+**The stacks of tasks.** Windows notes for each thread where its stack is, and looks there when it needs more memory and when an error ends calls. So whoever changes from one task to another has to change these notes too. Then Windows gives a
+task memory as its stack grows, and many tasks need as little as elsewhere.
+
+**What comes from outside:** Ctrl-C and a console that is closed end a service in order, as on Linux.
+
+Rust's own library knows the rest, such as names of files and arguments, which have another form there. `/` between folders works.
+
+## What I tried
+
+There was no phone, no TV and no Windows here. And without the parts of Rust for these systems, a few functions in C stood for our library.
+
+**The game runs in a browser.** From the same source, with changes in the C of 3 functions, it has 42 KB, and `SDL3.js` has 60 lines. In Firefox, it prints the same as on Linux, and the pictures are the same except for the letters, which are the browser's own. A picture takes about 1 ms. As one page of 64 KB, it also runs in Chrome, and takes touches.
+
+**A program with tasks, a channel and `cancel` does the same** as `cns run`, in Node. Nothing is left at the end. A task that waits keeps 144 bytes at most.
+
+**Speed,** in ms, on this laptop:
+
+| | Native | WebAssembly, in Node 22 | `cns run` |
+|---|---|---|---|
+| `bodies` | 6 | 18 | 147 |
+| `fib` | 78 | 170 | 1,013 |
+| `matrix` | 19 | 33 | 320 |
+| `particles` | 25 | 78 | 566 |
+| `sieve` | 40 | 113 | 516 |
+| `stock` | 29 | 88 | 245 |
+
+So in a browser, a program takes two to three times as long as a native one, and with `cns run` three to ten times as long as in a browser.
+
+**Zig builds for Android** with these 3 MB. The program with tasks starts on this computer with Android's own C library, in an emulator, and does the same. So most tests need no phone. An app that a script of 100 lines has written passes the checks
+of Google's own tools, `apksigner` and `aapt2`.
+
+**Zig builds the game for Windows.** The `blocks.exe` only needs `SDL3.dll` and what each Windows 10 has. Nobody has started it yet.
+
+## Choices
+
+**The compiler lets functions return, and no other tool.** These are the ways to wait in a browser:
+
+| | |
+|---|---|
+| The browser changes stacks (JSPI) | It came with [Chromium 137](https://developer.chrome.com/release-notes/137). The newest TVs have [130](https://developer.samsung.com/smarttv/develop/specifications/web-engine-specifications.html) and [132](https://webostv.developer.lge.com/develop/specifications/web-api-and-web-engine) |
+| Asyncify, which changes the finished program | One more tool to install, and by [its own account](https://emscripten.org/docs/porting/asyncify.html), a program gets larger and slower by about half |
+| `cns run` in the browser | Nothing to change in the compiler, but 3 to 10 times slower. A TV is slow already |
+| **The compiler does it** | Nothing to install, and it costs nothing in functions that cannot wait |
+
+**A small SDL for the web, and not all of it.** SDL can run in a browser, with [Emscripten](https://emscripten.org). That is another download of 308 MB, and at best it is for browsers [since Chromium 85](https://emscripten.org/docs/tools_reference/settings_reference.html), so for TVs since 2022.
+Then sound and all else would work at once. A large game may want that, and `CC` can still name such a compiler. For ours, 60 lines are enough.
+
+**`cns` writes the app itself.** With Google's tools, it would only have to call four programs. But whoever wants to make an app would first need almost 900 MB from Google, and Java. The newest part of such a file is the form of its signature, which came in 2016. Google's
+tools can still check what `cns` writes. If Google changes something, we have to follow.
+
+**Android 10, and only 64 bits.** Since Android 10, a program can [quickly find out](https://android.googlesource.com/platform/bionic/+/HEAD/android-changes-for-ndk-developers.md) which task it is in. It is from 2019. Google's shop asks for 64 bits
+since that year too, and [on TVs since August 2026](https://android-developers.googleblog.com/2025/08/64-bit-app-compatibility-for-google-tv-android-tv.html).
+
+**One folder for browsers, Samsung and LG,** as each only looks at its own file in there. Otherwise there would be three names after `--for`, for the same program.
+
+**`[app]` in `common.toml`, and no option.** Whether a program is an app belongs to the project, and is the same each time that somebody builds it.
+
+**Files for other systems get an archive of their own.** Today, they are in the one with `cns`, which has 23 MB. With three more, it would have about 40 MB. Without all of them, it has 9 MB, and most people who try the language do not need them. If the files are missing, `cns` says which
+archive to load, and where to put it.
+
+## Steps
+
+Each is finished with its tests and a part in the language reference before the next one starts. The three systems do not depend on each other. The web comes first, as most of it has been seen to work, and as everybody can try the result with a link. Then Android can use the same
+`[app]` and the same touches. Windows comes last, together with `cns` itself on Windows.
+
+1. **Programs in a browser,** still without a window. *Test:* all test programs that need no files, network or database do the same in Node as in the VM, and so do random ones with tasks. Nothing is left at the end. No instruction is newer than the first version of WebAssembly. The files for other systems move to their own archive with this step.
+2. **The game in a browser and on TVs,** with `[app]`, `SDL3.js`, touches and the remote control. *Test:* it draws the same pictures as on Linux, except for the letters. Somebody plays it on a phone, and on a TV by Samsung or LG.
+3. **Programs for Android,** without a window. *Test:* all test programs do the same as in the VM, with Android's own C library in an emulator. So do the tests of the server, the client and SQLite. Some of them also run on a phone.
+4. **The game as an app.** *Test:* Google's tools accept it, and find in it what `common.toml` says. It draws the same pictures on a phone, also if a task calls SDL. Somebody plays it on a phone, and on a TV with Android.
+5. **Programs for Windows,** without a window. *Test:* all test programs do the same as in the VM, in [Wine](https://www.winehq.org). An error in a request ends only that one, and tasks can be stopped at any moment. GitHub starts some of them on a real Windows, if somebody runs the workflow by hand.
+6. **The game on Windows.** *Test:* it draws the same pictures, in Wine and on GitHub. Somebody plays it.
+7. **`cns` itself on Windows.** The goal of 0.6 does not need this. But most people have Windows, and could then try the language without anything else. *Test:* the tests of `cns` pass on GitHub's computers with Windows.
+
+## Not known yet
+
+- **Whether it works on TVs by LG.** LG does not say anything about WebAssembly. Its TVs since 2020 have a browser that is new enough, but somebody reports that [it did not work on one](https://forum.webostv.developer.lge.com/t/is-web-assembly-supported/3026). Samsung [says](https://developer.samsung.com/smarttv/develop/extension-libraries/webassembly/overview.html) that all of its TVs since 2020 can do it.
+- How fast a TV is. The game has 16 ms for each picture, and needs 1 ms on this laptop.
+- How deep calls can go in the browser of a TV. A program cannot look how much of the stack is left there. It only learns that it was too much.
+- Which TVs with Android have a system of 32 bits, and whether anybody needs them.
+- Whether Wine does all of this as Windows does. That is why GitHub also starts the programs.

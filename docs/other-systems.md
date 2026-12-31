@@ -133,7 +133,7 @@ These include the start of the program and what it prints, and the computer had 
 - **Android:** its headers and libraries only come from Google, in a package of its own, which `CC` can name. What has to be added are the window, and how a program becomes an app.
 - **TVs:** WebAssembly cannot change from one task to another by itself, so that needs another way.
 
-`--for`, the files for each system and the folder for libraries are made such that these only add names.
+`--for`, the files for each system and the folder for libraries are made such that these only add names. [Windows, Android and TVs](windows-android-tv.md) has the plan for them.
 
 ## Steps
 
