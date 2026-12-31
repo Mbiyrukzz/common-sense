@@ -38,7 +38,7 @@ Each has a way to tell whether it is reached.
 | Two tasks undo each other's changes to a file | yes |
 | Half of a change stays in the database | yes |
 | Two transactions overwrite each other | yes |
-| The program ends in the middle, and starts again with what is there | planned for [0.7](#07-real-programs-rely-on-it) |
+| The program ends in the middle, and starts again with what is there | planned for [0.8](#08-real-programs-rely-on-it) |
 | An interrupt comes at the wrong moment | yes, with a [device that is simulated](language.md#trying-a-driver) |
 
 ### What it is not for
@@ -142,7 +142,20 @@ A change to the game shows in less than a second.
 
 *Done when* the game of 0.5 runs on Windows, a phone and a TV, from the same source.
 
-### 0.7: real programs rely on it
+### 0.7: 3D games and apps
+
+Its [design](3d-and-native-ui.md) says what each of these looks like, and has the steps.
+
+1. 3D games with [Godot](https://godotengine.org), a free engine. It draws, and the game is written in cns-lang, with scripts that its editor knows.
+2. Vectors, and more for Float, such as `sqrt` and `sin`. Pictures, fonts and sounds can be a part of a program.
+3. Apps with buttons, lists and text fields, from one source for computers, phones and browsers. Tests can press the buttons without a window.
+4. A small 3D of our own, for browsers and small games.
+
+Its first steps come before Windows in 0.6, as they show whether Godot can load what `cns` makes.
+
+*Done when* somebody has walked across an island of 4 × 4 km on a PC and on a phone, and somebody uses an app with such a UI each day.
+
+### 0.8: real programs rely on it
 
 1. What running a service needs: logs with levels and times, and numbers for monitoring.
 2. The program ends at random moments in simulated runs, and starts again.
@@ -184,7 +197,7 @@ nothing is missing by then.
 **A game first, with a very small kernel next to it.** A game needs the fewest new parts, and people can see it. It shows whether calls to C and speed are good enough. The kernel shows
 whether the language can do without all that a system offers. If that came later, the library beneath the language might have to be built again.
 
-**No dates.** How long the first versions take depends on work. For 0.7 and 1.0, it depends on months of real use that nobody can
+**No dates.** How long the first versions take depends on work. For 0.8 and 1.0, it depends on months of real use that nobody can
 speed up.
 
 ## What it costs
@@ -204,5 +217,5 @@ These need a decision by the owner of the project.
 | Question | By | Suggestion |
 |---|---|---|
 | Who has a Mac, and which phone and TV do we test on? | 0.4, 0.6 | computers that can be rented for the Mac, real devices for the others |
-| Which service of our own runs on it first? | 0.7 | a small one that would not hurt if it stops |
+| Which service of our own runs on it first? | 0.8 | a small one that would not hurt if it stops |
 | Who does the security review, and who pays for it? | 1.0 | |
