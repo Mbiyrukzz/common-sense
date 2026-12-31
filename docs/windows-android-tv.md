@@ -44,7 +44,7 @@ icon = "icon.png"
 |---|---|---|
 | Windows | a program for the console, as on Linux | It has the icon and opens no console. If an error ends it, a small window says so |
 | Android | a program that `adb shell` can start, for trying things out | an app that one can install |
-| `web` | a page | also what TVs by Samsung and LG have to know about an app |
+| `web` | a page with what the program prints | a page for its window, and what TVs by Samsung and LG have to know about an app |
 
 On Linux and macOS, `[app]` changes nothing. What an app prints is in the log of Android, or in the console of the browser. In a browser, an error is on the page as well, as a TV has no console.
 
@@ -80,7 +80,7 @@ The shops are not a part of this. Google's wants another kind of file, and all o
 ### What is not there
 
 - **In a browser, there are no files, no databases and no HTTP.** The effects of a program say whether it uses them. So `--for web` can say so when it builds the program, and where that is. Requests to a server could come later, as browsers can do that.
-- **Tasks in a browser take turns on one core,** as with `cns run`. And a turn only ends where a task waits. If one calculates for a second without waiting, the page stands still for a second.
+- **Tasks in a browser take turns on one core,** as with `cns run`. In a program that starts tasks, the page also has a turn, after 8 ms at most. If a program without tasks calculates for a second, the page stands still for a second.
 - **Files that belong to a program,** such as pictures and sounds. On Linux, they are next to it. On a phone or in a browser, there is no such place. This needs a way of its own, for all systems.
 - **Android with 32 bits,** which some TVs still have.
 - **Sound in a browser,** until somebody adds it to `SDL3.js`.
@@ -89,7 +89,7 @@ Nobody types into a page, so `Input.line()` gives `None` there, as in a test. `E
 
 ## How it works
 
-The C that `cns` writes stays the same for all systems, and Zig compiles it. Our library is one more file for each system in the folder `systems`. What is new is different for each of the three.
+The C that `cns` writes stays the same for all systems, except in functions that can [wait in a browser](#web), and Zig compiles it. Our library is one more file for each system in the folder `systems`. What is new is different for each of the three.
 
 ### Web
 
@@ -101,9 +101,8 @@ nobody can change from one stack to another.
 Only few functions can wait, and the compiler knows which. In the game, these are 3 of 55. They get a second way out, and a second way in:
 
 ```c
-again14:;
-    if (cns_sleep(cns_me, v31)) goto stopped;
-    if (cns_pausing) { at = 14; goto pause; }    // puts the variables away, and returns
+back14:;
+    if (cns_sleep(cns_me, v31)) { point = 14; goto leaves; }    // puts the variables away, and returns
 ```
 
 Each of them puts its variables into a list that belongs to the task, and returns, until nothing is left on the stack. When the time has come, the first one is called again. Each takes its variables back, jumps to where it was, and calls the
@@ -111,8 +110,11 @@ next one. For the program, it looks as if it had only waited.
 
 So a task needs no stack there. If it is stopped, it comes back in the same way, and then frees what it holds as everywhere else. On other systems, nothing of this is in a program.
 
-**Old browsers.** A TV mostly keeps the browser that it was sold with. So a program only uses what the first version of WebAssembly had. An `Int` becomes a number of JavaScript, as TVs from before 2022 cannot pass on 64 bits. That is exact up
-to 2^53, and a larger one stops the program.
+If a program starts tasks, they take turns [as everywhere](tasks.md), so each loop counts its rounds. A function that is in the middle of a loop then returns in the same way, and that is how the page has its turn too. Programs without tasks have nothing of this in their loops,
+so they are faster, but the page has to wait for them.
+
+**Old browsers.** A TV mostly keeps the browser that it was sold with. So a program only uses what the first version of WebAssembly had. What comes with Rust has some newer instructions, and `cns` puts others in their place that do the same. If C of somebody else has any that it does
+not know, building the program is an error. An `Int` becomes a number of JavaScript, as TVs from before 2022 cannot pass on 64 bits. That is exact up to 2^53, and a larger one stops the program.
 
 **TVs.** With `[app]`, the folder also has a `config.xml` for Samsung and an `appinfo.json` for LG. Their tools do the rest.
 
@@ -151,18 +153,19 @@ There was no phone, no TV and no Windows here. And without the parts of Rust for
 
 **A program with tasks, a channel and `cancel` does the same** as `cns run`, in Node. Nothing is left at the end. A task that waits keeps 144 bytes at most.
 
-**Speed,** in ms, on this laptop:
+**Speed,** in ms, on this laptop. The pages are already those of the [first step](#steps), without the start of the program:
 
-| | Native | WebAssembly, in Node 22 | `cns run` |
+| | Native | As a page, in Node 22 | `cns run` |
 |---|---|---|---|
-| `bodies` | 6 | 18 | 147 |
-| `fib` | 78 | 170 | 1,013 |
-| `matrix` | 19 | 33 | 320 |
-| `particles` | 25 | 78 | 566 |
-| `sieve` | 40 | 113 | 516 |
-| `stock` | 29 | 88 | 245 |
+| `bodies` | 5 | 17 | 141 |
+| `fib` | 73 | 153 | 992 |
+| `matrix` | 16 | 26 | 317 |
+| `particles` | 23 | 69 | 517 |
+| `sieve` | 36 | 105 | 487 |
+| `stock` | 27 | 82 | 232 |
+| `words` | 72 | 108 | 140 |
 
-So in a browser, a program takes two to three times as long as a native one, and with `cns run` three to ten times as long as in a browser.
+So in a browser, a program mostly takes two to three times as long as a native one, and with `cns run` three to ten times as long as in a browser. If it mostly works with texts and maps, all three are closer to each other.
 
 **Zig builds for Android** with these 3 MB. The program with tasks starts on this computer with Android's own C library, in an emulator, and does the same. So most tests need no phone. An app that a script of 100 lines has written passes the checks
 of Google's own tools, `apksigner` and `aapt2`.
@@ -193,15 +196,16 @@ since that year too, and [on TVs since August 2026](https://android-developers.g
 
 **`[app]` in `common.toml`, and no option.** Whether a program is an app belongs to the project, and is the same each time that somebody builds it.
 
-**Files for other systems get an archive of their own.** Today, they are in the one with `cns`, which has 23 MB. With three more, it would have about 40 MB. Without all of them, it has 9 MB, and most people who try the language do not need them. If the files are missing, `cns` says which
-archive to load, and where to put it.
+**Files for other systems have an archive of their own.** Together with `cns`, it was 23 MB, and would be about 40 MB with those that are still to come. Without them, the archive with `cns` has 9 MB, and most people who try the language do not need more. If the files are missing, `cns` says which
+archive to load, and has the command that unpacks it.
 
 ## Steps
 
 Each is finished with its tests and a part in the language reference before the next one starts. The three systems do not depend on each other. The web comes first, as most of it has been seen to work, and as everybody can try the result with a link. Then Android can use the same
 `[app]` and the same touches. Windows comes last, together with `cns` itself on Windows.
 
-1. **Programs in a browser,** still without a window. *Test:* all test programs that need no files, network or database do the same in Node as in the VM, and so do random ones with tasks. Nothing is left at the end. No instruction is newer than the first version of WebAssembly. The files for other systems move to their own archive with this step.
+1. **Programs in a browser,** still without a window. *Done.* *Test:* all test programs that need no files, network or database do the same in Node as in the VM, and so do random ones with tasks, also if a task is stopped at any of its turns. Nothing is left at the end. Another program checks
+   that no page has an instruction that is newer than the first version of WebAssembly. `tests/systems/run.sh web` does all of this, and so does GitHub for each push. One page was opened in Firefox, from a server and from the disk. The files for other systems have an archive of their own since this step.
 2. **The game in a browser and on TVs,** with `[app]`, `SDL3.js`, touches and the remote control. *Test:* it draws the same pictures as on Linux, except for the letters. Somebody plays it on a phone, and on a TV by Samsung or LG.
 3. **Programs for Android,** without a window. *Test:* all test programs do the same as in the VM, with Android's own C library in an emulator. So do the tests of the server, the client and SQLite. Some of them also run on a phone.
 4. **The game as an app.** *Test:* Google's tools accept it, and find in it what `common.toml` says. It draws the same pictures on a phone, also if a task calls SDL. Somebody plays it on a phone, and on a TV with Android.

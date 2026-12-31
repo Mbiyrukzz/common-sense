@@ -22,6 +22,7 @@ use crate::servers::{
 };
 use crate::sql::{Dialect, TEXT_TOO_LONG, TOO_MANY_BYTES, failed, in_step, new_steps};
 use crate::wire::{Broken, PIECE, Parts, Watch, Wire};
+use crate::{from_base64, to_base64};
 
 const VERSION: i32 = 3 << 16;
 const WANTS_TLS: i32 = 80_877_103;
@@ -1278,40 +1279,6 @@ impl<'a> Scram<'a> {
     }
 }
 
-const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
-fn to_base64(bytes: &[u8]) -> String {
-    let mut text = String::new();
-    for three in bytes.chunks(3) {
-        let byte = |at: usize| u32::from(three.get(at).copied().unwrap_or(0));
-        let all = byte(0) << 16 | byte(1) << 8 | byte(2);
-        for at in 0..4 {
-            text.push(match at <= three.len() {
-                true => DIGITS[(all >> (18 - 6 * at) & 63) as usize] as char,
-                false => '=',
-            });
-        }
-    }
-    text
-}
-
-fn from_base64(text: &str) -> Option<Vec<u8>> {
-    let digits = text.trim_end_matches('=').as_bytes();
-    if !text.len().is_multiple_of(4) || text.len() - digits.len() > 2 {
-        return None;
-    }
-    let mut bytes = Vec::new();
-    for four in digits.chunks(4) {
-        let mut all = 0;
-        for digit in four {
-            all = all << 6 | DIGITS.iter().position(|known| known == digit)? as u32;
-        }
-        all <<= 6 * (4 - four.len());
-        bytes.extend(&all.to_be_bytes()[1..four.len()]);
-    }
-    Some(bytes)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1342,29 +1309,6 @@ mod tests {
         assert_eq!(from_hex(b"\\x"), Some(vec![]));
         for wrong in ["", "00", "\\x0", "\\x001", "\\x0g", "\\x+1", "\\000"] {
             assert_eq!(from_hex(wrong.as_bytes()), None, "{wrong}");
-        }
-    }
-
-    #[test]
-    fn base64_goes_both_ways() {
-        // The examples of RFC 4648.
-        for (bytes, text) in [
-            ("", ""),
-            ("f", "Zg=="),
-            ("fo", "Zm8="),
-            ("foo", "Zm9v"),
-            ("foob", "Zm9vYg=="),
-            ("fooba", "Zm9vYmE="),
-            ("foobar", "Zm9vYmFy"),
-        ] {
-            assert_eq!(to_base64(bytes.as_bytes()), text);
-            assert_eq!(from_base64(text).as_deref(), Some(bytes.as_bytes()));
-        }
-        assert_eq!(from_base64("+/+/"), Some(vec![0xfb, 0xff, 0xbf]));
-        for wrong in [
-            "Z", "Zg", "Zg=", "Z===", "====", "Zm9v=", "Zm9?", "Zm 9v===", "Zg==Zg==",
-        ] {
-            assert_eq!(from_base64(wrong), None, "{wrong}");
         }
     }
 

@@ -11,9 +11,9 @@ use crate::objects::{New, Text, for_c};
 use crate::tasks::with;
 use crate::{_exit, here, leave, or_stop, report, trace};
 
-/// Shows an error that the processor has found, and where. The program was in the middle of something, so nothing that
-/// it uses can be used here.
-fn found(kind: &TrapKind) -> ! {
+/// Shows an error that the processor or a browser has found, and where. The program was in the middle of something, so
+/// nothing that it uses can be used here.
+pub fn found(kind: &TrapKind) -> ! {
     // SAFETY: as in `stop`. This is no other thread, although it has a stack of its own.
     report(kind, unsafe { trace(here().top, true) });
     // SAFETY: this can be called at any time.

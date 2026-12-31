@@ -1,5 +1,5 @@
 //! Tasks in native programs take turns exactly as in the VM, and leave nothing behind, wherever
-//! they are stopped.
+//! they are stopped. This is also so if they have no stacks, as in a browser.
 
 #[allow(dead_code)]
 mod common;
@@ -10,7 +10,7 @@ mod native;
 #[path = "common/tasks.rs"]
 mod programs;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use cns_vm::{Limits, SimulatedClock};
 
 use common::Random;
-use native::{Both, Outcome, Simulated, cns, in_parallel, outcome, scratch, text};
+use native::{Both, Outcome, Simulated, cns, in_parallel, outcome, scratch, systems, text};
 use programs::{
     CANCELLED, EVERY_TURN, Network, Writer, compile, run_at, stopped_at_a_channel, very_many,
     with_tasks,
@@ -40,13 +40,25 @@ fn path(path: &Path) -> &str {
     path.to_str().unwrap()
 }
 
-/// `CNS_PROGRAMS` says how many, and `CNS_FIRST` which is the first.
+/// Makes a program that watches itself, and the one for the VM.
+type Make = fn(PathBuf, &str) -> Both;
+
 #[test]
 fn random_tasks_do_the_same() {
+    random_tasks("random", Both::new);
+}
+
+#[test]
+fn random_tasks_without_stacks_do_the_same() {
+    random_tasks("random_without_stacks", Both::without_stacks);
+}
+
+/// `CNS_PROGRAMS` says how many, and `CNS_FIRST` which is the first.
+fn random_tasks(name: &str, make: Make) {
     let number = |name| std::env::var(name).ok().map(|n| n.parse().unwrap());
     let count = number("CNS_PROGRAMS").unwrap_or(40);
     let first = number("CNS_FIRST").unwrap_or(1);
-    let dir = scratch("random");
+    let dir = scratch(name);
     let done = AtomicUsize::new(0);
     in_parallel(count, |i| {
         let number = first + i;
@@ -69,7 +81,7 @@ fn random_tasks_do_the_same() {
         }
         let folder = dir.join(number.to_string());
         std::fs::create_dir(&folder).unwrap();
-        let both = Both::new(folder, &source);
+        let both = make(folder, &source);
         for seed in [None].into_iter().chain((0..15).map(Some)) {
             let simulated = Simulated {
                 seed,
@@ -171,12 +183,25 @@ fn main() {
 }
 "#;
 
-/// With every look at the clock, a time limit comes closer. So with each number, it stops a task
-/// at another turn.
 #[test]
 fn a_task_can_be_stopped_at_every_turn() {
-    let dir = scratch("stopped");
-    let mut programs = vec![EVERY_TURN.to_string(), LOUD.to_string(), BUSY.to_string()];
+    stopped_at_every_turn("stopped", Both::new);
+}
+
+#[test]
+fn a_task_without_a_stack_can_be_stopped_at_every_turn() {
+    stopped_at_every_turn("stopped_without_stacks", Both::without_stacks);
+}
+
+/// With every look at the clock, a time limit comes closer. So with each number, it stops a task
+/// at another turn.
+fn stopped_at_every_turn(name: &str, make: Make) {
+    let dir = scratch(name);
+    let mut programs = vec![EVERY_TURN.to_string(), LOUD.to_string()];
+    if !systems::is_web() {
+        // It has files.
+        programs.push(BUSY.to_string());
+    }
     for victim in ["source", "relay", "sink"] {
         programs.push(stopped_at_a_channel(victim, 1));
         programs.push(stopped_at_a_channel(victim, 2));
@@ -185,7 +210,7 @@ fn a_task_can_be_stopped_at_every_turn() {
     in_parallel(programs.len(), |i| {
         let folder = dir.join(i.to_string());
         std::fs::create_dir(&folder).unwrap();
-        let both = Both::new(folder, &programs[i]);
+        let both = make(folder, &programs[i]);
         let mut random = Random(i as u64 + 1);
         for _ in 0..3 {
             let seed = Some(random.next() >> 1);
@@ -212,14 +237,19 @@ fn a_task_can_be_stopped_at_every_turn() {
 
 #[test]
 fn cancelled_tasks_leave_nothing_behind() {
-    let both = Both::new(scratch("cancelled"), CANCELLED);
+    cancelled(&Both::new(scratch("cancelled"), CANCELLED));
+    let dir = scratch("cancelled_without_stacks");
+    cancelled(&Both::without_stacks(dir, CANCELLED));
+}
+
+fn cancelled(both: &Both) {
     in_parallel(8, |i| {
         let seed = i.checked_sub(1).map(|seed| seed as u64);
         let simulated = Simulated {
             seed,
             ..Simulated::default()
         };
-        let out = run_both(&both, simulated)?;
+        let out = run_both(both, simulated)?;
         assert_eq!(out, "6000\n");
         Ok(())
     });

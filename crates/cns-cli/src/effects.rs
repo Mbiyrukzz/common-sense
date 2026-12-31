@@ -88,6 +88,14 @@ pub fn not_allowed(compiled: &Compiled) -> Vec<Diagnostic> {
     diags.collect()
 }
 
+/// Why a program cannot do something.
+struct Because<'a> {
+    code: &'static str,
+    who: &'static str,
+    /// What follows the way there.
+    help: &'a str,
+}
+
 /// If the program runs without a system: an error for each effect that needs one.
 pub fn without_system(compiled: &Compiled) -> Vec<Diagnostic> {
     let needing = [
@@ -97,23 +105,52 @@ pub fn without_system(compiled: &Compiled) -> Vec<Diagnostic> {
         Effect::Environment,
         Effect::Input,
     ];
-    match compiled.root.area {
-        Some(_) => missing("E0603", &needing, compiled),
-        None => Vec::new(),
+    if compiled.root.area.is_none() {
+        return Vec::new();
     }
+    let file = compiled.root.manifest_of(0);
+    let because = Because {
+        code: "E0603",
+        who: "a program without a system",
+        help: &format!(", and {} says `system = \"none\"`", file.display()),
+    };
+    missing(&needing, because, compiled)
+}
+
+/// If the program is for a browser: an error for each effect that needs what no page has.
+pub fn not_in_browser(compiled: &Compiled) -> Vec<Diagnostic> {
+    let needing = [Effect::Files, Effect::Network, Effect::Databases];
+    let because = Because {
+        code: "E0603",
+        who: "a program in a browser",
+        help: "; a program for a system can, which is one without `--for web`",
+    };
+    missing(&needing, because, compiled)
 }
 
 /// An error for each thing of `std/bare` that this program does not have if it is a native one.
 pub fn not_native(compiled: &Compiled) -> Vec<Diagnostic> {
-    let needing = match compiled.root.area {
-        Some(_) => &[Effect::Device][..],
-        None => &[Effect::Processor, Effect::Device],
+    let device = Because {
+        code: "E0604",
+        who: "a native program",
+        help: "; only `cns run` and `cns test` can",
     };
-    missing("E0604", needing, compiled)
+    let mut diags = missing(&[Effect::Device], device, compiled);
+    if compiled.root.area.is_none() {
+        let processor = Because {
+            code: "E0604",
+            who: "a program for a system",
+            help: "; `cns run` and `cns test` can, with a simulated device; for a real one, write \
+                   `system = \"none\"` under `[package]` in `common.toml`",
+        };
+        diags.extend(missing(&[Effect::Processor], processor, compiled));
+        diags.sort_by_key(|diag| diag.span.start);
+    }
+    diags
 }
 
 /// An error for each of these effects that the program has.
-fn missing(code: &'static str, needing: &[Effect], compiled: &Compiled) -> Vec<Diagnostic> {
+fn missing(needing: &[Effect], because: Because, compiled: &Compiled) -> Vec<Diagnostic> {
     let effects = &compiled.checked.effects;
     // Tests do not run in such a program, so they can do all of this.
     let is_main = |func: &Written| func.module == 0 && func.name == "main";
@@ -131,36 +168,19 @@ fn missing(code: &'static str, needing: &[Effect], compiled: &Compiled) -> Vec<D
                 func_name(0, func, &compiled.source)
             });
             let names: Vec<String> = names.chain([way.target.clone()]).collect();
-            let who = match effect {
-                Effect::Processor => "a program for a system",
-                Effect::Device => "a native program",
-                _ => "a program without a system",
-            };
-            let message = format!("{who} cannot {}", what_it_is(effect));
+            let message = format!("{} cannot {}", because.who, what_it_is(effect));
             let label = format!("this leads to `{}`", way.target);
             let first = way.steps.first().map_or(Span::new(0, 0), |&(_, span)| span);
-            let diag = Diagnostic::new(code, first, message, label);
+            let diag = Diagnostic::new(because.code, first, message, label);
             let diag = match &way.steps[..] {
                 [_, .., (_, last)] => diag.note(*last, "here"),
                 _ => diag,
             };
-            let why = match effect {
-                Effect::Processor => {
-                    "`cns run` and `cns test` can, with a simulated device; for a real one, write \
-                                      `system = \"none\"` under `[package]` in `common.toml`"
-                        .to_string()
-                }
-                Effect::Device => "only `cns run` and `cns test` can".to_string(),
-                _ => {
-                    let file = compiled.root.manifest_of(0);
-                    format!("{} says `system = \"none\"`", file.display())
-                }
-            };
-            let way = names.join(" > ");
-            diag.help(match effect {
-                Effect::Processor | Effect::Device => format!("the way there is `{way}`; {why}"),
-                _ => format!("the way there is `{way}`, and {why}"),
-            })
+            diag.help(format!(
+                "the way there is `{}`{}",
+                names.join(" > "),
+                because.help
+            ))
         })
         .collect();
     diags.sort_by_key(|diag| diag.span.start);

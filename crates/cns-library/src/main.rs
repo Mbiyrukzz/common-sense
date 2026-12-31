@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::{env, io};
 
-use cns_library::{EVERY_PROCESSOR, SYSTEMS, System, ZIG, run};
+use cns_library::{SYSTEMS, System, ZIG, run};
 
 fn main() -> ExitCode {
     let names: Vec<String> = env::args().skip(1).collect();
@@ -158,8 +158,10 @@ impl Tools {
         let cc = format!(
             "#!/bin/sh\n# With Zig {}.\nfor arg; do\n    shift\n    \
              case $arg in --target=*) ;; *) set -- \"$@\" \"$arg\" ;; esac\ndone\n\
-             exec {zig} cc -target {} {EVERY_PROCESSOR} -fno-sanitize=undefined \"$@\"\n",
-            self.zig_version, system.zig
+             exec {zig} cc -target {} {} -fno-sanitize=undefined \"$@\"\n",
+            self.zig_version,
+            system.zig,
+            system.processor()
         );
         let ar = format!("#!/bin/sh\nexec {zig} ar \"$@\"\n");
         // Cargo only compiles again if the path has changed, and not if the script has.

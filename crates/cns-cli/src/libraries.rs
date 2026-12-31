@@ -169,10 +169,17 @@ pub fn find(
             }
             continue;
         }
-        if !compiler.has_system {
+        // Zig has the C library for browsers too.
+        let is_of_c = compiler.is_for_web() && OF_C[..2].contains(&name.as_str());
+        if !compiler.has_system || compiler.is_for_web() && !is_of_c {
+            let place = if compiler.has_system {
+                "in a browser"
+            } else {
+                "without a system"
+            };
             missing.push(mistake(
-                "there are no libraries without a system".to_string(),
-                "this one would need one".to_string(),
+                format!("there are no libraries {place}"),
+                "this one would need a system".to_string(),
                 "a C file next to this one can be a part of the program, as in `extern \"screen.c\"`".to_string(),
             ));
             continue;
@@ -363,33 +370,40 @@ fn in_list(list: &str, name: &str, processor: &str) -> Option<String> {
     found.max().map(|(_, path)| path)
 }
 
-/// Finds out which of the functions the linker has not found, from what it says. Gives errors for these.
-pub fn undefined(said: &str, all: &[Library]) -> Vec<Diagnostic> {
-    let is_missing = |name: &str| {
+/// What the linker for WebAssembly says about a function that has other types in C. The name comes after it.
+pub const OTHER_TYPES: &str = "function signature mismatch: ";
+
+/// Finds out with which functions the linker had a problem, from what it says: those that it has not found, and those that
+/// have other types. Gives errors for these.
+pub fn not_linked(said: &str, all: &[Library]) -> Vec<Diagnostic> {
+    let said = format!("{said}\n");
+    let functions = all.iter().flat_map(|library| {
+        let functions = library.functions.iter();
+        functions.map(move |(name, span)| (library, name, *span))
+    });
+    let wrong = functions.filter_map(|(library, name, span)| {
         // GNU, LLVM, Zig for macOS, and Apple.
-        let texts = [
+        let missing = [
             format!("undefined reference to `{name}'"),
             format!("undefined symbol: {name}\n"),
             format!("undefined symbol: _{name}\n"),
             format!("\"_{name}\", referenced from"),
         ];
-        texts.iter().any(|text| said.contains(text.as_str()))
-    };
-    let functions = all.iter().flat_map(|library| {
-        let functions = library.functions.iter();
-        functions.map(move |(name, span)| (library, name, *span))
-    });
-    let missing = functions.filter(|(_, name, _)| is_missing(name));
-    missing
-        .map(|(library, name, span)| {
+        if missing.iter().any(|text| said.contains(text.as_str())) {
             let message = format!("`{name}` is not in {}", library.name);
             let help = "nobody there has a function with this name; it may be written in another way, be in \
                         another version, or be only a macro in the header";
-            Diagnostic::new("E0702", span, message, "not found")
-                .note(library.span, "looked for here")
-                .help(help)
+            let mistake = Diagnostic::new("E0702", span, message, "not found");
+            return Some(mistake.note(library.span, "looked for here").help(help));
+        }
+        said.contains(&format!("{OTHER_TYPES}{name}\n")).then(|| {
+            let message = format!("`{name}` has other types in {}", library.name);
+            let help = "in a browser, an address, a `size_t` and a `long` have 32 bits; a few lines of C can make a function \
+                        with the types that are here out of it, as in `extern \"text.c\"`";
+            Diagnostic::new("E0702", span, message, "not as in C").help(help)
         })
-        .collect()
+    });
+    wrong.collect()
 }
 
 #[cfg(test)]

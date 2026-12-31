@@ -1,7 +1,7 @@
 //! Building native programs, and comparing them with the VM.
 
 #[path = "systems.rs"]
-mod systems;
+pub mod systems;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -10,6 +10,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{LazyLock, Mutex};
 
 use cns_bytecode::VerifiedModule;
+use cns_ir::NativeLimits;
+use cns_syntax::Missing;
 use cns_system::databases::{SimulatedDatabases, TemporaryFolder};
 use cns_system::disk::SimulatedDisk;
 use cns_vm::{Host, Limits, NoInput, SimulatedClock, SimulatedNetwork, Trap};
@@ -84,22 +86,98 @@ pub fn outcome(output: &Output) -> Outcome {
     if report.starts_with("[R0003]") {
         report = report.lines().take(2).collect::<Vec<_>>().join("\n");
     }
+    if report.starts_with("[R0010]") && systems::is_web() {
+        // An address is shorter there. So all objects with some in them are smaller, and the memory lasts a bit longer.
+        report = report.lines().take(1).collect();
+    }
     if let Some(at) = report.find("This run was simulated") {
         report.truncate(at);
     }
     (output.status.code(), text(&output.stdout), report)
 }
 
-/// Calls the C compiler such that the program watches itself.
-fn compile_watched(args: &[&Path]) -> Result<(), String> {
-    compile_with(&["-fsanitize=undefined", "-fsanitize-trap=undefined"], args)
+/// How a program that watches itself is made.
+struct Watched {
+    /// What the C compiler is called with.
+    compiler: &'static [&'static str],
+    /// What it only gets for the whole program.
+    link: &'static [&'static str],
+    /// The C that is the same for all programs, and the library, if that is not the one in `cns`.
+    common: Vec<PathBuf>,
 }
 
-/// The same with these options, which say what else it looks for.
-pub fn compile_with(options: &[&str], args: &[&Path]) -> Result<(), String> {
-    let output = Command::new("cc")
-        .args(["-std=gnu11", "-O1", "-w", "-fexceptions", "-DCNS_WATCH"])
-        .args(options)
+/// What each C compiler looks for: what C leaves open, such as a number that is too large.
+const LOOKS: [&str; 2] = ["-fsanitize=undefined", "-fsanitize-trap=undefined"];
+
+/// For this computer.
+const HERE: &[&str] = &["cc", "-fexceptions", LOOKS[0], LOOKS[1]];
+
+/// The same for tasks without stacks, see `cns_saved` in `cns.h`.
+const WITHOUT_STACKS: &[&str] = &["cc", "-fexceptions", "-DCNS_RETURNS", LOOKS[0], LOOKS[1]];
+
+/// For browsers.
+const WEB: &[&str] = &[
+    "zig",
+    "cc",
+    "-target",
+    "wasm32-wasi",
+    "-mcpu=mvp",
+    LOOKS[0],
+    LOOKS[1],
+];
+
+impl Watched {
+    fn new(name: &str, compiler: &'static [&'static str], link: &'static [&'static str]) -> Self {
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../cns-runtime/src");
+        let folder = scratch(name);
+        let common = ["cns", "cns_tasks"].map(|name| {
+            let source = source.join(name).with_extension("c");
+            let object = folder.join(name).with_extension("o");
+            let args = ["-c".as_ref(), source.as_path(), "-o".as_ref(), &object];
+            compile(compiler, &args).unwrap();
+            object
+        });
+        Watched {
+            compiler,
+            link,
+            common: common.to_vec(),
+        }
+    }
+
+    fn for_web() -> Self {
+        // As `native.rs` in `cns-cli` does it.
+        let link = &["-mexec-model=reactor", "-Wl,-z,stack-size=4194304"];
+        let mut watched = Watched::new("web", WEB, link);
+        let library = watched.common[0].with_file_name("cns_runtime.a");
+        std::fs::write(&library, systems::library()).unwrap();
+        watched.common.push(library);
+        watched
+    }
+
+    /// Makes one from the C in a folder.
+    fn build(&self, folder: &Path, out: &Path) -> Result<(), String> {
+        let files = std::fs::read_dir(folder).unwrap();
+        let files = files.map(|file| file.unwrap().path());
+        let is_c = |file: &PathBuf| file.extension().is_some_and(|extension| extension == "c");
+        let mut files: Vec<PathBuf> = files.filter(is_c).collect();
+        files.retain(|file| !file.ends_with("cns.c") && !file.ends_with("cns_tasks.c"));
+        files.extend(self.common.iter().cloned());
+        if self.common.len() == 2 {
+            files.push(folder.join("cns_runtime.o"));
+        }
+        let mut args: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
+        args.extend(self.link.iter().map(Path::new));
+        args.extend(["-Wl,--gc-sections", "-lm", "-o"].map(Path::new));
+        args.push(out);
+        compile(self.compiler, &args)
+    }
+}
+
+/// Calls a C compiler such that the program watches itself.
+fn compile(compiler: &[&str], args: &[&Path]) -> Result<(), String> {
+    let output = Command::new(compiler[0])
+        .args(&compiler[1..])
+        .args(["-std=gnu11", "-O1", "-w", "-DCNS_WATCH"])
         .args(["-fno-strict-aliasing", "-ffp-contract=off"])
         .args(args)
         .output()
@@ -110,31 +188,62 @@ pub fn compile_with(options: &[&str], args: &[&Path]) -> Result<(), String> {
     }
 }
 
-/// The C that is the same for all programs.
-static COMMON: LazyLock<[PathBuf; 2]> = LazyLock::new(|| {
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../cns-runtime/src");
-    let folder = scratch("common");
-    ["cns", "cns_tasks"].map(|name| {
-        let source = source.join(name).with_extension("c");
-        let object = folder.join(name).with_extension("o");
-        compile_watched(&["-c".as_ref(), &source, "-o".as_ref(), &object]).unwrap();
-        object
-    })
-});
+/// The same for this computer with other options, which say what else it looks for.
+pub fn compile_with(options: &[&str], args: &[&Path]) -> Result<(), String> {
+    compile(&[&["cc", "-fexceptions"], options].concat(), args)
+}
 
 /// Makes a program that watches itself from the C in a folder.
 pub fn build_watched(folder: &Path, out: &Path) -> Result<(), String> {
-    let files = std::fs::read_dir(folder).unwrap();
-    let files = files.map(|file| file.unwrap().path());
-    let is_c = |file: &PathBuf| file.extension().is_some_and(|extension| extension == "c");
-    let mut files: Vec<PathBuf> = files.filter(is_c).collect();
-    files.retain(|file| !file.ends_with("cns.c") && !file.ends_with("cns_tasks.c"));
-    files.extend(COMMON.iter().cloned());
-    files.push(folder.join("cns_runtime.o"));
-    let mut args: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
-    args.extend(["-Wl,--gc-sections", "-lm", "-o"].map(Path::new));
-    args.push(out);
-    compile_watched(&args)
+    static USUAL: LazyLock<Watched> = LazyLock::new(|| Watched::new("common", HERE, &[]));
+    USUAL.build(folder, out)
+}
+
+/// The same, but its tasks have no stacks. The folder has the C of this program, which this changes. With `CNS_FOR=web`, it is one
+/// for browsers. Gives nothing if the program has parts elsewhere.
+pub fn build_without_stacks(
+    program: &Path,
+    folder: &Path,
+    out: &Path,
+) -> Option<Result<(), String>> {
+    static USUAL: LazyLock<Watched> =
+        LazyLock::new(|| Watched::new("without_stacks", WITHOUT_STACKS, &[]));
+    static FOR_WEB: LazyLock<Watched> = LazyLock::new(Watched::for_web);
+    let read = |path: &Path| {
+        let text = std::fs::read_to_string(path).ok()?;
+        Some((path.display().to_string(), text))
+    };
+    let name = program.file_stem().unwrap().to_str().unwrap();
+    let text = read(program).unwrap();
+    let (tree, diags) = cns_syntax::load(name, text, Vec::new(), &[], &mut |wanted| {
+        let path = program.with_file_name(format!("{}.cns", wanted.path));
+        read(&path).ok_or(Missing {
+            label: String::new(),
+            help: None,
+        })
+    });
+    if !diags.is_empty() {
+        return None;
+    }
+    let checked = cns_sema::check(&tree).expect("`cns` has compiled it");
+    let usual = Limits::default();
+    let limits = NativeLimits {
+        memory: usual.max_memory,
+        tasks: usual.max_tasks,
+        has_system: true,
+        has_stacks: false,
+    };
+    let code = cns_ir::to_c(&checked, &tree.sources, limits);
+    for file in code.expect("`cns` has compiled it").files {
+        let path = folder.join(file.name).with_extension("c");
+        assert!(path.is_file(), "{} is new", path.display());
+        std::fs::write(path, file.code).unwrap();
+    }
+    if !systems::is_web() {
+        return Some(USUAL.build(folder, out));
+    }
+    let built = FOR_WEB.build(folder, out);
+    Some(built.map(|()| systems::made(out)))
 }
 
 /// What a run depends on that is always the same.
@@ -175,14 +284,19 @@ fn path(path: &Path) -> &str {
 
 /// Makes a program that watches itself in a folder. `options` are those for `cns build`.
 pub fn watched(dir: &Path, source: &str, options: &[&str]) -> PathBuf {
+    write_c(dir, source, options);
+    let watched = dir.join("watched");
+    build_watched(dir, &watched).unwrap();
+    watched
+}
+
+/// Writes a program and the C for it.
+fn write_c(dir: &Path, source: &str, options: &[&str]) {
     let program = dir.join("main.cns");
     std::fs::write(&program, source).unwrap();
     let args = ["build", "--c", path(dir), path(&program)];
     let output = cns(&[&args, options].concat());
     assert!(output.status.success(), "{}", text(&output.stderr));
-    let watched = dir.join("watched");
-    build_watched(dir, &watched).unwrap();
-    watched
 }
 
 /// A program that watches itself, and the same one for the VM.
@@ -196,6 +310,19 @@ impl Both {
     /// Makes them in this folder.
     pub fn new(dir: PathBuf, source: &str) -> Both {
         let watched = watched(&dir, source, &[]);
+        Both::with(dir, watched)
+    }
+
+    /// The same, but its tasks have no stacks.
+    pub fn without_stacks(dir: PathBuf, source: &str) -> Both {
+        write_c(&dir, source, &[]);
+        let watched = dir.join("without_stacks");
+        let built = build_without_stacks(&dir.join("main.cns"), &dir, &watched);
+        built.expect("it is only one file").unwrap();
+        Both::with(dir, watched)
+    }
+
+    fn with(dir: PathBuf, watched: PathBuf) -> Both {
         let (program, bytecode) = (dir.join("main.cns"), dir.join("main.csbc"));
         let output = cns(&["build", path(&program), "-o", path(&bytecode)]);
         assert!(output.status.success(), "{}", text(&output.stderr));
@@ -298,6 +425,9 @@ pub fn check(program: &Path, folder: &Path, options: &[&str]) -> Result<Checked,
         let report = text(&built.stderr);
         return match built.status.code() {
             Some(1) if !cns(&["check", path]).status.success() => Ok(Checked::Other),
+            Some(1) if report.starts_with("[E0603] Error: a program in a browser cannot") => {
+                Ok(Checked::Other)
+            }
             _ => Err(format!("does not build:\n{report}")),
         };
     }
@@ -321,24 +451,37 @@ pub fn check(program: &Path, folder: &Path, options: &[&str]) -> Result<Checked,
         let output = on_one_core(&native).output().unwrap();
         same(wanted, &outcome(&output), "native")?;
     }
-    if systems::are_wanted() {
+    systems::remove(&native);
+    let so_far = match usual {
+        Some(_) => Checked::Same,
+        None => Checked::Other,
+    };
+    let is_web = systems::is_web();
+    if systems::are_wanted() && !is_web {
         // What follows is about programs that the C compiler of this computer makes.
-        std::fs::remove_file(native.with_added_extension("real")).unwrap();
-        return Ok(match usual {
-            Some(_) => Checked::Same,
-            None => Checked::Other,
-        });
+        return Ok(so_far);
     }
 
     let written = build(&["--c", folder.to_str().unwrap()]);
     assert!(written.status.success(), "{}", text(&written.stderr));
     let watched = folder.join("watched");
-    build_watched(folder, &watched)?;
+    let start = std::fs::read_to_string(folder.join("cns_start.c")).unwrap();
+    if is_web {
+        // This always has the usual limits.
+        let built = both
+            .is_empty()
+            .then(|| build_without_stacks(&program, folder, &watched));
+        match built.flatten() {
+            Some(built) => built?,
+            None => return Ok(so_far),
+        }
+    } else {
+        build_watched(folder, &watched)?;
+    }
     if let Some(wanted) = &usual {
         let output = on_one_core(&watched).output().unwrap();
         same(wanted, &outcome(&output), "native and watched")?;
     }
-    let start = std::fs::read_to_string(folder.join("cns_start.c")).unwrap();
     if now.is_some() || start.contains("cns_start_tasks") {
         // In the usual order, and in some others.
         let time = now.unwrap_or(SEED_TIME);
@@ -365,8 +508,7 @@ pub fn check(program: &Path, folder: &Path, options: &[&str]) -> Result<Checked,
             same(&wanted, &found, &format!("native with {simulated:?}"))?;
         }
     }
-    std::fs::remove_file(native).unwrap();
-    std::fs::remove_file(watched).unwrap();
+    systems::remove(&watched);
     Ok(Checked::Same)
 }
 

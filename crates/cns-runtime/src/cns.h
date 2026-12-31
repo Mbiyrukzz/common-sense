@@ -15,7 +15,9 @@
 #define CNS_H
 
 #include <math.h>
+#ifndef __wasm__
 #include <signal.h>
+#endif
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -23,7 +25,10 @@
 #include <stdlib.h>
 #include <string.h>
 
-#ifndef __EXCEPTIONS
+#ifdef __wasm__
+/* In a browser, nobody can change to another stack. */
+#define CNS_RETURNS
+#elif !defined(__EXCEPTIONS)
 #error "this needs -fexceptions, as an error in a request would free nothing without it"
 #endif
 
@@ -62,11 +67,14 @@ typedef struct {
     char *limit;
     /* How many steps are left of this turn: calls, loops, and uses of channels and files. */
     int64_t turn;
-    /* Whether the task has been stopped, so that its functions return. */
+    /* Whether the functions of the task have to return, as it has been stopped. */
     bool stopping;
     /* Whether it has let others go on that wait for a thread. This one calls another thread for them once its turn
        ends, but C can take long until then. */
     bool leaves_some;
+    /* Only with CNS_RETURNS, see `cns_saved`: whether they return because it has to wait, and whether they are called again to go on
+       where they were. */
+    bool pauses, comes_back;
     /* How many functions of others in C are active. As long as this is not 0, no other task has its turn
        in this thread, and an error stops the whole program: nobody knows what the stack of C looks like. */
     int in_c;
@@ -122,6 +130,10 @@ typedef struct {
 } cns_part;
 
 int cns_start(void (*program)(void));
+/* The same for one in a browser, before its first call and after its last one. */
+void cns_open_page(void);
+_Noreturn void cns_close_page(void);
+void cns_had_too_many_calls(void);
 /* For tests: lets the environment decide about the order of tasks and the clock. */
 void cns_simulate(void);
 
@@ -379,7 +391,7 @@ static inline __attribute__((always_inline)) void cns_let_go_text(cns_text **var
 /* The bytes of a List with memory for this many elements. */
 static inline size_t cns_list_size(const cns_kind *kind, int64_t room) {
     size_t items;
-    if (__builtin_mul_overflow((size_t)room, kind->item, &items) || items > PTRDIFF_MAX / 2)
+    if (__builtin_mul_overflow((uint64_t)room, kind->item, &items) || items > PTRDIFF_MAX / 2)
         cns_no_memory();
     return sizeof(cns_list) + items;
 }
@@ -593,6 +605,29 @@ typedef struct {
     cns_task *waiting, *last_waiting;
 } cns_channel;
 
+/* With CNS_RETURNS, tasks have no stacks, as nobody can change to another one in a browser. If a task has to wait, its
+   functions return as if it had been stopped, the innermost one first. But before that, each puts its variables away, and what
+   that is starts with this. When the task goes on, they are called again, the outermost one first. Each takes its
+   variables back and jumps to where it was. The innermost one repeats the call that had to wait. So these calls know
+   themselves what they have done before. If the task was stopped meanwhile, they say so.
+
+   Elsewhere, there is nothing of this in a program. */
+typedef struct {
+    /* As it was. While the task waits, the one above it is that of the function that comes next here. */
+    cns_frame frame;
+    /* Where the function goes on, and how many bytes there are of this and the variables. */
+    uint32_t at, size;
+} cns_saved;
+
+/* A place for this many bytes, which is there until the next call. The function writes all of it but the size. */
+void *cns_put_away(cns_here *me, size_t size);
+/* What the function has put away, which is also there until the next call. After that of the innermost one, the task no longer
+   comes back. */
+const void *cns_take_back(cns_here *me, size_t size);
+/* Lets the first task call this, and then all tasks go on until that one has ended. Gives -1 at that moment. If nobody can go
+   on now and the program must not wait here, it gives after how many microseconds to call this again. */
+int64_t cns_run_tasks(void (*first)(cns_task *));
+
 struct cns_task {
     /* First, so that a pointer to it is one to the task. */
     cns_here here;
@@ -627,6 +662,15 @@ struct cns_task {
     bool stays;
 #ifdef __SANITIZE_THREAD__
     void *fiber;
+#endif
+#ifdef CNS_RETURNS
+    /* What its functions have put away, the innermost one first. */
+    char *saved;
+    size_t used, room;
+    /* Whether it has waited for a channel, and where `value` is then. */
+    bool has_waited;
+    char *kept;
+    size_t kept_room;
 #endif
 };
 

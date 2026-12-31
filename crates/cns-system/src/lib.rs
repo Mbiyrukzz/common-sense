@@ -1,6 +1,7 @@
 //! What this computer gives to programs, for `cns run` and for native programs: files, the clock,
 //! the input, the network and databases. For simulated runs, there are others that change nothing.
 
+mod base64;
 mod calls;
 pub mod checking;
 mod client;
@@ -32,6 +33,7 @@ mod words;
 
 use std::io::{self, Write};
 
+pub use base64::{from_base64, to_base64};
 pub use clock::{RealClock, unix_time};
 pub use input::RealInput;
 

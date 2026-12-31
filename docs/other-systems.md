@@ -53,7 +53,7 @@ Three things in a native program depend on the system. Two of them are there alr
 **The compiler** is `zig cc` with the name of the system. It is Clang with the headers and libraries of each system, and can be told which version of the C library to expect. If `CC` is set, `cns` takes that instead, such as `CC=aarch64-linux-gnu-gcc`. It asks the compiler what it builds for, so that
 a wrong one gives an error, and not a program that does not start.
 
-**Our library** has files, HTTP, databases and all else that is written in Rust. It is one file of 18 MB for each system, or 5 MB compressed. `cns` has the one for its own system inside. The others are files next to it, in the archive that people download:
+**Our library** has files, HTTP, databases and all else that is written in Rust. It is one file of 18 MB for each system, or 5 MB compressed. `cns` has the one for its own system inside. The others are files next to it, from an archive of their own:
 
 ```
 cns-0.2.0-linux-x86_64/
@@ -61,6 +61,7 @@ cns-0.2.0-linux-x86_64/
     systems/linux-x86_64.a.gz      for Linux since 2018
     systems/linux-arm64.a.gz
     systems/macos-arm64.a.gz
+    systems/web.a.gz               for browsers
 ```
 
 The library and the C of a program have to fit together exactly. So `cns` and each of these files know from which source they were made, and one from another version is an error.
@@ -98,8 +99,8 @@ Zig is not at version 1.0 yet, and may change how `zig cc` works. So `cns` says 
 
 **`cns` does not download Zig by itself.** Nobody expects a compiler to load 57 MB, or to run a program that it has loaded. A message with the right command is enough.
 
-**The libraries are in the archive, and are not downloaded either.** It gets about 5 MB larger for each system. For that, building works without a network, and there is no question of whether a file is the right one and who has made it. All of them inside of `cns` would be the simplest for whoever
-downloads it. But then nobody could build `cns` from source without compilers for all systems.
+**The libraries are in an archive, and `cns` does not download them either.** So building works without a network, and there is no question of whether a file is the right one and who has made it. Each system needs about 5 MB, so they are not in the archive with `cns`, as most people who try the
+language do not need them. If they are missing, `cns` has the command that unpacks theirs. All of them inside of `cns` would be the simplest for whoever downloads it. But then nobody could build `cns` from source without compilers for all systems.
 
 **An old C library, and not a program without any.** With another C library, `musl`, a program could contain all that it needs, and would also start on Alpine and in an empty container. But then it could not use libraries of the system, such as SDL, and there would be two kinds of programs for
 Linux to explain. Nearly all servers have the usual one. If people ask for this, it can become another name after `--for`.
@@ -131,9 +132,9 @@ These include the start of the program and what it prints, and the computer had 
 
 - **Windows:** Zig can build for it. But our library does not work there yet, as it changes between tasks, reserves memory and finds out about errors in ways that only Linux and macOS have.
 - **Android:** its headers and libraries only come from Google, in a package of its own, which `CC` can name. What has to be added are the window, and how a program becomes an app.
-- **TVs:** WebAssembly cannot change from one task to another by itself, so that needs another way.
+- **Browsers and TVs:** WebAssembly cannot change from one task to another by itself, so that needs another way.
 
-`--for`, the files for each system and the folder for libraries are made such that these only add names. [Windows, Android and TVs](windows-android-tv.md) has the plan for them.
+`--for`, the files for each system and the folder for libraries are made such that these only add names. [Windows, Android and TVs](windows-android-tv.md) has the plan for them, and says what is there.
 
 ## Steps
 
@@ -146,7 +147,7 @@ Each is finished with its tests and a part in the language reference before the 
 3. **Libraries of others,** with `--libraries`. *Done.* *Test:* a program for ARM that calls a library, in the emulator. The right errors for one that is missing, or for another system. `tests/systems/run.sh` names the folder with
    all libraries of Ubuntu 18.10, and a program calls zlib there, for both processors. The game in `examples/blocks`, made with `--for linux-x86_64` and the SDL of this computer, draws the same pictures as without. SDL for ARM has not been tried.
 4. **The archives have all systems,** also `macos-arm64`. *Done,* but nobody has started a program for macOS yet. *Test:* a program for each system, made on Linux from what is in the archive. `release/build.sh` makes two for each, one with a database and one
-   that uses the network. GitHub starts those for ARM on such a computer, and those for macOS on a Mac. For that, somebody has to run the workflow by hand.
+   that uses the network. GitHub starts those for ARM on such a computer, and those for macOS on a Mac. For that, somebody has to run the workflow by hand. Since browsers came, all systems are in [an archive of their own](#how-it-works).
 
 ## Not known yet
 

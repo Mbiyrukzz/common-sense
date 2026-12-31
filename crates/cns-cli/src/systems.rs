@@ -1,4 +1,5 @@
-//! Finds the library for programs that are for another system. `cns` only has the one for its own inside.
+//! Finds the library for programs that are for another system. `cns` only has the one for its own inside. The others are in an
+//! archive of their own, see `release/systems.sh`.
 
 use std::borrow::Cow;
 use std::io::{ErrorKind, Read};
@@ -25,25 +26,27 @@ pub fn named(name: &str) -> Result<&'static System, String> {
 /// The library for this system, or for the one that `cns` runs on.
 pub fn library(system: Option<&System>) -> Result<Cow<'static, [u8]>, String> {
     match system {
-        Some(system) => read(system, &folder()?.join(system.file())).map(Cow::Owned),
+        Some(system) => read(system, &folder()?).map(Cow::Owned),
         None => Ok(Cow::Borrowed(RUNTIME)),
     }
 }
 
-/// The folder next to `cns`, also if somebody starts that by a link.
+/// The folder with `cns`, also if somebody starts that by a link.
 fn folder() -> Result<PathBuf, String> {
     let cns = env::current_exe().and_then(|cns| cns.canonicalize());
     let cns = cns.map_err(|error| format!("cannot find out where `cns` is: {error}"))?;
-    Ok(cns.with_file_name("systems"))
+    Ok(cns.parent().unwrap_or(Path::new("/")).to_path_buf())
 }
 
-fn read(system: &System, path: &Path) -> Result<Vec<u8>, String> {
-    let name = system.name;
+fn read(system: &System, folder: &Path) -> Result<Vec<u8>, String> {
+    let (name, path) = (system.name, folder.join("systems").join(system.file()));
+    let archive = concat!("cns-", env!("CARGO_PKG_VERSION"), "-systems.tar.gz");
     let again = format!(
-        "It comes with the download of `cns`, in the folder `systems`. If you have built `cns` yourself, run \
-         `release/system.sh {name}`"
+        "It is in {archive}, which is where `cns` comes from. To unpack that: \
+         `tar -xzf {archive} -C \"{}\" --strip-components 1`. If you have built `cns` yourself, run `release/system.sh {name}`",
+        folder.display()
     );
-    let packed = fs::read(path).map_err(|error| match error.kind() {
+    let packed = fs::read(&path).map_err(|error| match error.kind() {
         ErrorKind::NotFound => format!(
             "programs for {name} need a library that is not there: {}. {again}",
             path.display()

@@ -300,7 +300,7 @@ enum { CNS_SMALL_MAP = 8 };
 static inline size_t cns_map_size(const cns_kind *kind, int64_t room) {
     /* The positions in the index have 32 bits. That many need more than any computer has. */
     size_t items;
-    if (room > INT32_MAX || __builtin_mul_overflow((size_t)room, kind->item, &items)) cns_no_memory();
+    if (room > INT32_MAX || __builtin_mul_overflow((uint64_t)room, kind->item, &items)) cns_no_memory();
     return sizeof(cns_map) + items;
 }
 
@@ -479,7 +479,7 @@ enum { CNS_BEFORE = 16 };
 int64_t cns_allocate_raw(int64_t count, int64_t size) {
     size_t all;
     if (count < 0) cns_no_count(count);
-    if (__builtin_mul_overflow((size_t)count, (size_t)size, &all) || all > PTRDIFF_MAX / 2) cns_no_memory();
+    if (__builtin_mul_overflow((uint64_t)count, (uint64_t)size, &all) || all > PTRDIFF_MAX / 2) cns_no_memory();
     size_t *memory = cns_allocate(CNS_BEFORE + all);
     *memory = all;
     return (int64_t)(uintptr_t)memory + CNS_BEFORE;
@@ -527,6 +527,48 @@ void cns_repeat_raw(int64_t to, int64_t count, int64_t size) {
 void cns_store_bytes(int64_t to, const cns_text *bytes) {
     memcpy((void *)(uintptr_t)to, bytes->bytes, bytes->size);
 }
+
+#ifdef __wasm__
+
+/* What comes with Rust uses instructions that old browsers do not have. So `cns` makes calls of these functions out of them, by the
+   names that they are exported with, see `webassembly.rs`. Those must not have the same instructions again. */
+
+/* Converts to a whole number, and takes the nearest one if it does not fit. What is no number gives 0. */
+#define CNS_CONVERT(name, type, from, instruction, least, most, below)                   \
+    __attribute__((export_name(name))) type cns_##instruction(from value) {              \
+        if (value >= least && value < below) return __builtin_wasm_##instruction(value); \
+        return value > 0 ? most : value < 0 ? least : 0;                                 \
+    }
+
+CNS_CONVERT("i32.trunc_sat_f32_s", int32_t, float, trunc_s_i32_f32, INT32_MIN, INT32_MAX, 0x1p31)
+CNS_CONVERT("i32.trunc_sat_f32_u", uint32_t, float, trunc_u_i32_f32, 0, UINT32_MAX, 0x1p32)
+CNS_CONVERT("i32.trunc_sat_f64_s", int32_t, double, trunc_s_i32_f64, INT32_MIN, INT32_MAX, 0x1p31)
+CNS_CONVERT("i32.trunc_sat_f64_u", uint32_t, double, trunc_u_i32_f64, 0, UINT32_MAX, 0x1p32)
+CNS_CONVERT("i64.trunc_sat_f32_s", int64_t, float, trunc_s_i64_f32, INT64_MIN, INT64_MAX, 0x1p63)
+CNS_CONVERT("i64.trunc_sat_f32_u", uint64_t, float, trunc_u_i64_f32, 0, UINT64_MAX, 0x1p64)
+CNS_CONVERT("i64.trunc_sat_f64_s", int64_t, double, trunc_s_i64_f64, INT64_MIN, INT64_MAX, 0x1p63)
+CNS_CONVERT("i64.trunc_sat_f64_u", uint64_t, double, trunc_u_i64_f64, 0, UINT64_MAX, 0x1p64)
+
+typedef uint64_t __attribute__((aligned(1), may_alias)) cns_eight;
+
+/* The bytes can be the same ones in both places. */
+__attribute__((export_name("memory.copy"), no_builtin)) void cns_move_bytes(char *to, const char *from, size_t size) {
+    if ((size_t)(to - from) >= size) {
+        for (; size >= 8; size -= 8, to += 8, from += 8) *(cns_eight *)to = *(const cns_eight *)from;
+        while (size--) *to++ = *from++;
+        return;
+    }
+    for (; size >= 8; size -= 8) *(cns_eight *)(to + size - 8) = *(const cns_eight *)(from + size - 8);
+    while (size--) to[size] = from[size];
+}
+
+__attribute__((export_name("memory.fill"), no_builtin)) void cns_fill_bytes(char *to, int value, size_t size) {
+    uint64_t eight = (uint8_t)value * UINT64_C(0x0101010101010101);
+    for (; size >= 8; size -= 8, to += 8) *(cns_eight *)to = eight;
+    while (size--) *to++ = (char)value;
+}
+
+#endif
 
 /* For functions of others in C. */
 

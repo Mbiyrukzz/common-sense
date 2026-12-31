@@ -41,6 +41,7 @@ cargo build --release
 | `cns build [file] [-o out]` | Compiles to bytecode |
 | `cns build --native [file] [-o out]` | Makes a program that needs no `cns`, is [much faster](docs/language.md#native-programs) and runs its tasks on [all cores](docs/language.md#several-cores) |
 | `cns build --native --for linux-arm64 [file]` | Makes it for [another system](docs/language.md#for-other-systems), and for every Linux since 2018 |
+| `cns build --native --for web [file]` | Makes a page that runs it [in a browser](docs/language.md#in-a-browser) |
 | `cns run --native [file] [-- args]` | Makes such a program in less time, and starts it. Only these can [call C](docs/language.md#calls-to-c) |
 | `cns disasm [file]` | Shows the bytecode |
 | `cns lsp` | Tells an editor about mistakes while typing; the editor starts it |
@@ -117,7 +118,7 @@ in the same order. On several, `native_threads` runs random programs that have o
 more programs, with `native_tasks` more of those with tasks, and with `native_outside` more with requests and databases. An error in a
 request frees all that the request had, also if memory runs out anywhere in it. All tests of the real server, the client and real databases
 run a second time with native programs. `tests/arm/run.sh` does all of this for ARM, in an emulator. `tests/systems/run.sh` makes
-programs with `--for`, and runs them on a Linux from 2018. The programs in `tests/speed` are for measuring.
+programs with `--for`, and runs them on a Linux from 2018, and as pages in Node. The programs in `tests/speed` are for measuring.
 
 `tests/postgres/run.sh` starts a server with PostgreSQL and runs the tests that need one, and `tests/mysql/run.sh` does this with MySQL.
 Without them, `cargo test` leaves these tests out. Both also run the tests of simulated runs with a server: random programs give
@@ -132,7 +133,7 @@ The extension for VS Code has two tests in `editors/vscode`, after `npm ci`: `np
 and `node test/vscode/run.js ../../target/debug/cns` lets a real VS Code find and lose mistakes, format and run a test.
 
 GitHub runs all of this for each push, as `.github/workflows/tests.yml` says: on Linux with processors by Intel or AMD and by ARM, and with
-both servers. Whoever starts it by hand, under "Actions", also gets a try on macOS.
+both servers. It also runs the pages. Whoever starts it by hand, under "Actions", also gets a try on macOS.
 
 ## Release
 
@@ -142,12 +143,13 @@ both servers. Whoever starts it by hand, under "Actions", also gets a try on mac
 3. Look at the draft under "Releases", and publish it. Nobody else sees it before.
 
 `release/build.sh` makes the same archive for your own computer, in `target/download`. The archive has the licences of all libraries in it, and is tried before it counts. `release/README.md` is what others read there.
-It also has the libraries for [programs for other systems](docs/other-systems.md). They only have to be made again if something in them has changed:
+What [programs for other systems](docs/other-systems.md) need is in an archive of its own, by `release/systems.sh`. That is the same for all computers, and only has to be made again if something in it has changed:
 
 ```
-rustup target add x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu aarch64-apple-darwin
+rustup target add x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu aarch64-apple-darwin wasm32-unknown-unknown
 export ZIG=$(release/zig.sh)
 release/system.sh
+sh release/systems.sh
 sh release/build.sh
 ```
 

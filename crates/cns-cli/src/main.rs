@@ -7,11 +7,13 @@ mod lsp;
 mod made_for;
 mod native;
 mod new;
+mod page;
 mod project;
 mod queries;
 mod simulation;
 mod systems;
 mod testing;
+mod webassembly;
 
 use std::collections::BTreeSet;
 use std::io::{self, IsTerminal, Write};
@@ -22,6 +24,7 @@ use std::rc::Rc;
 use ariadne::{Color, Config, IndexType, Label, Report, ReportKind};
 use cns_bytecode::{FuncIdx, MAGIC, Module, VerifiedModule};
 use cns_ir::{CProgram, NativeLimits};
+use cns_library::System;
 use cns_syntax::{Diagnostic, Sources, Tests, Text};
 use cns_system::databases::TemporaryFolder;
 use cns_system::files::RealDisk;
@@ -70,7 +73,8 @@ Options for build:
   --for <system>          With --native: make it for another system, which is
                           linux-x86_64, linux-arm64 or macos-arm64. It starts on
                           every Linux since 2018, and on macOS from version 11
-                          on. This needs Zig as the C compiler
+                          on. With `web`, make a page that runs the program in a
+                          browser. This needs Zig as the C compiler
   --libraries <folder>    With --for: take the libraries in C that the program
                           calls from this folder. They have to be for that
                           system, and have names such as libSDL3.so.0
@@ -368,14 +372,28 @@ fn command(args: &[String]) -> Result<(), Failure> {
                 return Err(Failure::Other(message.to_string()));
             }
             let system = system.map(systems::named).transpose()?;
+            let is_web = system.is_some_and(System::is_web);
+            if folder.is_some() && is_web {
+                let message = "there are no libraries for a browser yet, so leave out --libraries";
+                return Err(Failure::Other(message.to_string()));
+            }
             let folder = folder.map(Folder::open).transpose()?;
             let target = options.program()?;
-            let limits = options.native_limits(&target)?;
-            let extension = if native { "" } else { "csbc" };
-            let out = match (options.value("-o"), &target.project) {
-                (Some(path), _) => PathBuf::from(path),
-                (None, Some((folder, name))) => folder.join(name).with_added_extension(extension),
-                (None, None) => target.file.with_extension(extension),
+            let limits = options.native_limits(&target, system)?;
+            // The program without an extension.
+            let whole = match &target.project {
+                Some((folder, name)) => folder.join(name),
+                None => target.file.with_extension(""),
+            };
+            let out = match options.value("-o") {
+                Some(path) => PathBuf::from(path),
+                None if is_web => {
+                    let mut folder = whole.clone().into_os_string();
+                    folder.push("-web");
+                    folder.into()
+                }
+                None if native => whole.clone(),
+                None => whole.with_added_extension("csbc"),
             };
             if out == target.file {
                 return Err(Failure::Other(
@@ -383,7 +401,7 @@ fn command(args: &[String]) -> Result<(), Failure> {
                 ));
             }
             if let Some(folder) = options.value("--c") {
-                let (program, _) = to_c(&target, limits)?;
+                let (program, _) = to_c(&target, limits, system)?;
                 let names = program.libraries.iter().map(|library| library.name.clone());
                 let names: BTreeSet<String> = names.collect();
                 for path in native::write(Path::new(folder), program)? {
@@ -395,10 +413,16 @@ fn command(args: &[String]) -> Result<(), Failure> {
                 return Ok(());
             }
             if native {
-                let (program, sources) = to_c(&target, limits)?;
-                let built = native::build(program, &sources, system, folder.as_ref(), &out);
-                built.map_err(|trouble| no_program(trouble, &sources))?;
-                println!("wrote {}", out.display());
+                let (program, sources) = to_c(&target, limits, system)?;
+                let built = if is_web {
+                    let title = whole.file_name().unwrap_or_default().to_string_lossy();
+                    native::build_page(program, &sources, &title, &out)
+                } else {
+                    let built = native::build(program, &sources, system, folder.as_ref(), &out);
+                    built.map(|()| out)
+                };
+                let made = built.map_err(|trouble| no_program(trouble, &sources))?;
+                println!("wrote {}", made.display());
                 return Ok(());
             }
             let module = load(&target)?;
@@ -459,12 +483,12 @@ fn run_native(options: &Options, args: &[String]) -> Result<(), Failure> {
         )));
     }
     let target = options.program()?;
-    let limits = options.native_limits(&target)?;
+    let limits = options.native_limits(&target, None)?;
     if !limits.has_system && !args.is_empty() {
         let message = "a program without a system gets no arguments";
         return Err(Failure::Other(message.to_string()));
     }
-    let (program, sources) = to_c(&target, limits)?;
+    let (program, sources) = to_c(&target, limits, None)?;
     let ended = native::run(program, &sources, &target.file, args);
     match ended.map_err(|trouble| no_program(trouble, &sources))? {
         0 => Ok(()),
@@ -555,12 +579,24 @@ impl Options {
         }
     }
 
-    /// The same for a program of its own.
-    fn native_limits(&self, target: &Target) -> Result<NativeLimits, String> {
+    /// The same for a program of its own, which can be for another system.
+    fn native_limits(
+        &self,
+        target: &Target,
+        system: Option<&System>,
+    ) -> Result<NativeLimits, String> {
+        let is_web = system.is_some_and(System::is_web);
+        let memory = self.memory(target)?;
         Ok(NativeLimits {
-            memory: self.memory(target)?,
+            // An address in a page has 32 bits.
+            memory: if is_web {
+                memory.min(u32::MAX as usize)
+            } else {
+                memory
+            },
             tasks: self.tasks()?,
             has_system: target.area.is_none(),
+            has_stacks: !is_web,
         })
     }
 
@@ -701,7 +737,11 @@ fn read_module(target: &Target) -> Result<Module, Failure> {
 
 /// Turns a program into C. Its bytecode is verified as well: that finds mistakes of the
 /// compiler that would be in both.
-fn to_c(target: &Target, limits: NativeLimits) -> Result<(CProgram, Sources), Failure> {
+fn to_c(
+    target: &Target,
+    limits: NativeLimits,
+    system: Option<&System>,
+) -> Result<(CProgram, Sources), Failure> {
     let Input::Source(text) = read(target)? else {
         return Err(Failure::Other(format!(
             "{} is bytecode; a native program is made from the source",
@@ -710,7 +750,10 @@ fn to_c(target: &Target, limits: NativeLimits) -> Result<(CProgram, Sources), Fa
     };
     let compiled = compile(target, text)?;
     let sources = &compiled.source.sources;
-    let diags = effects::not_native(&compiled);
+    let mut diags = effects::not_native(&compiled);
+    if system.is_some_and(System::is_web) {
+        diags.extend(effects::not_in_browser(&compiled));
+    }
     if !diags.is_empty() {
         return Err(reject(&diags, sources));
     }

@@ -7,6 +7,7 @@ not for what others rely on.
 |---|---|
 | `cns-...-linux-x86_64.tar.gz` | Linux with a processor by Intel or AMD |
 | `cns-...-linux-arm64.tar.gz` | Linux with an ARM processor with 64 bits |
+| `cns-...-systems.tar.gz` | [programs for others](#programs-for-others), together with one of the two above |
 | `common-sense-....vsix` | VS Code: colours, mistakes while typing, formatting and tests |
 
 Linux has to be from 2022 or newer, such as Ubuntu 22.04, Debian 12 or Fedora 36. `ldd --version` should say 2.35 or more. The programs that
@@ -18,7 +19,7 @@ Unpack the archive into a folder of its own, and make a link to `cns` where your
 
 ```
 mkdir -p ~/.local/share/cns ~/.local/bin
-tar -xzf cns-*.tar.gz -C ~/.local/share/cns --strip-components 1
+tar -xzf cns-*-linux-*.tar.gz -C ~/.local/share/cns --strip-components 1
 ln -sf ~/.local/share/cns/cns ~/.local/bin/cns
 cns --version
 ```
@@ -46,8 +47,7 @@ The [tutorial](https://github.com/Mbiyrukzz/common-sense/blob/HEAD/docs/tutorial
 
 ## Programs for others
 
-A program by `cns build --native` starts on computers like yours. For all others, `--for` names the system, and this needs
-[Zig](https://ziglang.org/download) 0.17.1 as the C compiler:
+A program by `cns build --native` starts on computers like yours. For all others, `--for` names the system:
 
 ```
 cns build --native --for linux-arm64
@@ -58,10 +58,15 @@ cns build --native --for linux-arm64
 | `linux-x86_64` | Linux since the end of 2018 with a processor by Intel or AMD |
 | `linux-arm64` | the same with an ARM processor with 64 bits, such as a Raspberry Pi |
 | `macos-arm64` | macOS from version 11 on, with a processor by Apple |
+| `web` | browsers since 2018. This makes a page, which nobody has to install |
 
-The folder `systems` is for this, and has to stay next to `cns`.
+This needs [Zig](https://ziglang.org/download) 0.17.1 as the C compiler, and one more archive in the same folder as `cns`:
+
+```
+tar -xzf cns-*-systems.tar.gz -C ~/.local/share/cns --strip-components 1
+```
 
 ## Licences
 
 cns-lang is under the MIT licence or the Apache License 2.0, whichever you prefer. The folder `licences` has those of the
-libraries in it. A native program contains `cns-runtime` and some of these libraries. If you give one to others, `LICENSE-MIT` and that folder have to go along.
+libraries in it. A native program or a page contains `cns-runtime` and some of these libraries. If you give one to others, `LICENSE-MIT` and that folder have to go along.

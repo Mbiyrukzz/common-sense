@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{title}</title>
+<style>
+    body { margin: 0; background: #fff; color: #1c1e24; }
+    pre { margin: 0; padding: 12px 16px; font: 14px/1.5 monospace; white-space: pre-wrap; word-wrap: break-word; }
+    .wrong { color: #b3261e; }
+    @media (prefers-color-scheme: dark) {
+        body { background: #16181d; color: #dcdee4; }
+        .wrong { color: #ff9a90; }
+    }
+</style>
+<body>
+<pre id="lines"></pre>
+<script>
+// Made by `cns build --native --for web`. The program is at the end, as text. It calls the functions in `cns`, and this page
+// calls `run`. A text is an address in the memory of the program, and a size.
+//
+// There is only what browsers knew in 2018, as a TV mostly keeps the one that it was sold with.
+(function () {
+    "use strict";
+    var MOST_LINES = 1000;
+    var ENDED = {};
+    var place = document.getElementById("lines");
+    var program, taken, code, lines = [];
+
+    // Half of all addresses come as numbers less than 0. With `>>> 0`, they are as in the program.
+    function text(at, size) {
+        return new TextDecoder().decode(new Uint8Array(program.memory.buffer, at >>> 0, size));
+    }
+
+    function add(line, isWrong) {
+        lines.push({ text: line, isWrong: isWrong });
+        // Nobody will see more than the last ones.
+        if (lines.length > 2 * MOST_LINES) lines = lines.slice(-MOST_LINES);
+    }
+
+    // While the program runs, nobody would see the lines. So they come onto the page once it waits.
+    function show() {
+        var all = document.documentElement;
+        var isAtEnd = window.innerHeight + window.pageYOffset > all.scrollHeight - 4;
+        lines.slice(-MOST_LINES).forEach(function (line) {
+            var shown = document.createElement("span");
+            shown.className = line.isWrong ? "wrong" : "";
+            shown.textContent = line.text + "\n";
+            place.appendChild(shown);
+        });
+        lines = [];
+        while (place.childNodes.length > MOST_LINES) place.removeChild(place.firstChild);
+        if (isAtEnd) window.scrollTo(0, all.scrollHeight);
+    }
+
+    function print(line) {
+        console.log(line);
+        add(line, false);
+    }
+
+    function say(line) {
+        console.error(line);
+        add(line, true);
+    }
+
+    // What comes after the `?` in the address, with a `&` between two of them.
+    var args = location.search.length < 2 ? [] : location.search.slice(1).split("&").map(function (arg) {
+        try {
+            return decodeURIComponent(arg);
+        } catch (_) {
+            return arg;
+        }
+    });
+
+    var cns = {
+        print: function (at, size) { print(text(at, size)); },
+        say: function (at, size) { say(text(at, size)); },
+        // The value of a variable or an argument: its size, or -1 if there is none. Then the program asks for the bytes.
+        variable: function () { return -1; },
+        argument: function (number) {
+            if (number >= args.length) return -1;
+            taken = new TextEncoder().encode(args[number]);
+            return taken.length;
+        },
+        take: function (to) { new Uint8Array(program.memory.buffer).set(taken, to >>> 0); },
+        now: function () { return Date.now(); },
+        elapsed: function () { return performance.now(); },
+        end: function (with_code) {
+            code = with_code;
+            throw ENDED;
+        }
+    };
+
+    function ends(error) {
+        // Only the browser knows how many calls there can be. The program says where it was.
+        if (code === undefined && (error instanceof RangeError || error.name === "InternalError")) {
+            try {
+                program.too_deep();
+            } catch (_) {}
+        }
+        if (code === undefined) {
+            say("The browser has stopped the program: " + error);
+            code = 3;
+        }
+        show();
+        document.body.setAttribute("data-ended", code);
+    }
+
+    // As long as this runs, the page stands still. So it runs until the program has to wait.
+    function go() {
+        var wait;
+        try {
+            wait = program.run();
+        } catch (error) {
+            return ends(error);
+        }
+        show();
+        setTimeout(go, Math.min(Math.ceil(wait), 0x7fffffff));
+    }
+
+    function cannot(why) {
+        say("This browser cannot run the program: " + why);
+        code = 2;
+        ends(why);
+    }
+
+    if (!window.WebAssembly) return cannot("it has no WebAssembly");
+    var letters = atob("{program}");
+    var bytes = new Uint8Array(letters.length);
+    for (var i = 0; i < letters.length; i++) bytes[i] = letters.charCodeAt(i);
+    WebAssembly.instantiate(bytes, { cns: cns }).then(function (made) {
+        program = made.instance.exports;
+        try {
+            // For C that wants to do something before the program starts.
+            program._initialize();
+        } catch (error) {
+            return ends(error);
+        }
+        go();
+    }, cannot);
+}());
+</script>
+</body>
+</html>

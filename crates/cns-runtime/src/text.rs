@@ -1,6 +1,7 @@
-//! The methods of String.
+//! The methods of String, and the text for a `FileError`.
 
-use cns_vm::text;
+use cns_vm::FileError;
+use cns_vm::text::{self, MakeText};
 
 use crate::objects::{List, ListKind, New, NewList, Str, Strs, Text, for_c};
 use crate::or_stop;
@@ -74,5 +75,10 @@ for_c! {
 
     fn cns_parse_float(text: Str, is_none: &mut i64, value: &mut f64) {
         give_option(text::parse_float(text.str()), is_none, value);
+    }
+
+    fn cns_file_error_to_string(kind: i64, why: Str) -> *mut Text {
+        let error = FileError::from_parts(kind, why.str());
+        or_stop(New.copy(&error.to_string()))
     }
 }

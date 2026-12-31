@@ -2,8 +2,9 @@
 
 use std::sync::{LazyLock, OnceLock};
 
-use cns_system::RealClock;
 use cns_vm::{Clock, SimulatedClock};
+
+use crate::system::{self, RealClock};
 
 /// What a test decides, as `cns run` does with `--now` and `--seed`.
 #[derive(Clone, Copy, Default)]
@@ -69,7 +70,7 @@ pub fn with_clock<T>(look: impl FnOnce(&dyn Clock) -> T) -> T {
 /// Only programs that watch themselves call this, so nobody can change another one like that.
 #[unsafe(no_mangle)]
 pub extern "C-unwind" fn cns_simulate() {
-    let number = |name: &str| std::env::var(name).ok()?.parse::<i64>().ok();
+    let number = |name: &str| system::variable(name)?.parse::<i64>().ok();
     let simulated = Simulated {
         now: number("CNS_NOW"),
         step: number("CNS_STEP").unwrap_or(0),

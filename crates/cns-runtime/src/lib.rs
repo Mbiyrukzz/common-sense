@@ -5,27 +5,46 @@
 //! `cns.h` says, as nothing can check that. The C comes from the compiler, and never from
 //! somebody else.
 
+// A program in a browser needs less of this.
+#![cfg_attr(target_arch = "wasm32", allow(dead_code))]
+
 mod bare;
 mod bytes;
 mod calendar;
 mod clock;
 mod decimals;
-mod files;
-mod http;
 mod input;
 mod json;
 mod objects;
-mod sql;
 mod tasks;
 mod text;
+mod urls;
+
+// A program in a browser has none of these.
+#[cfg(not(target_arch = "wasm32"))]
+mod files;
+#[cfg(not(target_arch = "wasm32"))]
+mod http;
+#[cfg(not(target_arch = "wasm32"))]
+mod sql;
+#[cfg(not(target_arch = "wasm32"))]
+mod threads;
+
+// And it has a page instead of a system.
+#[cfg(not(target_arch = "wasm32"))]
+use cns_system as system;
+#[cfg(target_arch = "wasm32")]
+#[path = "page.rs"]
+mod system;
 
 use std::any::Any;
 use std::cell::RefCell;
 use std::ffi::{CStr, c_char, c_int};
 use std::fmt::Display;
 use std::hash::{BuildHasher, RandomState};
-use std::io::{self, ErrorKind, Write};
+use std::io;
 use std::panic::resume_unwind;
+#[cfg(not(target_arch = "wasm32"))]
 use std::process::exit;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{LazyLock, OnceLock};
@@ -33,16 +52,19 @@ use std::thread::{self, ThreadId};
 
 use cns_bytecode::whole::Wrong;
 use cns_bytecode::{Decimal, Whole};
-use cns_system::say;
 use cns_vm::bytes::MakeBytes;
 use cns_vm::decimal::compare;
 use cns_vm::text::MakeText;
 use cns_vm::{Exit, Pos, TrapKind, answering, append_float, call_lines, float_order, place};
 
 use crate::objects::{MAX_TEXT, New, Str, Text, for_c};
+use crate::system::say;
+#[cfg(target_arch = "wasm32")]
+use crate::system::{_exit, exit};
 use crate::tasks::WorksFor;
 
 /// How much memory the calls of a program can take up. Only what is used counts.
+#[cfg(not(target_arch = "wasm32"))]
 const STACK: usize = 256 << 20;
 
 /// What has to be left of it for the functions here, and those of the system.
@@ -77,6 +99,8 @@ pub struct Here {
     turn: i64,
     stopping: bool,
     _leaves_some: bool,
+    _pauses: bool,
+    _comes_back: bool,
     /// How many functions of others in C are active.
     in_c: c_int,
 }
@@ -127,6 +151,7 @@ unsafe extern "C-unwind" {
     fn cns_begins(limit: *mut c_char);
     static mut cns_secret: [u64; 2];
     /// Ends the program at once.
+    #[cfg(not(target_arch = "wasm32"))]
     fn _exit(code: c_int) -> !;
 }
 
@@ -253,9 +278,7 @@ fn report(kind: &TrapKind, lines: Vec<String>) {
         report += "\n";
         report += &line;
     }
-    report.push('\n');
-    // There is nowhere left to report a failure to write to stderr.
-    let _ = io::stderr().write_all(report.as_bytes());
+    say(&report);
     bare::show(&report);
 }
 
@@ -283,18 +306,24 @@ for_c! {
     }
 }
 
+/// The program begins in this thread, whose stack goes on down to this address.
+fn begin(end: *mut c_char) {
+    // SAFETY: the program has not started yet, so nobody else uses these.
+    unsafe {
+        cns_begins(end.wrapping_add(RESERVE));
+        // Every multiple of 2 would lose a bit.
+        cns_secret = [HASHES.hash_one(1), HASHES.hash_one(2) | 1];
+    }
+}
+
 /// Runs a program, and gives its exit code.
+#[cfg(not(target_arch = "wasm32"))]
 #[unsafe(no_mangle)]
 pub extern "C-unwind" fn cns_start(program: extern "C-unwind" fn()) -> c_int {
     let run = move || {
         let here = 0u8;
         let top = (&raw const here).cast_mut().cast::<c_char>();
-        // SAFETY: the program has not started yet, so nobody else uses these.
-        unsafe {
-            cns_begins(top.wrapping_sub(STACK - RESERVE));
-            // Every multiple of 2 would lose a bit.
-            cns_secret = [HASHES.hash_one(1), HASHES.hash_one(2) | 1];
-        }
+        begin(top.wrapping_sub(STACK));
         program();
     };
     let thread = std::thread::Builder::new().stack_size(STACK).spawn(run);
@@ -464,11 +493,19 @@ pub unsafe extern "C-unwind" fn cns_not_true(condition: *const Text) -> ! {
     stop(TrapKind::NotTrue(condition.str().to_string()))
 }
 
+#[cfg(target_arch = "wasm32")]
 fn print(value: impl Display) {
+    system::print(&value.to_string());
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn print(value: impl Display) {
+    use std::io::Write;
+
     match writeln!(io::stdout(), "{value}") {
         Ok(()) => {}
         // The reader went away, as in `./program | head`. Not an error.
-        Err(error) if error.kind() == ErrorKind::BrokenPipe => {
+        Err(error) if error.kind() == io::ErrorKind::BrokenPipe => {
             be_last();
             leave(0)
         }

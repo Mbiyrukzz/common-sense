@@ -18,7 +18,8 @@ use crate::http::load_lookups;
 use crate::objects::{
     Blob, Item, Items, Link, List, ListKind, MAX_TEXT, New, NewList, Own, Str, Strs, Text, for_c,
 };
-use crate::tasks::{Locked, events, or_wait, with};
+use crate::tasks::{Locked, or_wait, with};
+use crate::threads::events;
 use crate::{here, or_stop};
 
 unsafe extern "C-unwind" {

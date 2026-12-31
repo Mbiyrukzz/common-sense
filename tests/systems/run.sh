@@ -1,14 +1,14 @@
 #!/bin/sh
-# Makes programs with `--for`, and runs them on a Linux from 2018: `tests/systems/run.sh linux-arm64`, or `linux-x86_64`.
-# Without a name, first one and then the other. These are the tests of native programs, except for those that need programs
-# from the C compiler of this computer.
+# Makes programs with `--for`, and runs them on a Linux from 2018: `tests/systems/run.sh linux-arm64`, or `linux-x86_64`. For
+# `web`, Node takes the place of a browser. Without a name, one comes after the other. These are the tests of native programs,
+# except for those that need programs from the C compiler of this computer, or what a browser does not have.
 #
-# This needs podman, Zig as `zig` or as what `ZIG` names, and Rust for these systems, see `release/system.sh`. The first time,
-# it loads Ubuntu 18.10 for both processors, which is 52 MB. Programs for ARM run in an emulator, also the first time from
-# `tests/arm/Containerfile`. It takes about 4 minutes for each, and 2 more for each library if the source has changed.
+# This needs Zig as `zig` or as what `ZIG` names, and Rust for these systems, see `release/system.sh`. Those for Linux need podman.
+# The first time, it loads Ubuntu 18.10 for both processors, which is 52 MB. Programs for ARM run in an emulator, also the first
+# time from `tests/arm/Containerfile`. It takes about 4 minutes for each, and 2 more for each library if the source has changed.
 set -eu
 cd "$(dirname "$0")/../.."
-[ $# -gt 0 ] || set -- linux-x86_64 linux-arm64
+[ $# -gt 0 ] || set -- web linux-x86_64 linux-arm64
 
 zig=$(command -v "${ZIG:-zig}") || { echo "this needs Zig, see release/system.sh"; exit 1; }
 zig=$(realpath "$zig")
@@ -20,6 +20,17 @@ release/system.sh "$@"
 
 failed=
 for system; do
+    if [ "$system" = web ]; then
+        # The programs here have more calls inside of each other than fit into the 1 MB that Node has for them.
+        CNS_START="node --stack-size=7600 $PWD/tests/systems/page.mjs"
+        export CNS_START CNS_FOR=web
+        cargo test --quiet -p cns-cli --no-fail-fast --test native --test native_tasks --test pages -- \
+            every_program random_programs_do_the_same the_clock_is a_program_has_as_much_memory \
+            as_many_tasks a_task_can_call_deep real_time_passes without cancelled page arguments too_many newer ||
+            failed="$failed $system"
+        continue
+    fi
+
     # The C library in these is 2.28, from August 2018, which is the oldest that programs start with.
     case "$system" in
         linux-x86_64) arch=amd64 gnu=x86_64-linux-gnu digest=c95b7b93ccd48c3bfd97f8cac6d5ca8053ced584c9e8e6431861ca30b0d73114 ;;

@@ -16,12 +16,13 @@ use std::{env, fs};
 
 use aws_lc_rs::digest;
 use cns_ir::{CFile, CProgram};
-use cns_library::{EVERY_PROCESSOR, System, ZIG};
+use cns_library::{EVERY_PROCESSOR, System, WEB, ZIG};
 use cns_syntax::{Diagnostic, Sources};
 use cns_system::databases::TemporaryFolder;
 
-use crate::libraries::{self, Folder, Libraries};
+use crate::libraries::{self, Folder, Libraries, OTHER_TYPES};
 use crate::systems::{self, RUNTIME};
+use crate::{page, webassembly};
 
 /// What the C of every program starts with.
 const HEADER: &str = include_str!("../../cns-runtime/src/cns.h");
@@ -75,6 +76,18 @@ const LINK_WITHOUT_SYSTEM: &[&str] = &[
     "-Wl,-z,max-page-size=4096",
     "-Wl,--build-id=none",
 ];
+
+/// How to put a program for a browser together. It has no `main`, as others call it, which Zig knows as a reactor. Zig puts the
+/// stack in front of everything else, so using too much of it would never change something. C gets half of these 4 MB, and
+/// the browser has most of the calls somewhere else.
+const LINK_FOR_WEB: &[&str] = &[
+    "-mexec-model=reactor",
+    "-Wl,-z,stack-size=4194304",
+    "-Wl,--strip-all",
+];
+
+/// The module that has the functions of the page, see `page.rs` in `cns-runtime`.
+const MODULE: &str = "cns";
 
 /// What our library needs of macOS besides the C library, to find out whom the system trusts. Zig does not bring these, as they
 /// are by Apple. The linker only has to know which functions are in them.
@@ -173,6 +186,33 @@ pub fn build(
     let cache = Cache::open(&compiler);
     let builder = Builder::new(program, sources, compiler, others, Speed::Program)?;
     builder.build(cache.as_ref(), out)
+}
+
+/// Compiles the C into a page for browsers with this title. It goes into a folder. Gives its path.
+pub fn build_page(
+    program: CProgram,
+    sources: &Sources,
+    title: &str,
+    folder: &Path,
+) -> Result<PathBuf, Trouble> {
+    if folder.is_file() {
+        let shown = folder.display();
+        let message =
+            format!("{shown} is a file, and a page needs a folder; name another one with -o");
+        return Err(Trouble::Other(message));
+    }
+    let temporary = TemporaryFolder::new(false);
+    let linked = temporary.new_path();
+    let linked = linked.map_err(|error| format!("cannot make a temporary folder: {error}"))?;
+    build(program, sources, Some(&WEB), None, &linked)?;
+    let program = fs::read(&linked).map_err(|error| format!("cannot read the program: {error}"))?;
+    let program = webassembly::for_old_browsers(&program, MODULE);
+    let program = program.map_err(|why| format!("this program cannot run in a browser: {why}"))?;
+    let path = folder.join("index.html");
+    let written = fs::create_dir_all(folder);
+    let written = written.and_then(|()| fs::write(&path, page::with(&program, title)));
+    written.map_err(|error| format!("cannot write {}: {error}", path.display()))?;
+    Ok(path)
 }
 
 /// Compiles the C and starts the program, which takes the place of this one. It is kept, so if nothing has changed, it
@@ -346,10 +386,10 @@ impl Builder {
             }
         }
         linked.map_err(|said| {
-            let missing = libraries::undefined(&said, &self.program.libraries);
-            match missing.is_empty() {
+            let wrong = libraries::not_linked(&said, &self.program.libraries);
+            match wrong.is_empty() {
                 true => Trouble::Other(said),
-                false => Trouble::Mistakes(missing),
+                false => Trouble::Mistakes(wrong),
             }
         })
     }
@@ -540,9 +580,16 @@ impl Compiler {
         let (says_which, says_where) = (says(&["-mcpu", "-march"]), says(&["-target", "--target"]));
         if compiler.is_zig() && !says_which {
             // Otherwise, the program would only start on a computer that has all that the processor of this one can do.
-            compiler.args.push(EVERY_PROCESSOR.to_string());
+            let every = system.map_or(EVERY_PROCESSOR.to_string(), System::processor);
+            compiler.args.push(every);
         }
         if let Some(system) = system {
+            if system.is_web() && !compiler.is_zig() {
+                return Err(format!(
+                    "a program for a browser needs Zig, and `CC` names `{}`; leave out `CC`",
+                    compiler.program
+                ));
+            }
             if compiler.is_zig() && !says_where {
                 let target = ["-target", system.zig];
                 compiler.args.extend(target.map(str::to_string));
@@ -569,6 +616,7 @@ impl Compiler {
         let processors = [("__x86_64__", "x86_64"), ("__aarch64__", "arm64")];
         let processor = processors.iter().find(|(name, _)| has(name));
         let found = match processor {
+            None if has("__wasm32__") => WEB.name.to_string(),
             Some((_, processor)) if has("__linux__") => format!("linux-{processor}"),
             Some((_, processor)) if has("__APPLE__") => format!("macos-{processor}"),
             _ => "another system".to_string(),
@@ -606,11 +654,21 @@ impl Compiler {
         }
     }
 
+    /// Whether it is for browsers.
+    pub fn is_for_web(&self) -> bool {
+        self.system.is_some_and(System::is_web)
+    }
+
     /// The options for the C of the program, or for that of somebody else.
     fn options(&self, own: bool) -> Vec<&'static str> {
         let options = if own { OPTIONS } else { OPTIONS_FOR_OTHERS };
         let bare = (!self.has_system).then_some(OPTIONS_WITHOUT_SYSTEM);
-        [options, bare.unwrap_or_default()].concat()
+        let mut options = [options, bare.unwrap_or_default()].concat();
+        if self.is_for_web() {
+            // An error always ends all of such a program, and there is no debugger that could read its lines.
+            options.retain(|option| !["-fexceptions", "-g1"].contains(option));
+        }
+        options
     }
 
     pub fn command(&self) -> Command {
@@ -681,7 +739,9 @@ impl Compiler {
         }
         // HTTP and databases take up much more than everything else. Without them, a program does
         // not have to contain that.
-        if self.is_for_linux() {
+        if self.is_for_web() {
+            command.args(LINK_FOR_WEB);
+        } else if self.is_for_linux() {
             command.arg("-Wl,--gc-sections");
         } else {
             command.args(["-Wl,-dead_strip", "-Wl,-dead_strip_dylibs"]);
@@ -708,11 +768,18 @@ impl Compiler {
         if self.has_system {
             command.arg("-lm");
         }
-        if self.is_zig() {
+        if self.is_zig() && !self.is_for_web() {
             // This is what ends the calls of a task after an error. Others add it by themselves.
             command.arg("-lunwind");
         }
-        self.run(command).map(|_| ())
+        let output = self.run(command)?;
+        let said = String::from_utf8_lossy(&output.stderr);
+        // The linker for WebAssembly knows the types of all functions. For it, this is only a warning, but such a call would stop the
+        // program.
+        match self.is_for_web() && said.contains(OTHER_TYPES) {
+            true => Err(said.into_owned()),
+            false => Ok(()),
+        }
     }
 
     fn run(&self, mut command: Command) -> Result<Output, String> {
@@ -723,12 +790,23 @@ impl Compiler {
                  use Zig",
                 system.name
             ),
-            (ErrorKind::NotFound, Some(system)) => format!(
-                "programs for another system need Zig as their C compiler, and there is no `{compiler}`. \
-                 It is one download from https://ziglang.org/download, and `cns` was tried with version \
-                 {ZIG}. If you have another compiler for {}, name it in the variable CC",
-                system.name
-            ),
+            (ErrorKind::NotFound, Some(system)) => {
+                let who = match system.is_web() {
+                    true => "programs for a browser",
+                    false => "programs for another system",
+                };
+                let other = match system.is_web() {
+                    true => String::new(),
+                    false => format!(
+                        ". If you have another compiler for {}, name it in the variable CC",
+                        system.name
+                    ),
+                };
+                format!(
+                    "{who} need Zig as their C compiler, and there is no `{compiler}`. It is one download from \
+                     https://ziglang.org/download, and `cns` was tried with version {ZIG}{other}"
+                )
+            }
             (ErrorKind::NotFound, None) => format!(
                 "native programs need a C compiler, and there is no `{compiler}`. Install one, \
                  as with `sudo dnf install gcc` or `sudo apt install gcc`, or name one in the \

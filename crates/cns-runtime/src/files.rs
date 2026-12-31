@@ -1,5 +1,5 @@
 //! Files, by their path. All of these give a Result: 0 and the value, or 1 and the parts of a
-//! `FileError`. The place of what is missing is empty. Environment variables and arguments are here as well.
+//! `FileError`. The place of what is missing is empty.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -154,20 +154,5 @@ for_c! {
         path: Str, is_error: &mut i64, is_new: &mut bool, kind: &mut i64, why: &mut *mut Text,
     ) {
         give_whether(changing(|disk| disk.make_folder(path.str())), is_error, is_new, kind, why);
-    }
-
-    fn cns_get_variable(name: Str, is_none: &mut i64, value: &mut *mut Text) {
-        let found = cns_system::variable(name.str());
-        *is_none = found.is_none().into();
-        *value = or_stop(New.copy(&found.unwrap_or_default()));
-    }
-
-    fn cns_arguments(lists: *const ListKind,) -> *mut List {
-        or_stop(NewList(lists).list(cns_system::arguments().iter()))
-    }
-
-    fn cns_file_error_to_string(kind: i64, why: Str) -> *mut Text {
-        let error = FileError::from_parts(kind, why.str());
-        or_stop(New.copy(&error.to_string()))
     }
 }

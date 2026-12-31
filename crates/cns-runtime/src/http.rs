@@ -1,4 +1,4 @@
-//! HTTP: servers, the requests that they get, those that the program sends, and URLs.
+//! HTTP: servers, the requests that they get, and those that the program sends.
 //!
 //! The functions that use the network say whether the current task has to wait. If so, they have
 //! done nothing else, and are called again after that.
@@ -7,15 +7,14 @@ use cns_system::network::RealNetwork;
 use cns_vm::bytes::{MakeBytes, text_or_bytes};
 use cns_vm::requests::{Memory, NewServer, answer_parts, size};
 use cns_vm::schedule::Waits;
-use cns_vm::text::{MakeList, MakeText};
-use cns_vm::{Headers, Request, Response, SimulatedNetwork, TrapKind, http};
+use cns_vm::text::MakeText;
+use cns_vm::{Headers, Request, Response, SimulatedNetwork, TrapKind};
 
 use crate::clock::{is_simulated, seed, threads, with_clock};
-use crate::objects::{
-    Blob, Item, Items, List, ListKind, MAX_TEXT, New, NewList, Own, Str, Text, for_c,
-};
+use crate::objects::{Blob, Item, Items, List, ListKind, MAX_TEXT, New, Own, Str, Text, for_c};
 use crate::or_stop;
-use crate::tasks::{or_wait, use_events, with};
+use crate::tasks::{or_wait, with};
+use crate::threads::use_events;
 
 /// The name of a header, and its value.
 #[derive(Clone, Copy)]
@@ -208,26 +207,5 @@ for_c! {
         give_body(&body, got_body, got_bytes);
         *why = text(&reason);
         false
-    }
-
-    fn cns_url_encode(text: Str) -> *mut Text {
-        let text = text.str();
-        or_stop(New.text(http::encoded_size(text), || http::encode(text)))
-    }
-
-    fn cns_url_fits(method: Str, url: Str, wanted: Str, path: Str) -> bool {
-        or_stop(http::fits(method.str(), url.str(), wanted.str(), path.str()))
-    }
-
-    fn cns_url_parts(lists: *const ListKind, url: Str) -> *mut List {
-        or_stop(New.check(url.str().len()));
-        or_stop(NewList(lists).list(http::parts(url.str())))
-    }
-
-    fn cns_url_query(url: Str, name: Str, is_none: &mut i64, value: &mut *mut Text) {
-        or_stop(New.check(url.str().len()));
-        let found = http::query(url.str(), name.str());
-        *is_none = found.is_none().into();
-        *value = text(&found.unwrap_or_default());
     }
 }

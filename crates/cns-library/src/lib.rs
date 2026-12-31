@@ -20,9 +20,17 @@ pub struct System {
     pub zig: &'static str,
 }
 
+/// The page of a browser, which programs run in with WebAssembly. Zig only has a C library for that together with a system called
+/// WASI. A browser has none, so no program may use anything of that.
+pub const WEB: System = System {
+    name: "web",
+    rust: "wasm32-unknown-unknown",
+    zig: "wasm32-wasi",
+};
+
 /// All that `--for` knows. Version 2.28 of the C library is from August 2018, and macOS 11 is the first one for processors
 /// by Apple, from November 2020.
-pub const SYSTEMS: [System; 3] = [
+pub const SYSTEMS: [System; 4] = [
     System {
         name: "linux-x86_64",
         rust: "x86_64-unknown-linux-gnu",
@@ -38,6 +46,7 @@ pub const SYSTEMS: [System; 3] = [
         rust: "aarch64-apple-darwin",
         zig: "aarch64-macos.11.0",
     },
+    WEB,
 ];
 
 /// With which version of Zig all of this was tried.
@@ -46,6 +55,9 @@ pub const ZIG: &str = "0.17.1";
 /// Without this, Zig uses all that the processor of this computer can do, and a program would not start on an older one.
 pub const EVERY_PROCESSOR: &str = "-mcpu=baseline";
 
+/// The first version of WebAssembly, which all browsers know. Both compilers call it by this name.
+const FIRST_VERSION: &str = "mvp";
+
 impl System {
     pub fn named(name: &str) -> Option<&'static System> {
         SYSTEMS.iter().find(|system| system.name == name)
@@ -53,6 +65,18 @@ impl System {
 
     pub fn is_linux(&self) -> bool {
         self.name.starts_with("linux-")
+    }
+
+    pub fn is_web(&self) -> bool {
+        *self == WEB
+    }
+
+    /// What Zig needs so that every computer with this system can run a program.
+    pub fn processor(&self) -> String {
+        match self.is_web() {
+            true => format!("-mcpu={FIRST_VERSION}"),
+            false => EVERY_PROCESSOR.to_string(),
+        }
     }
 
     /// Whether this computer has it.
@@ -137,13 +161,23 @@ pub fn compile(
     folder: &Path,
     target: Option<&str>,
 ) -> (Command, PathBuf) {
+    let is_web = target == Some(WEB.rust);
+    // An error in a request ends the calls of its task like a panic. The rest of `cns` does not need that, see `Cargo.toml`. A
+    // browser has no requests, and an old one could not do it.
+    let panic = if is_web { "abort" } else { "unwind" };
     let mut command = Command::new(cargo);
     command
         // Always optimized, as programs are too.
         .args(["build", "--release", "--quiet", "--package", "cns-runtime"])
-        // An error in a request ends the calls of its task like a panic. The rest of `cns` does
-        // not need that, see `Cargo.toml`.
-        .args(["--config", "profile.release.panic=\"unwind\""])
+        .args(["--config", &format!("profile.release.panic=\"{panic}\"")]);
+    if is_web {
+        let flags = format!(
+            "target.{}.rustflags=[\"-Ctarget-cpu={FIRST_VERSION}\"]",
+            WEB.rust
+        );
+        command.args(["--config", &flags]);
+    }
+    command
         .arg("--manifest-path")
         .arg(root.join("crates/cns-runtime/Cargo.toml"))
         .arg("--target-dir")

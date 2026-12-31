@@ -18,5 +18,8 @@ crate-type = ["staticlib"]
 [dependencies]
 # For what native programs have in common with the VM.
 cns-bytecode.workspace = true
-cns-system.workspace = true
 cns-vm.workspace = true
+
+# In a browser, the page is the system.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+cns-system.workspace = true

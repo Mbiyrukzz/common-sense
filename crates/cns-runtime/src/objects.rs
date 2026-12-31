@@ -64,9 +64,10 @@ pub struct Map {
     index: *mut u64,
 }
 
-/// What an entry of a Map starts with, if the keys are Strings.
+/// What an entry of a Map starts with, if the keys are Strings. In C, there is room for an Int in the place of the key, also
+/// where an address is shorter than that.
 #[derive(Clone, Copy)]
-#[repr(C)]
+#[repr(C, align(8))]
 pub struct Entry {
     hash: u32,
     /// 0 in a gap.

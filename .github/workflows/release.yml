@@ -30,9 +30,9 @@ jobs:
     if: github.ref_type == 'tag'
     uses: ./.github/workflows/tests.yml
 
-  # What `cns build --native --for` needs for each system. It is the same in all archives, so it is made only once.
-  libraries:
-    name: Libraries for all systems
+  # What `cns build --native --for` needs for each system. It has an archive of its own, which is the same for all computers.
+  systems:
+    name: Archive for all systems
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -49,16 +49,17 @@ jobs:
           ZIG=$(release/zig.sh)
           export ZIG
           release/system.sh
+          sh release/systems.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: libraries
-          path: target/systems/*.a.gz
+          name: archive-systems
+          path: target/download/*.tar.gz
           if-no-files-found: error
           retention-days: 7
 
   build:
     name: Build, ${{ matrix.system }}
-    needs: libraries
+    needs: systems
     runs-on: ${{ matrix.system }}
     timeout-minutes: 45
     strategy:
@@ -79,8 +80,8 @@ jobs:
           rustup default "$RUST"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: libraries
-          path: target/systems
+          name: archive-systems
+          path: target/download
       - name: Build
         env:
           MAX_GLIBC: "2.35"
@@ -91,7 +92,9 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: archive-${{ matrix.system }}
-          path: target/download/*.tar.gz
+          path: |
+            target/download/cns-*-linux-*.tar.gz
+            target/download/cns-*-macos-*.tar.gz
           if-no-files-found: error
           retention-days: 7
       # For the next job.

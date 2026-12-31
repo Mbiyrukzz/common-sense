@@ -3021,6 +3021,7 @@ Without `--for`, a program is for this computer. It may not start on another one
 | `linux-x86_64` | Linux with a processor by Intel or AMD |
 | `linux-arm64` | Linux with an ARM processor and a system of 64 bits, such as a Raspberry Pi from version 3 on |
 | `macos-arm64` | macOS from version 11 on, with a processor by Apple, which new Macs have since the end of 2020 |
+| `web` | [browsers](#in-a-browser), as a page |
 
 Those for Linux need version 2.28 of the C library glibc or a newer one, which every usual Linux since the end of 2018 has. `ldd --version` shows it. Alpine has another C library, so they do
 not start there. Use `--for` for all programs that you pass on, also if they are for the same kind of computer.
@@ -3029,7 +3030,8 @@ If somebody loads a program for macOS with a browser, they have to allow it unde
 
 - **It needs [Zig](https://ziglang.org/download),** whose `zig cc` is a C compiler for all of these systems. `cns` was tried with version 0.17.1. It is found if `zig` starts it. The first program for each
   system takes about half a minute longer, as Zig prepares the C library then.
-- **It needs a file for the system,** such as `systems/linux-arm64.a.gz` next to `cns`. It has to be from exactly the same version. If you have built `cns` yourself, `release/system.sh linux-arm64` makes it.
+- **It needs a file for the system,** such as `systems/linux-arm64.a.gz` next to `cns`. Those for all systems are in one more archive, `cns-...-systems.tar.gz`, which is where `cns` comes from. It has to be from exactly the same version. If the file is missing,
+  the error has the command that unpacks the archive. If you have built `cns` yourself, `release/system.sh linux-arm64` makes the file.
 - If `CC` names another compiler, `cns` takes that, such as `CC=aarch64-linux-gnu-gcc`. It is an error if that makes programs for something else. Which Linux they need is up to this compiler.
 - It cannot be used with `cns run`, or for a [program without a system](#programs-without-a-system).
 
@@ -3044,6 +3046,39 @@ $ cns build --native --for linux-arm64 --libraries sdl/arm64 game.cns
 - If a library is missing, or is for something else, an error names it and says what it is for. `"c"`, `"m"` and [C files](#calls-to-c) of the project need no folder.
 - **The library also has to be there where the program runs:** installed, or in a folder that the variable `LD_LIBRARY_PATH` names. It can need a newer Linux than the program does. Only one such as `libSDL3.a` becomes
   a part of the program. On macOS, the library says itself where programs look for it. For one by Homebrew, that is a folder in `/opt/homebrew`.
+
+### In a browser
+
+```
+$ cns build --native --for web game.cns
+wrote game-web/index.html
+```
+
+This page runs the program. Open it from the disk, or put the folder to where your website is. The program is a part of this one file, as text. So the page loads nothing else. It has between 100 and 300 KB for a small program.
+Every browser since 2018 can run it. It mostly takes two to three times as long as a native program, which is still 3 to 10 times as fast as `cns run`.
+
+The program does the same there. Only this is different:
+
+- **What it prints is on the page,** and in the console of the browser. The page has the last 1000 lines. If the program stops because of an error, the report is there too, in red.
+- **There are no files, no databases and no HTTP.** If `main` can get to one of them, that is an error of the compiler, which shows the way there:
+
+```
+[E0603] Error: a program in a browser cannot use files
+   ╭─[ game.cns:7:11 ]
+   │
+ 7 │     match File.write("score.txt", "${score}") {
+   │           ─────────────────┬─────────────────
+   │                            ╰─────────────────── this leads to `File.write`
+   │
+   │ Help: the way there is `main > File.write`; a program for a system can, which is one without `--for web`
+```
+
+- **Arguments come from the address.** `index.html?fast&level%202` starts the program as `game fast "level 2"`. A page has no environment variables, and nobody types into it, so `Env.get` and `Input.line` give `None`.
+- **While the program calculates, the page stands still:** nobody can scroll, and new lines do not show up. The page has its turn when the program waits. If the program starts any [tasks](#tasks), it also has one about 100 times a second, whatever they do. So start what takes long with `spawn`.
+- **Tasks run on one core,** and take turns in the same order as with `cns run`.
+- There can be about 10,000 nested calls of small functions, and more in some browsers. Then it is R0003 as usual. A program can use at most 4 GB of memory.
+- **C files can be a part of it,** and so can what the [libraries](#calls-to-c) `"c"` and `"m"` calculate. But there is no system, so C cannot use files, the clock or `printf`. And an address, a `size_t` and a `long` in C have 32 bits there. If a function has other types because of that,
+  such as `strlen`, it is E0702. In structs, the compiler cannot see it: one with an address in it needs a UInt32 there, and not a UInt64.
 
 ## Calls to C
 

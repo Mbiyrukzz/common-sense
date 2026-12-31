@@ -138,7 +138,7 @@ A change to the game shows in less than a second.
    what that costs, and has the steps. *Done.*
 2. [Building for another system](other-systems.md) than one's own. *Done* for Linux. Programs for macOS can be made, but nobody has started one yet.
 3. [Windows and Android](windows-android-tv.md). Android TV comes with that.
-4. [TVs that only run web apps](windows-android-tv.md#web), by way of WebAssembly. Samsung supports it since 2020. For LG, it has to be tried out.
+4. [TVs that only run web apps](windows-android-tv.md#web), by way of WebAssembly. Samsung supports it since 2020. For LG, it has to be tried out. Programs without a window already run [in a browser](language.md#in-a-browser).
 
 *Done when* the game of 0.5 runs on Windows, a phone and a TV, from the same source.
 

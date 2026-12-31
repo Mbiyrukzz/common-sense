@@ -3,6 +3,7 @@
 //! The files `native_*.rs` that include another one have the same tests as that, but with native
 //! programs. The only difference is here.
 
+#[allow(dead_code)]
 #[path = "systems.rs"]
 mod systems;
 

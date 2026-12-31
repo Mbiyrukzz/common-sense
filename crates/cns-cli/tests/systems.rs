@@ -1,7 +1,7 @@
 //! `cns build --native --for`: what Zig is told, and what can be missing. These tests need no Zig, as a script takes its
 //! place that calls the C compiler of this computer. So all programs here are really for this one.
 //!
-//! `tests/systems/run.sh` has the real Zig, and runs programs for all systems.
+//! `tests/systems/run.sh` has the real Zig, and runs programs for all systems, also in a browser.
 #![cfg(target_os = "linux")]
 
 #[allow(dead_code)]
@@ -12,13 +12,18 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use cns_library::{SYSTEMS, System};
+use cns_library::{SYSTEMS, System, WEB};
 use flate2::Compression;
 use flate2::write::GzEncoder;
 
+/// All but browsers, as these run no program for this computer.
+fn computers() -> impl Iterator<Item = &'static System> {
+    SYSTEMS.iter().filter(|system| !system.is_web())
+}
+
 /// The system of this computer, and another one.
 fn systems() -> (&'static System, &'static System) {
-    let (this, others): (Vec<_>, Vec<_>) = SYSTEMS.iter().partition(|system| system.is_here());
+    let (this, others): (Vec<_>, Vec<_>) = computers().partition(|system| system.is_here());
     (this[0], others[0])
 }
 
@@ -69,15 +74,19 @@ impl Unpacked {
         self.start(&self.dir.join("cns/cns"), args, cc)
     }
 
-    fn start(&self, cns: &Path, args: &[&str], cc: Option<&str>) -> (i32, String, String) {
+    fn command(&self, cns: &Path, cc: Option<&str>) -> Command {
         let mut command = Command::new(cns);
-        command.args(args).current_dir(&self.dir);
+        command.current_dir(&self.dir);
         command.env("PATH", &self.path).env_remove("CC");
         command.env("XDG_CACHE_HOME", self.dir.join("cache"));
         if let Some(cc) = cc {
             command.env("CC", cc);
         }
-        let output = command.output().unwrap();
+        command
+    }
+
+    fn start(&self, cns: &Path, args: &[&str], cc: Option<&str>) -> (i32, String, String) {
+        let output = self.command(cns, cc).args(args).output().unwrap();
         let text = |bytes| String::from_utf8(bytes).unwrap();
         let (out, err) = (text(output.stdout), text(output.stderr));
         (output.status.code().unwrap(), out, err)
@@ -136,6 +145,15 @@ done
 exec cc "$@"
 "#;
         self.script("zig", &script.replace("LOG", log.to_str().unwrap()));
+    }
+
+    /// One that cannot compile anything, and writes what this command prints instead of each file.
+    fn put_writer(&self, prints: &str) {
+        let log = self.dir.join("said").display().to_string();
+        let writes = format!("[ \"$1\" != -o ] || {prints} > \"$2\"");
+        let says = "[ \"$1\" != version ] || exec echo 0.17.1";
+        let all = format!("while [ $# -gt 1 ]; do {writes}; shift; done");
+        self.script("zig", &format!("{says}\necho \"$*\" >> {log}\n{all}\n"));
     }
 
     /// Runs a program such as `cc` in the folder of the project.
@@ -217,7 +235,7 @@ fn zig_makes_programs_for_each_system() {
     let compiled = |said: &[String]| said.iter().filter(|line| line.contains(" -c ")).count();
     let other = unpacked.dir.join("a.o");
     std::fs::write(&other, "of somebody").unwrap();
-    for system in &SYSTEMS {
+    for system in computers() {
         let args = ["build", "--native", "--for", system.name, "hello.cns"];
         assert_eq!(unpacked.cns(&args, None), wrote("hello"));
         assert_eq!(unpacked.run("hello"), "hello\n");
@@ -436,9 +454,7 @@ fn libraries_for_macos_have_other_names() {
     let unpacked = Unpacked::new("macos");
     unpacked.put_all();
     // Nothing here could link these.
-    let log = unpacked.dir.join("said").display().to_string();
-    let makes = "while [ $# -gt 1 ]; do [ \"$1\" != -o ] || echo > \"$2\"; shift; done\n";
-    unpacked.script("zig", &format!("echo \"$*\" >> {log}\n{makes}"));
+    unpacked.put_writer("echo");
     let libs = unpacked.dir.join("libs");
     std::fs::create_dir(&libs).unwrap();
     let put = |name: &str, processor: u32| {
@@ -494,7 +510,7 @@ fn what_can_be_missing_or_wrong() {
     let hello = ["--native", "--for", other.name, "hello.cns"];
 
     let args = ["--native", "--for", "linux-riscv64", "hello.cns"];
-    let says = "programs cannot be made for `linux-riscv64`, only for one of these: linux-x86_64, linux-arm64, macos-arm64";
+    let says = "programs cannot be made for `linux-riscv64`, only for one of these: linux-x86_64, linux-arm64, macos-arm64, web";
     unpacked.fails(&args, None, says);
     let args = ["--for", other.name, "hello.cns"];
     unpacked.fails(&args, None, "--for is for --native");
@@ -517,9 +533,11 @@ fn what_can_be_missing_or_wrong() {
 
     // The library.
     let file = unpacked.file(other);
+    let archive = concat!("cns-", env!("CARGO_PKG_VERSION"), "-systems.tar.gz");
     let again = format!(
-        "It comes with the download of `cns`, in the folder `systems`. If you have built `cns` yourself, run \
-         `release/system.sh {}`\n",
+        "It is in {archive}, which is where `cns` comes from. To unpack that: \
+         `tar -xzf {archive} -C \"{}\" --strip-components 1`. If you have built `cns` yourself, run `release/system.sh {}`\n",
+        unpacked.dir.join("cns").display(),
         other.name
     );
     let missing = format!(
@@ -594,6 +612,110 @@ fn what_can_be_missing_or_wrong() {
     assert_eq!(String::from_utf8(output.stderr).unwrap(), says);
 }
 
+/// The page around a program. What the C compiler makes here is the shortest program there is, together with a name.
+#[test]
+fn a_page_has_the_program_in_it() {
+    let unpacked = Unpacked::new("page");
+    unpacked.put_all();
+    unpacked.put_writer(r"printf '\0asm\1\0\0\0\0\3\2hi'");
+    let toml = "[package]\nname = \"shapes\"\n";
+    let files = [
+        ("a<b&c.cns", HELLO),
+        ("project/common.toml", toml),
+        ("project/src/main.cns", HELLO),
+    ];
+    for (name, content) in files {
+        let path = unpacked.dir.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, content).unwrap();
+    }
+    for (place, args, folder, title) in [
+        (".", &["hello.cns"][..], "hello-web", "hello"),
+        (
+            ".",
+            &["hello.cns", "-o", "some/where"],
+            "some/where",
+            "hello",
+        ),
+        (".", &["a<b&c.cns"], "a<b&c-web", "a&lt;b&amp;c"),
+        ("project", &[], "shapes-web", "shapes"),
+    ] {
+        let place = unpacked.dir.join(place);
+        // The second time, the folder is already there.
+        for _ in 0..2 {
+            let mut command = unpacked.command(&unpacked.dir.join("cns/cns"), None);
+            command.args(["build", "--native", "--for", "web"]);
+            let output = command.args(args).current_dir(&place).output().unwrap();
+            let err = String::from_utf8(output.stderr).unwrap();
+            assert_eq!((output.status.code(), err.as_str()), (Some(0), ""));
+            let wrote = String::from_utf8(output.stdout).unwrap();
+            assert!(
+                wrote.ends_with(&format!("{folder}/index.html\n")),
+                "{wrote}"
+            );
+            let page = place.join(folder).join("index.html");
+            let page = std::fs::read_to_string(page).unwrap();
+            assert!(page.contains(&format!("<title>{title}</title>")), "{page}");
+            assert!(page.contains("atob(\"AGFzbQEAAAA=\")"), "{page}");
+        }
+    }
+    let said = unpacked.said();
+    let start = "cc -mcpu=mvp -target wasm32-wasi ";
+    assert!(said.iter().all(|line| line.starts_with(start)), "{said:?}");
+    let link = said.last().unwrap();
+    assert!(link.contains(" -mexec-model=reactor "), "{link}");
+    assert!(!link.contains("-lunwind"), "{link}");
+}
+
+/// `pages.rs` has what only the real Zig says.
+#[test]
+fn what_a_page_cannot_have() {
+    let unpacked = Unpacked::new("no_page");
+    unpacked.put_writer("echo no program");
+    let hello = ["--native", "--for", "web", "hello.cns"];
+    let file = unpacked.file(&WEB).display().to_string();
+    let says = format!("programs for web need a library that is not there: {file}. ");
+    unpacked.fails(&hello, None, &says);
+    unpacked.put_all();
+    let says =
+        "this program cannot run in a browser: it is no WebAssembly, or another version of it\n";
+    unpacked.fails(&hello, None, says);
+    assert!(!unpacked.dir.join("hello-web").exists());
+
+    let with = |options: &[&'static str]| [&hello[..], options].concat();
+    let says = "there are no libraries for a browser yet, so leave out --libraries\n";
+    unpacked.fails(&with(&["--libraries", "bin"]), None, says);
+    let says = "twice.c is a file, and a page needs a folder; name another one with -o\n";
+    unpacked.fails(&with(&["-o", "twice.c"]), None, says);
+    let says = "a program for a browser needs Zig, and `CC` names `cc`; leave out `CC`\n";
+    unpacked.fails(&hello, Some("cc"), says);
+
+    let help =
+        "Help: a C file next to this one can be a part of the program, as in `extern \"screen.c\"`";
+    let args = ["--for", "web", "window.cns"];
+    unpacked.rejects(&args, "there are no libraries in a browser", help);
+    for (what, does, target) in [
+        ("files", "File.write(\"a\", \"b\")", "File.write"),
+        ("the network", "http.get(\"http://localhost\")", "http.get"),
+        ("databases", "sql.open(\"a.db\", [])", "sql.open"),
+    ] {
+        let program = format!(
+            "import std/http\nimport std/sql\n\nfn save() {{ let _ = {does} }}\n\nfn main() {{ save() }}\n"
+        );
+        std::fs::write(unpacked.dir.join("does.cns"), program).unwrap();
+        let args = ["build", "--native", "--for", "web", "does.cns"];
+        let (code, out, err) = unpacked.cns(&args, None);
+        assert_eq!((code, out.as_str()), (1, ""), "{err}");
+        // SQLite needs files too, so there are two for that.
+        let says = format!("[E0603] Error: a program in a browser cannot use {what}\n");
+        assert!(err.contains(&says), "{err}");
+        let help = format!(
+            "Help: the way there is `main > save > {target}`; a program for a system can, which is one without `--for web`"
+        );
+        assert!(err.contains(&help), "{err}");
+    }
+}
+
 /// The emulator for ARM does not tell a program that another one is missing. So `tests/arm/run.sh` leaves this out.
 #[test]
 fn there_is_no_compiler() {
@@ -614,5 +736,9 @@ fn there_is_no_compiler() {
         other.name
     );
     unpacked.fails(&hello, None, &says);
+    let says = "programs for a browser need Zig as their C compiler, and there is no `zig`. It is one download from \
+                https://ziglang.org/download, and `cns` was tried with version 0.17.1\n";
+    let hello = ["--native", "--for", "web", "hello.cns"];
+    unpacked.fails(&hello, None, says);
     assert!(!unpacked.dir.join("hello").exists());
 }
