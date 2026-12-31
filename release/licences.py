@@ -1,6 +1,6 @@
 """Prints the licences of all libraries that are in `cns`, and in the native programs that it makes.
 
-usage: licences.py <target>, as in x86_64-unknown-linux-gnu
+usage: licences.py <target>..., as in x86_64-unknown-linux-gnu, for each system that these programs can be for
 
 It fails if a library has no text for its licence, or one that somebody should look at first.
 """
@@ -18,15 +18,17 @@ NAMES = ("LICENSE", "LICENCE", "UNLICENSE", "COPYING", "COPYRIGHT", "NOTICE")
 LINE = "=" * 80
 
 
-def libraries(target):
+def libraries(targets):
     """All packages by others whose code ends up in `cns` or in a native program."""
-    where = ["--locked", "--filter-platform", target]
-    data = json.loads(cargo("metadata", "--format-version", "1", *where))
+    where = [part for target in targets for part in ("--filter-platform", target)]
+    data = json.loads(cargo("metadata", "--locked", "--format-version", "1", *where))
     packages = {(package["name"], package["version"]): package for package in data["packages"]}
-    # Only this knows which parts of a library are on. What only builds something, or tests it, is not in the result.
-    which = ["--package", "cns-cli", "--package", "cns-runtime", "--edges", "normal", "--target", target]
-    lines = cargo("tree", "--locked", *which, "--prefix", "none", "--format", "{p}").splitlines()
-    names = {tuple(line.split()[:2]) for line in lines if line}
+    names = set()
+    for target in targets:
+        # Only this knows which parts of a library are on. What only builds something, or tests it, is not in the result.
+        which = ["--package", "cns-cli", "--package", "cns-runtime", "--edges", "normal", "--target", target]
+        lines = cargo("tree", "--locked", *which, "--prefix", "none", "--format", "{p}").splitlines()
+        names.update(tuple(line.split()[:2]) for line in lines if line)
     found = [packages[name, version.removeprefix("v")] for name, version in names]
     # Ours come from no registry.
     return sorted((package for package in found if package["source"]), key=lambda package: package["name"])
@@ -48,7 +50,7 @@ def texts(package):
 def main():
     users = defaultdict(list)
     problems = []
-    all = libraries(sys.argv[1])
+    all = libraries(sys.argv[1:])
     for package in all:
         name = f"{package['name']} {package['version']}"
         licence = package["license"] or "nothing"

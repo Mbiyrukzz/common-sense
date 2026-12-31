@@ -1,0 +1,13 @@
+#!/bin/sh
+# Starts the programs that `release/build.sh` has made for one system, and compares what they print:
+# `release/try.sh target/download/programs linux-arm64`. This folder can come from another computer.
+set -eu
+cd "$1"
+for wanted in *.txt; do
+    program="$2/${wanted%.txt}"
+    # A download may have lost this.
+    chmod +x "$program"
+    "./$program" > "$program.got"
+    diff "$wanted" "$program.got"
+done
+echo "$2: the programs do what they should"

@@ -142,7 +142,8 @@ Each is finished with its tests and a part in the language reference before the 
    test has a script in the place of Zig, and looks at each error. Nobody has tried a real computer with ARM yet.
 3. **Libraries of others,** with `--libraries`. *Done.* *Test:* a program for ARM that calls a library, in the emulator. The right errors for one that is missing, or for another system. `tests/systems/run.sh` names the folder with
    all libraries of Ubuntu 18.10, and a program calls zlib there, for both processors. The game in `examples/blocks`, made with `--for linux-x86_64` and the SDL of this computer, draws the same pictures as without. SDL for ARM has not been tried.
-4. **The archives have all systems,** also `macos-arm64`. *Test:* a program for each system, made on Linux from what is in the archive. GitHub's computers with macOS start the one for macOS, which somebody has to allow first by running the workflow.
+4. **The archives have all systems,** also `macos-arm64`. *Done* for Linux. *Test:* a program for each system, made on Linux from what is in the archive. `release/build.sh` makes two for each, one with a database and one that uses the network. GitHub
+   starts those for ARM on such a computer. What is missing is macOS. GitHub's computers with macOS start the programs for that, which somebody has to allow first by running the workflow.
 
 ## Not known yet
 

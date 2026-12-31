@@ -54,24 +54,31 @@ for system; do
     fi
     export CNS_START CNS_FOR="$system"
 
-    # First, two programs in the whole system, as others would start them. One has files and a database, and the other calls
-    # a library that is there.
+    # First, three programs in the whole system, as others would start them. One has files and a database, one uses the network,
+    # and the last one calls a library that is there.
     try="$PWD/target/ubuntu-18.10/try-$system"
     rm -rf "$try"
     mkdir "$try"
-    target/debug/cns build --native --for "$system" examples/library.cns -o "$try/library"
-    target/debug/cns run examples/library.cns > "$try/library.wanted"
+    for program in examples/library.cns tests/systems/network.cns; do
+        name="$try/$(basename "$program" .cns)"
+        target/debug/cns build --native --for "$system" "$program" -o "$name"
+        target/debug/cns run "$program" > "$name.wanted"
+    done
     target/debug/cns build --native --for "$system" --libraries "$old/lib/$gnu" tests/systems/zlib.cns -o "$try/zlib"
     printf '%s\n' "zlib 1.2.11" "sum 3421780262" "compressed: 0, to less than a tenth: true" "back: 0, the same: true" \
         > "$try/zlib.wanted"
     emulate=
     [ "$system" = linux-x86_64 ] || emulate=/emulator
-    for program in library zlib; do
+    # Every usual system has certificates, but not this image. So it gets those of this computer.
+    trusted=/etc/ssl/certs/ca-certificates.crt
+    [ -f "$trusted" ] || trusted=/etc/pki/tls/certs/ca-bundle.crt
+    for program in library network zlib; do
         podman run --rm --network=none --security-opt label=disable --arch "$arch" -v "$try:/try" \
-            ${emulate:+-v "$emulator:/emulator:ro"} -w /tmp "$image" $emulate "/try/$program" > "$try/$program.got"
+            -v "$trusted:/etc/ssl/certs/ca-certificates.crt:ro" ${emulate:+-v "$emulator:/emulator:ro"} \
+            -w /tmp "$image" $emulate "/try/$program" > "$try/$program.got"
         cmp "$try/$program.wanted" "$try/$program.got"
     done
-    echo "$system: two programs do the same on Ubuntu 18.10"
+    echo "$system: three programs do the same on Ubuntu 18.10"
 
     # The emulator has a thread of its own, which the test that counts them cannot tell from those of the program.
     cargo test --quiet -p cns-cli --no-fail-fast --test native --test native_tasks --test native_threads -- \

@@ -501,9 +501,9 @@ tests would be missing until somebody notices.
 
 **macOS only when asked.** As long as the repository is private, a minute on a Mac costs ten times as much as one on Linux. And nobody knows yet what works there.
 
-**A download is one file with `cns`, and the licences.** `cns` needs nothing that has to be installed next to it, so there is no installer, and nothing that
-runs as an administrator. The licences of all libraries have to go along, also with native programs that somebody gives to others. A
-script collects them. It stops at a library whose licence nobody has looked at, so none gets in unnoticed.
+**A download is a folder with `cns`, the licences, and [a library](other-systems.md#how-it-works) for each system that programs can be for.** `cns` needs nothing
+that has to be installed, so there is no installer, and nothing that runs as an administrator. Whoever makes no programs for others can also take only the one file. The licences of all
+libraries have to go along, also with native programs that somebody gives to others. A script collects them. It stops at a library whose licence nobody has looked at, so none gets in unnoticed.
 
 **Built on an old system.** A program for Linux starts only where the C library is as new as where it was made. Ubuntu 22.04 is the oldest one that GitHub has. The
 build stops if `cns` needs more than that.

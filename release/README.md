@@ -9,20 +9,22 @@ not for what others rely on.
 | `cns-...-linux-arm64.tar.gz` | Linux with an ARM processor with 64 bits |
 | `common-sense-....vsix` | VS Code: colours, mistakes while typing, formatting and tests |
 
-Linux has to be from 2022 or newer, such as Ubuntu 22.04, Debian 12 or Fedora 36. `ldd --version` should say 2.35 or more.
+Linux has to be from 2022 or newer, such as Ubuntu 22.04, Debian 12 or Fedora 36. `ldd --version` should say 2.35 or more. The programs that
+`cns` makes also run on [older ones](#programs-for-others).
 
 ## Install
 
-`cns` is a single file. Unpack the archive, and put it where your system looks for programs:
+Unpack the archive into a folder of its own, and make a link to `cns` where your system looks for programs:
 
 ```
-tar -xzf cns-*.tar.gz
-mkdir -p ~/.local/bin
-cp cns-*/cns ~/.local/bin/
+mkdir -p ~/.local/share/cns ~/.local/bin
+tar -xzf cns-*.tar.gz -C ~/.local/share/cns --strip-components 1
+ln -sf ~/.local/share/cns/cns ~/.local/bin/cns
 cns --version
 ```
 
-If there is no `cns` after that, `~/.local/bin` has to be added to the variable `PATH`. To remove it, delete the file.
+If there is no `cns` after that, `~/.local/bin` has to be added to the variable `PATH`. The same commands install a newer version. To remove
+it, delete the folder and the link.
 
 `SHA256SUMS` shows whether a download is complete, with `sha256sum --check --ignore-missing SHA256SUMS`.
 
@@ -41,6 +43,22 @@ The [tutorial](https://github.com/Mbiyrukzz/common-sense/blob/HEAD/docs/tutorial
 
 `cns help` lists all commands. Only `cns build --native` needs something else, a C compiler: `sudo apt install gcc` or
 `sudo dnf install gcc`.
+
+## Programs for others
+
+A program by `cns build --native` starts on computers like yours. For all others, `--for` names the system, and this needs
+[Zig](https://ziglang.org/download) 0.17.1 as the C compiler:
+
+```
+cns build --native --for linux-arm64
+```
+
+| `--for` | Starts on |
+|---|---|
+| `linux-x86_64` | Linux since the end of 2018 with a processor by Intel or AMD |
+| `linux-arm64` | the same with an ARM processor with 64 bits, such as a Raspberry Pi |
+
+The folder `systems` is for this, and has to stay next to `cns`.
 
 ## Licences
 

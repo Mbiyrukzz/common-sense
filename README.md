@@ -138,10 +138,18 @@ both servers. Whoever starts it by hand, under "Actions", also gets a try on mac
 
 1. Write the new version into `Cargo.toml`, run `cargo check` so that `Cargo.lock` has it too, and commit both.
 2. `git tag v0.1.0 && git push origin v0.1.0`, with that version. GitHub then runs all tests, builds `cns` for Linux with both kinds of
-   processors, and makes a draft, as `.github/workflows/release.yml` says.
+   processors, starts programs on ARM that were made on the other kind, and makes a draft, as `.github/workflows/release.yml` says.
 3. Look at the draft under "Releases", and publish it. Nobody else sees it before.
 
 `release/build.sh` makes the same archive for your own computer, in `target/download`. The archive has the licences of all libraries in it, and is tried before it counts. `release/README.md` is what others read there.
+It also has the libraries for [programs for other systems](docs/other-systems.md). They only have to be made again if something in them has changed:
+
+```
+rustup target add x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu
+export ZIG=$(release/zig.sh)
+release/system.sh
+sh release/build.sh
+```
 
 `release/extension.sh` makes the extension for VS Code, as a file in `editors`. For the Marketplace, this file is uploaded by hand, under the publisher `tylix`. Each upload
 needs a higher version in `Cargo.toml`.

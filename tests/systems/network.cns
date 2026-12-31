@@ -1,0 +1,32 @@
+// A service, and whoever asks it, in one program. The last request also has to find out whom this system trusts.
+import std/http
+
+struct Echo: http.Service {
+    greeting: String
+
+    fn answer(self, request: http.Request) -> http.Response {
+        return http.text(200, "${self.greeting}, ${request.method} ${request.url} with ${request.body.len()} letters")
+    }
+}
+
+fn show(answer: Result<http.Response, http.Error>) {
+    match answer {
+        Ok(response) => print("${response.status} ${response.body}")
+        Err(error) => print(error)
+    }
+}
+
+fn main() {
+    scope {
+        let server = spawn http.serve(18_080, Echo { greeting: "hello" })
+        // It may not be there at once.
+        for _ in 0..200 {
+            if let Ok(_) = http.get("http://127.0.0.1:18080/") { break }
+            sleep(Duration.milliseconds(10))
+        }
+        show(http.post("http://127.0.0.1:18080/number", "a letter"))
+        show(http.post("http://localhost:18080/name", "a letter"))
+        server.cancel()
+    }
+    show(http.get("https://localhost:1/"))
+}

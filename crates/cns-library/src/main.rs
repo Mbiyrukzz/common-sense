@@ -20,15 +20,15 @@ fn main() -> ExitCode {
 }
 
 fn make_all(names: &[String]) -> Result<(), String> {
-    let known = SYSTEMS.map(|system| system.name).join(", ");
-    if names.is_empty() {
-        return Err(format!("name one or more of these systems: {known}"));
-    }
     let find = |name: &String| {
+        let known = SYSTEMS.map(|system| system.name).join(", ");
         let system = System::named(name);
         system.ok_or(format!("unknown system `{name}`; there are {known}"))
     };
-    let systems = names.iter().map(find).collect::<Result<Vec<_>, _>>()?;
+    let mut systems = names.iter().map(find).collect::<Result<Vec<_>, _>>()?;
+    if systems.is_empty() {
+        systems.extend(&SYSTEMS);
+    }
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let root = root.canonicalize().map_err(|error| error.to_string())?;
     let target = env::var_os("CARGO_TARGET_DIR").map(|folder| root.join(folder));

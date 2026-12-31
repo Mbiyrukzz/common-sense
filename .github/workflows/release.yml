@@ -30,8 +30,35 @@ jobs:
     if: github.ref_type == 'tag'
     uses: ./.github/workflows/tests.yml
 
+  # What `cns build --native --for` needs for each system. It is the same in all archives, so it is made only once.
+  libraries:
+    name: Libraries for all systems
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: |
+          targets=$(sed -n 's/^ *rust: "\(.*\)",$/\1/p' crates/cns-library/src/lib.rs | paste -sd,)
+          rustup toolchain install "$RUST" --profile minimal --target "$targets"
+          rustup default "$RUST"
+      - name: Build
+        run: |
+          ZIG=$(release/zig.sh)
+          export ZIG
+          release/system.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: libraries
+          path: target/systems/*.a.gz
+          if-no-files-found: error
+          retention-days: 7
+
   build:
     name: Build, ${{ matrix.system }}
+    needs: libraries
     runs-on: ${{ matrix.system }}
     timeout-minutes: 45
     strategy:
@@ -50,16 +77,50 @@ jobs:
         run: |
           rustup toolchain install "$RUST" --profile minimal
           rustup default "$RUST"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: libraries
+          path: target/systems
       - name: Build
         env:
           MAX_GLIBC: "2.35"
-        run: sh release/build.sh
+        run: |
+          ZIG=$(release/zig.sh)
+          export ZIG
+          sh release/build.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ${{ matrix.system }}
+          name: archive-${{ matrix.system }}
           path: target/download/*.tar.gz
           if-no-files-found: error
           retention-days: 7
+      # For the next job.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: matrix.system == 'ubuntu-22.04'
+        with:
+          name: programs
+          path: target/download/programs
+          if-no-files-found: error
+          retention-days: 7
+
+  # Starts programs on a computer with ARM that were made on one by Intel or AMD, from what is in its archive.
+  programs:
+    name: Programs for ARM
+    needs: build
+    # Also if the build for macOS has failed, which nobody has tried yet.
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-22.04-arm
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: programs
+          path: programs
+      - name: Start them
+        run: release/try.sh programs linux-arm64
 
   extension:
     name: Extension for VS Code
@@ -81,7 +142,7 @@ jobs:
   release:
     name: Draft of the release
     if: github.ref_type == 'tag'
-    needs: [tests, build, extension]
+    needs: [tests, build, programs, extension]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -92,6 +153,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
+          pattern: "{archive-*,extension}"
           path: files
           merge-multiple: true
       - name: Make the draft
