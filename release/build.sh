@@ -64,6 +64,8 @@ unpack=$(echo "$told" | sed -n 's/.*`\(tar [^`]*\)`.*/\1/p')
 (cd "$downloads" && eval "$unpack")
 "$cns" build --native --for web examples/fibonacci.cns -o "$try/page"
 [ -z "$(command -v node)" ] || says 6765 node tests/systems/page.mjs "$try/page"
+# This one has a library in JavaScript, and is an app.
+(cd examples/blocks && "$cns" build --native --for web -o "$try/blocks")
 
 # The same for each other system: one program with a database in it, and one that uses the network.
 for program in examples/library.cns tests/systems/network.cns; do

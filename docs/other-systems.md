@@ -62,6 +62,7 @@ cns-0.2.0-linux-x86_64/
     systems/linux-arm64.a.gz
     systems/macos-arm64.a.gz
     systems/web.a.gz               for browsers
+    systems/SDL3.js                only for those who want to change it, as `cns` has it inside
 ```
 
 The library and the C of a program have to fit together exactly. So `cns` and each of these files know from which source they were made, and one from another version is an error.
@@ -73,7 +74,7 @@ Whoever builds `cns` from source gets none of them, as that takes a compiler for
 
 **What was compiled is kept** as today, for each system apart.
 
-**Libraries of others** are only looked at. `cns` reads in the file which system it is for, as its name does not say so. One for Android or Alpine is for another system too, as these have no glibc. The linker then looks for the
+**Libraries of others** are only looked at, except for those [in JavaScript](language.md#libraries-in-javascript), which become a part of the page. `cns` reads in the file which system it is for, as its name does not say so. One for Android or Alpine is for another system too, as these have no glibc. The linker then looks for the
 functions that the program calls, and writes the name of the library into the program. It does not look for what the library needs itself. That only has to be there when the program runs, and can come with a newer Linux.
 
 The linker gets this one file, and not the folder. So one can name a folder with everything of another computer, such as its `/usr/lib/aarch64-linux-gnu`. Otherwise, a linker could also take the C library from there, and the program would need a Linux that is as new.

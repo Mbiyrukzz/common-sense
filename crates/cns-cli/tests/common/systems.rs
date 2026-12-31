@@ -66,7 +66,8 @@ const OLD: WasmFeatures = WasmFeatures::MVP;
 /// Fails if an old browser would not take the program in a page.
 fn check_page(page: &Path) {
     let text = std::fs::read_to_string(page).unwrap();
-    let (_, program) = text.split_once("atob(\"").unwrap();
+    // A library can have such a text too, but the program comes last.
+    let (_, program) = text.rsplit_once("atob(\"").unwrap();
     let program = program.split_once('"').unwrap().0;
     let program = cns_system::from_base64(program).unwrap();
     let checked = Validator::new_with_features(OLD).validate_all(&program);
@@ -85,7 +86,8 @@ fn check_page(page: &Path) {
                     let wasmparser::TypeRef::Func(kind) = import.ty else {
                         panic!("{import:?}");
                     };
-                    assert_eq!(import.module, "cns");
+                    let is_library = import.module.ends_with(".js");
+                    assert!(is_library || import.module == "cns", "{import:?}");
                     assert!(!types[kind as usize].contains("I64"), "{import:?}");
                 }
             }

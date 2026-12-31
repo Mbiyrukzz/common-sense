@@ -3,12 +3,15 @@
 //! Each gets a declaration with a name of its own here, and the one that it has there only as a text. So nothing
 //! clashes with the headers of the system, whatever the program declares. All that is a name for the linker here
 //! starts with `cns_`, and no function in C can have such a name.
+//!
+//! In a browser, most of them are in JavaScript, see `is_in_javascript`. Then the linker does not look for them, but the page that
+//! starts the program has them.
 
 use std::fmt::Write;
 
-use cns_bytecode::{Number, Ty};
+use cns_bytecode::{Number, Ty, Whole};
 use cns_sema::hir::{FuncId, LocalId};
-use cns_syntax::Span;
+use cns_syntax::{Span, is_c_file};
 
 use super::{Emitter, c_type, drop, quoted};
 use crate::externals::{CArg, CForm, CFunc, InC, Kept};
@@ -18,6 +21,15 @@ const STACK_FOR_C: usize = 2 << 20;
 
 /// What is larger than this gets memory of its own for the call.
 const LARGE: usize = 4 << 10;
+
+/// Every number in JavaScript is like a Float. So a whole number is only exact up to this one.
+const MOST_IN_JAVASCRIPT: i64 = 1 << 53;
+
+/// Whether the functions of this library are in JavaScript if the program is for a browser. That has the C library and C files, and
+/// nothing else of a system.
+pub fn is_in_javascript(library: &str) -> bool {
+    !is_c_file(library) && !["c", "m"].contains(&library)
+}
 
 /// The places of the slots of a value in C.
 type Slots<'a> = &'a dyn Fn(usize) -> String;
@@ -46,6 +58,41 @@ fn received(form: &CForm) -> String {
     match form {
         CForm::Bool => "uint8_t ".to_string(),
         _ => declared(form),
+    }
+}
+
+/// Turns what C would get as an argument into a number for JavaScript. Gives its type and the number. Old browsers cannot pass on 64
+/// bits, and of 32 bits, the highest one would be a sign there.
+fn for_javascript(arg: &CArg, value: &str) -> (&'static str, String) {
+    let address = ("double ", format!("(uintptr_t){value}"));
+    if arg.changes {
+        return address;
+    }
+    match &arg.value.form {
+        CForm::Float32 => ("float ", value.to_string()),
+        CForm::Float | CForm::Whole(Whole::UInt32) => ("double ", value.to_string()),
+        CForm::Whole(Whole::Int) => ("double ", format!("cns_int_for_page({value})")),
+        CForm::Whole(Whole::UInt64) => ("double ", format!("cns_uint64_for_page({value})")),
+        CForm::Whole(_) | CForm::Bool => ("int ", value.to_string()),
+        _ => address,
+    }
+}
+
+/// The other way around: turns the number `given` into what C would have given. Its type comes first.
+fn from_javascript(form: &CForm, given: &str) -> (&'static str, String) {
+    match form {
+        CForm::Float32 => ("float ", given.to_string()),
+        CForm::Float => ("double ", given.to_string()),
+        CForm::Bool => ("int ", format!("{given} != 0")),
+        CForm::Whole(of) => {
+            let (least, most) = of.limits();
+            let least = least.max(-MOST_IN_JAVASCRIPT);
+            let most = most.min(MOST_IN_JAVASCRIPT);
+            let (ty, id) = (c_type(*of), *of as u8);
+            let checked = format!("cns_from_page({given}, {least}, {most}, {id})");
+            ("double ", format!("({ty}){checked}"))
+        }
+        _ => ("double ", format!("cns_address_from_page({given})")),
     }
 }
 
@@ -203,32 +250,70 @@ impl Emitter<'_, '_> {
             })
             .collect();
         let result = call.result.as_ref();
-        let ty = result.map_or("void ".to_string(), |result| received(&result.form));
-        let params = param_list(&call.args, declared, "");
-        line!(
-            self.file.constants,
-            "extern {ty}c_{name}({params}) __asm__(CNS_IN_C({}));",
-            quoted(call.place.name.as_str())
-        );
-        let args = args.join(", ");
-        if self.file.all.marks() {
+        if !self.file.all.has_stacks && is_in_javascript(&call.place.library) {
+            self.call_javascript(call);
+        } else {
+            let ty = result.map_or("void ".to_string(), |result| received(&result.form));
+            let params = param_list(&call.args, declared, "");
             line!(
-                self.out,
-                "    if (cns_rare(cns_me->leaves_some)) cns_call_for_others(cns_me);"
+                self.file.constants,
+                "extern {ty}c_{name}({params}) __asm__(CNS_IN_C({}));",
+                quoted(call.place.name.as_str())
             );
+            let args = args.join(", ");
+            if self.file.all.marks() {
+                line!(
+                    self.out,
+                    "    if (cns_rare(cns_me->leaves_some)) cns_call_for_others(cns_me);"
+                );
+            }
+            line!(self.out, "    cns_me->in_c++;");
+            match result {
+                Some(_) => line!(self.out, "    {ty}r = c_{name}({args});"),
+                None => line!(self.out, "    c_{name}({args});"),
+            }
+            line!(self.out, "    cns_me->in_c--;");
         }
-        line!(self.out, "    cns_me->in_c++;");
-        match result {
-            Some(_) => line!(self.out, "    {ty}r = c_{name}({args});"),
-            None => line!(self.out, "    c_{name}({args});"),
-        }
-        line!(self.out, "    cns_me->in_c--;");
         for (i, arg) in call.args.iter().enumerate().filter(|(_, arg)| arg.changes) {
             self.c_changed(i, arg);
         }
         if let Some(result) = result {
             self.receive_c(&result.form, "r", result.first);
         }
+    }
+
+    /// Calls a function in JavaScript. What C would get is there already, as `x0` and so on. Its result has to be `r`.
+    fn call_javascript(&mut self, call: &InC) {
+        let mut types = Vec::new();
+        let mut args = Vec::new();
+        for (i, arg) in call.args.iter().enumerate() {
+            let (ty, value) = for_javascript(arg, &format!("x{i}"));
+            // This can stop the program as well.
+            line!(self.out, "    {ty}n{i} = {value};");
+            types.push(ty.trim_end());
+            args.push(format!("n{i}"));
+        }
+        let types = match types.is_empty() {
+            true => "void".to_string(),
+            false => types.join(", "),
+        };
+        let (name, args) = (&self.name, args.join(", "));
+        let mut there = "void ";
+        match &call.result {
+            Some(result) => {
+                let (ty, value) = from_javascript(&result.form, "given");
+                line!(self.out, "    {ty}given = c_{name}({args});");
+                line!(self.out, "    {}r = {value};", received(&result.form));
+                there = ty;
+            }
+            None => line!(self.out, "    c_{name}({args});"),
+        }
+        let module = quoted(&format!("{}.js", call.place.library));
+        let function = quoted(&call.place.name);
+        line!(
+            self.file.constants,
+            "extern {there}c_{name}({types}) __attribute__((import_module({module}), import_name({function})));"
+        );
     }
 
     /// Prepares an argument, and gives what C gets.

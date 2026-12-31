@@ -12,27 +12,34 @@
         .wrong { color: #ff9a90; }
     }
 </style>
-<body>
+{head}<body>
 <pre id="lines"></pre>
-<script>
-// Made by `cns build --native --for web`. The program is at the end, as text. It calls the functions in `cns`, and this page
-// calls `run`. A text is an address in the memory of the program, and a size.
+{scripts}<script>
+// Made by `cns build --native --for web`. The program is at the end, as text. It calls the functions in `cns` and those of its
+// libraries, and this page calls `run`. A text is an address in the memory of the program, and a size.
 //
 // There is only what browsers knew in 2018, as a TV mostly keeps the one that it was sold with.
 (function () {
     "use strict";
+    // Whether this is an app. What that prints is only in the console, and nobody needs a page after its end.
+    var IS_APP = {is_app};
+    // The libraries of the program. Each has a script above, which declares a function with this name.
+    var LIBRARIES = {libraries};
     var MOST_LINES = 1000;
     var ENDED = {};
+    // The Back key on the remote controls of Samsung and LG.
+    var BACK = [10009, 461];
     var place = document.getElementById("lines");
-    var program, taken, code, lines = [];
+    var is_on_tv = !!window.tizen || /Web0S/.test(navigator.userAgent);
+    var program, taken, code, own_window, is_held, lines = [];
 
     // Half of all addresses come as numbers less than 0. With `>>> 0`, they are as in the program.
     function text(at, size) {
         return new TextDecoder().decode(new Uint8Array(program.memory.buffer, at >>> 0, size));
     }
 
-    function add(line, isWrong) {
-        lines.push({ text: line, isWrong: isWrong });
+    function add(line, is_wrong) {
+        lines.push({ text: line, is_wrong: is_wrong });
         // Nobody will see more than the last ones.
         if (lines.length > 2 * MOST_LINES) lines = lines.slice(-MOST_LINES);
     }
@@ -40,21 +47,21 @@
     // While the program runs, nobody would see the lines. So they come onto the page once it waits.
     function show() {
         var all = document.documentElement;
-        var isAtEnd = window.innerHeight + window.pageYOffset > all.scrollHeight - 4;
+        var is_at_end = window.innerHeight + window.pageYOffset > all.scrollHeight - 4;
         lines.slice(-MOST_LINES).forEach(function (line) {
             var shown = document.createElement("span");
-            shown.className = line.isWrong ? "wrong" : "";
+            shown.className = line.is_wrong ? "wrong" : "";
             shown.textContent = line.text + "\n";
             place.appendChild(shown);
         });
         lines = [];
         while (place.childNodes.length > MOST_LINES) place.removeChild(place.firstChild);
-        if (isAtEnd) window.scrollTo(0, all.scrollHeight);
+        if (is_at_end) window.scrollTo(0, all.scrollHeight);
     }
 
     function print(line) {
         console.log(line);
-        add(line, false);
+        if (!IS_APP) add(line, false);
     }
 
     function say(line) {
@@ -90,23 +97,87 @@
         }
     };
 
+    // What the function of a library gets. Addresses are numbers from 0 on here.
+    var page = {
+        // All memory of the program. Any call of it can put that somewhere else, so ask again after each.
+        memory: function () { return program.memory.buffer; },
+        // A String for C has a 0 at its end. There is no text at the address 0.
+        text: function (at) {
+            if (!at) return "";
+            var bytes = new Uint8Array(program.memory.buffer, at);
+            return new TextDecoder().decode(bytes.subarray(0, bytes.indexOf(0)));
+        },
+        // Gives the address of such a String. It stays there until somebody frees it.
+        keep: function (text) {
+            var bytes = new TextEncoder().encode(text);
+            var at = page.malloc(bytes.length + 1);
+            var to = new Uint8Array(program.memory.buffer, at, bytes.length + 1);
+            to.set(bytes);
+            to[bytes.length] = 0;
+            return at;
+        },
+        malloc: function (size) {
+            var at = program.malloc(size) >>> 0;
+            if (!at) throw new Error("there is no memory left");
+            return at;
+        },
+        free: function (at) { program.free(at); },
+        // Puts an element over the page, as the window of the program. `null` takes it away again, and so does the end.
+        show: function (element) {
+            if (own_window) document.body.removeChild(own_window);
+            own_window = element;
+            if (own_window) document.body.appendChild(own_window);
+            place.style.display = own_window ? "none" : "";
+        }
+    };
+
+    function leave() {
+        if (window.tizen) tizen.application.getCurrentApplication().exit(); else window.close();
+    }
+
+    // The app is over. Whoever has it on a TV gets back to what was there before.
+    function part() {
+        if (is_on_tv && code === 0) return leave();
+        var button = document.createElement("button");
+        button.textContent = is_on_tv ? "Close" : "Start again";
+        button.onclick = is_on_tv ? leave : function () { location.reload(); };
+        document.body.appendChild(button);
+        // So that the OK key of a remote control does the same as a click.
+        button.focus();
+        window.addEventListener("keydown", function (event) { if (is_on_tv && BACK.indexOf(event.keyCode) >= 0) leave(); });
+    }
+
+    // The program says itself where it was.
+    function explain(error) {
+        // Only the browser knows how many calls there can be.
+        if (/call stack|recursion/.test(error)) return program.too_deep();
+        if (error instanceof WebAssembly.RuntimeError) return;
+        // The console also knows where in JavaScript that is.
+        console.error(error);
+        program.failed(page.keep(String(error)));
+    }
+
     function ends(error) {
-        // Only the browser knows how many calls there can be. The program says where it was.
-        if (code === undefined && (error instanceof RangeError || error.name === "InternalError")) {
+        if (code === undefined) {
             try {
-                program.too_deep();
+                explain(error);
             } catch (_) {}
         }
         if (code === undefined) {
             say("The browser has stopped the program: " + error);
             code = 3;
         }
+        page.show(null);
         show();
         document.body.setAttribute("data-ended", code);
+        if (IS_APP) part();
     }
 
     // As long as this runs, the page stands still. So it runs until the program has to wait.
     function go() {
+        // A window that nobody sees waits until somebody does.
+        is_held = own_window && document.hidden;
+        if (is_held) return;
         var wait;
         try {
             wait = program.run();
@@ -117,6 +188,8 @@
         setTimeout(go, Math.min(Math.ceil(wait), 0x7fffffff));
     }
 
+    document.addEventListener("visibilitychange", function () { if (is_held) go(); });
+
     function cannot(why) {
         say("This browser cannot run the program: " + why);
         code = 2;
@@ -124,11 +197,28 @@
     }
 
     if (!window.WebAssembly) return cannot("it has no WebAssembly");
+    var imports = { cns: cns };
+    try {
+        Object.keys(LIBRARIES).forEach(function (file) {
+            var library = window[LIBRARIES[file]];
+            if (!library) throw file + " has a mistake, or no function `" + LIBRARIES[file] + "`";
+            imports[file] = library(page);
+        });
+    } catch (error) {
+        return cannot(error);
+    }
+
     var letters = atob("{program}");
     var bytes = new Uint8Array(letters.length);
     for (var i = 0; i < letters.length; i++) bytes[i] = letters.charCodeAt(i);
-    WebAssembly.instantiate(bytes, { cns: cns }).then(function (made) {
-        program = made.instance.exports;
+    WebAssembly.compile(bytes).then(function (module) {
+        WebAssembly.Module.imports(module).forEach(function (wanted) {
+            var is_there = typeof imports[wanted.module][wanted.name] === "function";
+            if (!is_there) throw wanted.module + " gives no function `" + wanted.name + "`";
+        });
+        return WebAssembly.instantiate(module, imports);
+    }).then(function (made) {
+        program = made.exports;
         try {
             // For C that wants to do something before the program starts.
             program._initialize();

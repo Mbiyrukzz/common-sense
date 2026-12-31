@@ -153,6 +153,75 @@ fn mistakes_in_common_toml_are_shown() {
     }
 }
 
+/// The program is an app for all commands, so a mistake there is found before anybody builds it.
+#[test]
+fn an_app_has_an_icon() {
+    let toml = "[package]\nname = \"blocks\"\n\n[app]\ntitle = \"Blocks\"\nid = \"org.example.blocks\"\nicon = \"art/icon.png\"\n";
+    let main = ("src/main.cns", "fn main() { print(1) }");
+    let dir = project("icon", &[("common.toml", toml), main, ("art/README", "")]);
+    let fails = |label: &str| {
+        let (code, text) = cns(&dir, &["check"]);
+        assert_eq!(code, 1, "{text}");
+        let says = "[E0601] Error: art/icon.png cannot be the icon of an app\n";
+        assert!(text.starts_with(says), "{text}");
+        for part in [
+            "common.toml:7:8",
+            label,
+            "a square picture, from 256 to 1024",
+        ] {
+            assert!(text.contains(part), "there is no `{part}`: {text}");
+        }
+        assert!(text.ends_with("\n1 error\n"), "{text}");
+    };
+    let icon = dir.join("art/icon.png");
+    fails("there is no such file");
+    std::fs::write(&icon, "a text").unwrap();
+    fails("this is no PNG file");
+    std::fs::write(&icon, "a text that has more than 24 characters").unwrap();
+    fails("this is no PNG file");
+    let png = |width: u32, height: u32| {
+        let mut start = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+        start.extend(width.to_be_bytes());
+        start.extend(height.to_be_bytes());
+        std::fs::write(&icon, start).unwrap();
+    };
+    for (width, height, label) in [
+        (512, 513, "it is 512 dots wide and 513 high"),
+        (255, 255, "it is 255 dots wide"),
+        (1025, 1025, "it is 1025 dots wide"),
+        (u32::MAX, u32::MAX, "it is 4294967295 dots wide"),
+    ] {
+        png(width, height);
+        fails(label);
+    }
+    for width in [256, 1024] {
+        png(width, width);
+        assert_eq!(cns(&dir, &["check"]), (0, "no errors\n".to_string()));
+    }
+    // From somewhere else, its path is another one. A package that a program uses is no app, whatever it says.
+    std::fs::remove_file(&icon).unwrap();
+    let (_, text) = cns(&dir.join("src"), &["run"]);
+    assert!(
+        text.contains("../art/icon.png cannot be the icon of an app"),
+        "{text}"
+    );
+    let user = needs("user", "blocks = { path = \"../icon\" }");
+    let files = [
+        ("common.toml", &*user),
+        (
+            "src/main.cns",
+            "import blocks\nfn main() { print(blocks.one()) }",
+        ),
+    ];
+    std::fs::write(
+        dir.join("src/lib.cns"),
+        "pub fn one() -> Int { return 1 }\n",
+    )
+    .unwrap();
+    let user = project("icon_user", &files);
+    assert_eq!(cns(&user, &["run"]), (0, "1\n".to_string()));
+}
+
 #[test]
 fn check_covers_files_that_nothing_imports() {
     let forgotten = "import other\nfn f() -> Int { return other.gone() }";

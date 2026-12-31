@@ -100,6 +100,15 @@ impl Kept {
 }
 
 impl CForm {
+    /// Whether C gets a function for this.
+    fn is_func(&self) -> bool {
+        match self {
+            CForm::Func(_) => true,
+            CForm::Maybe(inner, _) => inner.is_func(),
+            _ => false,
+        }
+    }
+
     /// The functions that C may call because of this.
     pub fn functions(&self) -> &[FuncId] {
         match self {
@@ -114,6 +123,11 @@ impl InC {
     pub fn functions(&self) -> impl Iterator<Item = FuncId> + '_ {
         let all = self.args.iter().flat_map(|arg| arg.value.form.functions());
         all.copied()
+    }
+
+    /// Whether C can call functions of the program because of this.
+    pub fn calls_back(&self) -> bool {
+        self.args.iter().any(|arg| arg.value.form.is_func())
     }
 
     /// Where it writes to.

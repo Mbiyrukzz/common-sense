@@ -1,0 +1,76 @@
+import rules
+import touch
+
+const MILLISECOND = 1000000
+
+// Moves a finger through these places, and lifts it at the last one. Between two of them are `milliseconds`.
+fn draw(places: List<rules.Place>, milliseconds: Int) -> String {
+    var fingers = touch.Fingers.new()
+    var said = ""
+    for i, place in places {
+        let kind = if i == 0 { touch.Kind.Down } else { touch.Kind.Moves }
+        said += press(mut fingers, kind, 7, place, i * milliseconds)
+    }
+    let last = places.len() - 1
+    return said + press(mut fingers, touch.Kind.Up, 7, places[last], last * milliseconds)
+}
+
+// The first letter of each key.
+fn press(fingers: mut touch.Fingers, kind: touch.Kind, finger: UInt64, at: rules.Place, milliseconds: Int) -> String {
+    let next = touch.Touch { kind: kind, finger: finger, x: at.x, y: at.y, time: 5000 + milliseconds * MILLISECOND }
+    var said = ""
+    for key in fingers.keys(next) {
+        said += match key { Left => "l", Right => "r", Turn => "t", Down => "d", Drop => "D" }
+    }
+    return said
+}
+
+fn at(x: Int, y: Int) -> rules.Place { return rules.Place { x: x, y: y } }
+
+test "a tap turns the piece" {
+    assert(draw([at(100, 100)], 0) == "t")
+    // Nobody holds quite still, and some take their time.
+    assert(draw([at(100, 100), at(110, 88), at(95, 112)], 50) == "t")
+    assert(draw([at(100, 100), at(101, 100)], 2000) == "t")
+    assert(draw([at(100, 100), at(120, 100)], 50) == "")
+    // It has moved the piece, and is almost back.
+    assert(draw([at(100, 100), at(140, 100), at(102, 100)], 50) == "r")
+}
+
+test "to the side moves it" {
+    assert(draw([at(100, 100), at(134, 100)], 10) == "")
+    assert(draw([at(100, 100), at(135, 100)], 10) == "r")
+    assert(draw([at(100, 100), at(120, 100), at(140, 100), at(160, 100), at(175, 100)], 10) == "rr")
+    assert(draw([at(300, 100), at(20, 130)], 10) == "llllllll")
+    assert(draw([at(100, 100), at(210, 100), at(105, 100)], 10) == "rrrll")
+}
+
+test "down makes it faster, and a quick swipe drops it" {
+    assert(draw([at(100, 100), at(100, 140), at(100, 180), at(100, 220)], 80) == "ddd")
+    assert(draw([at(100, 100), at(100, 140), at(100, 180), at(100, 220)], 50) == "D")
+    // It may go a bit to the side, which does not move the piece.
+    assert(draw([at(100, 100), at(120, 160), at(150, 240)], 50) == "D")
+    assert(draw([at(100, 100), at(180, 160), at(260, 240)], 50) == "rrrr")
+    // Not far enough.
+    assert(draw([at(100, 100), at(100, 170)], 100) == "")
+    // Who waits first wants to go on slowly.
+    assert(draw([at(100, 100), at(100, 101), at(100, 201)], 120) == "dd")
+    assert(draw([at(100, 300), at(100, 100)], 100) == "")
+}
+
+test "only the last finger counts" {
+    var fingers = touch.Fingers.new()
+    assert(press(mut fingers, touch.Kind.Moves, 1, at(500, 0), 0) == "")
+    assert(press(mut fingers, touch.Kind.Up, 1, at(500, 0), 0) == "")
+    assert(press(mut fingers, touch.Kind.Down, 1, at(100, 100), 0) == "")
+    assert(press(mut fingers, touch.Kind.Down, 2, at(300, 100), 100) == "")
+    assert(press(mut fingers, touch.Kind.Moves, 1, at(200, 100), 200) == "")
+    assert(press(mut fingers, touch.Kind.Moves, 2, at(340, 100), 200) == "r")
+    assert(press(mut fingers, touch.Kind.Up, 1, at(100, 100), 200) == "")
+    assert(press(mut fingers, touch.Kind.Moves, 2, at(260, 100), 200) == "ll")
+    assert(press(mut fingers, touch.Kind.Gone, 2, at(260, 100), 300) == "")
+    // After that, it needs to come down again.
+    assert(press(mut fingers, touch.Kind.Up, 2, at(300, 100), 300) == "")
+    assert(press(mut fingers, touch.Kind.Down, 2, at(300, 100), 400) == "")
+    assert(press(mut fingers, touch.Kind.Up, 2, at(300, 100), 500) == "t")
+}

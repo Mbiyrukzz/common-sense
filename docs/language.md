@@ -1171,6 +1171,8 @@ and `cns effects` then cover every file in `src`, including those that nothing i
 
 Without a project, `cns run main.cns` finds modules next to `main.cns`.
 
+With `[app]`, a program with a window is an [app](#apps).
+
 ### Packages
 
 A project can use code from other folders that have a `common.toml`:
@@ -2820,6 +2822,7 @@ These stop the program and show the active calls:
 | R0037 | In a [program without a system](#programs-without-a-system): the processor has found an error, such as an address where there is no memory |
 | R0038 | `bare.wait_for` for a line from which no [interrupt](#interrupts-and-ports) comes. They have the numbers 1 to 15, without 2 |
 | R0039 | A second `bare.simulate` while the first one is still there |
+| R0040 | A call of [JavaScript](#libraries-in-javascript) in a browser that has failed, or a number that one side cannot get from the other |
 
 The limits on nested calls, on memory and on the budget count for all tasks together.
 
@@ -3044,6 +3047,7 @@ $ cns build --native --for linux-arm64 --libraries sdl/arm64 game.cns
 - **The folder has files such as `libSDL3.so.0`,** as they are on a computer with that system. There, `/sbin/ldconfig -p` shows where they are. If one is only a link, copy the file that it leads to.
   If this computer has that system too, its own folder is fine, as in `--libraries /lib64`. For macOS, the files have names such as `libSDL3.0.dylib`, and Homebrew has them in `/opt/homebrew/lib`.
 - If a library is missing, or is for something else, an error names it and says what it is for. `"c"`, `"m"` and [C files](#calls-to-c) of the project need no folder.
+- **For `web`, the folder has files [in JavaScript](#libraries-in-javascript),** such as `SDL3.js`. That one comes with `cns`, so a game mostly needs no folder there.
 - **The library also has to be there where the program runs:** installed, or in a folder that the variable `LD_LIBRARY_PATH` names. It can need a newer Linux than the program does. Only one such as `libSDL3.a` becomes
   a part of the program. On macOS, the library says itself where programs look for it. For one by Homebrew, that is a folder in `/opt/homebrew`.
 
@@ -3079,6 +3083,90 @@ The program does the same there. Only this is different:
 - There can be about 10,000 nested calls of small functions, and more in some browsers. Then it is R0003 as usual. A program can use at most 4 GB of memory.
 - **C files can be a part of it,** and so can what the [libraries](#calls-to-c) `"c"` and `"m"` calculate. But there is no system, so C cannot use files, the clock or `printf`. And an address, a `size_t` and a `long` in C have 32 bits there. If a function has other types because of that,
   such as `strlen`, it is E0702. In structs, the compiler cannot see it: one with an address in it needs a UInt32 there, and not a UInt64.
+- **All other libraries are [in JavaScript](#libraries-in-javascript).** That is how a program gets a window.
+
+### Windows in a browser
+
+A game that uses [SDL 3](https://www.libsdl.org) also runs as a page, from the same source: `examples/blocks` does. The window fills the page. It keeps its shape, and is as large as it can be. Keys, the mouse, fingers and
+the remote control of a TV come as events, in the same way as with the real SDL.
+
+- **The loop of a game has to `sleep` once for each picture.** Otherwise the page never has its turn, so nobody sees a picture, and no key arrives. `SDL_Delay`, `SDL_WaitEvent` and waiting for the screen with `SDL_SetRenderVSync` do not exist
+  there, as a page must not wait in JavaScript.
+- **While nobody sees the page, the program waits,** for example if another tab is in front. A game should not make up for all of this time at once.
+- A window with the hint `SDL_VIDEO_DRIVER` set to `dummy` is not shown, as everywhere. A file by `SDL_SaveBMP` is a download.
+- There is one window, and no sound. Boxes and letters are the same as by the real SDL, dot by dot, if they start and end at whole dots. These functions are there: `SDL_Init`, `SDL_Quit`, `SDL_GetError`, `SDL_SetHint`, `SDL_GetTicks`, `SDL_GetTicksNS`, `SDL_PollEvent`,
+  `SDL_ConvertEventToRenderCoordinates`, `SDL_CreateWindow`, `SDL_CreateRenderer`, `SDL_CreateWindowAndRenderer`, `SDL_DestroyWindow`, `SDL_DestroyRenderer`, `SDL_SetWindowTitle`, `SDL_GetWindowSize`, `SDL_SetRenderLogicalPresentation`, `SDL_SetRenderScale`, `SDL_SetRenderDrawColor`,
+  `SDL_SetRenderDrawBlendMode`, `SDL_RenderClear`, `SDL_RenderFillRect`, `SDL_RenderFillRects`, `SDL_RenderDebugText`, `SDL_RenderPresent`, `SDL_RenderReadPixels`, `SDL_SaveBMP` and `SDL_DestroySurface`. If a program calls another one, it is an error when it is built. Whoever needs more
+  can add it to [a copy](#libraries-in-javascript) of `SDL3.js`.
+
+### Apps
+
+An app has a name and an icon, and nobody looks at what it prints. A few lines in [`common.toml`](#commontoml) make one out of a program:
+
+```
+[app]
+title = "Blocks"
+id = "org.example.blocks"
+icon = "icon.png"
+```
+
+| | |
+|---|---|
+| `title` | what people see, up to 50 characters |
+| `id` | what no other app in the world has: names out of `a` to `z` and digits, with a `.` between them. Mostly, it is an address on the web that belongs to you, turned around. Never change it, as it says that a new version is still the same app |
+| `icon` | a PNG file with a square picture, from 256 to 1024 dots wide. Its path starts at the folder of `common.toml` |
+
+The version is the one under `[package]`, or 0.1.0 if there is none. That of an app can be `255.255.65535` at most.
+
+On Linux and macOS, this changes nothing. For a browser, it makes a page that only has the window, and some files next to it:
+
+```
+$ cns build --native --for web
+wrote blocks-web/index.html
+wrote blocks-web/config.xml
+wrote blocks-web/appinfo.json
+wrote blocks-web/icon.png
+wrote blocks-web/icon-80.png
+wrote blocks-web/icon-130.png
+```
+
+- **What the program prints is only in the console of the browser.** An error is on the page too.
+- **After the end, the page has a button to start it again.** On a TV, the app is closed instead, unless there was an error. Then there is a button for that, so that one can read it first.
+- **For a phone, only the page and its icon count.** Put the folder to where your website is, and send somebody the link. In the menu of the browser, they can add the page to the start screen.
+- **Use keys that all have.** A phone has no keyboard, and a remote control has four arrows, OK, and Back. OK comes as the scancode 40 like Enter, and Back as 282. `examples/blocks` shows one way to play with a finger.
+
+### Apps on a TV
+
+TVs by Samsung and LG run such a folder as an app. Each looks at one of the other files: `config.xml` is for Samsung, and `appinfo.json` for LG. Samsung [says](https://developer.samsung.com/smarttv/develop/extension-libraries/webassembly/overview.html) that its TVs
+since 2020 can run WebAssembly. LG does not say it for any. Nobody has tried `cns` on a TV yet.
+
+To put one on your own TV, both want an account, their tools on your computer, and that you allow it on the TV. The computer and the TV have to be in the same network.
+
+**Samsung:**
+
+1. Install [Tizen Studio](https://developer.samsung.com/smarttv/develop/getting-started/setting-up-sdk/installing-tv-sdk.html) with the extension for TVs. Its Certificate Manager makes a certificate profile, here `me`, for which it asks for the account.
+2. On the TV, open "Apps" and there the settings, type `12345`, switch "Developer mode" on, and enter the IP address of your computer. Then [start the TV again](https://developer.samsung.com/smarttv/develop/getting-started/using-sdk/tv-device.html).
+3. `sdb devices` shows the number of the TV after `sdb connect` with its address. The last line needs the `id` of `tizen:application`, which is in `config.xml`.
+
+```
+sdb connect 192.168.0.20
+tizen package -t wgt -s me -- blocks-web
+tizen install -s 192.168.0.20:26101 --name Blocks.wgt -- blocks-web
+tizen run -s 192.168.0.20:26101 -p AbCdEfGhIj.blocks
+```
+
+**LG:**
+
+1. Install the [tools for webOS](https://webostv.developer.lge.com/develop/tools/cli-installation): `npm install -g @webos-tools/cli`.
+2. On the TV, install the app [Developer Mode](https://webostv.developer.lge.com/develop/getting-started/developer-mode-app), sign in, switch it on, and click "Key Server".
+3. `ares-setup-device` asks for the address of the TV, here named `tv`. The port is 9922, and the user `prisoner`. The next line wants what the TV shows as the passphrase.
+
+```
+ares-novacom --device tv --getkey
+ares-package --no-minify blocks-web
+ares-install --device tv org.example.blocks_0.1.0_all.ipk
+ares-launch --device tv org.example.blocks
+```
 
 ## Calls to C
 
@@ -3186,6 +3274,66 @@ unsafe { qsort(mut numbers, 5, 4, compare) }
 and its own errors are shown as the C compiler reports them. With `cns build --c`, the last lines name what else the program needs.
 
 C has at least 2 MB for its own calls, also in a [task](#tasks). It holds up all other tasks until it is done.
+
+### Libraries in JavaScript
+
+In a [browser](#in-a-browser), there is no `libSDL3.so`. There, `extern "SDL3"` stands for a file `SDL3.js`, with functions that have the same names. So the source of a program stays the same.
+
+This one comes with `cns`. For all others, `--libraries` names a folder:
+
+```
+$ cns build --native --for web --libraries web talk.cns
+```
+
+The file is a part of the page then. It has one function, which is called like the library. That gets `page`, and gives all functions that the program can call:
+
+```js
+// web/speaker.js
+function speaker(page) {
+    return {
+        say: function (text, loudness) {
+            var words = new SpeechSynthesisUtterance(page.text(text));
+            words.volume = loudness;
+            speechSynthesis.speak(words);
+            return true;
+        }
+    };
+}
+```
+
+```
+extern "speaker" {
+    fn say(text: String, loudness: Float) -> Bool
+}
+
+fn main() {
+    let _ = unsafe { say("Hello", 0.5) }
+}
+```
+
+| Here | In JavaScript |
+|---|---|
+| all numbers | a number. It has the 53 bits of a Float. If an Int or UInt64 does not fit, the program stops with R0040 |
+| `Bool` | 1 or 0 for a parameter. As a result, give `true` or `false` |
+| all else | an address, or 0 for `None` |
+
+An address is where something is in the memory of the program. It has 32 bits. A struct or an Array is there as its [`Layout`](#layout) says, and with `mut`, the function can change it. This is what `page` has for it:
+
+| | |
+|---|---|
+| `page.memory()` | all memory of the program, as an `ArrayBuffer`. `new DataView(page.memory()).getFloat32(address, true)` reads a Float32. Ask for it again in each call, as the browser can move it |
+| `page.text(address)` | the text of a String, or `""` for 0 |
+| `page.keep(text)` | puts a text there, and gives its address, for a function that gives a String. It stays there until `page.free(address)` |
+| `page.malloc(size)`, `page.free(address)` | as in C |
+| `page.show(element)` | puts an element of the page over all that the program has printed, as its window. `null` takes it away. This also happens at the end |
+
+- **A function has to return at once.** The program can wait, with `sleep`, and ask again later.
+- **It cannot call the program.** A function as a parameter is E0702. If something happens, keep it until the program asks, as `SDL_PollEvent` does.
+- An error that it throws stops the program with R0040, and the console of the browser shows where in the file that was.
+- `cns` only looks whether the names of all functions are in the file. The rest is seen when the page starts.
+- If it is for TVs too, only use what browsers knew in 2018. So there is no `?.` and no `??` in it.
+- Each call needs `unsafe`, as in C: with an address, it can write anywhere.
+- If a folder has a file for `"SDL3"`, `cns` takes that instead of its own. That one is in the folder `systems` of the archive for [other systems](#for-other-systems), so one can copy it and add to it. In the source of `cns`, it is `crates/cns-cli/src/SDL3.js`.
 
 ## Raw memory
 

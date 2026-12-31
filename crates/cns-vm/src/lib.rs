@@ -226,6 +226,8 @@ pub enum TrapKind {
     },
     /// Two tasks simulate a device.
     SecondDevice,
+    /// In a browser, a call of JavaScript did not work. This says what it did, as in "has failed".
+    JavaScript(String),
     /// The processor has found a mistake, in a program that has no system. With its number for that, and the address
     /// that is not there.
     Processor {
@@ -291,6 +293,7 @@ impl TrapKind {
             TrapKind::Processor { .. } => "R0037",
             TrapKind::NoSuchLine { .. } => "R0038",
             TrapKind::SecondDevice => "R0039",
+            TrapKind::JavaScript(_) => "R0040",
         }
     }
 }
@@ -400,6 +403,7 @@ impl fmt::Display for TrapKind {
                 );
             }
             TrapKind::SecondDevice => "another task simulates the device already",
+            TrapKind::JavaScript(what) => return write!(f, "JavaScript {what}"),
             TrapKind::Processor { error, address } => {
                 return match error {
                     6 => write!(f, "the processor does not know this instruction"),

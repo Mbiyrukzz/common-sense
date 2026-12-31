@@ -1,0 +1,180 @@
+// Opens a window with SDL 3 and prints all that happens there, as `pages.rs` wants to know it from a page: where that is in the
+// window, and where in the picture. Each argument is a hint for SDL, such as `SDL_MOUSE_TOUCH_EVENTS=1`. Escape ends it.
+
+extern "SDL3" {
+    type Window
+    type Renderer
+
+    fn SDL_Init(parts: UInt32) -> Bool
+    fn SDL_Quit()
+    fn SDL_GetError() -> String
+    fn SDL_SetHint(name: String, value: String) -> Bool
+    fn SDL_GetTicks() -> UInt64
+    fn SDL_CreateWindow(title: String, width: Int32, height: Int32, flags: UInt64) -> Option<Pointer<Window>>
+    fn SDL_SetWindowTitle(window: Pointer<Window>, title: String) -> Bool
+    fn SDL_GetWindowSize(window: Pointer<Window>, width: mut Int32, height: mut Int32) -> Bool
+    fn SDL_DestroyWindow(window: Pointer<Window>)
+    fn SDL_CreateRenderer(window: Pointer<Window>, name: Option<String>) -> Option<Pointer<Renderer>>
+    fn SDL_SetRenderLogicalPresentation(renderer: Pointer<Renderer>, width: Int32, height: Int32, how: Int32) -> Bool
+    fn SDL_PollEvent(event: mut Event) -> Bool
+    fn SDL_ConvertEventToRenderCoordinates(renderer: Pointer<Renderer>, event: mut Event) -> Bool
+}
+
+const VIDEO: UInt32 = 0x20
+const SOUND: UInt32 = 0x10
+const LETTERBOX: Int32 = 2
+const ESCAPE: UInt32 = 41
+
+const FOCUS_GAINED: UInt32 = 0x20e
+const FOCUS_LOST: UInt32 = 0x20f
+const KEY_DOWN: UInt32 = 0x300
+const KEY_UP: UInt32 = 0x301
+const MOUSE_MOTION: UInt32 = 0x400
+const MOUSE_DOWN: UInt32 = 0x401
+const MOUSE_UP: UInt32 = 0x402
+const FINGER_DOWN: UInt32 = 0x700
+const FINGER_UP: UInt32 = 0x701
+const FINGER_MOTION: UInt32 = 0x702
+const FINGER_CANCELED: UInt32 = 0x703
+
+struct Event: Layout { kind: UInt32, rest: Array<UInt8, 124> }
+
+struct KeyEvent: Layout {
+    kind: UInt32
+    reserved: UInt32
+    time: UInt64
+    window: UInt32
+    keyboard: UInt32
+    scancode: UInt32
+    key: UInt32
+    modifiers: UInt16
+    raw: UInt16
+    is_down: UInt8
+    is_repeated: UInt8
+    gap: UInt16
+}
+
+struct MotionEvent: Layout {
+    kind: UInt32
+    reserved: UInt32
+    time: UInt64
+    window: UInt32
+    mouse: UInt32
+    buttons: UInt32
+    x: Float32
+    y: Float32
+    moved_x: Float32
+    moved_y: Float32
+    gap: UInt32
+}
+
+struct ButtonEvent: Layout {
+    kind: UInt32
+    reserved: UInt32
+    time: UInt64
+    window: UInt32
+    mouse: UInt32
+    button: UInt8
+    is_down: UInt8
+    clicks: UInt8
+    gap: UInt8
+    x: Float32
+    y: Float32
+    end: UInt32
+}
+
+struct FingerEvent: Layout {
+    kind: UInt32
+    reserved: UInt32
+    time: UInt64
+    device: UInt64
+    finger: UInt64
+    x: Float32
+    y: Float32
+    moved_x: Float32
+    moved_y: Float32
+    pressure: Float32
+    window: UInt32
+}
+
+fn told(event: Event) -> Option<String> {
+    let bytes = event.to_bytes()
+    match event.kind {
+        FOCUS_GAINED => return Some("focus")
+        FOCUS_LOST => return Some("no focus")
+        KEY_DOWN => return Some("down${key(bytes)?}")
+        KEY_UP => return Some("up${key(bytes)?}")
+        MOUSE_MOTION => {
+            let motion = MotionEvent.from_bytes(bytes, 0)?
+            let by = "by ${motion.moved_x} ${motion.moved_y}, buttons ${motion.buttons}"
+            return Some("mouse ${motion.mouse} at ${motion.x} ${motion.y} ${by}")
+        }
+        MOUSE_DOWN => return Some("pressed${button(bytes)?}")
+        MOUSE_UP => return Some("let go${button(bytes)?}")
+        FINGER_DOWN => return Some("touches${finger(bytes)?}")
+        FINGER_MOTION => return Some("moves${finger(bytes)?}")
+        FINGER_UP => return Some("left${finger(bytes)?}")
+        FINGER_CANCELED => return Some("canceled${finger(bytes)?}")
+        _ => return Some("event ${event.kind}")
+    }
+}
+
+fn key(bytes: Bytes) -> Option<String> {
+    let key = KeyEvent.from_bytes(bytes, 0)?
+    let all = "${key.scancode} ${key.key} ${key.modifiers} ${key.is_down} ${key.is_repeated}"
+    return Some(" ${all} in window ${key.window} after ${key.time}")
+}
+
+fn button(bytes: Bytes) -> Option<String> {
+    let button = ButtonEvent.from_bytes(bytes, 0)?
+    return Some(" ${button.button} ${button.is_down} ${button.clicks} of mouse ${button.mouse} at ${button.x} ${button.y}")
+}
+
+fn finger(bytes: Bytes) -> Option<String> {
+    let finger = FingerEvent.from_bytes(bytes, 0)?
+    let by = "by ${finger.moved_x} ${finger.moved_y}, pressure ${finger.pressure}"
+    return Some(" ${finger.finger} of ${finger.device} at ${finger.x} ${finger.y} ${by}")
+}
+
+fn show(event: Event) -> String {
+    return match told(event) { Some(text) => text, None => "too short" }
+}
+
+fn error() -> String { return unsafe { SDL_GetError() } }
+
+fn main() -> Result<Int, String> {
+    for hint in Env.args() {
+        let parts = hint.split("=")
+        let _ = unsafe { SDL_SetHint(parts[0], parts[1]) }
+    }
+    if !unsafe { SDL_Init(VIDEO) } { return Err(error()) }
+    if !unsafe { SDL_Init(SOUND) } { print("no sound: ${error()}") }
+    let window = match unsafe { SDL_CreateWindow("First", 400, 200, 0) } { Some(window) => window, None => return Err(error()) }
+    if let None = unsafe { SDL_CreateWindow("Second", 400, 200, 0) } { print("no second window: ${error()}") }
+    let renderer = match unsafe { SDL_CreateRenderer(window, None) } { Some(renderer) => renderer, None => return Err(error()) }
+    let _ = unsafe { SDL_SetRenderLogicalPresentation(renderer, 100, 50, LETTERBOX) }
+    let _ = unsafe { SDL_SetWindowTitle(window, "Events") }
+    var width: Int32 = 0
+    var height: Int32 = 0
+    let _ = unsafe { SDL_GetWindowSize(window, mut width, mut height) }
+    print("${width} x ${height}")
+    while true {
+        var event = Event { kind: 0, rest: Array.filled(0) }
+        while unsafe { SDL_PollEvent(mut event) } {
+            let seen = show(event)
+            if seen.starts_with("down ${ESCAPE} ") {
+                print("the end after ${unsafe { SDL_GetTicks() }}")
+                unsafe {
+                    SDL_DestroyWindow(window)
+                    SDL_Quit()
+                }
+                return Ok(5)
+            }
+            let _ = unsafe { SDL_ConvertEventToRenderCoordinates(renderer, mut event) }
+            let drawn = show(event)
+            print(if drawn == seen { seen } else { "${seen}\n    in the picture: ${drawn}" })
+        }
+        sleep(Duration.milliseconds(10))
+    }
+    return Ok(0)
+}

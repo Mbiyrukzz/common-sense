@@ -1,15 +1,19 @@
-// Falling blocks, in a window that SDL 3 opens.
+// Falling blocks, in a window that SDL 3 opens. In a browser, that is the page.
 //
 //     cns run --native
 //     cns run --native -- pictures some/folder
+//     cns build --native --for web
 //
 // Left and right move, up turns, down is faster, and the space bar drops it. P is a pause, N a new game, and Esc
-// ends it. With `pictures`, it plays alone and without a window, and puts what it draws into files.
+// ends it. A remote control has the arrows too, and drops with OK. `touch.cns` says what a finger does.
+//
+// With `pictures`, it plays alone and without a window, and puts what it draws into files.
 
 import draw
 import player
 import rules
 import sdl
+import touch
 
 const NANOSECONDS = 1000000000
 
@@ -23,37 +27,68 @@ fn main() -> Result<Int, String> {
 
 struct Table {
     game: rules.Game
+    fingers: touch.Fingers
     is_paused: Bool
     is_open: Bool
+    // Ticks since the end of the game.
+    over: Int
 
     // Does what has happened since the last picture.
-    fn listen(mut self) {
+    fn listen(mut self, screen: sdl.Screen) {
         while true {
-            match sdl.next_event() {
+            match screen.next_event() {
                 Nothing => return
                 Quit => self.is_open = false
                 Key(key, is_repeated) => self.press(key, is_repeated)
+                Finger(touch) => { for key in self.fingers.keys(touch) { self.play(key) } }
                 Other => {}
             }
         }
     }
 
-    // SDL has a number for each place on the keyboard.
+    // SDL has a number for each place on the keyboard, and remote controls have some of them.
     fn press(mut self, key: Int, is_repeated: Bool) {
-        let move = match key {
-            80 => rules.Key.Left
-            79 => rules.Key.Right
-            81 => rules.Key.Down
-            82 => rules.Key.Turn
-            44 => rules.Key.Drop
-            19 => { self.is_paused = !self.is_paused; return }
-            17 => { self.game = new_game(); return }
-            41 => { self.is_open = false; return }
-            _ => return
+        match key {
+            80 => self.play(rules.Key.Left)
+            79 => self.play(rules.Key.Right)
+            81 => self.play(rules.Key.Down)
+            82 => self.play(rules.Key.Turn)
+            // The space bar, Enter in two places, and the OK of some TVs. For others, that is Enter.
+            44 => self.drop(is_repeated)
+            40 => self.drop(is_repeated)
+            88 => self.drop(is_repeated)
+            119 => self.drop(is_repeated)
+            19 => self.is_paused = !self.is_paused
+            17 => self.game = new_game()
+            // Esc, and the Back key of a phone or a TV.
+            41 => self.is_open = false
+            282 => self.is_open = false
+            _ => {}
         }
-        // Whoever holds the space bar only wants this one down.
-        if is_repeated && key == 44 || self.is_paused { return }
-        self.game.press(move)
+    }
+
+    // Whoever holds the key only wants this one down.
+    fn drop(mut self, is_repeated: Bool) { if !is_repeated { self.play(rules.Key.Drop) } }
+
+    fn play(mut self, key: rules.Key) {
+        if self.is_paused { return }
+        if self.can_begin() && (key == rules.Key.Turn || key == rules.Key.Drop) { self.game = new_game() } else {
+            self.game.press(key)
+        }
+    }
+
+    // A phone and a remote control have no key for a new game. But nobody should begin one who has not seen the end yet.
+    fn can_begin(self) -> Bool { return self.game.is_over && self.over > rules.TICKS }
+
+    fn tick(mut self) {
+        if self.is_paused { return }
+        self.over = if self.game.is_over { self.over + 1 } else { 0 }
+        self.game.tick()
+    }
+
+    fn news(self) -> List<String> {
+        if self.game.is_over { return if self.can_begin() { ["THE END", "AGAIN?"] } else { ["THE END"] } }
+        return if self.is_paused { ["PAUSE"] } else { [] }
     }
 }
 
@@ -61,29 +96,24 @@ fn new_game() -> rules.Game { return rules.Game.new(Time.now().to_unix()) }
 
 fn play() -> Result<Int, String> {
     let screen = sdl.open("Blocks", draw.WIDTH, draw.HEIGHT, true)?
-    var table = Table { game: new_game(), is_paused: false, is_open: true }
+    var table = Table { game: new_game(), fingers: touch.Fingers.new(), is_paused: false, is_open: true, over: 0 }
     var next = sdl.nanoseconds()
     while table.is_open {
-        table.listen()
+        table.listen(screen)
         let now = sdl.nanoseconds()
         // If the computer has slept, nothing has to be made up for.
         if now - next > NANOSECONDS { next = now }
         while next <= now {
-            if !table.is_paused { table.game.tick() }
+            table.tick()
             next += NANOSECONDS / rules.TICKS
         }
-        draw.game(screen, table.game, news(table))
+        draw.game(screen, table.game, table.news())
         screen.show()
         sleep(Duration.microseconds((next - now) / 1000))
     }
     sdl.close()
     print("${table.game.points} points")
     return Ok(0)
-}
-
-fn news(table: Table) -> String {
-    if table.game.is_over { return "THE END" }
-    return if table.is_paused { "PAUSE" } else { "" }
 }
 
 // Prints what has to be on each picture, so that somebody can compare them.
@@ -94,7 +124,7 @@ fn pictures(folder: String) -> Result<Int, String> {
         for _ in 0..number * 12 { for key in player.choose(game) { game.press(key) } }
         // The next one is still on its way.
         for _ in 0..5 { game.press(rules.Key.Down) }
-        draw.game(screen, game, if number == 4 { "DEMO" } else { "" })
+        draw.game(screen, game, if number == 4 { ["DEMO"] } else { [] })
         screen.save("${folder}/${number}.bmp")?
         screen.show()
         print("${number}.bmp: ${game.points} points")

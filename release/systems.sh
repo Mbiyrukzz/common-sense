@@ -15,4 +15,6 @@ for system in $(sed -n 's/^ *name: "\(.*\)",$/\1/p' crates/cns-library/src/lib.r
     [ -f "$library" ] || { echo "$library is not there. release/system.sh $system makes it."; exit 1; }
     cp "$library" "$folder/systems"
 done
+# `cns` has this one inside. It is only there for those who want a copy with more in it, for `--libraries`.
+cp crates/cns-cli/src/SDL3.js "$folder/systems"
 sh release/pack.sh "$folder"

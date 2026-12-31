@@ -568,6 +568,15 @@ __attribute__((export_name("memory.fill"), no_builtin)) void cns_fill_bytes(char
     while (size--) *to++ = (char)value;
 }
 
+/* Memory for JavaScript, which has no other way to give a text to the program. */
+__attribute__((export_name("malloc"))) void *cns_malloc_for_page(size_t size) {
+    return malloc(size);
+}
+
+__attribute__((export_name("free"))) void cns_free_for_page(void *memory) {
+    free(memory);
+}
+
 #endif
 
 /* For functions of others in C. */

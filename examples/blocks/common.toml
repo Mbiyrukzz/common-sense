@@ -1,3 +1,9 @@
 [package]
 name = "blocks"
 version = "0.1.0"
+
+# What phones and TVs show of it.
+[app]
+title = "Blocks"
+id = "org.example.blocks"
+icon = "icon.png"

@@ -1,6 +1,8 @@
 //! Where the files of a program are, and what `common.toml` says about it.
 
 use std::collections::HashMap;
+use std::fs::File;
+use std::io::{ErrorKind, Read};
 use std::ops::Range;
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
@@ -29,7 +31,21 @@ pub struct Root {
     paths: Vec<Vec<String>>,
     /// How much memory the program has, if it runs without a system.
     pub area: Option<usize>,
+    /// What the program is as an app, if it is one.
+    pub app: Option<App>,
     open: Rc<Open>,
+}
+
+/// What others see of a program that is an app. On Linux and macOS, nobody does.
+#[derive(Clone)]
+pub struct App {
+    pub title: String,
+    /// Different from all other apps in the world, such as `org.example.blocks`.
+    pub id: String,
+    /// Three numbers, without zeros in front of them.
+    pub version: String,
+    /// The path of a square picture.
+    pub icon: PathBuf,
 }
 
 struct Folder {
@@ -144,6 +160,7 @@ impl Root {
             lines: vec![Vec::new()],
             paths: vec![Vec::new()],
             area: None,
+            app: None,
             open: Rc::clone(open),
         };
         Ok((root, name.into_owned()))
@@ -383,6 +400,8 @@ struct Manifest {
     dependencies: Vec<Dependency>,
     /// As in `Root`.
     area: Option<usize>,
+    /// The icon is as written there, and nobody has looked at it yet.
+    app: Option<(App, Span)>,
 }
 
 /// What a program without a system has if `common.toml` does not say it.
@@ -415,7 +434,7 @@ fn packages(dir: &Path, shown: &Path) -> Result<Root, Problem> {
     let mut folders = vec![(dir.to_path_buf(), shown.to_path_buf())];
     let mut packages = vec![Package::default()];
     let (mut lines, mut paths) = (Vec::new(), Vec::new());
-    let mut area = None;
+    let (mut area, mut app) = (None, None);
     // Where each dependency is written.
     let mut spans: Vec<Vec<Span>> = Vec::new();
     // This loop makes the list longer.
@@ -437,6 +456,17 @@ fn packages(dir: &Path, shown: &Path) -> Result<Root, Problem> {
                     packages[0].name = manifest.name;
                     // It is the program that has a system or not, and with it all that it uses.
                     area = manifest.area;
+                    app = manifest.app.and_then(|(mut own, span)| {
+                        let found = icon(&dir.join(&own.icon));
+                        own.icon = shown.join(own.icon);
+                        let Err(why) = found else {
+                            return Some(own);
+                        };
+                        let message = format!("{} cannot be the icon of an app", own.icon.display());
+                        let help = "it has to be a PNG file with a square picture, from 256 to 1024 dots wide";
+                        diags.push(Diagnostic::new("E0601", span, message, why).help(help));
+                        None
+                    });
                 }
                 manifest.dependencies
             }
@@ -502,8 +532,39 @@ fn packages(dir: &Path, shown: &Path) -> Result<Root, Problem> {
         lines,
         paths,
         area,
+        app,
         open: Rc::default(),
     })
+}
+
+/// Finds out from the first bytes of a picture whether it can be an icon. If not, this says why.
+fn icon(path: &Path) -> Result<(), String> {
+    let mut start = [0; 24];
+    let read = File::open(path).and_then(|mut file| file.read_exact(&mut start));
+    read.map_err(|error| match error.kind() {
+        ErrorKind::NotFound => "there is no such file".to_string(),
+        ErrorKind::UnexpectedEof => "this is no PNG file".to_string(),
+        _ => format!("cannot read it: {error}"),
+    })?;
+    // First comes always the same, and then the width and the height, each in 4 bytes.
+    let (is_png, size) = (
+        start.starts_with(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR"),
+        &start[16..],
+    );
+    let (width, height) = size.split_at(4);
+    let number = |bytes: &[u8]| {
+        bytes
+            .iter()
+            .fold(0, |all, byte| all << 8 | u32::from(*byte))
+    };
+    match (number(width), number(height)) {
+        _ if !is_png => Err("this is no PNG file".to_string()),
+        (width, height) if width != height => {
+            Err(format!("it is {width} dots wide and {height} high"))
+        }
+        (width, _) if !(256..=1024).contains(&width) => Err(format!("it is {width} dots wide")),
+        _ => Ok(()),
+    }
 }
 
 /// Reports packages that need themselves. `spans` has the place of every
@@ -559,15 +620,17 @@ fn check_manifest(text: &str, start: usize) -> Result<Manifest, Vec<Diagnostic>>
     let mut name = None;
     let mut dependencies = Vec::new();
     let mut has_system = true;
+    let mut version: Option<(&str, Range<usize>)> = None;
+    let mut app = None;
     // How much there is, and where that is written.
     let mut memory: Option<(usize, Range<usize>)> = None;
     for (section, content) in table.get_ref() {
         let section_name = section.get_ref().as_ref();
-        if !["package", "dependencies"].contains(&section_name) {
-            let later = ["application", "runtime", "security"];
+        if !["package", "dependencies", "app"].contains(&section_name) {
+            let later = ["runtime", "security"];
             let label = match later.contains(&section_name) {
                 true => "not supported yet",
-                false => "there are `package` and `dependencies`",
+                false => "there are `package`, `dependencies` and `app`",
             };
             let message = format!("unknown section `{section_name}`");
             diags.push(problem(section.span(), message, label));
@@ -594,6 +657,19 @@ fn check_manifest(text: &str, start: usize) -> Result<Manifest, Vec<Diagnostic>>
                         diag.help = help;
                         diags.push(diag);
                     }
+                }
+            }
+            continue;
+        }
+        if section_name == "app" {
+            match about_app(section, settings) {
+                Ok((given, icon)) => app = Some((given, icon, section.span())),
+                Err(mistakes) => {
+                    diags.extend(mistakes.into_iter().map(|(at, message, label, help)| {
+                        let mut diag = problem(at, message, label);
+                        diag.help = help;
+                        diag
+                    }))
                 }
             }
             continue;
@@ -644,8 +720,9 @@ fn check_manifest(text: &str, start: usize) -> Result<Manifest, Vec<Diagnostic>>
                 let message = format!("this cannot be the {key_name} of a package");
                 diags.push(problem(value.span(), message, label));
             }
-            if key_name == "name" {
-                name = Some(given.unwrap_or_default().to_string());
+            match key_name {
+                "name" => name = Some(given.unwrap_or_default().to_string()),
+                _ => version = given.map(|given| (given, value.span())),
             }
         }
     }
@@ -659,11 +736,28 @@ fn check_manifest(text: &str, start: usize) -> Result<Manifest, Vec<Diagnostic>>
         let diag = problem(at.clone(), message, "the system decides about this");
         diags.push(diag.help("write `system = \"none\"` too, or use `--memory` for a limit"));
     }
+    if let (Some((app, ..)), true) = (&mut app, diags.is_empty()) {
+        let (given, at) = version.unwrap_or(("0.1.0", 0..0));
+        match version_of_app(given) {
+            Some(version) => app.version = version,
+            None => {
+                let message = "this cannot be the version of an app".to_string();
+                let label = "TVs by Samsung have no higher one than \"255.255.65535\"";
+                diags.push(problem(at, message, label));
+            }
+        }
+    }
+    if let (Some((.., at)), false, true) = (&app, has_system, diags.is_empty()) {
+        let message = "a program without a system cannot be an app".to_string();
+        let label = "`system = \"none\"` says that it is one";
+        diags.push(problem(at.clone(), message, label));
+    }
     match name {
         Some(name) if diags.is_empty() => Ok(Manifest {
             name,
             dependencies,
             area: (!has_system).then(|| memory.map_or(USUAL_AREA, |(bytes, _)| bytes)),
+            app: app.map(|(app, icon, _)| (app, span(icon))),
         }),
         _ => {
             diags.sort_by_key(|diag| diag.span.start);
@@ -674,6 +768,84 @@ fn check_manifest(text: &str, start: usize) -> Result<Manifest, Vec<Diagnostic>>
 
 /// Where a mistake is, what it is, a label and maybe some help.
 type Mistake = (Range<usize>, String, &'static str, Option<String>);
+
+/// Returns what is under `[app]`, still without the version, and where the icon is written.
+fn about_app(
+    section: &Spanned<DeString>,
+    settings: &DeTable,
+) -> Result<(App, Range<usize>), Vec<Mistake>> {
+    let mut app = App {
+        title: String::new(),
+        id: String::new(),
+        version: String::new(),
+        icon: PathBuf::new(),
+    };
+    let mut icon = 0..0;
+    let mut mistakes = Vec::new();
+    for (key, value) in settings {
+        let name = key.get_ref().as_ref();
+        let given = value.get_ref().as_str().unwrap_or_default();
+        let (fits, label) = match name {
+            "title" => {
+                app.title = given.to_string();
+                (
+                    is_title(given),
+                    "1 to 50 characters in quotes, all in one line",
+                )
+            }
+            "id" => {
+                app.id = given.to_string();
+                (
+                    is_id(given),
+                    "names with a `.` between them, as in \"org.example.blocks\"",
+                )
+            }
+            "icon" => {
+                (app.icon, icon) = (given.into(), value.span());
+                (
+                    !given.is_empty(),
+                    "the path of a PNG file in quotes, as in \"icon.png\"",
+                )
+            }
+            _ => {
+                let label = "there are `title`, `id` and `icon`";
+                mistakes.push((key.span(), format!("unknown setting `{name}`"), label, None));
+                continue;
+            }
+        };
+        if !fits {
+            let message = format!("this cannot be the {name} of an app");
+            let help = (name == "id").then(|| {
+                "each name has only the letters a to z and digits, and starts with a letter. Whoever has an address on \
+                 the web can turn that around, so that nobody else has the same id"
+                    .to_string()
+            });
+            mistakes.push((value.span(), message, label, help));
+        }
+    }
+    let examples = [
+        ("title", "Blocks"),
+        ("id", "org.example.blocks"),
+        ("icon", "icon.png"),
+    ];
+    let mut missing = examples
+        .into_iter()
+        .filter(|(name, _)| !settings.contains_key(*name));
+    if let (Some((name, example)), true) = (missing.next(), mistakes.is_empty()) {
+        let help = Some(format!("write `{name} = \"{example}\"` below it"));
+        let message = format!("the app has no {name}");
+        mistakes.push((
+            section.span(),
+            message,
+            "an app needs a title, an id and an icon",
+            help,
+        ));
+    }
+    match mistakes.is_empty() {
+        true => Ok((app, icon)),
+        false => Err(mistakes),
+    }
+}
 
 /// Returns what is in `name = { path = "../name", allow = ["fs"] }`.
 fn dependency<'v>(
@@ -775,6 +947,33 @@ fn size(text: &str) -> Option<usize> {
     (1 << 20..=2 << 30).contains(&bytes).then_some(bytes)
 }
 
+fn is_title(title: &str) -> bool {
+    let count = title.chars().count();
+    (1..=50).contains(&count) && !title.trim().is_empty() && !title.contains(char::is_control)
+}
+
+/// Whether this can be the id of an app everywhere. Each system also allows some other characters, but not the same ones.
+fn is_id(id: &str) -> bool {
+    id.len() <= 100 && id.contains('.') && id.split('.').all(|part| is_name(part, 'a'))
+}
+
+/// The same version without zeros in front of its numbers, if all systems can have it.
+fn version_of_app(version: &str) -> Option<String> {
+    let numbers = version.split('.').map(|part| part.parse::<u32>().ok());
+    let numbers = numbers.collect::<Option<Vec<u32>>>()?;
+    let fits = numbers
+        .iter()
+        .zip([255, 255, 65535])
+        .all(|(number, most)| *number <= most);
+    fits.then(|| {
+        numbers
+            .iter()
+            .map(u32::to_string)
+            .collect::<Vec<_>>()
+            .join(".")
+    })
+}
+
 fn is_version(version: &str) -> bool {
     let parts: Vec<&str> = version.split('.').collect();
     let number = |part: &&str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
@@ -825,6 +1024,46 @@ mod tests {
         ] {
             let manifest = check_manifest(&format!("{name}{rest}"), 0).unwrap();
             assert_eq!(manifest.area, area, "{rest}");
+        }
+        let app = "[app]\ntitle = \"Blocks\"\nid = \"org.example.blocks\"\nicon = \"a/icon.png\"\n";
+        for (rest, version) in [
+            ("", "0.1.0"),
+            ("version = \"1.02.0\"", "1.2.0"),
+            ("version = \"255.255.65535\"", "255.255.65535"),
+        ] {
+            let manifest = check_manifest(&format!("{name}{rest}\n{app}"), 0).unwrap();
+            let (app, icon) = manifest.app.unwrap();
+            let found = (app.title.as_str(), app.id.as_str(), app.version.as_str());
+            assert_eq!(found, ("Blocks", "org.example.blocks", version));
+            assert_eq!(app.icon, Path::new("a/icon.png"));
+            assert_eq!(icon.end - icon.start, 12);
+        }
+        assert!(check_manifest(name, 0).unwrap().app.is_none());
+        for (from, to) in [
+            ("\"Blocks\"", "1"),
+            ("Blocks", ""),
+            ("Blocks", "  "),
+            ("Blocks", "Two\\nlines"),
+            ("Blocks", &"a".repeat(51)),
+            ("org.example.blocks", "blocks"),
+            ("org.example.blocks", "org..blocks"),
+            ("org.example.blocks", "org.example.Blocks"),
+            ("org.example.blocks", "org.example.my-blocks"),
+            ("org.example.blocks", "org.example.2blocks"),
+            ("org.example.blocks", "org.example.blocks."),
+            ("org.example.blocks", &format!("a.{}", "a".repeat(100))),
+            ("a/icon.png", ""),
+            ("\"a/icon.png\"", "[]"),
+            ("title = \"Blocks\"\n", ""),
+            ("id = \"org.example.blocks\"\n", ""),
+            ("icon = \"a/icon.png\"\n", ""),
+            ("title", "color = 1\ntitle"),
+            ("[app]", "version = \"256.0.0\"\n[app]"),
+            ("[app]", "version = \"0.0.99999999999\"\n[app]"),
+            ("[app]", "system = \"none\"\n[app]"),
+        ] {
+            let wrong = format!("{name}{}", app.replace(from, to));
+            assert_eq!(check_manifest(&wrong, 0).err().unwrap().len(), 1, "{wrong}");
         }
         for wrong in [
             "",

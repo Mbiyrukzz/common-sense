@@ -26,7 +26,8 @@ for system; do
         export CNS_START CNS_FOR=web
         cargo test --quiet -p cns-cli --no-fail-fast --test native --test native_tasks --test pages -- \
             every_program random_programs_do_the_same the_clock_is a_program_has_as_much_memory \
-            as_many_tasks a_task_can_call_deep real_time_passes without cancelled page arguments too_many newer ||
+            as_many_tasks a_task_can_call_deep real_time_passes without cancelled page arguments too_many newer \
+            javascript ||
             failed="$failed $system"
         continue
     fi

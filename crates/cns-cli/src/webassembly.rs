@@ -153,8 +153,8 @@ fn put_sized(to: &mut Vec<u8>, bytes: &[u8]) {
     to.extend(bytes);
 }
 
-/// Changes a program that the linker has made. All that it needs has to be from a module with this name.
-pub fn for_old_browsers(program: &[u8], module: &str) -> Result<Vec<u8>, Wrong> {
+/// Changes a program that the linker has made. All that it needs has to be from modules with these names.
+pub fn for_old_browsers(program: &[u8], modules: &[&str]) -> Result<Vec<u8>, Wrong> {
     let mut rest = Reader { bytes: program };
     if rest.take(START.len())? != START {
         return Err("it is no WebAssembly, or another version of it".to_string());
@@ -170,7 +170,7 @@ pub fn for_old_browsers(program: &[u8], module: &str) -> Result<Vec<u8>, Wrong> 
         let found = sections.find(|(kind, _)| *kind == wanted);
         found.map_or(Reader { bytes: &[0] }, |(_, section)| *section)
     };
-    let first = check_imports(find(IMPORTS), module)?;
+    let first = check_imports(find(IMPORTS), modules)?;
     let (exports, functions) = without_calls(find(EXPORTS))?;
     let code = Code { first, functions }.change(find(CODE))?;
 
@@ -252,7 +252,7 @@ fn check(kind: u8, mut section: Reader) -> Result<(), Wrong> {
 }
 
 /// Gives how many functions come from outside.
-fn check_imports(mut section: Reader, wanted: &str) -> Result<u32, Wrong> {
+fn check_imports(mut section: Reader, modules: &[&str]) -> Result<u32, Wrong> {
     let count = section.number()?;
     for _ in 0..count {
         let (module, name) = (section.name()?, section.name()?);
@@ -262,7 +262,7 @@ fn check_imports(mut section: Reader, wanted: &str) -> Result<u32, Wrong> {
             ));
         }
         section.number()?;
-        if module != wanted {
+        if !modules.contains(&module) {
             return Err(format!(
                 "C in it needs `{name}`, which only a system has; so it cannot use `printf`, files or the clock there"
             ));
@@ -520,7 +520,7 @@ mod tests {
     }
 
     fn change(program: &[u8]) -> Result<Vec<u8>, Wrong> {
-        let changed = for_old_browsers(program, "cns")?;
+        let changed = for_old_browsers(program, &["cns"])?;
         let old = Validator::new_with_features(WasmFeatures::MVP).validate_all(&changed);
         old.unwrap_or_else(|error| panic!("{error}"));
         Ok(changed)
@@ -718,15 +718,15 @@ mod tests {
         assert!(change(&program).is_ok());
         for end in 0..program.len() {
             // Without the last part, which has only names, it is still a whole one. So it is after each other part, too.
-            let _ = for_old_browsers(&program[..end], "cns");
+            let _ = for_old_browsers(&program[..end], &["cns"]);
             for byte in [0, 1, 0x7f, 0x80, 0xff] {
                 let mut changed = program.clone();
                 changed[end] = byte;
-                let _ = for_old_browsers(&changed, "cns");
+                let _ = for_old_browsers(&changed, &["cns"]);
             }
         }
         for bytes in [&b""[..], b"\0asm", b"\0asm\x02\0\0\0", b"#!/bin/sh"] {
-            assert!(for_old_browsers(bytes, "cns").is_err());
+            assert!(for_old_browsers(bytes, &["cns"]).is_err());
         }
     }
 }

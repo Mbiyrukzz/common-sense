@@ -1,24 +1,27 @@
 // Runs a program for browsers in Node: `node page.mjs <folder with index.html> [arguments]`. The script of the page does all the
-// work, and gets as much of a browser as it needs. With `--shown` in front, this prints what is on the page in the end, after the
-// number of times that it had its turn, and not what the script writes to the console.
+// work, and gets as much of a browser as it needs, see `browser.mjs`. With `--shown` in front, this prints what is on the page in the
+// end, after the number of times that it had its turn, and not what the script writes to the console.
 //
 // It can also be a file with WebAssembly, from the tests that make a program themselves. That comes into the same page. It can
 // ask for environment variables, and has a few things of a system, as it says what is wrong with C.
 import { readFileSync, statSync, writeSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { open } from "./browser.mjs";
 
 const shows = process.argv[2] === "--shown";
 const [path, ...args] = process.argv.slice(shows ? 3 : 2);
-const isFolder = statSync(path).isDirectory();
-const template = new URL("../../crates/cns-cli/src/page.html", import.meta.url);
-let page = readFileSync(isFolder ? `${path}/index.html` : template, "utf8");
+const is_folder = statSync(path).isDirectory();
+const template = fileURLToPath(new URL("../../crates/cns-cli/src/page.html", import.meta.url));
 
-function change(from, to) {
-    if (page.split(from).length !== 2) throw new Error(`the page has changed: ${from}`);
-    page = page.replace(from, () => to);
-}
-
-if (!isFolder) {
+/// Puts a program into the empty page.
+function fill(page) {
+    const change = (from, to) => {
+        if (page.split(from).length !== 2) throw new Error(`the page has changed: ${from}`);
+        page = page.replace(from, () => to);
+    };
     change("{program}", readFileSync(path).toString("base64"));
+    change("{is_app}", "false");
+    change("{libraries}", "{}");
     change("variable: function () { return -1; }", `variable: function (at, size) {
         var value = system.env[text(at, size)];
         if (value === undefined) return -1;
@@ -26,6 +29,7 @@ if (!isFolder) {
         return taken.length;
     }`);
     change("{ cns: cns }", "{ cns: cns, wasi_snapshot_preview1: system.calls(cns, function () { return program.memory.buffer; }) }");
+    return page;
 }
 
 // Only for what C says about itself.
@@ -51,44 +55,12 @@ globalThis.system = {
     calls: (...all) => new Proxy(calls(...all), { get: (known, name) => known[name] ?? missing(name) }),
 };
 
-const element = () => {
-    const childNodes = [];
-    return {
-        childNodes,
-        appendChild: (child) => childNodes.push(child),
-        removeChild: () => childNodes.shift(),
-        get firstChild() { return childNodes[0]; },
-    };
-};
-const lines = element();
-let turns = 0;
-const later = setTimeout;
-
-function ends(name, code) {
-    if (name !== "data-ended") return;
-    process.exitCode = code;
-    if (!shows) return;
-    const shown = lines.childNodes.map((line) => (line.className && `${line.className} `) + line.textContent);
-    writeSync(1, `${turns}\n${shown.join("")}`);
-}
-
-Object.assign(globalThis, {
-    window: globalThis,
-    innerHeight: 100,
-    pageYOffset: 0,
-    scrollTo() {},
-    setTimeout(...all) {
-        turns++;
-        return later(...all);
-    },
-    location: { search: args.length ? `?${args.map(encodeURIComponent).join("&")}` : "" },
-    document: {
-        createElement: element,
-        getElementById: () => lines,
-        documentElement: { scrollHeight: 100 },
-        body: { setAttribute: ends },
+const page = open(is_folder ? `${path}/index.html` : template, {
+    args,
+    is_quiet: shows,
+    change: is_folder ? undefined : fill,
+    ended(code) {
+        process.exitCode = code;
+        if (shows) writeSync(1, `${page.turns}\n${page.shown}`);
     },
 });
-if (shows) console.log = console.error = () => {};
-const start = page.indexOf("<script>") + "<script>".length;
-(0, eval)(page.slice(start, page.lastIndexOf("</script>")));

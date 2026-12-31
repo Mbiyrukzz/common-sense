@@ -4,13 +4,13 @@
 //! No number with 64 bits goes from one side to the other, as old browsers cannot pass these on.
 
 use std::alloc::{GlobalAlloc, Layout};
-use std::ffi::{c_char, c_int, c_void};
+use std::ffi::{CStr, c_char, c_int, c_void};
 use std::sync::atomic::Ordering;
 
 use cns_vm::{Clock, TrapKind};
 
 use crate::bare::found;
-use crate::{EXIT, begin};
+use crate::{EXIT, begin, stop, whole};
 
 /// A program with one task at a time needs only one allocator, and C already has one.
 #[global_allocator]
@@ -191,6 +191,46 @@ pub extern "C-unwind" fn cns_open_page() {
 #[unsafe(no_mangle)]
 pub extern "C-unwind" fn cns_close_page() -> ! {
     exit(EXIT.load(Ordering::Relaxed).into())
+}
+
+/// JavaScript has numbers like a Float, and this one would become another one there.
+#[unsafe(no_mangle)]
+pub extern "C-unwind" fn cns_not_exact_in_page(number: i64, has_sign: bool) -> ! {
+    let number = match has_sign {
+        true => i128::from(number),
+        false => i128::from(number as u64),
+    };
+    stop(TrapKind::JavaScript(format!(
+        "cannot get {number}, as its whole numbers are only exact up to 2^53"
+    )))
+}
+
+/// This should have been a whole number of the type with this number, or an address if that is less than 0.
+#[unsafe(no_mangle)]
+pub extern "C-unwind" fn cns_wrong_from_page(number: f64, id: i64) -> ! {
+    let wanted = match id {
+        0.. => whole(id).name(),
+        _ => "address",
+    };
+    // The shorter way to write it.
+    let number = match number.abs() < 1e16 {
+        true => format!("{number}"),
+        false => format!("{number:?}"),
+    };
+    stop(TrapKind::JavaScript(format!(
+        "gave {number}, which is no {wanted}"
+    )))
+}
+
+/// JavaScript that the program has called ended with an error. That has ended all calls of the program too.
+///
+/// # Safety
+/// `why` has to be a text with a zero at its end.
+#[unsafe(no_mangle)]
+pub unsafe extern "C-unwind" fn cns_had_an_error(why: *const c_char) {
+    // SAFETY: the caller promises this.
+    let why = unsafe { CStr::from_ptr(why) }.to_string_lossy();
+    found(&TrapKind::JavaScript(format!("has failed: {why}")))
 }
 
 /// Only the browser knows how many calls there can be. If there were too many, it ends all of them, and the page calls this.

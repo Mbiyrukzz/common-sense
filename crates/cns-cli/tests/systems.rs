@@ -683,17 +683,13 @@ fn what_a_page_cannot_have() {
     assert!(!unpacked.dir.join("hello-web").exists());
 
     let with = |options: &[&'static str]| [&hello[..], options].concat();
-    let says = "there are no libraries for a browser yet, so leave out --libraries\n";
-    unpacked.fails(&with(&["--libraries", "bin"]), None, says);
+    let says = "cannot look into web, which --libraries names: ";
+    unpacked.fails(&with(&["--libraries", "web"]), None, says);
     let says = "twice.c is a file, and a page needs a folder; name another one with -o\n";
     unpacked.fails(&with(&["-o", "twice.c"]), None, says);
     let says = "a program for a browser needs Zig, and `CC` names `cc`; leave out `CC`\n";
     unpacked.fails(&hello, Some("cc"), says);
 
-    let help =
-        "Help: a C file next to this one can be a part of the program, as in `extern \"screen.c\"`";
-    let args = ["--for", "web", "window.cns"];
-    unpacked.rejects(&args, "there are no libraries in a browser", help);
     for (what, does, target) in [
         ("files", "File.write(\"a\", \"b\")", "File.write"),
         ("the network", "http.get(\"http://localhost\")", "http.get"),
@@ -714,6 +710,119 @@ fn what_a_page_cannot_have() {
         );
         assert!(err.contains(&help), "{err}");
     }
+}
+
+/// A library for a page is a file in JavaScript, and `SDL3.js` comes with `cns`. `pages.rs` calls them.
+#[test]
+fn libraries_of_a_page() {
+    let unpacked = Unpacked::new("page_libraries");
+    unpacked.put_all();
+    unpacked.put_writer(r"printf '\0asm\1\0\0\0'");
+    let delay = "extern \"SDL3\" {\n    fn SDL_Quit()\n    fn SDL_Delay(time: UInt32)\n}\n\n\
+                 fn main() {\n    unsafe {\n        SDL_Delay(1)\n        SDL_Quit()\n    }\n}\n";
+    let calls = "extern \"number\" {\n    fn number() -> Int32\n    fn each(call: fn(Int32))\n}\n\n\
+                 fn show(n: Int32) { print(n) }\n\nfn main() {\n    unsafe {\n        each(show)\n        print(number())\n    }\n}\n";
+    for (name, content) in [
+        ("delay.cns", delay),
+        ("back.cns", calls),
+        ("web/README", ""),
+        (
+            "mine/number.js",
+            "function number() { return { number: function () { return 3; }, each: 1 }; }\n",
+        ),
+        (
+            "mine/SDL3.js",
+            "function SDL3() { return { SDL_Delay() {}, SDL_Quit() {} }; } // of somebody\n",
+        ),
+        (
+            "other/number.js",
+            "function number() { return { eachOf: 1 }; } // each\n",
+        ),
+        ("no/number.js/README", ""),
+    ] {
+        let path = unpacked.dir.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, content).unwrap();
+    }
+    let build = |options: &[&str]| {
+        let args = [&["build", "--native", "--for", "web"], options].concat();
+        unpacked.cns(&args, None)
+    };
+    for (options, says, parts) in [
+        (
+            &["number.cns"][..],
+            "there is no library `number` for a browser",
+            &[
+                "number.cns:1:8",
+                "number.js is not known",
+                "name its folder, as in `--libraries web`",
+            ][..],
+        ),
+        (
+            &["number.cns", "--libraries", "web"],
+            "there is no library `number` for a browser",
+            &["number.cns:1:8", "no number.js in web"],
+        ),
+        (
+            &["number.cns", "--libraries", "no"],
+            "cannot read `no/number.js`: ",
+            &["number.cns:1:8", "a text in JavaScript"],
+        ),
+        (
+            &["back.cns", "--libraries", "other"],
+            "`each` is not in number.js",
+            &[
+                "back.cns:3:8",
+                "not found",
+                "looked for here",
+                "nobody there has a function with this name",
+            ],
+        ),
+        (
+            &["delay.cns"],
+            "`SDL_Delay` is not in SDL3.js",
+            &[
+                "delay.cns:3:8",
+                "not found",
+                "looked for here",
+                "only has what a game needs",
+            ],
+        ),
+        (
+            &["back.cns", "--libraries", "mine"],
+            "`each` gets a function, and JavaScript cannot call that",
+            &["back.cns:3:8", "not in a browser"],
+        ),
+    ] {
+        let (code, out, err) = build(options);
+        assert_eq!((code, out.as_str()), (1, ""), "{options:?}: {err}");
+        let says = format!("[E0702] Error: {says}");
+        assert!(
+            err.starts_with(&says),
+            "{options:?} should say `{says}`:\n{err}"
+        );
+        for part in parts {
+            assert!(
+                err.contains(part),
+                "{options:?} should have `{part}`:\n{err}"
+            );
+        }
+    }
+
+    // The one in the folder is used instead of the one that `cns` has. Files for other programs are left out.
+    let page = |program: &str, options: &[&str]| {
+        let name = format!("{program}.cns");
+        let made = build(&[&[name.as_str()], options].concat());
+        assert_eq!(made, wrote(&format!("{program}-web/index.html")));
+        std::fs::read_to_string(unpacked.dir.join(format!("{program}-web/index.html"))).unwrap()
+    };
+    let own = page("delay", &["--libraries", "mine"]);
+    assert!(own.contains("// of somebody\n</script>") && !own.contains("Marcel Sondaar"));
+    assert!(own.contains("var LIBRARIES = {\"SDL3.js\": \"SDL3\"};"));
+    let usual = page("window", &["--libraries", "web"]);
+    assert!(usual.contains("Marcel Sondaar") && !usual.contains("function number"));
+    let without = page("hello", &["--libraries", "mine"]);
+    assert!(without.contains("var LIBRARIES = {};") && without.matches("<script>").count() == 1);
 }
 
 /// The emulator for ARM does not tell a program that another one is missing. So `tests/arm/run.sh` leaves this out.

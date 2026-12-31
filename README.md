@@ -59,7 +59,7 @@ requests and keeps its data in a database. `examples/shop` uses the packages in 
 `examples/receipts`, and allows the second one to use files.
 
 `examples/blocks` is a game in a window. It needs a C compiler and SDL 3, and starts with `cns run --native` in its folder. Its rules are tested
-without both. `examples/tiny` is a small kernel, which starts the computer itself. `cns run --native` opens it in QEMU, and it answers
+without both. With `cns build --native --for web`, it is a page that one can also play on a phone. `examples/tiny` is a small kernel, which starts the computer itself. `cns run --native` opens it in QEMU, and it answers
 the keyboard while two programs take turns.
 
 Three of the projects in `examples` have more than 500 lines: `site` makes a website out of Markdown

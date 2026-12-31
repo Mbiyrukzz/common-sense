@@ -133,7 +133,6 @@ int cns_start(void (*program)(void));
 /* The same for one in a browser, before its first call and after its last one. */
 void cns_open_page(void);
 _Noreturn void cns_close_page(void);
-void cns_had_too_many_calls(void);
 /* For tests: lets the environment decide about the order of tasks and the clock. */
 void cns_simulate(void);
 
@@ -767,6 +766,42 @@ _Noreturn void cns_waits_in_c(void);
 _Noreturn void cns_other_thread(const char *function);
 /* Copies a text, and replaces what is not UTF-8. */
 cns_text *cns_text_from_c(const char *text);
+
+#ifdef __wasm__
+
+/* For functions in JavaScript. All numbers there are like a Float, so whole ones are only exact up to 2^53. */
+
+_Noreturn void cns_not_exact_in_page(int64_t number, bool has_sign);
+/* `type` is one of whole numbers, or less than 0 for an address. */
+_Noreturn void cns_wrong_from_page(double number, int64_t type);
+
+static inline double cns_int_for_page(int64_t number) {
+    int64_t most = INT64_C(1) << 53;
+    if (cns_rare(number > most || number < -most)) cns_not_exact_in_page(number, true);
+    return (double)number;
+}
+
+static inline double cns_uint64_for_page(uint64_t number) {
+    if (cns_rare(number > UINT64_C(1) << 53)) cns_not_exact_in_page((int64_t)number, false);
+    return (double)number;
+}
+
+/* What is missing there comes as NaN. */
+static inline double cns_from_page(double number, double least, double most, int64_t type) {
+    bool fits = number >= least && number <= most && number == __builtin_trunc(number);
+    if (cns_rare(!fits)) cns_wrong_from_page(number, type);
+    return number;
+}
+
+static inline void *cns_address_from_page(double number) {
+    return (void *)(uintptr_t)cns_from_page(number, 0, UINT32_MAX, -1);
+}
+
+/* These end the program with an error that the page has seen. */
+void cns_had_too_many_calls(void);
+void cns_had_an_error(const char *why);
+
+#endif
 
 /* To be called first in each function that C can call. */
 static inline void cns_called_back(cns_here *me, const char *function) {

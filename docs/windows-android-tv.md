@@ -170,7 +170,7 @@ So in a browser, a program mostly takes two to three times as long as a native o
 **Zig builds for Android** with these 3 MB. The program with tasks starts on this computer with Android's own C library, in an emulator, and does the same. So most tests need no phone. An app that a script of 100 lines has written passes the checks
 of Google's own tools, `apksigner` and `aapt2`.
 
-**Zig builds the game for Windows.** The `blocks.exe` only needs `SDL3.dll` and what each Windows 10 has. Nobody has started it yet.
+**Zig builds the game for Windows.** The `blocks.exe` only needs `SDL3.dll` and what each Windows 10 has. It runs fine on a PC with Windows.
 
 ## Choices
 
@@ -184,7 +184,7 @@ of Google's own tools, `apksigner` and `aapt2`.
 | **The compiler does it** | Nothing to install, and it costs nothing in functions that cannot wait |
 
 **A small SDL for the web, and not all of it.** SDL can run in a browser, with [Emscripten](https://emscripten.org). That is another download of 308 MB, and at best it is for browsers [since Chromium 85](https://emscripten.org/docs/tools_reference/settings_reference.html), so for TVs since 2022.
-Then sound and all else would work at once. A large game may want that, and `CC` can still name such a compiler. For ours, 60 lines are enough.
+Then sound and all else would work at once. A large game may want that, and `CC` can still name such a compiler. For ours, a file of 470 lines is enough, with the letters of SDL, touches and the remote control.
 
 **`cns` writes the app itself.** With Google's tools, it would only have to call four programs. But whoever wants to make an app would first need almost 900 MB from Google, and Java. The newest part of such a file is the form of its signature, which came in 2016. Google's
 tools can still check what `cns` writes. If Google changes something, we have to follow.
@@ -206,7 +206,9 @@ Each is finished with its tests and a part in the language reference before the 
 
 1. **Programs in a browser,** still without a window. *Done.* *Test:* all test programs that need no files, network or database do the same in Node as in the VM, and so do random ones with tasks, also if a task is stopped at any of its turns. Nothing is left at the end. Another program checks
    that no page has an instruction that is newer than the first version of WebAssembly. `tests/systems/run.sh web` does all of this, and so does GitHub for each push. One page was opened in Firefox, from a server and from the disk. The files for other systems have an archive of their own since this step.
-2. **The game in a browser and on TVs,** with `[app]`, `SDL3.js`, touches and the remote control. *Test:* it draws the same pictures as on Linux, except for the letters. Somebody plays it on a phone, and on a TV by Samsung or LG.
+2. **The game in a browser and on TVs,** with `[app]`, `SDL3.js`, touches and the remote control. *Done,* but nobody has tried it on a TV yet. *Test:* it draws the same pictures as on Linux. A page makes the same files as SDL there, byte for byte: the four pictures of the game, and one
+   with all letters. Other tests use keys, a mouse, fingers and the remote control in what takes the place of a browser, and look at each event, at the game, and at how an app ends. Firefox has played it with real touches, in the shape of a phone and of a TV, with 60 pictures a second. An earlier
+   form of it was played on a phone. It still needs somebody with a TV by Samsung or LG.
 3. **Programs for Android,** without a window. *Test:* all test programs do the same as in the VM, with Android's own C library in an emulator. So do the tests of the server, the client and SQLite. Some of them also run on a phone.
 4. **The game as an app.** *Test:* Google's tools accept it, and find in it what `common.toml` says. It draws the same pictures on a phone, also if a task calls SDL. Somebody plays it on a phone, and on a TV with Android.
 5. **Programs for Windows,** without a window. *Test:* all test programs do the same as in the VM, in [Wine](https://www.winehq.org). An error in a request ends only that one, and tasks can be stopped at any moment. GitHub starts some of them on a real Windows, if somebody runs the workflow by hand.

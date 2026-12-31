@@ -2,6 +2,8 @@
 //!
 //! No headers are needed, and no package for developers. So a library can be one of which there only is what
 //! programs need while they run, such as `libSDL3.so.0`. For another system, somebody has to say where it is.
+//!
+//! In a browser, a library is a file in JavaScript instead, such as `SDL3.js`. This one comes with `cns`.
 
 use std::cmp::Reverse;
 use std::fs;
@@ -10,12 +12,16 @@ use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use cns_ir::Library;
+use cns_ir::{Library, is_in_javascript};
 use cns_library::System;
 use cns_syntax::{Diagnostic, Sources, is_c_file};
 
 use crate::made_for;
 use crate::native::Compiler;
+use crate::page::Script;
+
+/// The libraries in JavaScript that come with `cns`.
+const SCRIPTS: [(&str, &str); 1] = [("SDL3", include_str!("SDL3.js"))];
 
 /// What a program is put together from, apart from its own C.
 #[derive(Default)]
@@ -26,6 +32,8 @@ pub struct Libraries {
     pub args: Vec<String>,
     /// Those for another system that are in a folder. The linker gets them by their names.
     pub others: Vec<PathBuf>,
+    /// Those for a browser, which are a part of its page.
+    pub scripts: Vec<Script>,
 }
 
 impl Libraries {
@@ -169,16 +177,16 @@ pub fn find(
             }
             continue;
         }
-        // Zig has the C library for browsers too.
-        let is_of_c = compiler.is_for_web() && OF_C[..2].contains(&name.as_str());
-        if !compiler.has_system || compiler.is_for_web() && !is_of_c {
-            let place = if compiler.has_system {
-                "in a browser"
-            } else {
-                "without a system"
-            };
+        if compiler.is_for_web() && is_in_javascript(name) {
+            match script(library, folder) {
+                Ok(script) => found.scripts.push(script),
+                Err(mistakes) => missing.extend(mistakes),
+            }
+            continue;
+        }
+        if !compiler.has_system {
             missing.push(mistake(
-                format!("there are no libraries {place}"),
+                "there are no libraries without a system".to_string(),
                 "this one would need a system".to_string(),
                 "a C file next to this one can be a part of the program, as in `extern \"screen.c\"`".to_string(),
             ));
@@ -242,6 +250,76 @@ enum Found {
     /// The compiler knows it by this.
     Arg(String),
     File(PathBuf),
+}
+
+/// Finds a library in JavaScript. One in this folder comes before one that `cns` has.
+fn script(library: &Library, folder: Option<&Folder>) -> Result<Script, Vec<Diagnostic>> {
+    let name = format!("{}.js", library.name);
+    let path = folder.map(|folder| folder.path.join(&name));
+    let path = path.filter(|path| path.exists());
+    let known = SCRIPTS.iter().find(|(known, _)| *known == library.name);
+    let mistake = |message, label: String, help: String| {
+        vec![Diagnostic::new("E0702", library.span, message, label).help(help)]
+    };
+    let code = match (&path, known) {
+        (Some(path), _) => fs::read_to_string(path).map_err(|error| {
+            let message = format!("cannot read `{}`: {error}", path.display());
+            let help = "in a browser, a library is a text in JavaScript";
+            mistake(message, "needed here".to_string(), help.to_string())
+        })?,
+        (None, Some((_, code))) => (*code).to_string(),
+        (None, None) => {
+            let message = format!("there is no library `{}` for a browser", library.name);
+            let label = match folder {
+                Some(folder) => format!("no {name} in {}", folder.path.display()),
+                None => format!("{name} is not known"),
+            };
+            let help = format!(
+                "there, a library is a file in JavaScript with functions that have these names; to use such a {name}, name its \
+                 folder, as in `--libraries web`"
+            );
+            return Err(mistake(message, label, help));
+        }
+    };
+    let wrong = library.functions.iter().filter_map(|function| {
+        let wrong = |message, label, help: &str| {
+            Some(Diagnostic::new("E0702", function.span, message, label).help(help))
+        };
+        let called = &function.name;
+        if !has_function(&code, called) {
+            let help = match path.is_none() {
+                true => {
+                    "this file comes with `cns` and only has what a game needs; a copy of it with more can be in the folder that \
+                     `--libraries` names"
+                }
+                false => "nobody there has a function with this name; it may be written in another way",
+            };
+            let mistake = wrong(format!("`{called}` is not in {name}"), "not found", help)?;
+            return Some(mistake.note(library.span, "looked for here"));
+        }
+        if function.calls_back {
+            let message = format!("`{called}` gets a function, and JavaScript cannot call that");
+            let help = "in a browser, a program can only look itself whether something has happened";
+            return wrong(message, "not in a browser", help);
+        }
+        None
+    });
+    let wrong: Vec<Diagnostic> = wrong.collect();
+    match wrong.is_empty() {
+        true => Ok(Script { name, code }),
+        false => Err(wrong),
+    }
+}
+
+/// Whether a file in JavaScript seems to have a function with this name, as in `name: function`, `name(` or `name =`. Only the page
+/// itself can know it, and says so when it starts.
+fn has_function(code: &str, name: &str) -> bool {
+    let is_part = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    code.match_indices(name).any(|(at, _)| {
+        let (before, after) = (&code[..at], &code[at + name.len()..]);
+        let after = after.trim_start_matches(['"', '\'']).trim_start();
+        !before.ends_with(is_part) && after.starts_with([':', '(', '=', ',', '}'])
+    })
 }
 
 /// What belongs to the C library of every Linux, and all but the last two to that of macOS. Zig brings these for each system.
@@ -379,7 +457,7 @@ pub fn not_linked(said: &str, all: &[Library]) -> Vec<Diagnostic> {
     let said = format!("{said}\n");
     let functions = all.iter().flat_map(|library| {
         let functions = library.functions.iter();
-        functions.map(move |(name, span)| (library, name, *span))
+        functions.map(move |function| (library, &function.name, function.span))
     });
     let wrong = functions.filter_map(|(library, name, span)| {
         // GNU, LLVM, Zig for macOS, and Apple.
@@ -424,5 +502,27 @@ mod tests {
         assert_eq!(find("z").as_deref(), Some("/lib64/libz.so.1.10"));
         assert_eq!(find("SDL"), None);
         assert_eq!(in_list(list, "SDL3", "aarch64"), None);
+    }
+
+    #[test]
+    fn functions_in_javascript() {
+        for code in [
+            "return { a: 1, SDL_Quit: function () {} };",
+            "return { 'SDL_Quit': close };",
+            "all.SDL_Quit = close;",
+            "return { SDL_Quit(now) {} }",
+            "return { SDL_Init, SDL_Quit }",
+            "function SDL_Quit () {}",
+        ] {
+            assert!(has_function(code, "SDL_Quit"), "{code}");
+        }
+        for code in [
+            "",
+            "// There is no `SDL_Quit` here.",
+            "SDL_QuitAll: close",
+            "my_SDL_Quit: close",
+        ] {
+            assert!(!has_function(code, "SDL_Quit"), "{code}");
+        }
     }
 }

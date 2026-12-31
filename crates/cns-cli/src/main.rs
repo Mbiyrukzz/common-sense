@@ -1,5 +1,6 @@
 //! The `cns` command.
 
+mod app;
 mod effects;
 mod formatting;
 mod libraries;
@@ -36,7 +37,7 @@ use cns_vm::{Exit, Host, Limits, Trap, TrapKind};
 
 use crate::libraries::Folder;
 use crate::native::Trouble;
-use crate::project::{Open, Problem, Root, Target};
+use crate::project::{App, Open, Problem, Root, Target};
 use crate::simulation::{SEED_TIME, Simulation};
 use crate::testing::{How, Seeds, Test};
 
@@ -75,9 +76,9 @@ Options for build:
                           every Linux since 2018, and on macOS from version 11
                           on. With `web`, make a page that runs the program in a
                           browser. This needs Zig as the C compiler
-  --libraries <folder>    With --for: take the libraries in C that the program
-                          calls from this folder. They have to be for that
-                          system, and have names such as libSDL3.so.0
+  --libraries <folder>    With --for: take the libraries that the program calls
+                          from this folder. They have to be for that system, and
+                          have names such as libSDL3.so.0, or SDL3.js for `web`
   --c <folder>            Only write the C for that, and what it needs
   --memory <mb>, --tasks <n>
                           As for run, for a program of its own
@@ -373,10 +374,6 @@ fn command(args: &[String]) -> Result<(), Failure> {
             }
             let system = system.map(systems::named).transpose()?;
             let is_web = system.is_some_and(System::is_web);
-            if folder.is_some() && is_web {
-                let message = "there are no libraries for a browser yet, so leave out --libraries";
-                return Err(Failure::Other(message.to_string()));
-            }
             let folder = folder.map(Folder::open).transpose()?;
             let target = options.program()?;
             let limits = options.native_limits(&target, system)?;
@@ -401,7 +398,7 @@ fn command(args: &[String]) -> Result<(), Failure> {
                 ));
             }
             if let Some(folder) = options.value("--c") {
-                let (program, _) = to_c(&target, limits, system)?;
+                let (program, ..) = to_c(&target, limits, system)?;
                 let names = program.libraries.iter().map(|library| library.name.clone());
                 let names: BTreeSet<String> = names.collect();
                 for path in native::write(Path::new(folder), program)? {
@@ -413,16 +410,18 @@ fn command(args: &[String]) -> Result<(), Failure> {
                 return Ok(());
             }
             if native {
-                let (program, sources) = to_c(&target, limits, system)?;
+                let (program, sources, app) = to_c(&target, limits, system)?;
+                let folder = folder.as_ref();
                 let built = if is_web {
-                    let title = whole.file_name().unwrap_or_default().to_string_lossy();
-                    native::build_page(program, &sources, &title, &out)
+                    let name = whole.file_name().unwrap_or_default().to_string_lossy();
+                    native::build_page(program, &sources, app.as_ref(), &name, folder, &out)
                 } else {
-                    let built = native::build(program, &sources, system, folder.as_ref(), &out);
-                    built.map(|()| out)
+                    let built = native::build(program, &sources, system, folder, &out);
+                    built.map(|()| vec![out])
                 };
-                let made = built.map_err(|trouble| no_program(trouble, &sources))?;
-                println!("wrote {}", made.display());
+                for path in built.map_err(|trouble| no_program(trouble, &sources))? {
+                    println!("wrote {}", path.display());
+                }
                 return Ok(());
             }
             let module = load(&target)?;
@@ -488,7 +487,7 @@ fn run_native(options: &Options, args: &[String]) -> Result<(), Failure> {
         let message = "a program without a system gets no arguments";
         return Err(Failure::Other(message.to_string()));
     }
-    let (program, sources) = to_c(&target, limits, None)?;
+    let (program, sources, _) = to_c(&target, limits, None)?;
     let ended = native::run(program, &sources, &target.file, args);
     match ended.map_err(|trouble| no_program(trouble, &sources))? {
         0 => Ok(()),
@@ -736,12 +735,12 @@ fn read_module(target: &Target) -> Result<Module, Failure> {
 }
 
 /// Turns a program into C. Its bytecode is verified as well: that finds mistakes of the
-/// compiler that would be in both.
+/// compiler that would be in both. Also gives what the program is as an app.
 fn to_c(
     target: &Target,
     limits: NativeLimits,
     system: Option<&System>,
-) -> Result<(CProgram, Sources), Failure> {
+) -> Result<(CProgram, Sources, Option<App>), Failure> {
     let Input::Source(text) = read(target)? else {
         return Err(Failure::Other(format!(
             "{} is bytecode; a native program is made from the source",
@@ -760,7 +759,7 @@ fn to_c(
     let code = cns_ir::to_c(&compiled.checked, sources, limits);
     let code = code.map_err(|diags| reject(&diags, sources))?;
     verify(compiled.module, &target.file)?;
-    Ok((code, compiled.source.sources))
+    Ok((code, compiled.source.sources, compiled.root.app))
 }
 
 fn no_program(trouble: Trouble, sources: &Sources) -> Failure {

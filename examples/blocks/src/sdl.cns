@@ -1,6 +1,8 @@
-// What this game needs of SDL 3, a library in C for windows, keys and pictures. All calls to it are in this file.
+// What this game needs of SDL 3, a library in C for windows, keys, touches and pictures. All calls to it are in this file.
 //
 // The names and types are from its headers. Nobody checks them, so a mistake here can harm the memory.
+
+import touch
 
 extern "SDL3" {
     type Window
@@ -13,6 +15,7 @@ extern "SDL3" {
     fn SDL_Quit()
     fn SDL_GetTicksNS() -> UInt64
     fn SDL_PollEvent(event: mut SdlEvent) -> Bool
+    fn SDL_ConvertEventToRenderCoordinates(renderer: Pointer<Renderer>, event: mut SdlEvent) -> Bool
 
     fn SDL_CreateWindowAndRenderer(
         title: String,
@@ -40,12 +43,19 @@ const RESIZABLE: UInt64 = 0x20
 const WITH_A_FRAME: Int32 = 2
 const QUIT: UInt32 = 0x100
 const KEY_DOWN: UInt32 = 0x300
+const FINGER_DOWN: UInt32 = 0x700
+const FINGER_UP: UInt32 = 0x701
+const FINGER_MOTION: UInt32 = 0x702
+const FINGER_CANCELED: UInt32 = 0x703
 
 // SDL_FRect
 struct Box: Layout { x: Float32, y: Float32, width: Float32, height: Float32 }
 
-// SDL_Event, a union of 128 bytes. This is the part for keys.
-struct SdlEvent: Layout {
+// SDL_Event, a union of 128 bytes. The first number says which struct it really is.
+struct SdlEvent: Layout { kind: UInt32, rest: Array<UInt8, 124> }
+
+// SDL_KeyboardEvent
+struct KeyEvent: Layout {
     kind: UInt32
     reserved: UInt32
     time: UInt64
@@ -58,12 +68,27 @@ struct SdlEvent: Layout {
     raw: UInt16
     is_down: UInt8
     is_repeated: UInt8
-    rest: Array<UInt8, 90>
+    gap: UInt16
+}
+
+// SDL_TouchFingerEvent
+struct FingerEvent: Layout {
+    kind: UInt32
+    reserved: UInt32
+    time: UInt64
+    device: UInt64
+    finger: UInt64
+    x: Float32
+    y: Float32
+    moved_x: Float32
+    moved_y: Float32
+    pressure: Float32
+    window: UInt32
 }
 
 pub struct Color: Plain { red: UInt8, green: UInt8, blue: UInt8 }
 
-pub enum Event { Nothing, Quit, Key(Int, Bool), Other }
+pub enum Event { Nothing, Quit, Key(Int, Bool), Finger(touch.Touch), Other }
 
 // If something cannot be drawn, the next picture may still work. So most answers do not matter here.
 pub struct Screen {
@@ -108,9 +133,43 @@ pub struct Screen {
         }
     }
 
+    // The next thing that has happened.
+    pub fn next_event(self) -> Event {
+        var event = SdlEvent { kind: 0, rest: Array.filled(0) }
+        if !unsafe { SDL_PollEvent(mut event) } { return Event.Nothing }
+        // SDL says where in the window a finger is. After this, it is a place in the picture.
+        let _ = unsafe { SDL_ConvertEventToRenderCoordinates(self.renderer, mut event) }
+        if event.kind == QUIT { return Event.Quit }
+        let found = if event.kind == KEY_DOWN { key(event.to_bytes()) } else { finger(event.to_bytes()) }
+        return match found { Some(event) => event, None => Event.Other }
+    }
+
     fn use_color(self, color: Color) {
         let _ = unsafe { SDL_SetRenderDrawColor(self.renderer, color.red, color.green, color.blue, 255) }
     }
+}
+
+fn key(event: Bytes) -> Option<Event> {
+    let key = KeyEvent.from_bytes(event, 0)?
+    return Some(Event.Key(to_int(key.scancode), key.is_repeated != 0))
+}
+
+fn finger(event: Bytes) -> Option<Event> {
+    let finger = FingerEvent.from_bytes(event, 0)?
+    let kind = match finger.kind {
+        FINGER_DOWN => touch.Kind.Down
+        FINGER_MOTION => touch.Kind.Moves
+        FINGER_UP => touch.Kind.Up
+        FINGER_CANCELED => touch.Kind.Gone
+        _ => return None
+    }
+    return Some(Event.Finger(touch.Touch {
+        kind: kind,
+        finger: finger.finger,
+        x: to_int(finger.x),
+        y: to_int(finger.y),
+        time: to_int(finger.time),
+    }))
 }
 
 // Opens a window. If it is not `shown`, everything is drawn the same, but nobody sees it, and there has to be no screen.
@@ -120,6 +179,8 @@ pub fn open(title: String, width: Int, height: Int, shown: Bool) -> Result<Scree
             let _ = SDL_SetHint("SDL_VIDEO_DRIVER", "dummy")
             let _ = SDL_SetHint("SDL_RENDER_DRIVER", "software")
         }
+        // So one can play with the mouse as with a finger.
+        let _ = SDL_SetHint("SDL_MOUSE_TOUCH_EVENTS", "1")
         if !SDL_Init(VIDEO) { return Err(SDL_GetError()) }
         var window: Option<Pointer<Window>> = None
         var renderer: Option<Pointer<Renderer>> = None
@@ -140,25 +201,3 @@ pub fn close() { unsafe { SDL_Quit() } }
 
 // Since the start. This never goes back, as a clock can.
 pub fn nanoseconds() -> Int { return to_int(unsafe { SDL_GetTicksNS() }) }
-
-// The next thing that has happened.
-pub fn next_event() -> Event {
-    var event = SdlEvent {
-        kind: 0,
-        reserved: 0,
-        time: 0,
-        window: 0,
-        keyboard: 0,
-        scancode: 0,
-        key: 0,
-        modifiers: 0,
-        raw: 0,
-        is_down: 0,
-        is_repeated: 0,
-        rest: Array.filled(0),
-    }
-    if !unsafe { SDL_PollEvent(mut event) } { return Event.Nothing }
-    if event.kind == QUIT { return Event.Quit }
-    if event.kind == KEY_DOWN { return Event.Key(to_int(event.scancode), event.is_repeated != 0) }
-    return Event.Other
-}

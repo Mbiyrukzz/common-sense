@@ -1,0 +1,76 @@
+// What a finger does. A tap turns the piece, to the side moves it, and down makes it faster. A quick swipe down drops it.
+//
+// All distances are those in the picture, so it feels the same on every screen. Nothing here needs one, so tests can move a
+// finger too.
+
+import rules
+
+// For one step, a finger goes a bit further than a cell is wide. So nobody has to be exact.
+const STEP = 35
+// Nobody holds quite still while tapping.
+const STILL = 16
+// How far a swipe goes at least, and how many nanoseconds it takes at most.
+const FAR = 80
+const QUICK = 220000000
+
+// `Gone` is one that the system has taken for something else.
+pub enum Kind { Down, Moves, Up, Gone }
+
+// Something that a finger has done, and when. Each finger has a number.
+pub struct Touch: Plain { kind: Kind, finger: UInt64, x: Int, y: Int, time: Int }
+
+// One that is down. Its last step has ended at `x` and `y`.
+struct Finger: Plain { start: Touch, x: Int, y: Int, has_moved: Bool }
+
+// Makes keys out of touches. Only the finger that came down last counts.
+pub struct Fingers {
+    private last: Option<Finger>
+
+    pub fn new() -> Fingers { return Fingers { last: None } }
+
+    // The keys that would do the same.
+    pub fn keys(mut self, touch: Touch) -> List<rules.Key> {
+        if touch.kind == Kind.Down {
+            self.last = Some(Finger { start: touch, x: touch.x, y: touch.y, has_moved: false })
+            return []
+        }
+        if let Some(finger) = self.last {
+            if finger.start.finger == touch.finger { return self.follow(finger, touch) }
+        }
+        return []
+    }
+
+    fn follow(mut self, before: Finger, touch: Touch) -> List<rules.Key> {
+        var finger = before
+        let down = touch.y - finger.start.y
+        let aside = distance(touch.x, finger.start.x)
+        let is_quick = touch.time - finger.start.time < QUICK
+        if touch.kind != Kind.Moves {
+            self.last = None
+            if touch.kind == Kind.Gone { return [] }
+            if is_quick && down >= FAR && down > aside { return [rules.Key.Drop] }
+            let is_tap = !finger.has_moved && aside < STILL && distance(touch.y, finger.start.y) < STILL
+            return if is_tap { [rules.Key.Turn] } else { [] }
+        }
+        // This can still become a swipe.
+        if is_quick && down > aside { return [] }
+        var keys: List<rules.Key> = []
+        while touch.x - finger.x >= STEP {
+            keys.push(rules.Key.Right)
+            finger.x += STEP
+        }
+        while finger.x - touch.x >= STEP {
+            keys.push(rules.Key.Left)
+            finger.x -= STEP
+        }
+        while !is_quick && touch.y - finger.y >= STEP {
+            keys.push(rules.Key.Down)
+            finger.y += STEP
+        }
+        finger.has_moved = finger.has_moved || keys.len() > 0
+        self.last = Some(finger)
+        return keys
+    }
+}
+
+fn distance(a: Int, b: Int) -> Int { return if a < b { b - a } else { a - b } }

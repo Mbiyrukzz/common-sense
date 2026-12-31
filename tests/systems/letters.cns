@@ -1,0 +1,84 @@
+// Draws all letters that SDL 3 has, and boxes, without a window. The argument names the file for the picture. `pages.rs` wants a page to
+// make the same one.
+
+extern "SDL3" {
+    type Window
+    type Renderer
+    type Surface
+
+    fn SDL_Init(parts: UInt32) -> Bool
+    fn SDL_Quit()
+    fn SDL_GetError() -> String
+    fn SDL_SetHint(name: String, value: String) -> Bool
+    fn SDL_CreateWindowAndRenderer(
+        title: String,
+        width: Int32,
+        height: Int32,
+        flags: UInt64,
+        window: mut Option<Pointer<Window>>,
+        renderer: mut Option<Pointer<Renderer>>,
+    ) -> Bool
+    fn SDL_SetRenderDrawColor(renderer: Pointer<Renderer>, red: UInt8, green: UInt8, blue: UInt8, alpha: UInt8) -> Bool
+    fn SDL_SetRenderScale(renderer: Pointer<Renderer>, x: Float32, y: Float32) -> Bool
+    fn SDL_RenderClear(renderer: Pointer<Renderer>) -> Bool
+    fn SDL_RenderFillRect(renderer: Pointer<Renderer>, box: Option<Box>) -> Bool
+    fn SDL_RenderFillRects(renderer: Pointer<Renderer>, boxes: Array<Box, 3>, count: Int32) -> Bool
+    fn SDL_RenderDebugText(renderer: Pointer<Renderer>, x: Float32, y: Float32, text: String) -> Bool
+    fn SDL_RenderReadPixels(renderer: Pointer<Renderer>, part: Option<Pointer<Box>>) -> Option<Pointer<Surface>>
+    fn SDL_SaveBMP(surface: Pointer<Surface>, file: String) -> Bool
+    fn SDL_DestroySurface(surface: Pointer<Surface>)
+}
+
+struct Box: Layout { x: Float32, y: Float32, width: Float32, height: Float32 }
+
+const LETTERS = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~ ¡¢£¤¥¦§¨©ª«¬­®¯°±²³´µ¶·¸¹º»¼½¾¿ÀÁÂÃÄÅÆÇÈÉÊËÌÍÎÏÐÑÒÓÔÕÖ×ØÙÚÛÜÝÞßàáâãäåæçèéêëìíîïðñòóôõö÷øùúûüýþÿĀ€😀"
+const IN_A_ROW = 38
+
+fn check(works: Bool) -> Result<Int, String> { return if works { Ok(0) } else { Err(unsafe { SDL_GetError() }) } }
+
+fn box(x: Int, y: Int, width: Int, height: Int) -> Box {
+    return Box { x: to_float32(to_float(x)), y: to_float32(to_float(y)), width: to_float32(to_float(width)), height: to_float32(to_float(height)) }
+}
+
+fn main() -> Result<Int, String> {
+    var window: Option<Pointer<Window>> = None
+    var maker: Option<Pointer<Renderer>> = None
+    unsafe {
+        let _ = SDL_SetHint("SDL_VIDEO_DRIVER", "dummy")
+        let _ = SDL_SetHint("SDL_RENDER_DRIVER", "software")
+        check(SDL_Init(0x20))?
+        check(SDL_CreateWindowAndRenderer("Letters", 620, 400, 0, mut window, mut maker))?
+    }
+    let renderer = match maker { Some(renderer) => renderer, None => return Err("there is no renderer") }
+    unsafe {
+        check(SDL_SetRenderDrawColor(renderer, 24, 26, 36, 255))?
+        check(SDL_RenderClear(renderer))?
+        var row = 0
+        while row * IN_A_ROW < LETTERS.len() {
+            let start = row * IN_A_ROW
+            let end = if start + IN_A_ROW < LETTERS.len() { start + IN_A_ROW } else { LETTERS.len() }
+            let line = LETTERS.slice(start, end)
+            check(SDL_SetRenderDrawColor(renderer, 220, 224, 240, 255))?
+            check(SDL_SetRenderScale(renderer, 2.0, 2.0))?
+            check(SDL_RenderDebugText(renderer, 2.0, to_float32(to_float(2 + row * 10)), line))?
+            check(SDL_SetRenderScale(renderer, 1.0, 1.0))?
+            check(SDL_SetRenderDrawColor(renderer, 69, 196, 220, 255))?
+            check(SDL_RenderDebugText(renderer, 4.0, to_float32(to_float(200 + row * 10)), line))?
+            row += 1
+        }
+        for i in 0..20 {
+            check(SDL_SetRenderDrawColor(renderer, to_uint8(i * 12), 90, to_uint8(255 - i * 9), 255))?
+            check(SDL_RenderFillRect(renderer, Some(box(5 + i * 30, 300 + i * 3, 7 + i, 30 - i))))?
+        }
+        // The last two are only partly in the picture, and somewhere else.
+        check(SDL_SetRenderDrawColor(renderer, 255, 255, 255, 255))?
+        check(SDL_RenderFillRects(renderer, [box(20, 370, 9, 3), box(-10, 380, 700, 5), box(-30, -30, 20, 20)], 3))?
+        let surface = match SDL_RenderReadPixels(renderer, None) { Some(surface) => surface, None => return Err(SDL_GetError()) }
+        check(SDL_SaveBMP(surface, Env.args()[0]))?
+        SDL_DestroySurface(surface)
+        // All of the picture, which nobody sees any more.
+        check(SDL_RenderFillRect(renderer, None))?
+        SDL_Quit()
+    }
+    return Ok(0)
+}

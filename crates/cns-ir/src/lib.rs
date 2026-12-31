@@ -19,7 +19,7 @@ use cns_bytecode::Module;
 use cns_sema::hir;
 use cns_syntax::{Diagnostic, Sources, is_std};
 
-pub use native::{CFile, CProgram, Library, NativeLimits};
+pub use native::{CFile, CProgram, Function, Library, NativeLimits, is_in_javascript};
 
 /// Compiles a checked program. This fails if a value is used after it was
 /// moved, if a transaction is never committed, or if the program is too large for the bytecode

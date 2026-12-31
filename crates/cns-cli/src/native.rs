@@ -21,8 +21,9 @@ use cns_syntax::{Diagnostic, Sources};
 use cns_system::databases::TemporaryFolder;
 
 use crate::libraries::{self, Folder, Libraries, OTHER_TYPES};
+use crate::project::App;
 use crate::systems::{self, RUNTIME};
-use crate::{page, webassembly};
+use crate::{app, page, webassembly};
 
 /// What the C of every program starts with.
 const HEADER: &str = include_str!("../../cns-runtime/src/cns.h");
@@ -188,31 +189,51 @@ pub fn build(
     builder.build(cache.as_ref(), out)
 }
 
-/// Compiles the C into a page for browsers with this title. It goes into a folder. Gives its path.
+/// Compiles the C into a page for browsers. It goes into a folder, together with what TVs have to know if it is an app. The libraries
+/// can be in the folder `others`. If it is no app, `name` is its title. Gives the paths of all files.
 pub fn build_page(
     program: CProgram,
     sources: &Sources,
-    title: &str,
+    app: Option<&App>,
+    name: &str,
+    others: Option<&Folder>,
     folder: &Path,
-) -> Result<PathBuf, Trouble> {
+) -> Result<Vec<PathBuf>, Trouble> {
     if folder.is_file() {
         let shown = folder.display();
         let message =
             format!("{shown} is a file, and a page needs a folder; name another one with -o");
         return Err(Trouble::Other(message));
     }
+    // If something is wrong with the icon, nobody has to wait for the C compiler first.
+    let mut files = app.map_or(Ok(Vec::new()), app::files)?;
+
+    let compiler = Compiler::new(program.limits.has_system, Some(&WEB))?;
+    let cache = Cache::open(&compiler);
+    let builder = Builder::new(program, sources, compiler, others, Speed::Program)?;
     let temporary = TemporaryFolder::new(false);
     let linked = temporary.new_path();
     let linked = linked.map_err(|error| format!("cannot make a temporary folder: {error}"))?;
-    build(program, sources, Some(&WEB), None, &linked)?;
+    builder.build(cache.as_ref(), &linked)?;
     let program = fs::read(&linked).map_err(|error| format!("cannot read the program: {error}"))?;
-    let program = webassembly::for_old_browsers(&program, MODULE);
+    let scripts = &builder.libraries.scripts;
+    let modules = scripts.iter().map(|script| script.name.as_str());
+    let modules: Vec<&str> = modules.chain([MODULE]).collect();
+    let program = webassembly::for_old_browsers(&program, &modules);
     let program = program.map_err(|why| format!("this program cannot run in a browser: {why}"))?;
-    let path = folder.join("index.html");
-    let written = fs::create_dir_all(folder);
-    let written = written.and_then(|()| fs::write(&path, page::with(&program, title)));
-    written.map_err(|error| format!("cannot write {}: {error}", path.display()))?;
-    Ok(path)
+
+    let title = app.map_or(name, |app| &app.title);
+    let page = page::with(&program, title, app.is_some(), scripts);
+    files.insert(0, ("index.html", page.into_bytes()));
+    let cannot = |path: &Path, error| format!("cannot write {}: {error}", path.display());
+    fs::create_dir_all(folder).map_err(|error| cannot(folder, error))?;
+    let mut paths = Vec::new();
+    for (name, content) in files {
+        let path = folder.join(name);
+        fs::write(&path, content).map_err(|error| cannot(&path, error))?;
+        paths.push(path);
+    }
+    Ok(paths)
 }
 
 /// Compiles the C and starts the program, which takes the place of this one. It is kept, so if nothing has changed, it

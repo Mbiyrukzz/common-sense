@@ -83,6 +83,8 @@ macro_rules! line {
 mod externals;
 mod views;
 
+pub use externals::is_in_javascript;
+
 /// A file of C.
 #[derive(Clone)]
 pub struct CFile {
@@ -100,8 +102,17 @@ pub struct Library {
     pub name: String,
     /// Where the program names it first.
     pub span: Span,
-    /// What it calls there, each with its place in the source.
-    pub functions: Vec<(String, Span)>,
+    /// What it calls there.
+    pub functions: Vec<Function>,
+}
+
+/// A function in a library.
+pub struct Function {
+    pub name: String,
+    /// Where the program declares it.
+    pub span: Span,
+    /// Whether it gets a function of the program, to call that.
+    pub calls_back: bool,
 }
 
 /// A program in C.
@@ -124,7 +135,7 @@ pub struct NativeLimits {
     /// `cns_bare.c`.
     pub has_system: bool,
     /// Whether each task has a stack of its own. In a browser, nobody can change to another one. So where a task has to wait, its
-    /// functions return, and later they are called again, see `cns_saved` in `cns.h`.
+    /// functions return, and later they are called again, see `cns_saved` in `cns.h`. Libraries are in JavaScript there.
     pub has_stacks: bool,
 }
 
@@ -164,13 +175,13 @@ pub fn generate(
 fn libraries(bodies: &[Body], used: &[FuncId], sources: &Sources) -> Vec<Library> {
     let calls = used.iter().flat_map(|&func| statements(&bodies[func]));
     let calls = calls.filter_map(|stmt| match &stmt.kind {
-        StmtKind::CallC(call) => Some((&call.place, stmt.span)),
+        StmtKind::CallC(call) => Some((&call.place, stmt.span, call.calls_back())),
         _ => None,
     });
-    let mut calls: Vec<(&InC, Span)> = calls.collect();
-    calls.sort_by_key(|(place, span)| (place.span.start, span.start));
+    let mut calls: Vec<(&InC, Span, bool)> = calls.collect();
+    calls.sort_by_key(|(place, span, _)| (place.span.start, span.start));
     let mut all: Vec<Library> = Vec::new();
-    for (place, span) in calls {
+    for (place, span, calls_back) in calls {
         // The path of a file starts where that of the source is.
         let is_same = |known: &Library| {
             let is_near = || sources.index(known.span) == sources.index(place.span);
@@ -184,13 +195,13 @@ fn libraries(bodies: &[Body], used: &[FuncId], sources: &Sources) -> Vec<Library
             });
             all.len() - 1
         });
-        let function = (place.name.clone(), span);
-        if !all[known]
-            .functions
-            .iter()
-            .any(|(name, _)| *name == function.0)
-        {
-            all[known].functions.push(function);
+        let functions = &mut all[known].functions;
+        if !functions.iter().any(|known| known.name == place.name) {
+            functions.push(Function {
+                name: place.name.clone(),
+                span,
+                calls_back,
+            });
         }
     }
     all
@@ -372,6 +383,11 @@ const PAGE: &str = "\
 /* What the page calls if there were more calls than the browser can have. */
 __attribute__((export_name(\"too_deep\"))) void cns_too_deep_for_page(void) {
     cns_had_too_many_calls();
+}
+
+/* And this if an error has ended JavaScript that the program has called. `why` is a text in memory of its own. */
+__attribute__((export_name(\"failed\"))) void cns_failed_for_page(const char *why) {
+    cns_had_an_error(why);
 }
 
 /* The page calls this again after as many milliseconds as it gives, until the program is over. */

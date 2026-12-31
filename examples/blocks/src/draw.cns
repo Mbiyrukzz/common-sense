@@ -26,7 +26,7 @@ pub const COLORS: Array<sdl.Color, rules.SHAPES> = [
     sdl.Color { red: 226, green: 86, blue: 92 },
 ]
 
-pub fn game(screen: sdl.Screen, game: rules.Game, news: String) {
+pub fn game(screen: sdl.Screen, game: rules.Game, news: List<String>) {
     screen.clear(BACK)
     for y in 0..rules.HEIGHT {
         for x in 0..rules.WIDTH {
@@ -52,7 +52,10 @@ pub fn game(screen: sdl.Screen, game: rules.Game, news: String) {
         screen.write(SIDE, y + 20, to_string(numbers[i]), TEXT)
         y += 60
     }
-    screen.write(SIDE, y + 20, news, LIGHT)
+    for line in news {
+        y += 24
+        screen.write(SIDE, y, line, LIGHT)
+    }
 }
 
 fn cell(screen: sdl.Screen, place: rules.Place, color: sdl.Color) {

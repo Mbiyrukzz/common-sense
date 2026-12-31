@@ -23,7 +23,7 @@ pub fn cns(args: &[&str]) -> Output {
     cns_in(Path::new("."), args)
 }
 
-fn cns_in(dir: &Path, args: &[&str]) -> Output {
+pub fn cns_in(dir: &Path, args: &[&str]) -> Output {
     let makes = args.first() == Some(&"build") && args.contains(&"--native");
     let mut command = Command::new(env!("CARGO_BIN_EXE_cns"));
     command.args(args);
