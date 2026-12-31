@@ -59,7 +59,7 @@ fn work() -> Result<Int, sql.Error> {
     var lent = 0
     scope {
         var all: List<Task<Result<Bool, sql.Error>>> = []
-        for i in 0..5 { all.push(spawn lend(db, 3, 14 + i)) }
+        for _ in 0..5 { all.push(spawn lend(db, 3, 14)) }
         for result in all.wait_all() {
             match result { Ok(is_mine) => { if is_mine { lent += 1 } }, Err(error) => print(error) }
         }
