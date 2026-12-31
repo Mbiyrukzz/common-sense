@@ -18,8 +18,7 @@ use flate2::write::GzEncoder;
 
 /// The system of this computer, and another one.
 fn systems() -> (&'static System, &'static System) {
-    let is_this = |system: &&System| system.rust.starts_with(std::env::consts::ARCH);
-    let (this, others): (Vec<_>, Vec<_>) = SYSTEMS.iter().partition(is_this);
+    let (this, others): (Vec<_>, Vec<_>) = SYSTEMS.iter().partition(|system| system.is_here());
     (this[0], others[0])
 }
 
@@ -36,6 +35,9 @@ const CALLS: &str = "extern \"c\" {\n    fn abs(n: Int32) -> Int32\n}\n\nextern 
                      extern \"twice.c\" {\n    fn twice(n: Int32) -> Int32\n}\n\n\
                      fn main() { print(\"${unsafe { twice(abs(-4)) }} ${unsafe { hypot(3.0, 4.0) }}\") }\n";
 
+const NUMBER: &str = "extern \"number\" {\n    fn number() -> Int32\n}\n\n\
+                      fn main() { print(\"${unsafe { number() }}\") }\n";
+
 const BARE: &str = "[package]\nname = \"bare\"\nsystem = \"none\"\nmemory = \"16 MiB\"\n";
 
 impl Unpacked {
@@ -47,6 +49,7 @@ impl Unpacked {
             ("calls.cns", CALLS),
             ("twice.c", "int twice(int n) { return 2 * n; }\n"),
             ("window.cns", sdl),
+            ("number.cns", NUMBER),
             ("bare/common.toml", BARE),
             ("bare/src/main.cns", HELLO),
             ("cns/systems/README", ""),
@@ -128,6 +131,20 @@ exec cc "$@"
         self.script("zig", &script.replace("LOG", log.to_str().unwrap()));
     }
 
+    /// Runs a program such as `cc` in the folder of the project.
+    fn tool(&self, program: &str, args: &[&str]) {
+        let mut command = Command::new(program);
+        let status = command.args(args).current_dir(&self.dir).status().unwrap();
+        assert!(status.success(), "{program} {args:?}");
+    }
+
+    /// Makes a library from this C, for this computer.
+    fn make(&self, library: &str, code: &str, args: &[&str]) {
+        std::fs::write(self.dir.join("library.c"), code).unwrap();
+        let usual = ["-shared", "-fPIC", "library.c", "-o", library];
+        self.tool("cc", &[&usual, args].concat());
+    }
+
     /// What Zig was told since the last time.
     fn said(&self) -> Vec<String> {
         let path = self.dir.join("said");
@@ -147,9 +164,31 @@ exec cc "$@"
         );
     }
 
+    /// The source should have an error that starts like this, and gives this help.
+    fn rejects(&self, args: &[&str], says: &str, help: &str) {
+        let (code, out, err) = self.cns(&[&["build", "--native"], args].concat(), None);
+        assert_eq!((code, out.as_str()), (1, ""), "{args:?}: {err}");
+        let says = format!("[E0702] Error: {says}\n");
+        assert!(
+            err.starts_with(&says),
+            "{args:?} should say `{says}`:\n{err}"
+        );
+        for part in [help, ".cns:1:8"] {
+            assert!(err.contains(part), "{args:?} should have `{part}`:\n{err}");
+        }
+    }
+
     fn run(&self, program: &str) -> String {
-        let output = Command::new(self.dir.join(program)).output().unwrap();
-        assert!(output.status.success());
+        self.run_with(program, "")
+    }
+
+    /// Runs it where these folders with libraries are known.
+    fn run_with(&self, program: &str, folders: &str) -> String {
+        let mut command = Command::new(self.dir.join(program));
+        command.env("LD_LIBRARY_PATH", folders);
+        let output = command.current_dir(&self.dir).output().unwrap();
+        let err = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{program}: {err}");
         String::from_utf8(output.stdout).unwrap()
     }
 }
@@ -219,15 +258,161 @@ fn programs_for_another_system_call_c() {
         assert_eq!(unpacked.run("calls"), "8 5.0\n");
     }
     // This computer may have it, but only for itself.
-    let args = ["build", "--native", "--for", other.name, "window.cns"];
+    let says = |name: &str, system: &System| {
+        let system = system.name;
+        format!("it is not known where the library `{name}` for {system} is")
+    };
+    let help = |name: &str| {
+        format!(
+            "Help: take it from a computer with {name}, and name the folder that has it, as in \
+             `--libraries sdl/{name}`"
+        )
+    };
+    let args = ["--for", other.name, "window.cns"];
+    unpacked.rejects(&args, &says("SDL3", other), &help(other.name));
+    // This is a part of the C library, so every computer has it. In the emulator for ARM, it is the one of the other
+    // processor.
+    let calls = "extern \"resolv\" {\n    fn ns_get16(at: Bytes) -> UInt32\n}\n\n\
+                 fn main() { print(\"${unsafe { ns_get16(\"ab\".to_bytes()) }}\") }\n";
+    std::fs::write(unpacked.dir.join("resolv.cns"), calls).unwrap();
+    let args = ["--for", other.name, "resolv.cns"];
+    unpacked.rejects(&args, &says("resolv", other), &help(other.name));
+    if cfg!(target_arch = "x86_64") {
+        let args = ["--for", this.name, "resolv.cns"];
+        let help = "Help: this computer has one: `--libraries /";
+        unpacked.rejects(&args, &says("resolv", this), help);
+    }
+}
+
+#[test]
+fn libraries_come_from_a_folder() {
+    let unpacked = Unpacked::new("folder");
+    unpacked.put_all();
+    unpacked.put_zig();
+    let (this, _) = systems();
+    let libs = unpacked.dir.join("libs");
+    std::fs::create_dir(&libs).unwrap();
+    std::fs::create_dir(unpacked.dir.join("there")).unwrap();
+    let start = [
+        "build",
+        "--native",
+        "--for",
+        this.name,
+        "--libraries",
+        "libs",
+    ];
+    let gives = |folders: &str, wanted: &str| {
+        for cc in [None, Some("cc")] {
+            let args = [&start[..], &["number.cns"]].concat();
+            assert_eq!(unpacked.cns(&args, cc), wrote("number"));
+            assert_eq!(unpacked.run_with("number", folders), wanted);
+        }
+    };
+
+    // Each of these is better than those before it. This one becomes a part of the program.
+    std::fs::write(unpacked.dir.join("one.c"), "int number(void) { return 1; }").unwrap();
+    unpacked.tool("cc", &["-c", "one.c", "-o", "one.o"]);
+    unpacked.tool("ar", &["rc", "libs/libnumber.a", "one.o"]);
+    gives("", "1\n");
+    // The library does not say its own name, so the program has to know the one of the file.
+    unpacked.make("libs/libnumber.so.9", "int number(void) { return 9; }", &[]);
+    gives("libs", "9\n");
+    // This one does. It also needs another one, which is only where the program runs.
+    unpacked.make("there/libdeep.so.1", "int deep(void) { return 7; }", &[]);
+    let code = "int deep(void); int number(void) { return 3 + deep(); }";
+    let args = ["-Wl,-soname,libnumber.so.10", "-Lthere", "-l:libdeep.so.1"];
+    unpacked.make("libs/libnumber.so.10.2", code, &args);
+    symlink("libnumber.so.10.2", libs.join("libnumber.so.10")).unwrap();
+    gives("libs:there", "10\n");
+
+    // These are no libraries. The first one can come with the package for developers.
+    std::fs::write(libs.join("libnumber.so"), "INPUT(libnumber.so.9)\n").unwrap();
+    std::fs::write(libs.join("libnumber.so.99.py"), "print(99)\n").unwrap();
+    gives("libs:there", "10\n");
+    // This is what the linker of this computer would take.
+    std::fs::remove_file(libs.join("libnumber.so")).unwrap();
+    symlink("libnumber.so.9", libs.join("libnumber.so")).unwrap();
+    gives("libs", "9\n");
+
+    // The folder can have everything of another computer. The C library still is the one of the compiler.
+    for file in ["libc.so.6", "libc.so", "libm.so.6", "libm.so"] {
+        std::fs::write(libs.join(file), "from another computer").unwrap();
+    }
+    unpacked.said();
+    for cc in [None, Some("cc")] {
+        let args = [&start[..], &["calls.cns"]].concat();
+        assert_eq!(unpacked.cns(&args, cc), wrote("calls"));
+        assert_eq!(unpacked.run("calls"), "8 5.0\n");
+        let args = [&start[..], &["number.cns"]].concat();
+        assert_eq!(unpacked.cns(&args, cc), wrote("number"));
+    }
+
+    // A function that is not there is still an error.
+    let wrong = NUMBER.replace("number()", "numbr()");
+    std::fs::write(unpacked.dir.join("wrong.cns"), wrong).unwrap();
+    let args = [&start[..], &["wrong.cns"]].concat();
     let (code, _, err) = unpacked.cns(&args, None);
-    assert_eq!(code, 1);
-    let wanted = format!(
-        "[E0702] Error: there is no library `SDL3` for {}",
-        other.name
+    let says = "[E0702] Error: `numbr` is not in number\n";
+    assert!(code == 1 && err.starts_with(says), "{err}");
+}
+
+#[test]
+fn a_library_can_be_the_wrong_one() {
+    let unpacked = Unpacked::new("wrong_library");
+    unpacked.put_all();
+    unpacked.put_zig();
+    let (this, other) = systems();
+    let (this, wanted) = (this.name, other.name);
+    let libs = unpacked.dir.join("libs");
+    std::fs::create_dir(&libs).unwrap();
+    let rejects = |says: &str, help: &str| {
+        let args = ["--for", wanted, "--libraries", "libs", "number.cns"];
+        unpacked.rejects(&args, says, help);
+    };
+
+    let help =
+        "Help: it can have a version behind its name, as in `libnumber.so.1`, and has to be for ";
+    rejects(
+        "there is no library `number` in libs",
+        &format!("{help}{wanted}"),
     );
-    assert!(err.starts_with(&wanted), "{err}");
-    assert!(err.contains("window.cns:1:8"), "{err}");
+
+    let file = libs.join("libnumber.so");
+    std::fs::write(&file, "INPUT(libnumber.so.9)\n").unwrap();
+    let says = format!("`libs/libnumber.so` is not a library for {wanted}");
+    rejects(
+        &says,
+        "Help: it may be a text that only says where the library is; copy that too",
+    );
+
+    // Whoever copies a link does not always copy what it leads to.
+    std::fs::remove_file(&file).unwrap();
+    symlink("libnumber.so.9", &file).unwrap();
+    symlink("libnumber.so.9.1", libs.join("libnumber.so.9")).unwrap();
+    let says = "`libs/libnumber.so` is a link to `libs/libnumber.so.9.1`, which is not there";
+    rejects(says, "Help: copy that file too, or instead of the link");
+
+    unpacked.make(
+        "libs/libnumber.so.9.1",
+        "int number(void) { return 9; }",
+        &[],
+    );
+    let help = format!("Help: take it from a computer with {wanted}, where it has the same name");
+    let says = format!("`libs/libnumber.so` is for {this}, and not for {wanted}");
+    rejects(&says, &help);
+
+    // What this one says would help less.
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    let says = format!("`libs/libnumber.so.9.1` is for {this}, and not for {wanted}");
+    rejects(&says, &help);
+    std::fs::remove_file(libs.join("libnumber.so.9.1")).unwrap();
+    std::fs::remove_file(libs.join("libnumber.so.9")).unwrap();
+    rejects(
+        "cannot read `libs/libnumber.so`: Is a directory (os error 21)",
+        "",
+    );
+    assert!(!unpacked.dir.join("number").exists());
 }
 
 #[test]
@@ -246,6 +431,17 @@ fn what_can_be_missing_or_wrong() {
     let args = ["run", "--native", "--for", other.name, "hello.cns"];
     let says = "error: unknown option `--for`\n";
     assert_eq!(unpacked.cns(&args, None).2, says);
+    let says = "--libraries is for --for; those of this computer are found without it\n";
+    unpacked.fails(&["--native", "--libraries", "bin", "hello.cns"], None, says);
+    unpacked.fails(&["--libraries", "bin", "hello.cns"], None, says);
+    for (folder, why) in [
+        ("no/folder", "No such file or directory"),
+        ("hello.cns", "Not a directory"),
+    ] {
+        let args = [&hello[..], &["--libraries", folder]].concat();
+        let says = format!("cannot look into {folder}, which --libraries names: {why}");
+        unpacked.fails(&args, None, &says);
+    }
 
     // The library.
     let file = unpacked.file(other);

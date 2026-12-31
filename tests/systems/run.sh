@@ -22,8 +22,8 @@ failed=
 for system; do
     # The C library in these is 2.28, from August 2018, which is the oldest that programs start with.
     case "$system" in
-        linux-x86_64) arch=amd64 digest=c95b7b93ccd48c3bfd97f8cac6d5ca8053ced584c9e8e6431861ca30b0d73114 ;;
-        linux-arm64) arch=arm64 digest=f87f2b3b33c0bcfec89ba4c974722c7a5347d058bf32b7e903710e545f6ecf47 ;;
+        linux-x86_64) arch=amd64 gnu=x86_64-linux-gnu digest=c95b7b93ccd48c3bfd97f8cac6d5ca8053ced584c9e8e6431861ca30b0d73114 ;;
+        linux-arm64) arch=arm64 gnu=aarch64-linux-gnu digest=f87f2b3b33c0bcfec89ba4c974722c7a5347d058bf32b7e903710e545f6ecf47 ;;
         *) echo "there is no old Linux for $system"; exit 1 ;;
     esac
     image="docker.io/library/ubuntu@sha256:$digest"
@@ -50,23 +50,28 @@ for system; do
         fi
         CNS_START="$emulator -L $old"
     else
-        libraries="$old/lib/x86_64-linux-gnu:$old/usr/lib/x86_64-linux-gnu"
-        CNS_START="$old/lib/x86_64-linux-gnu/ld-2.28.so --library-path $libraries"
+        CNS_START="$old/lib/$gnu/ld-2.28.so --library-path $old/lib/$gnu:$old/usr/lib/$gnu"
     fi
     export CNS_START CNS_FOR="$system"
 
-    # First, a program in the whole system, as others would start it. It has files and a database.
+    # First, two programs in the whole system, as others would start them. One has files and a database, and the other calls
+    # a library that is there.
     try="$PWD/target/ubuntu-18.10/try-$system"
     rm -rf "$try"
     mkdir "$try"
     target/debug/cns build --native --for "$system" examples/library.cns -o "$try/library"
-    target/debug/cns run examples/library.cns > "$try/wanted"
+    target/debug/cns run examples/library.cns > "$try/library.wanted"
+    target/debug/cns build --native --for "$system" --libraries "$old/lib/$gnu" tests/systems/zlib.cns -o "$try/zlib"
+    printf '%s\n' "zlib 1.2.11" "sum 3421780262" "compressed: 0, to less than a tenth: true" "back: 0, the same: true" \
+        > "$try/zlib.wanted"
     emulate=
     [ "$system" = linux-x86_64 ] || emulate=/emulator
-    podman run --rm --network=none --security-opt label=disable --arch "$arch" -v "$try:/try" \
-        ${emulate:+-v "$emulator:/emulator:ro"} -w /tmp "$image" $emulate /try/library > "$try/got"
-    cmp "$try/wanted" "$try/got"
-    echo "$system: a program does the same on Ubuntu 18.10"
+    for program in library zlib; do
+        podman run --rm --network=none --security-opt label=disable --arch "$arch" -v "$try:/try" \
+            ${emulate:+-v "$emulator:/emulator:ro"} -w /tmp "$image" $emulate "/try/$program" > "$try/$program.got"
+        cmp "$try/$program.wanted" "$try/$program.got"
+    done
+    echo "$system: two programs do the same on Ubuntu 18.10"
 
     # The emulator has a thread of its own, which the test that counts them cannot tell from those of the program.
     cargo test --quiet -p cns-cli --no-fail-fast --test native --test native_tasks --test native_threads -- \

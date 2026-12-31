@@ -1,14 +1,20 @@
 //! Finds what stands behind `extern`: libraries of the system, and C files next to the source.
 //!
 //! No headers are needed, and no package for developers. So a library can be one of which there only is what
-//! programs need while they run, such as `libSDL3.so.0`.
+//! programs need while they run, such as `libSDL3.so.0`. For another system, somebody has to say where it is.
 
+use std::cmp::Reverse;
+use std::fs;
+use std::io::ErrorKind;
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use cns_ir::Library;
+use cns_library::System;
 use cns_syntax::{Diagnostic, Sources, is_c_file};
 
+use crate::made_for;
 use crate::native::Compiler;
 
 /// What a program is put together from, apart from its own C.
@@ -18,6 +24,111 @@ pub struct Libraries {
     pub files: Vec<PathBuf>,
     /// What the linker gets.
     pub args: Vec<String>,
+    /// Those for another system that are in a folder. The linker gets them by their names.
+    pub others: Vec<PathBuf>,
+}
+
+impl Libraries {
+    /// Puts links to those for another system into this folder, for the linker. It should not look into their own, as
+    /// that can have everything of another computer, also the C library of a newer Linux.
+    pub fn link_into(&self, folder: &Path) -> Result<(), String> {
+        for path in &self.others {
+            let link = folder.join(path.file_name().unwrap_or_default());
+            let linked = path.canonicalize().and_then(|path| symlink(path, link));
+            linked.map_err(|error| format!("cannot use {}: {error}", path.display()))?;
+        }
+        Ok(())
+    }
+}
+
+/// What `--libraries` names: a folder with libraries for another system.
+pub struct Folder {
+    path: PathBuf,
+    /// The names of all files in it.
+    files: Vec<String>,
+}
+
+impl Folder {
+    pub fn open(path: &str) -> Result<Self, String> {
+        let cannot = |error| format!("cannot look into {path}, which --libraries names: {error}");
+        let mut files = Vec::new();
+        for entry in fs::read_dir(path).map_err(cannot)? {
+            // One whose name is no text cannot be a library.
+            files.extend(entry.map_err(cannot)?.file_name().into_string().ok());
+        }
+        let path = PathBuf::from(path);
+        Ok(Folder { path, files })
+    }
+
+    /// The first file that can be this library and is for this system. Gives an error if there are only others.
+    fn find(&self, library: &Library, system: &System) -> Result<Option<PathBuf>, Diagnostic> {
+        let wanted = system.name;
+        // The first of each kind. What one is for says more than why another one cannot be used.
+        let (mut for_others, mut wrong) = (None, None);
+        for file in self.files_for(&library.name) {
+            let path = self.path.join(file);
+            let shown = path.display();
+            let mistake = |message| Diagnostic::new("E0702", library.span, message, "needed here");
+            match fs::read(&path).map(|file| made_for::system(&file)) {
+                Ok(Some(found)) if found == wanted => return Ok(Some(path)),
+                Ok(Some(found)) => {
+                    let says = format!("`{shown}` is for {found}, and not for {wanted}");
+                    let help = format!(
+                        "take it from a computer with {wanted}, where it has the same name"
+                    );
+                    for_others.get_or_insert(mistake(says).help(help));
+                }
+                Ok(None) => {
+                    let says = format!("`{shown}` is not a library for {wanted}");
+                    let help =
+                        "it may be a text that only says where the library is; copy that too";
+                    wrong.get_or_insert(mistake(says).help(help));
+                }
+                Err(error) if error.kind() == ErrorKind::NotFound => {
+                    let end = end_of_link(&path);
+                    let says = format!(
+                        "`{shown}` is a link to `{}`, which is not there",
+                        end.display()
+                    );
+                    let help = "copy that file too, or instead of the link";
+                    wrong.get_or_insert(mistake(says).help(help));
+                }
+                Err(error) => {
+                    wrong.get_or_insert(mistake(format!("cannot read `{shown}`: {error}")));
+                }
+            }
+        }
+        for_others.or(wrong).map_or(Ok(None), Err)
+    }
+
+    /// The files that can be this library, by their names. First comes the one without a version, then the newest version.
+    fn files_for(&self, library: &str) -> Vec<&String> {
+        let (shared, fixed) = (format!("lib{library}.so"), static_name(library));
+        let place = |file: &String| match file.strip_prefix(&shared) {
+            Some("") => Some((0, Reverse(Vec::new()))),
+            Some(version) => {
+                let numbers = version.strip_prefix('.')?.split('.');
+                let numbers = numbers.map(|part| part.parse::<u32>().ok());
+                Some((1, Reverse(numbers.collect::<Option<_>>()?)))
+            }
+            None => (*file == fixed).then_some((2, Reverse(Vec::new()))),
+        };
+        let files = self.files.iter();
+        let mut files: Vec<_> = files
+            .filter_map(|file| Some((place(file)?, file)))
+            .collect();
+        files.sort();
+        files.into_iter().map(|(_, file)| file).collect()
+    }
+}
+
+/// Where a link leads, also if nothing is there. It can lead to another link.
+fn end_of_link(path: &Path) -> PathBuf {
+    let mut path = path.to_path_buf();
+    while let Ok(next) = fs::read_link(&path) {
+        path = path.with_file_name("").join(next);
+    }
+    path
 }
 
 /// Looks for all of them. Gives an error at the place of each one that is missing.
@@ -25,6 +136,7 @@ pub fn find(
     all: &[Library],
     sources: &Sources,
     compiler: &Compiler,
+    folder: Option<&Folder>,
 ) -> Result<Libraries, Vec<Diagnostic>> {
     let mut found = Libraries::default();
     let mut missing = Vec::new();
@@ -57,18 +169,23 @@ pub fn find(
             ));
             continue;
         }
+        if let Some(system) = compiler.system {
+            match find_for(system, library, compiler, folder) {
+                Ok(Found::Arg(arg)) => found.args.push(arg),
+                Ok(Found::File(path)) => {
+                    let file = path.file_name().unwrap_or_default().to_string_lossy();
+                    found.args.push(format!("-l:{file}"));
+                    found.others.push(path);
+                }
+                Err(mistake) => missing.push(mistake),
+            }
+            continue;
+        }
         match find_library(name, compiler) {
             Some(arg) => found.args.push(arg),
-            None if let Some(system) = compiler.system => missing.push(mistake(
-                format!("there is no library `{name}` for {}", system.name),
-                "those on this computer are only for this one".to_string(),
-                "for another system, a program can only call `c`, `m` and C files next to the source yet, as in \
-                 `extern \"screen.c\"`"
-                    .to_string(),
-            )),
             None => missing.push(mistake(
                 format!("there is no library `{name}` on this computer"),
-                format!("neither {} nor {}", file_name(name), static_name(name)),
+                neither(name, compiler),
                 format!(
                     "install it with the system, as with `sudo dnf install {name}`; the package for \
                      developers is not needed"
@@ -82,11 +199,11 @@ pub fn find(
     }
 }
 
-fn file_name(library: &str) -> String {
-    let end = if cfg!(target_os = "macos") {
-        "dylib"
-    } else {
+fn file_name(library: &str, compiler: &Compiler) -> String {
+    let end = if compiler.is_for_linux() {
         "so"
+    } else {
+        "dylib"
     };
     format!("lib{library}.{end}")
 }
@@ -95,34 +212,100 @@ fn static_name(library: &str) -> String {
     format!("lib{library}.a")
 }
 
+/// Says what was not found.
+fn neither(library: &str, compiler: &Compiler) -> String {
+    let (shared, fixed) = (file_name(library, compiler), static_name(library));
+    format!("neither {shared} nor {fixed}")
+}
+
+/// A library for another system.
+enum Found {
+    /// The compiler knows it by this.
+    Arg(String),
+    File(PathBuf),
+}
+
 /// What belongs to the C library of every Linux. Zig brings these for each system.
 const OF_C: [&str; 6] = ["c", "m", "dl", "pthread", "rt", "util"];
 
-/// What to give to the linker for a library.
-fn find_library(name: &str, compiler: &Compiler) -> Option<String> {
-    let is_other = compiler.system.is_some();
-    if is_other && compiler.is_zig() {
-        // It would answer the question below with what this computer has.
-        return OF_C.contains(&name).then(|| format!("-l{name}"));
+/// Looks for a library for another system. Nothing that is on this computer belongs to that.
+fn find_for(
+    system: &System,
+    library: &Library,
+    compiler: &Compiler,
+    folder: Option<&Folder>,
+) -> Result<Found, Diagnostic> {
+    let (name, wanted) = (&library.name, system.name);
+    let is_of_c = OF_C.contains(&name.as_str());
+    // Zig would say that it knows what this computer has.
+    let is_known = match compiler.is_zig() {
+        true => is_of_c,
+        false => knows(compiler, name),
+    };
+    let known = Found::Arg(format!("-l{name}"));
+    // The C library is the one of the compiler, also if the folder has another one.
+    if is_known && is_of_c {
+        return Ok(known);
     }
+    if let Some(folder) = folder
+        && let Some(path) = folder.find(library, system)?
+    {
+        return Ok(Found::File(path));
+    }
+    if is_known {
+        return Ok(known);
+    }
+    let mistake = |message, label| Diagnostic::new("E0702", library.span, message, label);
+    Err(match folder {
+        Some(folder) => {
+            let folder = folder.path.display();
+            let message = format!("there is no library `{name}` in {folder}");
+            mistake(message, neither(name, compiler)).help(format!(
+                "it can have a version behind its name, as in `lib{name}.so.1`, and has to be for {wanted}"
+            ))
+        }
+        None => {
+            let message = format!("it is not known where the library `{name}` for {wanted} is");
+            let label = "--for takes nothing from this computer by itself";
+            // Whoever makes a program for others often has the same system.
+            let here = without_link(name).filter(|_| system.is_here());
+            let folder = here.as_deref().and_then(|path| Path::new(path).parent());
+            mistake(message, label.to_string()).help(match folder {
+                Some(folder) => {
+                    format!("this computer has one: `--libraries {}`", folder.display())
+                }
+                None => format!(
+                    "take it from a computer with {wanted}, and name the folder that has it, as in \
+                     `--libraries sdl/{wanted}`"
+                ),
+            })
+        }
+    })
+}
+
+/// Whether the compiler finds a library by itself.
+fn knows(compiler: &Compiler, name: &str) -> bool {
     let is_there = |file: String| {
         // The compiler gives a path if it knows this file, and otherwise only the name again.
         let mut ask = compiler.command();
         ask.arg(format!("-print-file-name={file}"));
-        let said = ask.output().ok()?.stdout;
-        let said = String::from_utf8_lossy(&said).trim().to_string();
-        (said != file && Path::new(&said).exists()).then_some(())
+        let said = ask.output().map(|output| output.stdout);
+        let said = String::from_utf8_lossy(&said.unwrap_or_default())
+            .trim()
+            .to_string();
+        said != file && Path::new(&said).exists()
     };
-    let known = is_there(file_name(name)).or_else(|| is_there(static_name(name)));
-    if known.is_some() {
+    is_there(file_name(name, compiler)) || is_there(static_name(name))
+}
+
+/// What to give to the linker for a library of this computer.
+fn find_library(name: &str, compiler: &Compiler) -> Option<String> {
+    if knows(compiler, name) {
         return Some(format!("-l{name}"));
-    }
-    if is_other {
-        return None;
     }
     if cfg!(target_os = "macos") {
         let folders = ["/opt/homebrew/lib", "/usr/local/lib"].iter();
-        let mut paths = folders.map(|folder| Path::new(folder).join(file_name(name)));
+        let mut paths = folders.map(|folder| Path::new(folder).join(file_name(name, compiler)));
         let path = paths.find(|path| path.is_file())?;
         return Some(path.display().to_string());
     }

@@ -45,6 +45,12 @@ impl System {
         SYSTEMS.iter().find(|system| system.name == name)
     }
 
+    /// Whether this computer has it.
+    pub fn is_here(&self) -> bool {
+        let here = format!("{}-unknown-linux-gnu", std::env::consts::ARCH);
+        cfg!(target_os = "linux") && self.rust == here
+    }
+
     /// The name of its file in the folder `systems`.
     pub fn file(&self) -> String {
         format!("{}.a.gz", self.name)

@@ -4,6 +4,7 @@ mod effects;
 mod formatting;
 mod libraries;
 mod lsp;
+mod made_for;
 mod native;
 mod new;
 mod project;
@@ -30,6 +31,7 @@ use cns_system::test_servers::TestServer;
 use cns_system::{RealClock, RealInput, say};
 use cns_vm::{Exit, Host, Limits, Trap, TrapKind};
 
+use crate::libraries::Folder;
 use crate::native::Trouble;
 use crate::project::{Open, Problem, Root, Target};
 use crate::simulation::{SEED_TIME, Simulation};
@@ -68,6 +70,9 @@ Options for build:
   --for <system>          With --native: make it for another system, which is
                           linux-x86_64 or linux-arm64. It starts on every Linux
                           since 2018. This needs Zig as the C compiler
+  --libraries <folder>    With --for: take the libraries in C that the program
+                          calls from this folder. They have to be for that
+                          system, and have names such as libSDL3.so.0
   --c <folder>            Only write the C for that, and what it needs
   --memory <mb>, --tasks <n>
                           As for run, for a program of its own
@@ -333,7 +338,7 @@ fn command(args: &[String]) -> Result<(), Failure> {
             let limits = ["--memory", "--tasks"];
             let options = Options::parse(
                 rest,
-                &[&["-o", "--c", "--for"][..], &limits].concat(),
+                &[&["-o", "--c", "--for", "--libraries"][..], &limits].concat(),
                 &["--native"],
             )?;
             let native = options.has("--native");
@@ -355,7 +360,14 @@ fn command(args: &[String]) -> Result<(), Failure> {
                 let message = "--for is for --native; bytecode is the same for all systems";
                 return Err(Failure::Other(message.to_string()));
             }
+            let folder = options.value("--libraries");
+            if folder.is_some() && system.is_none() {
+                let message =
+                    "--libraries is for --for; those of this computer are found without it";
+                return Err(Failure::Other(message.to_string()));
+            }
             let system = system.map(systems::named).transpose()?;
+            let folder = folder.map(Folder::open).transpose()?;
             let target = options.program()?;
             let limits = options.native_limits(&target)?;
             let extension = if native { "" } else { "csbc" };
@@ -383,7 +395,7 @@ fn command(args: &[String]) -> Result<(), Failure> {
             }
             if native {
                 let (program, sources) = to_c(&target, limits)?;
-                let built = native::build(program, &sources, system, &out);
+                let built = native::build(program, &sources, system, folder.as_ref(), &out);
                 built.map_err(|trouble| no_program(trouble, &sources))?;
                 println!("wrote {}", out.display());
                 return Ok(());

@@ -20,7 +20,7 @@ use cns_library::{EVERY_PROCESSOR, System, ZIG};
 use cns_syntax::{Diagnostic, Sources};
 use cns_system::databases::TemporaryFolder;
 
-use crate::libraries::{self, Libraries};
+use crate::libraries::{self, Folder, Libraries};
 use crate::systems::{self, RUNTIME};
 
 /// What the C of every program starts with.
@@ -150,11 +150,12 @@ fn write_all(folder: &Path, program: &CProgram, runtime: &[u8]) -> Result<Vec<Pa
     Ok(paths)
 }
 
-/// Compiles the C into a program at `out`, for this system or another one.
+/// Compiles the C into a program at `out`, for this system or another one. The libraries for that can be in a folder.
 pub fn build(
     program: CProgram,
     sources: &Sources,
     system: Option<&'static System>,
+    others: Option<&Folder>,
     out: &Path,
 ) -> Result<(), Trouble> {
     if out.is_dir() {
@@ -163,7 +164,8 @@ pub fn build(
     }
     let compiler = Compiler::new(program.limits.has_system, system)?;
     let cache = Cache::open(&compiler);
-    Builder::new(program, sources, compiler, Speed::Program)?.build(cache.as_ref(), out)
+    let builder = Builder::new(program, sources, compiler, others, Speed::Program)?;
+    builder.build(cache.as_ref(), out)
 }
 
 /// Compiles the C and starts the program, which takes the place of this one. It is kept, so if nothing has changed, it
@@ -177,7 +179,7 @@ pub fn run(
     let (limits, uses_computer) = (program.limits, program.uses_computer);
     let compiler = Compiler::new(limits.has_system, None)?;
     let cache = Cache::open(&compiler);
-    let builder = Builder::new(program, sources, compiler, Speed::Now)?;
+    let builder = Builder::new(program, sources, compiler, None, Speed::Now)?;
     let temporary = TemporaryFolder::new(false);
     let path = match &cache {
         Some(cache) => {
@@ -292,6 +294,7 @@ impl Builder {
         program: CProgram,
         sources: &Sources,
         compiler: Compiler,
+        others: Option<&Folder>,
         speed: Speed,
     ) -> Result<Self, Trouble> {
         let runtime = systems::library(compiler.system)?;
@@ -299,7 +302,7 @@ impl Builder {
         if !program.libraries.is_empty() {
             compiler.version()?;
         }
-        let libraries = libraries::find(&program.libraries, sources, &compiler);
+        let libraries = libraries::find(&program.libraries, sources, &compiler, others);
         let libraries = libraries.map_err(Trouble::Mistakes)?;
         Ok(Builder {
             program: with_common(program),
@@ -315,6 +318,7 @@ impl Builder {
         let folder = temporary.new_path();
         let folder = folder.map_err(|error| format!("cannot make a temporary folder: {error}"))?;
         write_all(&folder, &self.program, &self.runtime)?;
+        self.libraries.link_into(&folder)?;
         if !self.program.limits.has_system {
             self.hide(&folder, cache)?;
         }
@@ -344,8 +348,7 @@ impl Builder {
     }
 
     fn link(&self, objects: &[PathBuf], folder: &Path, out: &Path) -> Result<(), String> {
-        self.compiler
-            .link(objects, folder, &self.libraries.args, out)
+        self.compiler.link(objects, folder, &self.libraries, out)
     }
 
     /// Puts the library and what there is instead of a system into one object file, in the place of the library.
@@ -588,7 +591,7 @@ impl Compiler {
     }
 
     /// Whether the program is for Linux.
-    fn is_for_linux(&self) -> bool {
+    pub fn is_for_linux(&self) -> bool {
         match self.system {
             Some(system) => system.name.starts_with("linux-"),
             None => cfg!(target_os = "linux"),
@@ -652,7 +655,7 @@ impl Compiler {
         &self,
         objects: &[PathBuf],
         folder: &Path,
-        libraries: &[String],
+        libraries: &Libraries,
         out: &Path,
     ) -> Result<(), String> {
         let mut command = self.command();
@@ -666,7 +669,12 @@ impl Compiler {
         if self.is_for_linux() {
             command.arg("-Wl,--gc-sections");
         }
-        command.args(libraries).arg("-o").arg(out);
+        if !libraries.others.is_empty() {
+            command.arg("-L").arg(folder);
+            // What they need themselves only has to be there when the program starts. That can be a newer Linux.
+            command.arg("-Wl,--allow-shlib-undefined");
+        }
+        command.args(&libraries.args).arg("-o").arg(out);
         if self.has_system {
             command.arg("-lm");
         }

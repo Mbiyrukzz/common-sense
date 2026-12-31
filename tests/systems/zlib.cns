@@ -1,0 +1,27 @@
+// Calls a library that is on the other computer. `run.sh` takes it from there, and names its folder with `--libraries`.
+
+extern "z" {
+    fn zlibVersion() -> String
+    fn crc32(start: UInt64, data: Bytes, size: UInt32) -> UInt64
+    fn compress(to: mut Array<UInt8, 4096>, room: mut UInt64, data: Bytes, size: UInt64) -> Int32
+    fn uncompress(to: mut Array<UInt8, 4096>, room: mut UInt64, data: Array<UInt8, 4096>, size: UInt64) -> Int32
+}
+
+fn main() {
+    print("zlib ${unsafe { zlibVersion() }}")
+    print("sum ${unsafe { crc32(0, "123456789".to_bytes(), 9) }}")
+
+    var text = ""
+    for i in 0..100 { text += "line ${i} is nearly the same as the last, " }
+    let data = text.to_bytes()
+    var small: Array<UInt8, 4096> = Array.filled(0)
+    var size: UInt64 = 4096
+    let packed = unsafe { compress(mut small, mut size, data, to_uint64(data.len())) }
+    print("compressed: ${packed}, to less than a tenth: ${to_int(size) * 10 < data.len()}")
+
+    var again: Array<UInt8, 4096> = Array.filled(0)
+    var room: UInt64 = 4096
+    let unpacked = unsafe { uncompress(mut again, mut room, small, size) }
+    let is_same = again.to_bytes().slice(0, to_int(room)) == data
+    print("back: ${unpacked}, the same: ${is_same}")
+}

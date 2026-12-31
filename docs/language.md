@@ -3028,8 +3028,19 @@ not start there. Use `--for` for all programs that you pass on, also if they are
   system takes about half a minute longer, as Zig prepares the C library then.
 - **It needs a file for the system,** such as `systems/linux-arm64.a.gz` next to `cns`. It has to be from exactly the same version. If you have built `cns` yourself, `release/system.sh linux-arm64` makes it.
 - If `CC` names another compiler, `cns` takes that, such as `CC=aarch64-linux-gnu-gcc`. It is an error if that makes programs for something else. Which Linux they need is up to this compiler.
-- Of what is in C, a program can only call `"c"`, `"m"` and [C files](#calls-to-c) of the project yet. Other libraries on this computer are for this one.
 - It cannot be used with `cns run`, or for a [program without a system](#programs-without-a-system).
+
+If the program calls a [library in C](#calls-to-c), this has to be for the other system too, and those on this computer are only for this one. `--libraries` names a folder that has it:
+
+```
+$ cns build --native --for linux-arm64 --libraries sdl/arm64 game.cns
+```
+
+- **The folder has files such as `libSDL3.so.0`,** as they are on a computer with that system. There, `/sbin/ldconfig -p` shows where they are. If one is only a link, copy the file that it leads to.
+  If this computer has that system too, its own folder is fine, as in `--libraries /lib64`.
+- If a library is missing, or is for something else, an error names it and says what it is for. `"c"`, `"m"` and [C files](#calls-to-c) of the project need no folder.
+- **The library also has to be there where the program runs:** installed, or in a folder that the variable `LD_LIBRARY_PATH` names. It can need a newer Linux than the program does. Only one such as `libSDL3.a` becomes
+  a part of the program.
 
 ## Calls to C
 

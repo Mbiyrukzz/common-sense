@@ -37,7 +37,8 @@ This makes the same program as before, but for Linux with an ARM processor. The 
 cns build --native --for linux-arm64 --libraries sdl/arm64
 ```
 
-The folder has files such as `libSDL3.so.0`, as they come with the library or from the other computer. If one is missing, or is for another system, the error says which one, and which system it is for.
+The folder has files such as `libSDL3.so.0`, as they come with the library or from the other computer. If one is missing, or is for another system, the error says which one, and which system it is for. The library does not become a part
+of the program, so it has to be on the other computer too.
 
 ### Programs without a system
 
@@ -70,6 +71,11 @@ Everything worked, until an error in one request ended the whole server. So thes
 Whoever builds `cns` from source gets none of them, as that takes a compiler for each system. `release/system.sh linux-arm64` makes one, with Rust and Zig.
 
 **What was compiled is kept** as today, for each system apart.
+
+**Libraries of others** are only looked at. `cns` reads in the file which system it is for, as its name does not say so. One for Android or Alpine is for another system too, as these have no glibc. The linker then looks for the
+functions that the program calls, and writes the name of the library into the program. It does not look for what the library needs itself. That only has to be there when the program runs, and can come with a newer Linux.
+
+The linker gets this one file, and not the folder. So one can name a folder with everything of another computer, such as its `/usr/lib/aarch64-linux-gnu`. Otherwise, a linker could also take the C library from there, and the program would need a Linux that is as new.
 
 **Looking up names** takes two more libraries on a Linux from before 2021, with glibc up to 2.33. The C library loads them at the first lookup. If the program then has no room for another open file, that fails, and is never tried again: a service would
 not find any other computer until somebody starts it again. So a program that uses HTTP, or a database on a server, loads them at its start.
@@ -134,7 +140,8 @@ Each is finished with its tests and a part in the language reference before the 
 2. **`--for linux-x86_64` and `--for linux-arm64`,** with `release/system.sh`, and errors for everything that can be missing. *Done.* *Test:* all test programs do the same as in the VM, those for ARM in an emulator. A program that was made here starts on a Linux
    from 2018. `tests/systems/run.sh` does this with Ubuntu 18.10, for both processors: more than 160 test programs, random ones, the tests of the real server, of the client with TLS and of SQLite. Another
    test has a script in the place of Zig, and looks at each error. Nobody has tried a real computer with ARM yet.
-3. **Libraries of others,** with `--libraries`. *Test:* a program for ARM that calls a library, in the emulator. The right errors for one that is missing, or for another system.
+3. **Libraries of others,** with `--libraries`. *Done.* *Test:* a program for ARM that calls a library, in the emulator. The right errors for one that is missing, or for another system. `tests/systems/run.sh` names the folder with
+   all libraries of Ubuntu 18.10, and a program calls zlib there, for both processors. The game in `examples/blocks`, made with `--for linux-x86_64` and the SDL of this computer, draws the same pictures as without. SDL for ARM has not been tried.
 4. **The archives have all systems,** also `macos-arm64`. *Test:* a program for each system, made on Linux from what is in the archive. GitHub's computers with macOS start the one for macOS, which somebody has to allow first by running the workflow.
 
 ## Not known yet
