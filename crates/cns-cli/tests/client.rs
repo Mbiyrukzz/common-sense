@@ -6,7 +6,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU16, AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier, Mutex};
 use std::time::{Duration, Instant};
 
@@ -183,6 +183,19 @@ fn listen_at(host: &str, on_each: impl Fn(usize, TcpStream) + Send + Sync + 'sta
         }
     });
     port
+}
+
+/// A port that nobody uses. They are below those that the system gives to all others here, so it stays free.
+fn free_port() -> u16 {
+    static NEXT: AtomicU16 = AtomicU16::new(0);
+    loop {
+        let next = NEXT.fetch_add(1, Ordering::Relaxed);
+        let start = std::process::id() as u16 % 1_000 * 20;
+        let port = 10_000 + (start + next) % 20_000;
+        if TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            return port;
+        }
+    }
 }
 
 /// Reads one request. Nothing if there is none.
@@ -1273,9 +1286,7 @@ fn main() {
 /// themselves.
 #[test]
 fn files_can_be_free_again_at_any_time() {
-    // Nobody listens there any more after this line.
-    let service = TcpListener::bind("127.0.0.1:0").and_then(|free| free.local_addr());
-    let service = service.unwrap().port();
+    let service = free_port();
     let count = Arc::new(AtomicUsize::new(0));
     let seen = count.clone();
     let printed = start::place().join("others/printed");
@@ -1511,9 +1522,7 @@ fn early_answers(says_so: bool) -> Vec<String> {
 
 #[test]
 fn why_a_request_was_not_sent() {
-    let free = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = free.local_addr().unwrap().port();
-    drop(free);
+    let port = free_port();
     let banner = listen(|_, mut stream| {
         stream.write_all(b"SSH-2.0-OpenSSH\r\n").unwrap();
         std::thread::sleep(Duration::from_secs(5));
