@@ -85,9 +85,30 @@ fn now() -> i64 {
     with_clock(|clock| clock.elapsed())
 }
 
+/// Up to glibc 2.33, the C library of Linux loads others for looking up names, at the first lookup. If there is no room for
+/// their files then, it never tries again, and the program does not find any name from then on. At its start, there is room.
+#[cfg(target_os = "linux")]
+pub fn load_lookups() {
+    use std::ffi::{c_char, c_int, c_void};
+
+    unsafe extern "C" {
+        fn dlopen(file: *const c_char, how: c_int) -> *mut c_void;
+    }
+    /// With everything that they need themselves.
+    const NOW: c_int = 2;
+    for library in [c"libnss_files.so.2", c"libnss_dns.so.2"] {
+        // SAFETY: the name ends with a zero, and this is a part of the C library. Without one, nothing happens.
+        unsafe { dlopen(library.as_ptr(), NOW) };
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn load_lookups() {}
+
 /// Lets the program use the network of this computer.
 #[unsafe(no_mangle)]
 pub extern "C-unwind" fn cns_use_network() {
+    load_lookups();
     let network = RealNetwork::new(threads());
     use_events(network.events());
     with(|tasks| tasks.network = Box::new(network));

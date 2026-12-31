@@ -14,6 +14,7 @@ use cns_vm::{Databases, Done, FileError, Query, Refused, SqlError, Value, Wants}
 
 use crate::clock::{is_simulated, seed, with_clock};
 use crate::files::{check_files, use_disk};
+use crate::http::load_lookups;
 use crate::objects::{
     Blob, Item, Items, Link, List, ListKind, MAX_TEXT, New, NewList, Own, Str, Strs, Text, for_c,
 };
@@ -50,6 +51,7 @@ pub extern "C-unwind" fn cns_use_databases() {
 /// The same for a program that also uses servers. The others do not have to contain this.
 #[unsafe(no_mangle)]
 pub extern "C-unwind" fn cns_use_servers() {
+    load_lookups();
     use_real(Some(cns_system::servers::open));
 }
 

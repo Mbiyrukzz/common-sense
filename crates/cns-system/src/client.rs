@@ -20,7 +20,10 @@ use rustls::ClientConnection;
 
 use crate::events::ToProgram;
 use crate::http1::{Answers, Wrong};
-use crate::network::{Caller, LOOKUP_FILES, ORDERS, Orders, has_room, plain_host};
+use crate::network::{
+    Caller, LOOKUP_FILES, ORDERS, Orders, SHORTAGE_TIME, has_room, is_no_room, note_shortage,
+    plain_host, was_short,
+};
 use crate::tls;
 
 /// What the thread has to do.
@@ -39,6 +42,29 @@ pub enum Found {
     Nothing(String),
     /// Nobody can look now, as this program has too many files open.
     NoRoom,
+}
+
+impl Found {
+    /// Looks up a place in this way. The system has to open files for that. Without room for them, it says the same as about
+    /// a place that is not there.
+    fn by(look: impl Fn() -> Result<Vec<SocketAddr>, String>) -> Self {
+        let mut tries = 0;
+        loop {
+            tries += 1;
+            let start = Instant::now();
+            let why = match look() {
+                Ok(addresses) => return Found::Addresses(addresses),
+                Err(_) if !has_room() => return Found::NoRoom,
+                Err(why) => why,
+            };
+            // Others can have closed theirs since then.
+            let is_sure = !was_short() || start.elapsed() > SHORTAGE_TIME;
+            if is_sure || tries == MAX_TRIES {
+                return Found::Nothing(why);
+            }
+            std::thread::sleep(RETRY_TIME);
+        }
+    }
 }
 
 /// A request on its way.
@@ -99,6 +125,9 @@ const SAFE_TIME: Duration = Duration::from_secs(1);
 
 /// When to try again if there is no room for another connection or lookup.
 const RETRY_TIME: Duration = Duration::from_millis(50);
+
+/// How often to look up a place that is not there, if there was no room.
+const MAX_TRIES: usize = 20;
 
 /// How many bytes to read or write at once.
 const PIECE: usize = 16 << 10;
@@ -424,11 +453,7 @@ impl Thread {
             let place = to.clone();
             let named = std::thread::Builder::new().name("lookup".to_string());
             let started = named.spawn(move || {
-                let found = match addresses(&place) {
-                    Ok(addresses) => Found::Addresses(addresses),
-                    Err(_) if !has_room() => Found::NoRoom,
-                    Err(why) => Found::Nothing(why),
-                };
+                let found = Found::by(|| addresses(&place));
                 // Nobody waits for this if the program has just ended.
                 to_self.order(Order::Found(place, found));
             });
@@ -546,7 +571,7 @@ impl Thread {
         if self.connections.len() + self.tries.len() >= MAX_CONNECTIONS {
             return Err(ErrorKind::QuotaExceeded.into());
         }
-        let mut stream = TcpStream::connect(address)?;
+        let mut stream = TcpStream::connect(address).inspect_err(note_shortage)?;
         self.count += 1;
         let token = ORDERS.0 + self.count;
         let wanted = Interest::READABLE | Interest::WRITABLE;
@@ -725,14 +750,6 @@ impl Thread {
     }
 }
 
-/// Whether an error only says that there are too many connections, or files.
-fn is_no_room(error: &io::Error) -> bool {
-    // Rust has no names for these: ENFILE and EMFILE, and what Windows says.
-    const TOO_MANY: [i32; 3] = [23, 24, 10024];
-    let number = error.raw_os_error();
-    error.kind() == ErrorKind::QuotaExceeded || number.is_some_and(|n| TOO_MANY.contains(&n))
-}
-
 /// Looks up a place. This can take long, as the system may have to ask others.
 fn addresses(to: &Address) -> Result<Vec<SocketAddr>, String> {
     if to.secure {
@@ -744,7 +761,9 @@ fn addresses(to: &Address) -> Result<Vec<SocketAddr>, String> {
 
 /// Finds out where a computer is. This can take many seconds.
 pub fn find(host: &str, port: u16) -> Result<Vec<SocketAddr>, String> {
-    let found = (plain_host(host), port).to_socket_addrs();
+    let found = (plain_host(host), port)
+        .to_socket_addrs()
+        .inspect_err(note_shortage);
     let found = found.map_err(|error| {
         let why = error.to_string();
         let why = why.trim_start_matches("failed to lookup address information: ");
@@ -1032,5 +1051,43 @@ fn send(stream: &mut TcpStream, is_writable: &mut bool, bytes: &[u8]) -> io::Res
             }
             result => return result,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use super::*;
+
+    /// How often it looks, and what comes of it, if the first tries fail in this way.
+    fn look(failing: usize, fail: impl Fn()) -> (usize, Result<usize, String>) {
+        let tries = Cell::new(0);
+        let found = Found::by(|| {
+            tries.set(tries.get() + 1);
+            if tries.get() > failing {
+                return Ok(vec![SocketAddr::from(([127, 0, 0, 1], 80))]);
+            }
+            fail();
+            Err("nobody has this name".to_string())
+        });
+        let result = match found {
+            Found::Addresses(addresses) => Ok(addresses.len()),
+            Found::Nothing(why) => Err(why),
+            Found::NoRoom => unreachable!("this test has only a few files open"),
+        };
+        (tries.get(), result)
+    }
+
+    #[test]
+    fn a_lookup_that_had_no_room_is_not_the_last_word() {
+        let nobody = Err("nobody has this name".to_string());
+        assert_eq!(look(0, || {}), (1, Ok(1)));
+        assert_eq!(look(1, || {}), (1, nobody.clone()));
+        // The connections of the client have noticed that there is none, and there is again when it is asked.
+        let no_room = || note_shortage(&io::Error::from_raw_os_error(24));
+        assert_eq!(look(3, no_room), (4, Ok(1)));
+        // A name can also be wrong while others have no room, so this has an end.
+        assert_eq!(look(usize::MAX, no_room), (MAX_TRIES, nobody));
     }
 }

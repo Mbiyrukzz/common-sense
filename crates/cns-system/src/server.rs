@@ -21,7 +21,7 @@ use mio::{Events, Interest, Poll, Token};
 
 use crate::events::ToProgram;
 use crate::http1::{self, GO_ON, Message, Reader, Step};
-use crate::network::{Caller, ORDERS, Orders};
+use crate::network::{Caller, ORDERS, Orders, note_shortage};
 use crate::signals::{self, Signals};
 
 /// What a thread has to do, for the program or for another thread.
@@ -560,7 +560,7 @@ impl Thread {
                 let idle = is_full.then(|| together.longest_idle(now)).flatten();
                 let accepted = match is_full && idle.is_none() {
                     true => Err(ErrorKind::QuotaExceeded.into()),
-                    false => listener.accept(),
+                    false => listener.accept().inspect_err(note_shortage),
                 };
                 let error = match accepted {
                     Ok((stream, _)) => {

@@ -8,8 +8,9 @@ use rustls::crypto::aws_lc_rs;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, ServerName};
 use rustls::{CertificateError, ClientConfig, ClientConnection, Error, RootCertStore};
+use rustls_native_certs::ErrorKind;
 
-use crate::network::{has_room, plain_host};
+use crate::network::{has_room, is_no_room, note_shortage, plain_host};
 
 /// Whom the system trusts, and all else that connections need. This takes a while, so it
 /// happens only until it has worked.
@@ -28,7 +29,14 @@ fn system_roots() -> Result<RootCertStore, String> {
     let mut roots = RootCertStore::empty();
     // Systems have some that nobody can read. The others are still good, unless this
     // was only because of too many open files.
-    let is_complete = found.errors.is_empty() || has_room();
+    let was_no_room = |error: &rustls_native_certs::Error| match &error.kind {
+        ErrorKind::Io { inner, .. } => {
+            note_shortage(inner);
+            is_no_room(inner)
+        }
+        _ => !has_room(),
+    };
+    let is_complete = !found.errors.iter().any(was_no_room);
     roots.add_parsable_certificates(found.certs);
     if roots.is_empty() || !is_complete {
         let why = found.errors.first().map(|error| format!(": {error}"));

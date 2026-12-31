@@ -71,6 +71,9 @@ Whoever builds `cns` from source gets none of them, as that takes a compiler for
 
 **What was compiled is kept** as today, for each system apart.
 
+**Looking up names** takes two more libraries on a Linux from before 2021, with glibc up to 2.33. The C library loads them at the first lookup. If the program then has no room for another open file, that fails, and is never tried again: a service would
+not find any other computer until somebody starts it again. So a program that uses HTTP, or a database on a server, loads them at its start.
+
 ## Choices
 
 **Zig, and not a compiler for each system.** These are the ways that I found:

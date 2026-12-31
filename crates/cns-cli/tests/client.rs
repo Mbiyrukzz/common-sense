@@ -112,7 +112,7 @@ fn run_with(dir: &Path, before: &str, options: &[&str]) -> String {
     String::from_utf8(output.stdout).unwrap()
 }
 
-fn run(name: &str, main: &str) -> Vec<String> {
+pub fn run(name: &str, main: &str) -> Vec<String> {
     lines(&run_with(&folder(name, main), "", &[]))
 }
 
@@ -1177,6 +1177,43 @@ fn main() {
         .replace("PORT", &port.to_string());
     let dir = folder("files", &main);
     assert_eq!(run_with(&dir, "ulimit -n 40", &[]), "2000\n");
+}
+
+/// The system reads files to look up a name. If there was no room for them, it says that there is nobody with this name.
+#[test]
+fn lookups_can_lack_files() {
+    let ports: Vec<String> = (0..100)
+        .map(|_| listen_at("0.0.0.0", |_, stream| serve(stream, |_| String::new())).to_string())
+        .collect();
+    let main = r#"
+fn ask(place: String) -> Int {
+    let found = get("http://${place}/")
+    if found == "\"200 \"" { return 1 }
+    print("${place}: ${found}")
+    return 0
+}
+
+fn main() {
+    var count = 0
+    for _ in 0..ROUNDS {
+        scope {
+            var tasks: List<Task<Int>> = []
+            for port in [PORTS] {
+                // Each port of a name is looked up. In the meantime, the connections to numbers take the files.
+                tasks.push(spawn ask("localhost:${port}"))
+                tasks.push(spawn ask("127.0.0.1:${port}"))
+            }
+            for one in tasks.wait_all() { count += one }
+        }
+    }
+    print("${count}")
+}
+"#;
+    let main = main
+        .replace("PORTS", &ports.join(", "))
+        .replace("ROUNDS", "20");
+    let dir = folder("lookups", &main);
+    assert_eq!(run_with(&dir, "ulimit -n 40", &[]), "4000\n");
 }
 
 /// Idle connections do not keep others from going somewhere else.

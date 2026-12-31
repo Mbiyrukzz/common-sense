@@ -5,11 +5,11 @@ use std::collections::{HashMap, VecDeque};
 use std::io::{self, ErrorKind};
 use std::net::{Ipv4Addr, TcpListener, UdpSocket};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use cns_vm::{Clock, Event, Listen, Network, NoNetwork, Outgoing, Response, SendError};
 use mio::{Interest, Poll, Registry, Token, Waker};
@@ -274,9 +274,37 @@ pub const LOOKUP_FILES: usize = 8;
 /// Whether the system lets this program open as many. If not, that can be why something
 /// did not work, whatever the error says.
 pub fn has_room() -> bool {
-    let files = (0..LOOKUP_FILES).map(|_| UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)));
-    let files: Vec<_> = files.collect();
+    let open = |_| UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).inspect_err(note_shortage);
+    let files: Vec<_> = (0..LOOKUP_FILES).map(open).collect();
     files.iter().all(Result::is_ok)
+}
+
+/// Whether an error only says that there are too many connections, or files.
+pub fn is_no_room(error: &io::Error) -> bool {
+    // Rust has no names for these: ENFILE and EMFILE, and what Windows says.
+    const TOO_MANY: [i32; 3] = [23, 24, 10024];
+    let number = error.raw_os_error();
+    error.kind() == ErrorKind::QuotaExceeded || number.is_some_and(|n| TOO_MANY.contains(&n))
+}
+
+/// When there last was no room for a file.
+static SHORTAGE: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// How long after that something can have failed because of it. Without a file, a lookup fails much sooner than this, and
+/// without an answer from others much later.
+pub const SHORTAGE_TIME: Duration = Duration::from_secs(3);
+
+/// Remembers it if this is why something did not work.
+pub fn note_shortage(error: &io::Error) {
+    if is_no_room(error) {
+        *SHORTAGE.lock().unwrap() = Some(Instant::now());
+    }
+}
+
+/// Whether there was no room just now. If something did not work, that can be why, even if there is room again.
+pub fn was_short() -> bool {
+    let last = *SHORTAGE.lock().unwrap();
+    last.is_some_and(|last| last.elapsed() < SHORTAGE_TIME)
 }
 
 impl RealNetwork {
