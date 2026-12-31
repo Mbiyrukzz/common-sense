@@ -16,12 +16,13 @@ pub struct System {
     pub name: &'static str,
     /// What Rust calls it.
     pub rust: &'static str,
-    /// What Zig calls it. At the end is the version of the C library that every program needs at least.
+    /// What Zig calls it. At the end is the version that every program needs at least: of the C library for Linux, and of macOS.
     pub zig: &'static str,
 }
 
-/// All that `--for` knows. Version 2.28 of the C library is from August 2018.
-pub const SYSTEMS: [System; 2] = [
+/// All that `--for` knows. Version 2.28 of the C library is from August 2018, and macOS 11 is the first one for processors
+/// by Apple, from November 2020.
+pub const SYSTEMS: [System; 3] = [
     System {
         name: "linux-x86_64",
         rust: "x86_64-unknown-linux-gnu",
@@ -31,6 +32,11 @@ pub const SYSTEMS: [System; 2] = [
         name: "linux-arm64",
         rust: "aarch64-unknown-linux-gnu",
         zig: "aarch64-linux-gnu.2.28",
+    },
+    System {
+        name: "macos-arm64",
+        rust: "aarch64-apple-darwin",
+        zig: "aarch64-macos.11.0",
     },
 ];
 
@@ -45,10 +51,14 @@ impl System {
         SYSTEMS.iter().find(|system| system.name == name)
     }
 
+    pub fn is_linux(&self) -> bool {
+        self.name.starts_with("linux-")
+    }
+
     /// Whether this computer has it.
     pub fn is_here(&self) -> bool {
-        let here = format!("{}-unknown-linux-gnu", std::env::consts::ARCH);
-        cfg!(target_os = "linux") && self.rust == here
+        let is_same = self.rust.starts_with(std::env::consts::ARCH);
+        is_same && self.is_linux() == cfg!(target_os = "linux")
     }
 
     /// The name of its file in the folder `systems`.

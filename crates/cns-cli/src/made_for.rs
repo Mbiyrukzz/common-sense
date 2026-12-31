@@ -3,12 +3,43 @@
 /// What a file for Linux starts with, and also one for Android.
 const START: &[u8] = b"\x7fELF";
 
+/// What a file for a Mac starts with, and also one for a phone by Apple.
+const START_OF_APPLE: &[u8] = b"\xcf\xfa\xed\xfe";
+
+/// What several of these in one file start with, for different processors.
+const START_OF_SEVERAL: &[u8] = b"\xca\xfe\xba\xbe";
+
 /// What a static library starts with, which is an archive of such files.
 const ARCHIVE: &[u8] = b"!<arch>\n";
 
-/// Gives the name of a system, such as `linux-arm64`, or says what else it is for. Gives nothing for a file that is no
-/// library for Linux.
-pub fn system(file: &[u8]) -> Option<&'static str> {
+/// Gives the name of the system that this file is for, or says what else it is for. If it is for several, the wanted one counts.
+/// Gives nothing for a file that is no library.
+pub fn system(file: &[u8], wanted: &str) -> Option<&'static str> {
+    let all: Vec<_> = parts(file).into_iter().filter_map(system_of_part).collect();
+    let is_wanted = all.iter().find(|system| **system == wanted);
+    is_wanted.or(all.first()).copied()
+}
+
+/// A library for Macs can have a part for each processor. All others are only one.
+fn parts(file: &[u8]) -> Vec<&[u8]> {
+    if !file.starts_with(START_OF_SEVERAL) {
+        return vec![file];
+    }
+    // Here, the largest byte of a number comes first.
+    let number = |at: usize| {
+        let bytes = file.get(at..at + 4)?.iter();
+        Some(bytes.fold(0, |all, byte| all << 8 | usize::from(*byte)))
+    };
+    // About each part, there are 20 bytes. After the kind of processor, they say where it starts, and how long it is.
+    let part = |i: usize| {
+        let (start, size) = (number(i * 20 + 16)?, number(i * 20 + 20)?);
+        file.get(start..start + size)
+    };
+    let count = number(4).unwrap_or(0);
+    (0..count).map_while(part).collect()
+}
+
+fn system_of_part(file: &[u8]) -> Option<&'static str> {
     match file.strip_prefix(ARCHIVE) {
         Some(files) => system_of_archive(files),
         None => system_of_one(file),
@@ -20,9 +51,13 @@ fn system_of_archive(mut rest: &[u8]) -> Option<&'static str> {
     loop {
         // 60 bytes in front of each file say what it is, and how long.
         let (about, files) = rest.split_at_checked(60)?;
-        let size = std::str::from_utf8(&about[48..58]).ok()?;
-        let (file, after) = files.split_at_checked(size.trim().parse().ok()?)?;
-        if let Some(system) = system_of_one(file) {
+        let number = |bytes| std::str::from_utf8(bytes).ok()?.trim().parse().ok();
+        let (file, after) = files.split_at_checked(number(&about[48..58])?)?;
+        // On a Mac, a long name is a part of the file, and this is how long it is.
+        let name = about
+            .strip_prefix(b"#1/")
+            .map_or(Some(0), |rest| number(&rest[..13]));
+        if let Some(system) = system_of_one(file.get(name?..)?) {
             return Some(system);
         }
         // Each starts at an even place.
@@ -31,6 +66,9 @@ fn system_of_archive(mut rest: &[u8]) -> Option<&'static str> {
 }
 
 fn system_of_one(file: &[u8]) -> Option<&'static str> {
+    if file.starts_with(START_OF_APPLE) {
+        return system_of_apple(file);
+    }
     if !file.starts_with(START) {
         return None;
     }
@@ -46,6 +84,28 @@ fn system_of_one(file: &[u8]) -> Option<&'static str> {
         true => Some("a system without the C library glibc, such as Android or Alpine"),
         false => Some(system),
     }
+}
+
+fn system_of_apple(file: &[u8]) -> Option<&'static str> {
+    let mac = match number(file, 4, 4)? {
+        0x100_000c => "macos-arm64",
+        0x100_0007 => "a Mac with a processor by Intel",
+        _ => return Some("another processor"),
+    };
+    // Behind the first 32 bytes, there are parts that each say what they are, and how long.
+    let mut at = 32;
+    for _ in 0..number(file, 16, 4)? {
+        // Each system by Apple has a number, and Macs have 1. Before, there was a kind of part for each of them.
+        let is_other = match number(file, at, 4)? {
+            0x32 => number(file, at + 8, 4)? != 1,
+            kind => [0x25, 0x2f, 0x30].contains(&kind),
+        };
+        if is_other {
+            return Some("another system by Apple, such as iOS");
+        }
+        at += number(file, at + 4, 4)?.max(8);
+    }
+    Some(mac)
 }
 
 /// The names of the libraries that this one needs itself.
@@ -89,6 +149,10 @@ fn number(file: &[u8], at: usize, bytes: usize) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn what(file: &[u8]) -> Option<&'static str> {
+        system(file, "linux-arm64")
+    }
 
     fn eight(number: usize) -> [u8; 8] {
         (number as u64).to_le_bytes()
@@ -136,6 +200,31 @@ mod tests {
         [file, table, names].concat()
     }
 
+    /// One for a system by Apple as small as possible. Each of the parts is a kind and what stands in it.
+    fn apple(processor: u32, parts: &[(u32, u32)]) -> Vec<u8> {
+        let count = parts.len() as u32;
+        let head = [0xfeed_facf, processor, 0, 6, count, count * 16, 0, 0];
+        let parts = parts
+            .iter()
+            .flat_map(|(kind, inside)| [*kind, 16, *inside, 0]);
+        head.into_iter()
+            .chain(parts)
+            .flat_map(u32::to_le_bytes)
+            .collect()
+    }
+
+    fn several(files: &[&[u8]]) -> Vec<u8> {
+        let start = 8 + files.len() * 20;
+        let mut places = Vec::new();
+        for (i, file) in files.iter().enumerate() {
+            let before: usize = files[..i].iter().map(|file| file.len()).sum();
+            places.extend([0, 0, (start + before) as u32, file.len() as u32, 0]);
+        }
+        let head = [0xcafe_babe, files.len() as u32].into_iter().chain(places);
+        let head: Vec<u8> = head.flat_map(u32::to_be_bytes).collect();
+        [&head, &files.concat()[..]].concat()
+    }
+
     fn archive(files: &[(&str, &[u8])]) -> Vec<u8> {
         let mut archive = ARCHIVE.to_vec();
         for (name, file) in files {
@@ -157,21 +246,21 @@ mod tests {
     #[test]
     fn a_file_says_what_it_is_for() {
         let glibc = ["libm.so.6", "libc.so.6"];
-        assert_eq!(system(&library(2, 62, &glibc)), Some("linux-x86_64"));
-        assert_eq!(system(&library(2, 183, &glibc)), Some("linux-arm64"));
+        assert_eq!(what(&library(2, 62, &glibc)), Some("linux-x86_64"));
+        assert_eq!(what(&library(2, 183, &glibc)), Some("linux-arm64"));
         // It may calculate something, and need nobody for that.
-        assert_eq!(system(&library(2, 183, &[])), Some("linux-arm64"));
+        assert_eq!(what(&library(2, 183, &[])), Some("linux-arm64"));
         assert_eq!(
-            system(&library(2, 183, &["libcurl.so.4"])),
+            what(&library(2, 183, &["libcurl.so.4"])),
             Some("linux-arm64")
         );
-        assert_eq!(system(&library(1, 40, &[])), Some("a system of 32 bits"));
-        assert_eq!(system(&library(2, 243, &glibc)), Some("another processor"));
+        assert_eq!(what(&library(1, 40, &[])), Some("a system of 32 bits"));
+        assert_eq!(what(&library(2, 243, &glibc)), Some("another processor"));
         let other = Some("a system without the C library glibc, such as Android or Alpine");
-        assert_eq!(system(&library(2, 183, &["liblog.so", "libc.so"])), other);
-        assert_eq!(system(&library(2, 62, &["libc.musl-x86_64.so.1"])), other);
+        assert_eq!(what(&library(2, 183, &["liblog.so", "libc.so"])), other);
+        assert_eq!(what(&library(2, 62, &["libc.musl-x86_64.so.1"])), other);
         for text in ["", "INPUT(libSDL3.so.0)\n", "\x7fEL"] {
-            assert_eq!(system(text.as_bytes()), None);
+            assert_eq!(what(text.as_bytes()), None);
         }
     }
 
@@ -181,32 +270,68 @@ mod tests {
         let names = ("//", &b"a_long_name_for_a_file.o/\n"[..]);
         for list in [&b"1234"[..], b"12345"] {
             let library = archive(&[("/", list), names, ("/0", &object), ("b.o/", &object)]);
-            assert_eq!(system(&library), Some("linux-arm64"));
+            assert_eq!(what(&library), Some("linux-arm64"));
         }
-        assert_eq!(system(&archive(&[])), None);
-        assert_eq!(system(&archive(&[("a.txt/", b"a text")])), None);
+        assert_eq!(what(&archive(&[])), None);
+        assert_eq!(what(&archive(&[("a.txt/", b"a text")])), None);
+    }
+
+    #[test]
+    fn one_for_a_mac_says_it_in_its_own_way() {
+        const ARM: u32 = 0x100_000c;
+        const INTEL: u32 = 0x100_0007;
+        let mac = apple(ARM, &[(0x19, 0), (0x32, 1), (0x0c, 0)]);
+        assert_eq!(what(&mac), Some("macos-arm64"));
+        assert_eq!(what(&apple(ARM, &[(0x24, 0xb0000)])), Some("macos-arm64"));
+        assert_eq!(what(&apple(ARM, &[])), Some("macos-arm64"));
+        let intel = apple(INTEL, &[(0x32, 1)]);
+        assert_eq!(what(&intel), Some("a Mac with a processor by Intel"));
+        let other = Some("another system by Apple, such as iOS");
+        for part in [(0x32, 2), (0x32, 7), (0x25, 0)] {
+            assert_eq!(what(&apple(ARM, &[(0x19, 0), part])), other);
+        }
+        assert_eq!(what(&apple(7, &[])), Some("another processor"));
+
+        // Many have a part for each processor, and the one that is wanted counts.
+        let both = several(&[&intel, &mac]);
+        assert_eq!(system(&both, "macos-arm64"), Some("macos-arm64"));
+        assert_eq!(what(&both), Some("a Mac with a processor by Intel"));
+        let archives = [&intel, &mac].map(|file| archive(&[("__.SYMDEF", b"12"), ("a.o", file)]));
+        let both = several(&[&archives[0], &archives[1]]);
+        assert_eq!(system(&both, "macos-arm64"), Some("macos-arm64"));
+        // A class of Java starts with the same bytes.
+        assert_eq!(what(b"\xca\xfe\xba\xbe\0\0\0\x41\0\x1d\x0a\0\x02\0\x03\x07\0\x04\x0c\0\x05\0\x06\x01\0\x10java"), None);
+
+        // Its archives have the names in the files.
+        let named = [b"a_long_name.o\0\0\0\0\0\0\0", &mac[..]].concat();
+        assert_eq!(what(&archive(&[("#1/20", &named)])), Some("macos-arm64"));
     }
 
     /// Whatever is wrong with a file, there is an answer.
     #[test]
     fn damaged_files_do_no_harm() {
         let library = library(2, 62, &["libm.so.6", "libc.so.6"]);
-        let archive = archive(&[("/", b"123"), ("a.o/", &library)]);
-        for file in [library, archive] {
+        let mac = apple(0x100_000c, &[(0x19, 0), (0x32, 1)]);
+        let archives = [
+            archive(&[("/", b"123"), ("a.o/", &library)]),
+            archive(&[("#1/4", &[b"a.o\0", &mac[..]].concat())]),
+        ];
+        let several = several(&[&mac, &archives[1]]);
+        for file in [library, mac, several].iter().chain(&archives) {
             for end in 0..file.len() {
-                system(&file[..end]);
+                what(&file[..end]);
             }
             for at in 0..file.len() {
                 for byte in [0, 1, 0x7f, 0x80, 0xff] {
                     let mut damaged = file.clone();
                     damaged[at] = byte;
-                    system(&damaged);
+                    what(&damaged);
                     // Numbers of 8 bytes that are far too large.
                     damaged[at..]
                         .iter_mut()
                         .take(8)
                         .for_each(|part| *part = byte);
-                    system(&damaged);
+                    what(&damaged);
                 }
             }
         }

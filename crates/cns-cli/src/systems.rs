@@ -16,9 +16,9 @@ const MADE_FROM: &str = env!("CNS_MADE_FROM");
 
 /// What comes after `--for`.
 pub fn named(name: &str) -> Result<&'static System, String> {
-    let known = SYSTEMS.map(|system| system.name).join(" and ");
+    let known = SYSTEMS.map(|system| system.name).join(", ");
     System::named(name).ok_or(format!(
-        "programs can be made for {known}, and not for `{name}`"
+        "programs cannot be made for `{name}`, only for one of these: {known}"
     ))
 }
 

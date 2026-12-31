@@ -315,6 +315,7 @@ fn zig_can_be_the_c_compiler() {
     let files = [("main.cns", "fn main() { print(\"hello\") }")];
     let dir = common::folder("native_zig", &files);
     let script = r#"#!/bin/sh
+[ "$1" != version ] || exec echo 0.17.1
 echo "$*" >> said
 [ "$1" = cc ] && shift
 for arg; do

@@ -68,8 +68,9 @@ Options for build:
   --native                Make a program that runs without cns, and is much
                           faster. This needs a C compiler
   --for <system>          With --native: make it for another system, which is
-                          linux-x86_64 or linux-arm64. It starts on every Linux
-                          since 2018. This needs Zig as the C compiler
+                          linux-x86_64, linux-arm64 or macos-arm64. It starts on
+                          every Linux since 2018, and on macOS from version 11
+                          on. This needs Zig as the C compiler
   --libraries <folder>    With --for: take the libraries in C that the program
                           calls from this folder. They have to be for that
                           system, and have names such as libSDL3.so.0

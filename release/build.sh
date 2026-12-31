@@ -77,7 +77,7 @@ for program in examples/library.cns tests/systems/network.cns; do
         "$cns" build --native --for "$other" "$program" -o "$programs/$other/$program_name"
     done
 done
-[ ! -d "$programs/$system" ] || sh release/try.sh "$programs" "$system"
+sh release/try.sh "$programs" "$system"
 
 if [ "$system" != macos-arm64 ]; then
     needs=$(objdump -T "$cns" "$try/stock" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1 | cut -d_ -f2)

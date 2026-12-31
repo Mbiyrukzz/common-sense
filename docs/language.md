@@ -3020,9 +3020,12 @@ Without `--for`, a program is for this computer. It may not start on another one
 |---|---|
 | `linux-x86_64` | Linux with a processor by Intel or AMD |
 | `linux-arm64` | Linux with an ARM processor and a system of 64 bits, such as a Raspberry Pi from version 3 on |
+| `macos-arm64` | macOS from version 11 on, with a processor by Apple, which new Macs have since the end of 2020 |
 
-Both need version 2.28 of the C library glibc or a newer one, which every usual Linux since the end of 2018 has. `ldd --version` shows it. Alpine has another C library, so they do
+Those for Linux need version 2.28 of the C library glibc or a newer one, which every usual Linux since the end of 2018 has. `ldd --version` shows it. Alpine has another C library, so they do
 not start there. Use `--for` for all programs that you pass on, also if they are for the same kind of computer.
+
+If somebody loads a program for macOS with a browser, they have to allow it under "Privacy & Security" in the settings before it starts. This is so for every program whose author Apple does not know.
 
 - **It needs [Zig](https://ziglang.org/download),** whose `zig cc` is a C compiler for all of these systems. `cns` was tried with version 0.17.1. It is found if `zig` starts it. The first program for each
   system takes about half a minute longer, as Zig prepares the C library then.
@@ -3037,10 +3040,10 @@ $ cns build --native --for linux-arm64 --libraries sdl/arm64 game.cns
 ```
 
 - **The folder has files such as `libSDL3.so.0`,** as they are on a computer with that system. There, `/sbin/ldconfig -p` shows where they are. If one is only a link, copy the file that it leads to.
-  If this computer has that system too, its own folder is fine, as in `--libraries /lib64`.
+  If this computer has that system too, its own folder is fine, as in `--libraries /lib64`. For macOS, the files have names such as `libSDL3.0.dylib`, and Homebrew has them in `/opt/homebrew/lib`.
 - If a library is missing, or is for something else, an error names it and says what it is for. `"c"`, `"m"` and [C files](#calls-to-c) of the project need no folder.
 - **The library also has to be there where the program runs:** installed, or in a folder that the variable `LD_LIBRARY_PATH` names. It can need a newer Linux than the program does. Only one such as `libSDL3.a` becomes
-  a part of the program.
+  a part of the program. On macOS, the library says itself where programs look for it. For one by Homebrew, that is a folder in `/opt/homebrew`.
 
 ## Calls to C
 

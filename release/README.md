@@ -57,6 +57,7 @@ cns build --native --for linux-arm64
 |---|---|
 | `linux-x86_64` | Linux since the end of 2018 with a processor by Intel or AMD |
 | `linux-arm64` | the same with an ARM processor with 64 bits, such as a Raspberry Pi |
+| `macos-arm64` | macOS from version 11 on, with a processor by Apple |
 
 The folder `systems` is for this, and has to stay next to `cns`.
 

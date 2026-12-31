@@ -76,6 +76,13 @@ const LINK_WITHOUT_SYSTEM: &[&str] = &[
     "-Wl,--build-id=none",
 ];
 
+/// What our library needs of macOS besides the C library, to find out whom the system trusts. Zig does not bring these, as they
+/// are by Apple. The linker only has to know which functions are in them.
+const FRAMEWORKS: [(&str, &str); 2] = [
+    ("CoreFoundation", include_str!("macos/CoreFoundation.tbd")),
+    ("Security", include_str!("macos/Security.tbd")),
+];
+
 /// How much time the C compiler may take to make a program fast.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Speed {
@@ -567,18 +574,19 @@ impl Compiler {
             _ => "another system".to_string(),
         };
         let (compiler, wanted) = (&self.program, system.name);
-        let instead = "Leave out `CC` to use Zig, or name another one, such as";
-        let example = system.rust.replace("-unknown", "");
+        let mut instead = "Leave out `CC` to use Zig".to_string();
+        if system.is_linux() {
+            let example = system.rust.replace("-unknown", "");
+            instead += &format!(", or name another one, such as `CC={example}-gcc`");
+        }
         if found != wanted {
             return Err(format!(
-                "`{compiler}` makes programs for {found}, and not for {wanted}. {instead} \
-                 `CC={example}-gcc`"
+                "`{compiler}` makes programs for {found}, and not for {wanted}. {instead}"
             ));
         }
-        if !has("__GLIBC__") {
+        if system.is_linux() && !has("__GLIBC__") {
             return Err(format!(
-                "`{compiler}` makes programs for {wanted}, but without the C library glibc. \
-                 {instead} `CC={example}-gcc`"
+                "`{compiler}` makes programs for {wanted}, but without the C library glibc. {instead}"
             ));
         }
         Ok(())
@@ -593,7 +601,7 @@ impl Compiler {
     /// Whether the program is for Linux.
     pub fn is_for_linux(&self) -> bool {
         match self.system {
-            Some(system) => system.name.starts_with("linux-"),
+            Some(system) => system.is_linux(),
             None => cfg!(target_os = "linux"),
         }
     }
@@ -647,7 +655,14 @@ impl Compiler {
     /// What it says about itself.
     fn version(&self) -> Result<Vec<u8>, String> {
         let mut version = self.command();
-        version.arg("--version");
+        if self.is_zig() {
+            // It also knows `zig cc --version`. But with a target for macOS, that empties the file `a.o` in the current
+            // folder, or makes one.
+            version = Command::new(&self.program);
+            version.arg("version");
+        } else {
+            version.arg("--version");
+        }
         Ok(self.run(version)?.stdout)
     }
 
@@ -668,6 +683,21 @@ impl Compiler {
         // not have to contain that.
         if self.is_for_linux() {
             command.arg("-Wl,--gc-sections");
+        } else {
+            command.args(["-Wl,-dead_strip", "-Wl,-dead_strip_dylibs"]);
+            for (name, functions) in FRAMEWORKS {
+                if self.is_zig() {
+                    let place = folder.join(format!("{name}.framework"));
+                    let written = fs::create_dir(&place).and_then(|()| {
+                        let file = place.join(format!("{name}.tbd"));
+                        fs::write(file, functions)
+                    });
+                    written
+                        .map_err(|error| format!("cannot write to {}: {error}", place.display()))?;
+                    command.arg(format!("-F{}", folder.display()));
+                }
+                command.args(["-framework", name]);
+            }
         }
         if !libraries.others.is_empty() {
             command.arg("-L").arg(folder);

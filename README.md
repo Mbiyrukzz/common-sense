@@ -145,7 +145,7 @@ both servers. Whoever starts it by hand, under "Actions", also gets a try on mac
 It also has the libraries for [programs for other systems](docs/other-systems.md). They only have to be made again if something in them has changed:
 
 ```
-rustup target add x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu
+rustup target add x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu aarch64-apple-darwin
 export ZIG=$(release/zig.sh)
 release/system.sh
 sh release/build.sh

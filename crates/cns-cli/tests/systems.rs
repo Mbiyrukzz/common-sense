@@ -117,14 +117,21 @@ impl Unpacked {
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
 
-    /// A Zig that writes down what it was told, and leaves out what GCC does not know.
+    /// A Zig that writes down what it was told, and leaves out what GCC does not know. Like the real one for macOS, it
+    /// empties a file if one asks for its version in the wrong way.
     fn put_zig(&self) {
         let log = self.dir.join("said");
-        let script = r#"echo "$*" >> LOG
+        let script = r#"[ "$1" != version ] || exec echo 0.17.1
+echo "$*" >> LOG
+case "$*" in *--version*) : > a.o ;; esac
 shift
 for arg; do
     shift
-    case $arg in -mcpu=*|-lunwind|-target|*-linux-gnu.*) ;; *) set -- "$@" "$arg" ;; esac
+    case $arg in
+        -mcpu=*|-lunwind|-target|*-linux-gnu.*|*-macos.*) ;;
+        -Wl,-dead_strip*|-F*|-framework|CoreFoundation|Security) ;;
+        *) set -- "$@" "$arg" ;;
+    esac
 done
 exec cc "$@"
 "#;
@@ -208,6 +215,8 @@ fn zig_makes_programs_for_each_system() {
     unpacked.put_all();
     unpacked.put_zig();
     let compiled = |said: &[String]| said.iter().filter(|line| line.contains(" -c ")).count();
+    let other = unpacked.dir.join("a.o");
+    std::fs::write(&other, "of somebody").unwrap();
     for system in &SYSTEMS {
         let args = ["build", "--native", "--for", system.name, "hello.cns"];
         assert_eq!(unpacked.cns(&args, None), wrote("hello"));
@@ -216,12 +225,19 @@ fn zig_makes_programs_for_each_system() {
         let start = format!("cc -mcpu=baseline -target {} ", system.zig);
         assert!(said.iter().all(|line| line.starts_with(&start)), "{said:?}");
         let link = said.last().unwrap();
-        assert!(link.contains(" -Wl,--gc-sections "), "{link}");
+        let options = match system.is_linux() {
+            true => &[" -Wl,--gc-sections "][..],
+            false => &[" -Wl,-dead_strip ", " -framework Security "],
+        };
+        for option in options {
+            assert!(link.contains(option), "{link}");
+        }
         // Nothing that was compiled for one system is taken for another.
         assert_eq!(compiled(&said), 4, "{said:?}");
         assert_eq!(unpacked.cns(&args, None), wrote("hello"));
         assert_eq!(compiled(&unpacked.said()), 0);
     }
+    assert_eq!(std::fs::read_to_string(other).unwrap(), "of somebody");
     // One that somebody names can be somewhere else, and gets the same.
     let zig = format!("{}/bin/zig cc", unpacked.dir.display());
     let args = ["build", "--native", "--for", SYSTEMS[0].name, "hello.cns"];
@@ -370,8 +386,7 @@ fn a_library_can_be_the_wrong_one() {
         unpacked.rejects(&args, says, help);
     };
 
-    let help =
-        "Help: it can have a version behind its name, as in `libnumber.so.1`, and has to be for ";
+    let help = "Help: its name can also have a version in it, as in `libnumber.so.1`, and it has to be for ";
     rejects(
         "there is no library `number` in libs",
         &format!("{help}{wanted}"),
@@ -415,6 +430,63 @@ fn a_library_can_be_the_wrong_one() {
     assert!(!unpacked.dir.join("number").exists());
 }
 
+/// The libraries of a Mac have other names, and say their own.
+#[test]
+fn libraries_for_macos_have_other_names() {
+    let unpacked = Unpacked::new("macos");
+    unpacked.put_all();
+    // Nothing here could link these.
+    let log = unpacked.dir.join("said").display().to_string();
+    let makes = "while [ $# -gt 1 ]; do [ \"$1\" != -o ] || echo > \"$2\"; shift; done\n";
+    unpacked.script("zig", &format!("echo \"$*\" >> {log}\n{makes}"));
+    let libs = unpacked.dir.join("libs");
+    std::fs::create_dir(&libs).unwrap();
+    let put = |name: &str, processor: u32| {
+        let start = [0xfeed_facf_u32, processor, 0, 6, 0, 0, 0, 0];
+        let start: Vec<u8> = start.into_iter().flat_map(u32::to_le_bytes).collect();
+        std::fs::write(libs.join(name), start).unwrap();
+    };
+    let args = ["--for", "macos-arm64", "--libraries", "libs", "number.cns"];
+    let builds = || {
+        let args = [&["build", "--native"][..], &args].concat();
+        assert_eq!(unpacked.cns(&args, None), wrote("number"));
+        unpacked.said().pop().unwrap()
+    };
+
+    std::fs::write(libs.join("libnumber.so"), "").unwrap();
+    let help = "Help: its name can also have a version in it, as in `libnumber.1.dylib`, and it has to be for macos-arm64";
+    unpacked.rejects(&args, "there is no library `number` in libs", help);
+    let (arm, intel) = (0x100_000c, 0x100_0007);
+    put("libnumber.10.dylib", intel);
+    let says =
+        "`libs/libnumber.10.dylib` is for a Mac with a processor by Intel, and not for macos-arm64";
+    unpacked.rejects(
+        &args,
+        says,
+        "Help: take it from a computer with macos-arm64",
+    );
+    for name in [
+        "libnumber.9.dylib",
+        "libnumber.9.1.dylib",
+        "libnumber.dylib",
+    ] {
+        put(name, arm);
+        let link = builds();
+        assert!(link.contains(&format!(" libs/{name} ")), "{link}");
+    }
+    // Zig brings these two, and macOS has the others somewhere else.
+    let args = ["build", "--native", "--for", "macos-arm64", "calls.cns"];
+    assert_eq!(unpacked.cns(&args, None), wrote("calls"));
+    assert!(unpacked.said().pop().unwrap().contains(" -lc -lm "));
+    std::fs::write(unpacked.dir.join("old.cns"), "extern \"rt\" {\n    fn abs(n: Int32) -> Int32\n}\n\nfn main() { print(\"${unsafe { abs(1) }}\") }\n").unwrap();
+    let says = "it is not known where the library `rt` for macos-arm64 is";
+    unpacked.rejects(
+        &["--for", "macos-arm64", "old.cns"],
+        says,
+        "Help: take it from a computer with macos-arm64",
+    );
+}
+
 #[test]
 fn what_can_be_missing_or_wrong() {
     let unpacked = Unpacked::new("wrong");
@@ -422,7 +494,7 @@ fn what_can_be_missing_or_wrong() {
     let hello = ["--native", "--for", other.name, "hello.cns"];
 
     let args = ["--native", "--for", "linux-riscv64", "hello.cns"];
-    let says = "programs can be made for linux-x86_64 and linux-arm64, and not for `linux-riscv64`";
+    let says = "programs cannot be made for `linux-riscv64`, only for one of these: linux-x86_64, linux-arm64, macos-arm64";
     unpacked.fails(&args, None, says);
     let args = ["--for", other.name, "hello.cns"];
     unpacked.fails(&args, None, "--for is for --native");

@@ -103,14 +103,19 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # Starts programs on a computer with ARM that were made on one by Intel or AMD, from what is in its archive.
+  # Starts programs for other systems, which were made on Linux with a processor by Intel or AMD, from what is in its archive.
   programs:
-    name: Programs for ARM
+    name: Programs for ${{ matrix.system }}
     needs: build
     # Also if the build for macOS has failed, which nobody has tried yet.
     if: ${{ !cancelled() }}
-    runs-on: ubuntu-22.04-arm
+    runs-on: ${{ matrix.system == 'macos-arm64' && 'macos-15' || 'ubuntu-22.04-arm' }}
     timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        # As above.
+        system: ${{ fromJSON(github.ref_type == 'tag' && '["linux-arm64"]' || '["linux-arm64", "macos-arm64"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -120,7 +125,7 @@ jobs:
           name: programs
           path: programs
       - name: Start them
-        run: release/try.sh programs linux-arm64
+        run: release/try.sh programs ${{ matrix.system }}
 
   extension:
     name: Extension for VS Code

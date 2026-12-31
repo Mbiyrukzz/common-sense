@@ -65,11 +65,11 @@ impl Folder {
         let wanted = system.name;
         // The first of each kind. What one is for says more than why another one cannot be used.
         let (mut for_others, mut wrong) = (None, None);
-        for file in self.files_for(&library.name) {
+        for file in self.files_for(&library.name, system) {
             let path = self.path.join(file);
             let shown = path.display();
             let mistake = |message| Diagnostic::new("E0702", library.span, message, "needed here");
-            match fs::read(&path).map(|file| made_for::system(&file)) {
+            match fs::read(&path).map(|file| made_for::system(&file, wanted)) {
                 Ok(Some(found)) if found == wanted => return Ok(Some(path)),
                 Ok(Some(found)) => {
                     let says = format!("`{shown}` is for {found}, and not for {wanted}");
@@ -102,16 +102,24 @@ impl Folder {
     }
 
     /// The files that can be this library, by their names. First comes the one without a version, then the newest version.
-    fn files_for(&self, library: &str) -> Vec<&String> {
-        let (shared, fixed) = (format!("lib{library}.so"), static_name(library));
-        let place = |file: &String| match file.strip_prefix(&shared) {
-            Some("") => Some((0, Reverse(Vec::new()))),
-            Some(version) => {
-                let numbers = version.strip_prefix('.')?.split('.');
-                let numbers = numbers.map(|part| part.parse::<u32>().ok());
-                Some((1, Reverse(numbers.collect::<Option<_>>()?)))
+    fn files_for(&self, library: &str, system: &System) -> Vec<&String> {
+        let start = format!("lib{library}");
+        let place = |file: &String| {
+            let rest = file.strip_prefix(&start)?;
+            if rest == ".a" {
+                return Some((2, Reverse(Vec::new())));
             }
-            None => (*file == fixed).then_some((2, Reverse(Vec::new()))),
+            // As in `libz.so.1` and `libz.1.dylib`.
+            let version = match system.is_linux() {
+                true => rest.strip_prefix(".so")?,
+                false => rest.strip_suffix(".dylib")?,
+            };
+            if version.is_empty() {
+                return Some((0, Reverse(Vec::new())));
+            }
+            let numbers = version.strip_prefix('.')?.split('.');
+            let numbers = numbers.map(|part| part.parse::<u32>().ok());
+            Some((1, Reverse(numbers.collect::<Option<_>>()?)))
         };
         let files = self.files.iter();
         let mut files: Vec<_> = files
@@ -172,6 +180,10 @@ pub fn find(
         if let Some(system) = compiler.system {
             match find_for(system, library, compiler, folder) {
                 Ok(Found::Arg(arg)) => found.args.push(arg),
+                // One for macOS says its own name.
+                Ok(Found::File(path)) if !system.is_linux() => {
+                    found.args.push(path.display().to_string());
+                }
                 Ok(Found::File(path)) => {
                     let file = path.file_name().unwrap_or_default().to_string_lossy();
                     found.args.push(format!("-l:{file}"));
@@ -225,7 +237,7 @@ enum Found {
     File(PathBuf),
 }
 
-/// What belongs to the C library of every Linux. Zig brings these for each system.
+/// What belongs to the C library of every Linux, and all but the last two to that of macOS. Zig brings these for each system.
 const OF_C: [&str; 6] = ["c", "m", "dl", "pthread", "rt", "util"];
 
 /// Looks for a library for another system. Nothing that is on this computer belongs to that.
@@ -236,7 +248,12 @@ fn find_for(
     folder: Option<&Folder>,
 ) -> Result<Found, Diagnostic> {
     let (name, wanted) = (&library.name, system.name);
-    let is_of_c = OF_C.contains(&name.as_str());
+    let of_c = if system.is_linux() {
+        &OF_C[..]
+    } else {
+        &OF_C[..4]
+    };
+    let is_of_c = of_c.contains(&name.as_str());
     // Zig would say that it knows what this computer has.
     let is_known = match compiler.is_zig() {
         true => is_of_c,
@@ -260,8 +277,12 @@ fn find_for(
         Some(folder) => {
             let folder = folder.path.display();
             let message = format!("there is no library `{name}` in {folder}");
+            let example = match system.is_linux() {
+                true => format!("lib{name}.so.1"),
+                false => format!("lib{name}.1.dylib"),
+            };
             mistake(message, neither(name, compiler)).help(format!(
-                "it can have a version behind its name, as in `lib{name}.so.1`, and has to be for {wanted}"
+                "its name can also have a version in it, as in `{example}`, and it has to be for {wanted}"
             ))
         }
         None => {
@@ -345,10 +366,11 @@ fn in_list(list: &str, name: &str, processor: &str) -> Option<String> {
 /// Finds out which of the functions the linker has not found, from what it says. Gives errors for these.
 pub fn undefined(said: &str, all: &[Library]) -> Vec<Diagnostic> {
     let is_missing = |name: &str| {
-        // GNU, LLVM and Apple.
+        // GNU, LLVM, Zig for macOS, and Apple.
         let texts = [
             format!("undefined reference to `{name}'"),
             format!("undefined symbol: {name}\n"),
+            format!("undefined symbol: _{name}\n"),
             format!("\"_{name}\", referenced from"),
         ];
         texts.iter().any(|text| said.contains(text.as_str()))
