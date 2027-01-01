@@ -3024,7 +3024,7 @@ Without `--for`, a program is for this computer. It may not start on another one
 | `linux-x86_64` | Linux with a processor by Intel or AMD |
 | `linux-arm64` | Linux with an ARM processor and a system of 64 bits, such as a Raspberry Pi from version 3 on |
 | `macos-arm64` | macOS from version 11 on, with a processor by Apple, which new Macs have since the end of 2020 |
-| `android-arm64` | [Android](#on-android) from version 10 on, with a system of 64 bits, but still without a window |
+| `android-arm64` | [Android](#on-android) from version 10 on, with a system of 64 bits. It can also be [an app](#apps-on-android) |
 | `web` | [browsers](#in-a-browser), as a page |
 
 Those for Linux need version 2.28 of the C library glibc or a newer one, which every usual Linux since the end of 2018 has. `ldd --version` shows it. Alpine has another C library, so they do
@@ -3060,7 +3060,7 @@ $ cns build --native --for android-arm64 hello.cns
 wrote hello
 ```
 
-This is a program without a window, for trying things out on a phone, a tablet or a TV. An app that one can install does not come out of it yet. Google's `adb` puts the program on the phone and starts it, once "USB debugging" is on in the
+This is a program without a window, for trying things out on a phone, a tablet or a TV. With `[app]` in `common.toml`, it is [an app](#apps-on-android) instead. Google's `adb` puts the program on the phone and starts it, once "USB debugging" is on in the
 [settings for developers](https://developer.android.com/studio/debug/dev-options):
 
 ```
@@ -3118,7 +3118,7 @@ the remote control of a TV come as events, in the same way as with the real SDL.
   there, as a page must not wait in JavaScript.
 - **While nobody sees the page, the program waits,** for example if another tab is in front. A game should not make up for all of this time at once.
 - A window with the hint `SDL_VIDEO_DRIVER` set to `dummy` is not shown, as everywhere. A file by `SDL_SaveBMP` is a download.
-- There is one window, and no sound. Boxes and letters are the same as by the real SDL, dot by dot, if they start and end at whole dots. These functions are there: `SDL_Init`, `SDL_Quit`, `SDL_GetError`, `SDL_SetHint`, `SDL_GetTicks`, `SDL_GetTicksNS`, `SDL_PollEvent`,
+- There is one window, and no sound. Boxes and letters are the same as by the real SDL, dot by dot, if they start and end at whole dots. These functions are there: `SDL_Init`, `SDL_Quit`, `SDL_GetError`, `SDL_GetPlatform` (it is `Web`), `SDL_SetHint`, `SDL_GetTicks`, `SDL_GetTicksNS`, `SDL_PollEvent`,
   `SDL_ConvertEventToRenderCoordinates`, `SDL_CreateWindow`, `SDL_CreateRenderer`, `SDL_CreateWindowAndRenderer`, `SDL_DestroyWindow`, `SDL_DestroyRenderer`, `SDL_SetWindowTitle`, `SDL_GetWindowSize`, `SDL_SetRenderLogicalPresentation`, `SDL_SetRenderScale`, `SDL_SetRenderDrawColor`,
   `SDL_SetRenderDrawBlendMode`, `SDL_RenderClear`, `SDL_RenderFillRect`, `SDL_RenderFillRects`, `SDL_RenderDebugText`, `SDL_RenderPresent`, `SDL_RenderReadPixels`, `SDL_SaveBMP` and `SDL_DestroySurface`. If a program calls another one, it is an error when it is built. Whoever needs more
   can add it to [a copy](#libraries-in-javascript) of `SDL3.js`.
@@ -3142,7 +3142,7 @@ icon = "icon.png"
 
 The version is the one under `[package]`, or 0.1.0 if there is none. That of an app can be `255.255.65535` at most.
 
-On Linux and macOS, this changes nothing. For a browser, it makes a page that only has the window, and some files next to it:
+On Linux and macOS, this changes nothing. For Android, it makes [an app that one can install](#apps-on-android). For a browser, it makes a page that only has the window, and some files next to it:
 
 ```
 $ cns build --native --for web
@@ -3158,6 +3158,32 @@ wrote blocks-web/icon-130.png
 - **After the end, the page has a button to start it again.** On a TV, the app is closed instead, unless there was an error. Then there is a button for that, so that one can read it first.
 - **For a phone, only the page and its icon count.** Put the folder to where your website is, and send somebody the link. In the menu of the browser, they can add the page to the start screen.
 - **Use keys that all have.** A phone has no keyboard, and a remote control has four arrows, OK, and Back. OK comes as the scancode 40 like Enter, and Back as 282. `examples/blocks` shows one way to play with a finger.
+
+### Apps on Android
+
+With [`[app]`](#apps), `--for android-arm64` makes one file with all that a phone, a tablet or a TV needs. Android has to be version 10 or newer, with 64 bits.
+
+```
+$ cns build --native --for android-arm64
+made a key for your apps: /home/me/.config/cns/android.pem
+Keep a copy of it. A phone only takes a new version of an app if it is signed with the same key.
+wrote blocks.apk
+$ adb install -r blocks.apk
+```
+
+Without `adb`, send the file to the phone and tap on it there. Android asks once whether that is allowed.
+
+- **[SDL 3](https://www.libsdl.org) is in every app,** and the program does not need `--libraries` for it. All other libraries from that folder that the program names with `extern` go into the app too. If such a library needs another one, name that as well.
+- **The key is yours.** `cns` makes it with the first app, and signs all later ones with it. Without it, nobody can make a new version of an app that others have. Whoever has it can make one in your name. So do not put it into the project.
+- **What the program prints is in the log of the phone,** and an error too. `adb logcat -s blocks` shows it, with the last part of `id` as the name. Some phones only keep errors. `adb shell setprop log.tag.blocks V` shows the rest, until the phone starts again.
+- **The app has a folder of its own,** and starts there. `File.write("score.txt", ...)` puts a file into it that no other app can see. It goes away with the app.
+- **An app that uses the network says so to Android.** `cns` sees that in the program, so there is nothing to write down for it. If only a library in C uses it, `cns` cannot see that.
+- **If somebody leaves the app, SDL lets the program wait** in the next call for a picture or an event. Android may also end it then without a word. So write down what should not get lost.
+- **The app ends when `main` does.** The Back key comes as the scancode 282, as on a remote control. A game should end then.
+- **The app goes on if something around it changes,** for example if somebody turns the phone, shares the screen with another app, or connects a keyboard. The window can have another size then. `SDL_SetRenderLogicalPresentation` makes the picture fit again by itself.
+- For the whole screen, without the time and the battery above it, open the window with `SDL_WINDOW_FULLSCREEN`. `examples/blocks` does that if `SDL_GetPlatform()` is `Android`.
+
+There are no `Env.args()`, and `Input.line()` gives `None`. Google's shop wants another form of such a file, which `cns` does not make.
 
 ### Apps on a TV
 

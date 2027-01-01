@@ -10,6 +10,7 @@ extern "SDL3" {
     type Surface
 
     fn SDL_GetError() -> String
+    fn SDL_GetPlatform() -> String
     fn SDL_SetHint(name: String, value: String) -> Bool
     fn SDL_Init(parts: UInt32) -> Bool
     fn SDL_Quit()
@@ -39,6 +40,7 @@ extern "SDL3" {
 }
 
 const VIDEO: UInt32 = 0x20
+const FULLSCREEN: UInt64 = 0x1
 const RESIZABLE: UInt64 = 0x20
 const WITH_A_FRAME: Int32 = 2
 const QUIT: UInt32 = 0x100
@@ -186,7 +188,9 @@ pub fn open(title: String, width: Int, height: Int, shown: Bool) -> Result<Scree
         var renderer: Option<Pointer<Renderer>> = None
         let w = to_int32(width)
         let h = to_int32(height)
-        if !SDL_CreateWindowAndRenderer(title, w, h, RESIZABLE, mut window, mut renderer) { return Err(SDL_GetError()) }
+        // On a phone, the time and the battery would be above the game.
+        let flags = if shown && SDL_GetPlatform() == "Android" { FULLSCREEN } else { RESIZABLE }
+        if !SDL_CreateWindowAndRenderer(title, w, h, flags, mut window, mut renderer) { return Err(SDL_GetError()) }
         match renderer {
             Some(renderer) => {
                 let _ = SDL_SetRenderLogicalPresentation(renderer, w, h, WITH_A_FRAME)

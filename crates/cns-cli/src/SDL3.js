@@ -60,7 +60,7 @@ function SDL3(page) {
     var MOST_EVENTS = 1000;
 
     var start = performance.now();
-    var error = "", errors = {}, hints = {}, events = [], surfaces = {}, last_surface = RENDERER;
+    var platform = 0, error = "", errors = {}, hints = {}, events = [], surfaces = {}, last_surface = RENDERER;
     // The keys that somebody holds, with their letters, and where the mouse and the fingers were last.
     var held = {}, mouse_at, fingers = {}, first_finger;
     // The canvas with the picture, and what fills the page around it. `size` is what the program has asked for, and `picture` the size
@@ -353,6 +353,7 @@ function SDL3(page) {
 
     return {
         SDL_GetError: function () { return errors[error] || (errors[error] = page.keep(error)); },
+        SDL_GetPlatform: function () { return platform || (platform = page.keep("Web")); },
         SDL_SetHint: function (name, value) {
             hints[page.text(name)] = page.text(value);
             return true;

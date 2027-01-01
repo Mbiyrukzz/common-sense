@@ -65,6 +65,7 @@ cns-0.2.0-linux-x86_64/
     systems/macos-arm64.a.gz
     systems/android-arm64.a.gz
     systems/android/               what Zig does not have for Android: headers and more by Google
+    systems/android/sdl/           SDL, which is in every app
     systems/web.a.gz               for browsers
     systems/SDL3.js                only for those who want to change it, as `cns` has it inside
 ```
@@ -136,7 +137,7 @@ These include the start of the program and what it prints, and the computer had 
 ## What comes after this
 
 - **Windows:** Zig can build for it. But our library does not work there yet, as it changes between tasks, reserves memory and finds out about errors in ways that only Linux and macOS have.
-- **Android:** its headers and libraries only come from Google, in a package of its own. The few that a program needs are now with `cns`. What has to be added are the window, and how a program becomes an app.
+- **Android:** its headers and libraries only come from Google, in a package of its own. The few that a program needs are now with `cns`. So is SDL for the window, and `cns` makes the app itself.
 - **Browsers and TVs:** WebAssembly cannot change from one task to another by itself, so that needs another way.
 
 `--for`, the files for each system and the folder for libraries are made such that these only add names. [Windows, Android and TVs](windows-android-tv.md) has the plan for them, and says what is there.

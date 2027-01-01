@@ -14,7 +14,7 @@ use std::path::Path;
 use std::process::{Command, Output};
 
 use common::Random;
-use native::{build_watched, cns, scratch, text};
+use native::{CACHE, build_watched, cns, scratch, text};
 use random_layouts::{NUMBERS, Ty, Writer};
 
 /// What a parameter or a result is.
@@ -700,8 +700,24 @@ fn run(dir: &Path, files: &[(&str, &str)], args: &[&str]) -> (Option<i32>, Strin
     for (name, text) in files {
         std::fs::write(dir.join(name), text).unwrap();
     }
-    let main = dir.join(files[0].0);
-    let output = cns(&[&["run", "--native", main.to_str().unwrap()], args].concat());
+    run_with(None, dir, files[0].0, args)
+}
+
+/// What the program in these files does if this makes it out of C.
+fn run_with(
+    cc: Option<&str>,
+    dir: &Path,
+    main: &str,
+    args: &[&str],
+) -> (Option<i32>, String, String) {
+    let main = dir.join(main);
+    let mut command = Command::new(env!("CARGO_BIN_EXE_cns"));
+    command.args(["run", "--native"]).arg(main).args(args);
+    command.env("XDG_CACHE_HOME", &*CACHE);
+    if let Some(cc) = cc {
+        command.env("CC", cc);
+    }
+    let output = command.output().unwrap();
     let dir = format!("{}/", dir.display());
     let clean = |bytes: &[u8]| text(bytes).replace(&dir, "");
     (
@@ -868,6 +884,117 @@ fn trouble_between_the_two_stops_the_program() {
             let has_trace = err.contains(&format!("in {inside} (main.cns:"));
             assert!(has_trace || what == "thread", "{args:?}: {err}");
         }
+    }
+}
+
+/// The compiler for programs that call C as on Android, where C may call Java.
+fn for_java() -> String {
+    let cc = std::env::var("CC").unwrap_or_else(|_| "cc".to_string());
+    format!("{cc} -DCNS_JAVA")
+}
+
+/// Java refuses a call from a place that is not in the stack of the thread, as its system knows it.
+#[test]
+fn c_can_be_on_the_stack_of_the_thread() {
+    let dir = scratch("java");
+    let main = r#"
+extern "stack.c" {
+    fn look()
+    fn count() -> Int
+    fn through(first: Int32, f: fn(Int) -> Int, n: Int, text: String, half: Float) -> Float
+}
+
+/// Goes through C each time, and C is there again.
+fn again(n: Int) -> Int {
+    if n == 0 { return 0 }
+    return 1 + to_int(unsafe { through(to_int32(7), again, n - 1, "text", 0.5) })
+}
+
+fn work(n: Int) -> Int {
+    var all = 0
+    for i in 0..20 {
+        unsafe { look() }
+        all += again(n)
+        sleep(Duration.milliseconds(1))
+    }
+    return all
+}
+
+fn main() {
+    print(work(3))
+    var all = 0
+    scope {
+        let first = spawn work(1)
+        let second = spawn work(2)
+        let third = spawn work(30)
+        all = first.wait() + second.wait() + third.wait()
+    }
+    print(all)
+    print(unsafe { count() })
+}
+"#;
+    let c = r#"
+#define _GNU_SOURCE
+#include <pthread.h>
+#include <stdint.h>
+#include <string.h>
+static int64_t outside;
+void look(void) {
+    pthread_attr_t about;
+    void *start;
+    size_t size;
+    char here;
+    pthread_getattr_np(pthread_self(), &about);
+    pthread_attr_getstack(&about, &start, &size);
+    pthread_attr_destroy(&about);
+    if (&here < (char *)start || &here >= (char *)start + size) outside++;
+}
+int64_t count(void) { return outside; }
+double through(int32_t first, int64_t (*f)(int64_t), int64_t n, const char *text, double half) {
+    look();
+    double got = (double)f(n);
+    look();
+    return got + (double)first + half * 2 - (double)strlen(text) * 2;
+}
+"#;
+    for (name, text) in [("main.cns", main), ("stack.c", c)] {
+        std::fs::write(dir.join(name), text).unwrap();
+    }
+    let found = run_with(Some(&for_java()), &dir, "main.cns", &[]);
+    assert_eq!(found, (Some(0), "60\n660\n0\n".to_string(), String::new()));
+    // Everywhere else, C has the stack of the task.
+    let (code, out, err) = run_with(None, &dir, "main.cns", &[]);
+    assert_eq!((code, err.as_str()), (Some(0), ""));
+    assert!(
+        out.starts_with("60\n660\n") && !out.ends_with("\n0\n"),
+        "{out}"
+    );
+}
+
+#[test]
+fn trouble_is_the_same_on_the_stack_of_the_thread() {
+    let dir = scratch("trouble-java");
+    for (name, text) in [("main.cns", TROUBLE), ("trouble.c", TROUBLE_IN_C)] {
+        std::fs::write(dir.join(name), text).unwrap();
+    }
+    for what in [
+        "given",
+        "waits",
+        "task",
+        "fails",
+        "thread",
+        "deep",
+        "too deep",
+        "deep first",
+        "too deep first",
+    ] {
+        let args = ["--", what, "in a task"];
+        let (code, out, err) = run_with(None, &dir, "main.cns", &args);
+        let found = run_with(Some(&for_java()), &dir, "main.cns", &args);
+        // How many calls fit is not the same.
+        let first = |err: &str| err.lines().next().unwrap_or("").to_string();
+        assert_eq!((found.0, &found.1), (code, &out), "{what}: {}", found.2);
+        assert_eq!(first(&found.2), first(&err), "{what}");
     }
 }
 

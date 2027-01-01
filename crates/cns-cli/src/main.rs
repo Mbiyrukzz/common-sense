@@ -1,8 +1,10 @@
 //! The `cns` command.
 
+mod apk;
 mod app;
 mod effects;
 mod formatting;
+mod key;
 mod libraries;
 mod lsp;
 mod made_for;
@@ -375,6 +377,7 @@ fn command(args: &[String]) -> Result<(), Failure> {
             }
             let system = system.map(systems::named).transpose()?;
             let is_web = system.is_some_and(System::is_web);
+            let is_android = system.is_some_and(System::is_android);
             let folder = folder.map(Folder::open).transpose()?;
             let target = options.program()?;
             let limits = options.native_limits(&target, system)?;
@@ -413,6 +416,16 @@ fn command(args: &[String]) -> Result<(), Failure> {
             if native {
                 let (program, sources, app) = to_c(&target, limits, system)?;
                 let folder = folder.as_ref();
+                if let (Some(system), Some(app), true) = (system, &app, is_android) {
+                    let out = match options.value("-o") {
+                        Some(_) => out,
+                        None => whole.with_added_extension("apk"),
+                    };
+                    let built = native::build_app(program, &sources, system, app, folder, &out);
+                    built.map_err(|trouble| no_program(trouble, &sources))?;
+                    println!("wrote {}", out.display());
+                    return Ok(());
+                }
                 let built = if is_web {
                     let name = whole.file_name().unwrap_or_default().to_string_lossy();
                     native::build_page(program, &sources, app.as_ref(), &name, folder, &out)

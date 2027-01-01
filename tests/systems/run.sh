@@ -5,7 +5,7 @@
 # computer, or what a browser does not have.
 #
 # This needs Zig as `zig` or as what `ZIG` names, and Rust for these systems, see `release/system.sh`. All but `web` need podman.
-# The first time, it loads Ubuntu 18.10 for both processors, which is 52 MB, and 23 MB for Android. Programs for ARM run in an
+# The first time, it loads Ubuntu 18.10 for both processors, which is 52 MB, and 61 MB for Android. Programs for ARM run in an
 # emulator, also the first time from `tests/arm/Containerfile`. It takes about 4 minutes for each, 8 for Android, and 2 more for
 # each library if the source has changed.
 set -eu
@@ -18,7 +18,7 @@ zig=$(realpath "$zig")
 PATH="$(dirname "$zig"):$PATH"
 export PATH
 cargo build --quiet -p cns-cli
-case " $* " in *" android-arm64 "*) python3 release/android.py ;; esac
+case " $* " in *" android-arm64 "*) python3 release/android.py && python3 release/sdl.py ;; esac
 release/system.sh "$@"
 
 emulator="$PWD/target/ubuntu-18.10/qemu-aarch64-static"
@@ -61,6 +61,7 @@ for system; do
         # A phone has another folder for files that nobody keeps, and this is where the tests look for them.
         CNS_START="$emulator -L $android -E TMPDIR=${TMPDIR:-/tmp}"
         export CNS_START CNS_FOR="$system"
+        tests/systems/app.sh || failed="$failed $system"
         run_tests --skip a_program_uses_the_cores
         continue
     fi

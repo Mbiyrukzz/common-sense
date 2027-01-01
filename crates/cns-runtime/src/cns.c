@@ -29,9 +29,13 @@ void cns_end_this_turn(void) {
     if (cns_running) cns_running->turn = 0;
 }
 
-/* The program begins in this thread, and its stack may grow down to this address. */
-void cns_begins(char *limit) {
+char *cns_end;
+
+/* The program begins in this thread, and its stack may grow down to this address. `end` is where C of others may begin, see
+   `cns_call_for_java`. */
+void cns_begins(char *limit, char *end) {
     cns_main.here.limit = limit;
+    cns_end = end;
     cns_runs(&cns_main.here);
 }
 

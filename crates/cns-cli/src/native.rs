@@ -20,10 +20,11 @@ use cns_library::{EVERY_PROCESSOR, System, WEB, ZIG};
 use cns_syntax::{Diagnostic, Sources};
 use cns_system::databases::TemporaryFolder;
 
+use crate::key::{self, Key};
 use crate::libraries::{self, Folder, Libraries, OTHER_TYPES};
 use crate::project::App;
 use crate::systems::{self, RUNTIME};
-use crate::{app, page, webassembly};
+use crate::{apk, app, page, webassembly};
 
 /// What the C of every program starts with.
 const HEADER: &str = include_str!("../../cns-runtime/src/cns.h");
@@ -36,6 +37,9 @@ const COMMON: [(&str, &str); 2] = [
         include_str!("../../cns-runtime/src/cns_tasks.c"),
     ),
 ];
+
+/// What comes before `main` in an app for Android.
+const APP: (&str, &str) = ("cns_app", include_str!("../../cns-runtime/src/cns_app.c"));
 
 /// What a program without a system has instead of one, and where everything in it is.
 const BARE: (&str, &str) = ("cns_bare", include_str!("../../cns-runtime/src/cns_bare.c"));
@@ -78,9 +82,16 @@ const LINK_WITHOUT_SYSTEM: &[&str] = &[
     "-Wl,--build-id=none",
 ];
 
-/// How to put a program for Android together. It has to work anywhere in memory, and so does all of its C. Newer phones have pages of
-/// memory with 16 KB, and those of all others are smaller.
-const LINK_FOR_ANDROID: &[&str] = &["-fPIE", "-pie", "-Wl,-z,max-page-size=16384"];
+/// Newer phones have pages of memory with 16 KB, and those of all others are smaller.
+const PAGES_OF_ANDROID: &str = "-Wl,-z,max-page-size=16384";
+
+/// How to put a program for Android together. It has to work anywhere in memory, and so does all of its C.
+const LINK_FOR_ANDROID: &[&str] = &["-fPIE", "-pie"];
+
+/// The same for an app. There, the program is a library with one function that others can call, as Android itself starts something in
+/// Java.
+const LINK_FOR_APP: &[&str] = &["-shared", "-Wl,-soname,libmain.so"];
+const FUNCTIONS_OF_APP: (&str, &str) = ("app.map", "{ global: SDL_main; local: *; };\n");
 
 /// What Android's own compiler adds by itself. The first one ends the calls of a task after an error, and the second one has
 /// calculations that a processor may not know.
@@ -242,6 +253,75 @@ pub fn build_page(
         paths.push(path);
     }
     Ok(paths)
+}
+
+/// Compiles the C into an app for Android, with SDL and the libraries in it that the program calls.
+pub fn build_app(
+    mut program: CProgram,
+    sources: &Sources,
+    system: &'static System,
+    about: &App,
+    others: Option<&Folder>,
+    out: &Path,
+) -> Result<(), Trouble> {
+    if out.is_dir() {
+        let message = format!("{} is a folder; name another file with -o", out.display());
+        return Err(Trouble::Other(message));
+    }
+    // If something of this is wrong, nobody has to wait for the C compiler first.
+    let pictures = app::for_android(about)?;
+    let sdl = systems::sdl()?;
+    let place = key::place().map_err(|error| error.to_string())?;
+    let key = Key::find(&place).map_err(|error| error.to_string())?;
+
+    // The log shows the last part of the id, which only has letters and digits.
+    let name = about.id.rsplit('.').next().unwrap_or_default();
+    program.files.push(CFile {
+        name: APP.0.to_string(),
+        code: format!("#define CNS_APP \"{name}\"\n{}", APP.1),
+        is_own: false,
+    });
+    let uses_network = program.uses_network;
+    let mut compiler = Compiler::new(program.limits.has_system, Some(system))?;
+    compiler.is_app = true;
+    let cache = Cache::open(&compiler);
+    let builder = Builder::new(program, sources, compiler, others, Speed::Program)?;
+    let temporary = TemporaryFolder::new(false);
+    let linked = temporary.new_path();
+    let linked = linked.map_err(|error| format!("cannot make a temporary folder: {error}"))?;
+    builder.build(cache.as_ref(), &linked)?;
+
+    let read = |path: &Path| {
+        fs::read(path).map_err(|error| format!("cannot read {}: {error}", path.display()))
+    };
+    let mut libraries = vec![
+        apk::File::library("libmain.so", read(&linked)?),
+        apk::File::library(systems::SDL, read(&sdl.join(systems::SDL))?),
+    ];
+    for path in &builder.libraries.others {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        libraries.push(apk::File::library(&name, read(path)?));
+    }
+    let code = read(&sdl.join("classes.dex"))?;
+    let key = match key {
+        Some(key) => key,
+        None => {
+            let (key, is_new) = Key::open(&place).map_err(|error| error.to_string())?;
+            // Nobody would hear of it later, even if something goes wrong after this.
+            if is_new {
+                println!(
+                    "made a key for your apps: {}\nKeep a copy of it. A phone only takes a new version of an app if it is signed \
+                     with the same key.",
+                    place.display()
+                );
+            }
+            key
+        }
+    };
+    let app = apk::with(about, pictures, uses_network, code, libraries, &key);
+    let app = app.map_err(|error| error.to_string())?;
+    fs::write(out, app).map_err(|error| format!("cannot write {}: {error}", out.display()))?;
+    Ok(())
 }
 
 /// Compiles the C and starts the program, which takes the place of this one. It is kept, so if nothing has changed, it
@@ -573,6 +653,8 @@ pub struct Compiler {
     pub system: Option<&'static System>,
     /// For Zig, if that is Android.
     android: Option<Android>,
+    /// Whether the program becomes a part of an app for Android.
+    pub is_app: bool,
 }
 
 /// The headers and all else that Zig does not have for Android.
@@ -624,6 +706,7 @@ impl Compiler {
             has_system,
             system,
             android: None,
+            is_app: false,
         };
         if !has_system && compiler.is_zig() {
             return Err(
@@ -814,7 +897,19 @@ impl Compiler {
         } else if self.is_like_linux() {
             command.arg("-Wl,--gc-sections");
             if self.system.is_some_and(System::is_android) {
-                command.args(LINK_FOR_ANDROID);
+                command.arg(PAGES_OF_ANDROID);
+                command.args(match self.is_app {
+                    true => LINK_FOR_APP,
+                    false => LINK_FOR_ANDROID,
+                });
+            }
+            if self.is_app {
+                let (name, functions) = FUNCTIONS_OF_APP;
+                let path = folder.join(name);
+                let written = fs::write(&path, functions);
+                written.map_err(|error| format!("cannot write to {}: {error}", path.display()))?;
+                command.arg(format!("-Wl,--version-script={}", path.display()));
+                command.arg(systems::sdl()?.join(systems::SDL)).arg("-llog");
             }
         } else {
             command.args(["-Wl,-dead_strip", "-Wl,-dead_strip_dylibs"]);

@@ -122,6 +122,8 @@ pub struct CProgram {
     pub limits: NativeLimits,
     /// Whether it uses the computer itself, so that somebody may want to see it, or its keyboard.
     pub uses_computer: bool,
+    /// Whether it uses the network, also for a database on a server.
+    pub uses_network: bool,
 }
 
 /// What a native program may use.
@@ -168,6 +170,10 @@ pub fn generate(
         libraries,
         limits,
         uses_computer: uses.computer,
+        uses_network: uses
+            .outside
+            .iter()
+            .any(|name| ["network", "servers"].contains(name)),
     })
 }
 

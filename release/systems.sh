@@ -16,7 +16,8 @@ for system in $(sed -n 's/^ *name: "\(.*\)",$/\1/p' crates/cns-library/src/lib.r
     cp "$library" "$folder/systems"
 done
 android="${CARGO_TARGET_DIR:-target}/systems/android"
-[ -d "$android" ] || { echo "$android is not there. release/android.py loads it."; exit 1; }
+[ -f "$android/lib/libc.so" ] || { echo "$android is not there. release/android.py loads it."; exit 1; }
+[ -f "$android/sdl/libSDL3.so" ] || { echo "$android/sdl is not there. release/sdl.py loads it."; exit 1; }
 cp -R "$android" "$folder/systems"
 # `cns` has this one inside. It is only there for those who want a copy with more in it, for `--libraries`.
 cp crates/cns-cli/src/SDL3.js "$folder/systems"

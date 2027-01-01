@@ -67,6 +67,10 @@ use crate::tasks::WorksFor;
 #[cfg(not(target_arch = "wasm32"))]
 const STACK: usize = 256 << 20;
 
+/// How much comes after that for C which others have written, see `cns_call_for_java`. This is CNS_STACK_FOR_C.
+#[cfg(not(target_arch = "wasm32"))]
+const STACK_FOR_C: usize = 8 << 20;
+
 /// What has to be left of it for the functions here, and those of the system.
 const RESERVE: usize = 256 << 10;
 
@@ -148,7 +152,7 @@ pub struct Part {
 unsafe extern "C-unwind" {
     fn cns_mine() -> *mut Here;
     /// The program begins in this thread, which has a stack down to this address.
-    fn cns_begins(limit: *mut c_char);
+    fn cns_begins(limit: *mut c_char, end: *mut c_char);
     static mut cns_secret: [u64; 2];
     /// Ends the program at once.
     #[cfg(not(target_arch = "wasm32"))]
@@ -310,7 +314,7 @@ for_c! {
 fn begin(end: *mut c_char) {
     // SAFETY: the program has not started yet, so nobody else uses these.
     unsafe {
-        cns_begins(end.wrapping_add(RESERVE));
+        cns_begins(end.wrapping_add(RESERVE), end);
         // Every multiple of 2 would lose a bit.
         cns_secret = [HASHES.hash_one(1), HASHES.hash_one(2) | 1];
     }
@@ -326,7 +330,8 @@ pub extern "C-unwind" fn cns_start(program: extern "C-unwind" fn()) -> c_int {
         begin(top.wrapping_sub(STACK));
         program();
     };
-    let thread = std::thread::Builder::new().stack_size(STACK).spawn(run);
+    let size = STACK + STACK_FOR_C;
+    let thread = std::thread::Builder::new().stack_size(size).spawn(run);
     match thread.map(|thread| thread.join()) {
         Ok(Ok(())) => EXIT.load(Ordering::Relaxed).into(),
         Ok(Err(_)) => 3,

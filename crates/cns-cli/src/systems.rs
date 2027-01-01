@@ -63,6 +63,24 @@ pub fn android() -> Result<PathBuf, String> {
     }
 }
 
+/// The folder with SDL for Android: a library, and a part in Java that starts it. Both have to be from the same version, so nobody can
+/// name others.
+pub fn sdl() -> Result<PathBuf, String> {
+    let folder = folder()?;
+    let sdl = folder.join("systems").join(ANDROID).join("sdl");
+    match sdl.join(SDL).is_file() {
+        true => Ok(sdl),
+        false => Err(format!(
+            "an app for Android needs SDL, which is not there: {}. {}",
+            sdl.display(),
+            again(&folder, "release/sdl.py")
+        )),
+    }
+}
+
+/// The library in there.
+pub const SDL: &str = "libSDL3.so";
+
 fn read(system: &System, folder: &Path) -> Result<Vec<u8>, String> {
     let (name, path) = (system.name, folder.join("systems").join(system.file()));
     let again = again(folder, &format!("release/system.sh {name}"));

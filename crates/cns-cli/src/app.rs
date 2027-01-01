@@ -1,5 +1,5 @@
 //! What systems have to know about an app, apart from its page. TVs by Samsung and LG each look at one file in the folder, and
-//! only at their own.
+//! only at their own. For Android, `apk.rs` writes that.
 
 use std::{fs, io};
 
@@ -14,18 +14,39 @@ pub const ICON: &str = "icon.png";
 /// The pictures that LG wants instead, each with its width.
 const FOR_LG: [(&str, usize); 2] = [("icon-80.png", 80), ("icon-130.png", 130)];
 
-/// All files of an app besides its page, by their names.
-pub fn files(app: &App) -> Result<Vec<(&'static str, Vec<u8>)>, String> {
+/// The file with the icon, and what is in it.
+fn icon(app: &App) -> Result<(Vec<u8>, Picture), String> {
     let shown = app.icon.display();
     let icon = fs::read(&app.icon).map_err(|error| format!("cannot read {shown}: {error}"))?;
     let picture = Picture::read(&icon);
     let picture = picture.map_err(|error| format!("cannot read {shown}: {error}"))?;
+    Ok((icon, picture))
+}
+
+/// What Android shows of an app, as PNG files.
+pub struct Pictures {
+    pub icon: Vec<u8>,
+    /// For TVs, which show a wide picture.
+    pub banner: Vec<u8>,
+}
+
+pub fn for_android(app: &App) -> Result<Pictures, String> {
+    let (icon, picture) = icon(app)?;
+    Ok(Pictures {
+        icon,
+        banner: picture.banner(),
+    })
+}
+
+/// All files of an app besides its page, by their names.
+pub fn files(app: &App) -> Result<Vec<(&'static str, Vec<u8>)>, String> {
+    let (icon, picture) = icon(app)?;
     let mut files = vec![
         ("config.xml", for_samsung(app).into_bytes()),
         ("appinfo.json", for_lg(app).into_bytes()),
         (ICON, icon),
     ];
-    files.extend(FOR_LG.map(|(name, width)| (name, picture.smaller(width).to_png())));
+    files.extend(FOR_LG.map(|(name, width)| (name, picture.resized(width).to_png())));
     Ok(files)
 }
 
@@ -117,8 +138,8 @@ impl Picture {
         })
     }
 
-    /// The same picture with fewer dots. Each of them is what is on average in its place.
-    fn smaller(&self, width: usize) -> Picture {
+    /// The same picture with more or fewer dots. Each of them is what is on average in its place.
+    fn resized(&self, width: usize) -> Picture {
         let from = self.width;
         // How much of each old dot is in the new one with this number, along one side. An old one is `width` wide here, and a new
         // one `from`, so all of these are whole numbers.
@@ -153,19 +174,38 @@ impl Picture {
         }
     }
 
-    fn to_png(&self) -> Vec<u8> {
-        let mut png = Vec::new();
-        let width = self.width as u32;
-        let mut encoder = Encoder::new(&mut png, width, width);
-        encoder.set_color(ColorType::Rgba);
-        encoder.set_depth(BitDepth::Eight);
-        let written = encoder.write_header().and_then(|mut writer| {
-            writer.write_image_data(self.dots.as_flattened())?;
-            writer.finish()
-        });
-        written.expect("a Vec takes everything, and there are as many dots as it says");
-        png
+    /// The picture in the middle of a wider one, in the size that TVs with Android want. What is around it has the color of its corner.
+    fn banner(&self) -> Vec<u8> {
+        const SIZE: (usize, usize) = (320, 180);
+        let (width, height) = SIZE;
+        let small = self.resized(height);
+        let around = match small.dots[0] {
+            color @ [.., 255] => color,
+            _ => [0, 0, 0, 255],
+        };
+        let side = vec![around; (width - height) / 2];
+        let rows = small.dots.chunks(height);
+        let rows = rows.flat_map(|row| [&side, row, &side].concat());
+        to_png(width, &rows.collect::<Vec<_>>())
     }
+
+    fn to_png(&self) -> Vec<u8> {
+        to_png(self.width, &self.dots)
+    }
+}
+
+fn to_png(width: usize, dots: &[[u8; 4]]) -> Vec<u8> {
+    let mut png = Vec::new();
+    let height = dots.len() / width;
+    let mut encoder = Encoder::new(&mut png, width as u32, height as u32);
+    encoder.set_color(ColorType::Rgba);
+    encoder.set_depth(BitDepth::Eight);
+    let written = encoder.write_header().and_then(|mut writer| {
+        writer.write_image_data(dots.as_flattened())?;
+        writer.finish()
+    });
+    written.expect("a Vec takes everything, and there are as many dots as it says");
+    png
 }
 
 #[cfg(test)]
@@ -227,14 +267,14 @@ mod tests {
         let again = Picture::read(&picture.to_png()).unwrap();
         assert_eq!((again.width, &again.dots), (6, &picture.dots));
         // Of one that nobody sees, the color is not kept.
-        let same = picture.smaller(3);
+        let same = picture.resized(3);
         assert_eq!(same.dots, [colors[0], colors[1], [0; 4]].repeat(3));
         // The first one has two of the first color and one of the second, and nobody sees two thirds of the last one.
-        let two = picture.smaller(2);
+        let two = picture.resized(2);
         let row = [[133, 33, 0, 255], [0, 100, 0, 85]];
         assert_eq!(two.dots, row.repeat(2));
         // Dots that are not whole.
-        let four = picture.smaller(4);
+        let four = picture.resized(4);
         let row = [[200, 0, 0, 255], [67, 67, 0, 255], [0, 100, 0, 170], [0; 4]];
         assert_eq!(four.dots[..4], row);
         // One without colors, and one whose dots have a place in a list.

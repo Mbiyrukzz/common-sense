@@ -803,6 +803,22 @@ void cns_had_an_error(const char *why);
 
 #endif
 
+/* On Android, C such as SDL calls Java for some things. Java compares where that call is with the stack of the thread, and refuses it
+   if it is further down, as if there were no room left. The stack of a task can be there. So with CNS_JAVA, C runs on the stack of
+   the thread, below that of `main`. Nobody else can be there: only the first thread runs tasks that can get to C, and none of them
+   can wait in the middle of it. */
+#if defined(__ANDROID__) && !defined(CNS_JAVA)
+#define CNS_JAVA
+#endif
+#ifdef CNS_NO_TASKS
+/* Everything is on that stack. */
+#undef CNS_JAVA
+#endif
+void cns_call_for_java(cns_here *me, void (*call)(void *), void *values);
+
+/* Where the stack of `main` ends. After that, there are CNS_STACK_FOR_C bytes for this. */
+extern char *cns_end;
+
 /* To be called first in each function that C can call. */
 static inline void cns_called_back(cns_here *me, const char *function) {
     if (cns_rare(!me)) cns_other_thread(function);

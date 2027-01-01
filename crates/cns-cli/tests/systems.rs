@@ -79,6 +79,7 @@ impl Unpacked {
         command.current_dir(&self.dir);
         command.env("PATH", &self.path).env_remove("CC");
         command.env("XDG_CACHE_HOME", self.dir.join("cache"));
+        command.env("XDG_CONFIG_HOME", self.dir.join("settings"));
         if let Some(cc) = cc {
             command.env("CC", cc);
         }
@@ -638,6 +639,172 @@ fn what_android_needs_can_be_missing() {
         link.contains(" -pie ") && !link.contains("-dynamic"),
         "{link}"
     );
+}
+
+/// The files in an app by their names, as the list at its end has them.
+fn files_in(app: &[u8]) -> Vec<String> {
+    let two = |at: usize| usize::from(u16::from_le_bytes([app[at], app[at + 1]]));
+    let end = app.len() - 22;
+    let mut at = two(end + 16) + (two(end + 18) << 16);
+    let mut names = Vec::new();
+    while app[at..].starts_with(b"PK\x01\x02") {
+        let name = &app[at + 46..at + 46 + two(at + 28)];
+        names.push(String::from_utf8(name.to_vec()).unwrap());
+        at += 46 + name.len();
+    }
+    assert_eq!((at, names.len()), (end, two(end + 10)));
+    names
+}
+
+#[test]
+fn an_app_has_the_program_in_it() {
+    let unpacked = Unpacked::new("app");
+    unpacked.put_all();
+    unpacked.put_writer("echo the program");
+    let project = unpacked.dir.join("project");
+    std::fs::create_dir_all(project.join("src")).unwrap();
+    std::fs::create_dir(project.join("libs")).unwrap();
+    let icon = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/blocks/icon.png");
+    std::fs::copy(icon, project.join("icon.png")).unwrap();
+    let google = "\x08\0\0\0\x04\0\0\0\x01\0\0\0Android\0\x1d\0\0\0";
+    std::fs::write(project.join("libs/libnumber.so"), elf(183, google)).unwrap();
+    let toml = "[package]\nname = \"shapes\"\n";
+    let about = "\n[app]\ntitle = \"Shapes\"\nid = \"org.example.shapes\"\nicon = \"icon.png\"\n";
+    let window = "extern \"SDL3\" {\n    fn SDL_Quit()\n}\n\n";
+    let calls = NUMBER.replace("{ print", "{ unsafe { SDL_Quit() }\n    print");
+    let write = |about: &str| {
+        std::fs::write(project.join("common.toml"), format!("{toml}{about}")).unwrap();
+    };
+    std::fs::write(project.join("src/main.cns"), format!("{window}{calls}")).unwrap();
+    let cns = |args: &[&str]| {
+        let mut command = unpacked.command(&unpacked.dir.join("cns/cns"), None);
+        command.args([
+            "build",
+            "--native",
+            "--for",
+            "android-arm64",
+            "--libraries",
+            "libs",
+        ]);
+        let output = command.args(args).current_dir(&project).output().unwrap();
+        let text = |bytes| String::from_utf8(bytes).unwrap();
+        (
+            output.status.code(),
+            text(output.stdout),
+            text(output.stderr),
+        )
+    };
+
+    // SDL is only in an app.
+    write("");
+    let (code, _, err) = cns(&[]);
+    assert_eq!(code, Some(1), "{err}");
+    let help = "it is in every app, and only there; `[app]` in `common.toml` makes one out of this program";
+    assert!(err.contains(help), "{err}");
+
+    // It has to be there before anything is compiled.
+    write(about);
+    let sdl = unpacked.dir.join("cns/systems/android/sdl");
+    let (code, _, err) = cns(&[]);
+    let says = format!(
+        "error: an app for Android needs SDL, which is not there: {}. ",
+        sdl.display()
+    );
+    assert_eq!(code, Some(2), "{err}");
+    assert!(
+        err.starts_with(&says) && err.contains("release/sdl.py"),
+        "{err}"
+    );
+    let key = unpacked.dir.join("settings/cns/android.pem");
+    assert!(unpacked.said().is_empty() && !key.exists());
+
+    std::fs::create_dir(&sdl).unwrap();
+    std::fs::write(sdl.join("libSDL3.so"), "SDL").unwrap();
+    std::fs::write(sdl.join("classes.dex"), "Java").unwrap();
+    let (code, out, err) = cns(&[]);
+    assert_eq!((code, err.as_str()), (Some(0), ""));
+    let says = format!(
+        "made a key for your apps: {}\nKeep a copy of it. ",
+        key.display()
+    );
+    assert!(
+        out.starts_with(&says) && out.ends_with(".\nwrote shapes.apk\n"),
+        "{out}"
+    );
+    let wanted = [
+        "AndroidManifest.xml",
+        "classes.dex",
+        "resources.arsc",
+        "res/icon.png",
+        "res/banner.png",
+        "lib/arm64-v8a/libmain.so",
+        "lib/arm64-v8a/libSDL3.so",
+        "lib/arm64-v8a/libnumber.so",
+    ];
+    let app = std::fs::read(project.join("shapes.apk")).unwrap();
+    assert_eq!(files_in(&app), wanted);
+    assert!(app.windows(12).any(|part| part == b"the program\n"));
+
+    // The program is a library, which has SDL and the other one next to it.
+    let said = unpacked.said();
+    let link = said.last().unwrap();
+    for part in [
+        " -shared -Wl,-soname,libmain.so ",
+        "/app.map ",
+        "/systems/android/sdl/libSDL3.so -llog",
+        " -Wl,-z,max-page-size=16384 ",
+        " -l:libnumber.so ",
+    ] {
+        assert!(link.contains(part), "{part}: {link}");
+    }
+    assert!(
+        !link.contains(" -pie") && !link.contains("-rpath"),
+        "{link}"
+    );
+    let compiled: Vec<_> = said.iter().filter(|line| line.contains(" -c ")).collect();
+    assert!(
+        compiled.iter().any(|line| line.contains("cns_app.c")),
+        "{said:?}"
+    );
+    assert!(
+        compiled.iter().all(|line| line.contains(" -fPIC ")),
+        "{said:?}"
+    );
+
+    // The next one has the same key, and nobody has to be told.
+    let (kept, was) = (
+        std::fs::read(&key).unwrap(),
+        std::fs::metadata(&key).unwrap(),
+    );
+    let found = cns(&["-o", "other.apk"]);
+    assert_eq!(
+        found,
+        (Some(0), "wrote other.apk\n".to_string(), String::new())
+    );
+    assert_eq!(std::fs::read(&key).unwrap(), kept);
+    assert_eq!(was.permissions().mode() & 0o777, 0o600);
+
+    // A key that cannot be read is not replaced, as others have apps that it has signed. Nobody has to wait to hear of that.
+    std::fs::write(&key, "?").unwrap();
+    unpacked.said();
+    let (code, _, err) = cns(&[]);
+    assert_eq!(code, Some(2));
+    assert!(err.contains("is no key that signs apps"), "{err}");
+    assert_eq!(std::fs::read(&key).unwrap(), b"?");
+    assert!(unpacked.said().is_empty());
+
+    // Somebody hears of a new key, even if there is no place for the app.
+    std::fs::remove_file(&key).unwrap();
+    let (code, out, err) = cns(&["-o", "nowhere/shapes.apk"]);
+    assert_eq!(code, Some(2));
+    assert!(
+        err.starts_with("error: cannot write nowhere/shapes.apk: "),
+        "{err}"
+    );
+    assert!(out.starts_with(&says) && !out.contains("wrote"), "{out}");
+    let (code, _, err) = cns(&["-o", "src"]);
+    let says = "error: src is a folder; name another file with -o\n";
+    assert_eq!((code, err.as_str()), (Some(2), says));
 }
 
 #[test]

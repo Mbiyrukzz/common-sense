@@ -268,9 +268,16 @@ impl Emitter<'_, '_> {
                 );
             }
             line!(self.out, "    cns_me->in_c++;");
-            match result {
-                Some(_) => line!(self.out, "    {ty}r = c_{name}({args});"),
-                None => line!(self.out, "    c_{name}({args});"),
+            let given = result.map(|_| format!("{ty}r = "));
+            let given = given.unwrap_or_default();
+            // Without tasks of its own, a program never needs this.
+            if self.file.all.has_tasks && self.file.all.has_stacks {
+                self.call_for_java(call, &ty, &args);
+                line!(self.out, "#else");
+                line!(self.out, "    {given}c_{name}({args});");
+                line!(self.out, "#endif");
+            } else {
+                line!(self.out, "    {given}c_{name}({args});");
             }
             line!(self.out, "    cns_me->in_c--;");
         }
@@ -279,6 +286,48 @@ impl Emitter<'_, '_> {
         }
         if let Some(result) = result {
             self.receive_c(&result.form, "r", result.first);
+        }
+    }
+
+    /// The same on another stack, see `cns_call_for_java` in `cns.h`. So the arguments and the result, which has the type `ty`, are in a
+    /// struct.
+    fn call_for_java(&mut self, call: &InC, ty: &str, args: &str) {
+        let name = &self.name;
+        let constants = &mut self.file.constants;
+        line!(constants, "#ifdef CNS_JAVA");
+        line!(constants, "typedef struct {{");
+        for (i, arg) in call.args.iter().enumerate() {
+            let ty = match arg.changes {
+                true => "void *".to_string(),
+                false => declared(&arg.value.form),
+            };
+            line!(constants, "    {ty}x{i};");
+        }
+        if call.result.is_some() {
+            line!(constants, "    {ty}r;");
+        }
+        line!(constants, "}} cns_v_{name};");
+        line!(constants, "static void cns_j_{name}(void *at) {{");
+        line!(constants, "    cns_v_{name} *values = at;");
+        let given: Vec<String> = (0..call.args.len())
+            .map(|i| format!("values->x{i}"))
+            .collect();
+        let to = if call.result.is_some() {
+            "values->r = "
+        } else {
+            ""
+        };
+        line!(constants, "    {to}c_{name}({});", given.join(", "));
+        line!(constants, "}}");
+        line!(constants, "#endif");
+        line!(self.out, "#ifdef CNS_JAVA");
+        line!(self.out, "    cns_v_{name} values = {{{args}}};");
+        line!(
+            self.out,
+            "    cns_call_for_java(cns_me, cns_j_{name}, &values);"
+        );
+        if call.result.is_some() {
+            line!(self.out, "    {ty}r = values.r;");
         }
     }
 

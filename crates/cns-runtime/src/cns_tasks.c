@@ -546,6 +546,56 @@ static void *cns_prepare_stack(char *top, void (*start)(void)) {
 
 #endif
 
+#ifndef CNS_BARE
+/* Calls this on the stack that begins at `top`, and then goes on with the current one. */
+void cns_call_on(void (*call)(void *), void *values, char *top);
+
+#ifdef __x86_64__
+__asm__(".text\n" CNS_FUNCTION("cns_call_on")
+        "    .cfi_startproc\n"
+        "    pushq %rbp\n"
+        "    .cfi_def_cfa_offset 16\n"
+        "    .cfi_offset %rbp, -16\n"
+        "    movq %rsp, %rbp\n"
+        "    .cfi_def_cfa_register %rbp\n"
+        "    movq %rdi, %rax\n"
+        "    movq %rsi, %rdi\n"
+        "    movq %rdx, %rsp\n"
+        "    call *%rax\n"
+        "    movq %rbp, %rsp\n"
+        "    popq %rbp\n"
+        "    .cfi_def_cfa %rsp, 8\n"
+        "    ret\n"
+        "    .cfi_endproc\n");
+#else
+__asm__(".text\n"
+        ".p2align 2\n" CNS_FUNCTION("cns_call_on")
+        "    .cfi_startproc\n"
+        "    stp x29, x30, [sp, #-16]!\n"
+        "    mov x29, sp\n"
+        "    .cfi_def_cfa x29, 16\n"
+        "    .cfi_offset x30, -8\n"
+        "    .cfi_offset x29, -16\n"
+        "    mov x9, x0\n"
+        "    mov x0, x1\n"
+        "    mov sp, x2\n"
+        "    blr x9\n"
+        "    mov sp, x29\n"
+        "    ldp x29, x30, [sp], #16\n"
+        "    ret\n"
+        "    .cfi_endproc\n");
+#endif
+
+void cns_call_for_java(cns_here *me, void (*call)(void *), void *values) {
+    /* `main` is on that stack anyway, and so is a function that C has called back. */
+    if (me == &cns_main.here || me->in_c > 1) return call(values);
+    char *limit = me->limit;
+    me->limit = cns_end - CNS_STACK_FOR_C + cns_reserve;
+    cns_call_on(call, values, (char *)((uintptr_t)cns_end & ~(uintptr_t)15));
+    me->limit = limit;
+}
+#endif
+
 /* What GCC can use to look for places that two threads use without a lock. It has to know about stacks. */
 #ifdef __SANITIZE_THREAD__
 void *__tsan_get_current_fiber(void);

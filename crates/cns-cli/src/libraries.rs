@@ -141,6 +141,10 @@ impl Folder {
     }
 }
 
+/// SDL has a part in Java, which a program that is no app cannot have.
+const ONLY_IN_APPS: &str =
+    "it is in every app, and only there; `[app]` in `common.toml` makes one out of this program";
+
 /// Whoever has a library for Android has it for several processors.
 const OTHER_FOR_ANDROID: &str = "whoever makes this library may have one for Android too, in a folder with the name `arm64-v8a`";
 
@@ -200,6 +204,7 @@ pub fn find(
         }
         if let Some(system) = compiler.system {
             match find_for(system, library, compiler, folder) {
+                Ok(Found::InApp) => {}
                 Ok(Found::Arg(arg)) => found.args.push(arg),
                 // One for macOS says its own name.
                 Ok(Found::File(path)) if !system.is_like_linux() => {
@@ -256,6 +261,8 @@ enum Found {
     /// The compiler knows it by this.
     Arg(String),
     File(PathBuf),
+    /// Every app has it, see `native::build_app`.
+    InApp,
 }
 
 /// Finds a library in JavaScript. One in this folder comes before one that `cns` has.
@@ -349,6 +356,9 @@ fn find_for(
     } else {
         &OF_C[..4]
     };
+    if name == "SDL3" && compiler.is_app {
+        return Ok(Found::InApp);
+    }
     let is_of_c = of_c.contains(&name.as_str());
     // Zig would say that it knows what this computer has.
     let is_known = match compiler.is_zig() {
@@ -378,6 +388,7 @@ fn find_for(
                 false => format!("lib{name}.1.dylib"),
             };
             mistake(message, neither(name, compiler)).help(match system.is_android() {
+                true if name == "SDL3" => ONLY_IN_APPS.to_string(),
                 true => OTHER_FOR_ANDROID.to_string(),
                 false => format!(
                     "its name can also have a version in it, as in `{example}`, and it has to be for {wanted}"
@@ -394,6 +405,7 @@ fn find_for(
                 Some(folder) => {
                     format!("this computer has one: `--libraries {}`", folder.display())
                 }
+                None if system.is_android() && name == "SDL3" => ONLY_IN_APPS.to_string(),
                 None if system.is_android() => {
                     format!("{OTHER_FOR_ANDROID}; name that, as in `--libraries sdl/arm64-v8a`")
                 }

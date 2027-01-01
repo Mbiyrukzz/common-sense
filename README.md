@@ -59,7 +59,7 @@ requests and keeps its data in a database. `examples/shop` uses the packages in 
 `examples/receipts`, and allows the second one to use files.
 
 `examples/blocks` is a game in a window. It needs a C compiler and SDL 3, and starts with `cns run --native` in its folder. Its rules are tested
-without both. With `cns build --native --for web`, it is a page that one can also play on a phone. `examples/tiny` is a small kernel, which starts the computer itself. `cns run --native` opens it in QEMU, and it answers
+without both. With `cns build --native --for web`, it is a page that one can also play on a phone, and with `--for android-arm64` an app. `examples/tiny` is a small kernel, which starts the computer itself. `cns run --native` opens it in QEMU, and it answers
 the keyboard while two programs take turns.
 
 Three of the projects in `examples` have more than 500 lines: `site` makes a website out of Markdown
@@ -149,6 +149,7 @@ What [programs for other systems](docs/other-systems.md) need is in an archive o
 rustup target add x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu aarch64-apple-darwin aarch64-linux-android wasm32-unknown-unknown
 export ZIG=$(release/zig.sh)
 python3 release/android.py
+python3 release/sdl.py
 release/system.sh
 sh release/systems.sh
 sh release/build.sh
