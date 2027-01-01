@@ -3024,6 +3024,7 @@ Without `--for`, a program is for this computer. It may not start on another one
 | `linux-x86_64` | Linux with a processor by Intel or AMD |
 | `linux-arm64` | Linux with an ARM processor and a system of 64 bits, such as a Raspberry Pi from version 3 on |
 | `macos-arm64` | macOS from version 11 on, with a processor by Apple, which new Macs have since the end of 2020 |
+| `android-arm64` | [Android](#on-android) from version 10 on, with a system of 64 bits, but still without a window |
 | `web` | [browsers](#in-a-browser), as a page |
 
 Those for Linux need version 2.28 of the C library glibc or a newer one, which every usual Linux since the end of 2018 has. `ldd --version` shows it. Alpine has another C library, so they do
@@ -3033,8 +3034,8 @@ If somebody loads a program for macOS with a browser, they have to allow it unde
 
 - **It needs [Zig](https://ziglang.org/download),** whose `zig cc` is a C compiler for all of these systems. `cns` was tried with version 0.17.1. It is found if `zig` starts it. The first program for each
   system takes about half a minute longer, as Zig prepares the C library then.
-- **It needs a file for the system,** such as `systems/linux-arm64.a.gz` next to `cns`. Those for all systems are in one more archive, `cns-...-systems.tar.gz`, which is where `cns` comes from. It has to be from exactly the same version. If the file is missing,
-  the error has the command that unpacks the archive. If you have built `cns` yourself, `release/system.sh linux-arm64` makes the file.
+- **It needs a file for the system,** such as `systems/linux-arm64.a.gz` next to `cns`, and for Android also the folder `systems/android`. Those for all systems are in one more archive, `cns-...-systems.tar.gz`, which is where `cns` comes from. It has to be from exactly the same version. If the file is missing,
+  the error has the command that unpacks the archive. If you have built `cns` yourself, `release/system.sh linux-arm64` makes the file, and `python3 release/android.py` loads the folder.
 - If `CC` names another compiler, `cns` takes that, such as `CC=aarch64-linux-gnu-gcc`. It is an error if that makes programs for something else. Which Linux they need is up to this compiler.
 - It cannot be used with `cns run`, or for a [program without a system](#programs-without-a-system).
 
@@ -3046,10 +3047,33 @@ $ cns build --native --for linux-arm64 --libraries sdl/arm64 game.cns
 
 - **The folder has files such as `libSDL3.so.0`,** as they are on a computer with that system. There, `/sbin/ldconfig -p` shows where they are. If one is only a link, copy the file that it leads to.
   If this computer has that system too, its own folder is fine, as in `--libraries /lib64`. For macOS, the files have names such as `libSDL3.0.dylib`, and Homebrew has them in `/opt/homebrew/lib`.
+  For Android, they only come from whoever makes the library, mostly in a folder with the name `arm64-v8a`.
 - If a library is missing, or is for something else, an error names it and says what it is for. `"c"`, `"m"` and [C files](#calls-to-c) of the project need no folder.
 - **For `web`, the folder has files [in JavaScript](#libraries-in-javascript),** such as `SDL3.js`. That one comes with `cns`, so a game mostly needs no folder there.
 - **The library also has to be there where the program runs:** installed, or in a folder that the variable `LD_LIBRARY_PATH` names. It can need a newer Linux than the program does. Only one such as `libSDL3.a` becomes
   a part of the program. On macOS, the library says itself where programs look for it. For one by Homebrew, that is a folder in `/opt/homebrew`.
+
+### On Android
+
+```
+$ cns build --native --for android-arm64 hello.cns
+wrote hello
+```
+
+This is a program without a window, for trying things out on a phone, a tablet or a TV. An app that one can install does not come out of it yet. Google's `adb` puts the program on the phone and starts it, once "USB debugging" is on in the
+[settings for developers](https://developer.android.com/studio/debug/dev-options):
+
+```
+$ adb push hello /data/local/tmp
+$ adb shell /data/local/tmp/hello
+```
+
+Tasks, files, databases and HTTP do the same there as on Linux. Only this is different:
+
+- **A program can write into few folders.** With `adb`, `/data/local/tmp` is one of them. So go there first, as in `adb shell "cd /data/local/tmp && ./hello"`, if the program names its files without a folder.
+- **For HTTPS, it trusts what the phone trusts,** except for certificates that somebody has added in the settings.
+- **The libraries `"c"`, `"m"`, `"dl"` and `"log"` need no folder.** The last one is only on Android: its `__android_log_write` writes into the log, which `adb logcat` shows. Some phones only keep errors, which have level 6.
+- `CC` can name the compiler in Google's [NDK](https://developer.android.com/ndk/downloads), such as `CC=aarch64-linux-android29-clang`. Then `cns` needs neither Zig nor the folder. Nobody has tried this with the real one yet.
 
 ### In a browser
 

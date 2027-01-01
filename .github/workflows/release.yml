@@ -48,6 +48,7 @@ jobs:
         run: |
           ZIG=$(release/zig.sh)
           export ZIG
+          python3 release/android.py
           release/system.sh
           sh release/systems.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

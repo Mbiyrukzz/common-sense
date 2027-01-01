@@ -4,7 +4,8 @@
 # Cargo has built.
 #
 # This needs Zig, as `zig` or what `ZIG` names, which `release/zig.sh` can load, and Rust for that system, as with
-# `rustup target add aarch64-unknown-linux-gnu`. It takes about two minutes for each.
+# `rustup target add aarch64-unknown-linux-gnu`. For Android, `python3 release/android.py` has to load some files by Google first.
+# It takes about two minutes for each.
 set -eu
 cd "$(dirname "$0")/.."
 exec cargo run --locked --quiet -p cns-library -- "$@"

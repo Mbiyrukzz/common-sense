@@ -120,7 +120,7 @@ impl Wire {
         let ask = ask.with_retries(TRIES);
         socket.set_tcp_keepalive(&ask)?;
         // The same for what was sent, and never arrived. Otherwise, that takes a quarter of an hour.
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "android"))]
         socket.set_tcp_user_timeout(Some(ASK + ASK_AGAIN * TRIES))?;
         Ok(Wire {
             stream,

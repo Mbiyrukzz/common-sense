@@ -112,8 +112,11 @@ impl Unpacked {
         packed.finish().unwrap();
     }
 
-    /// Libraries that fit, for all systems.
+    /// Libraries that fit, for all systems, and what Android needs besides.
     fn put_all(&self) {
+        let parts = self.dir.join("cns/systems/android/lib");
+        std::fs::create_dir_all(&parts).unwrap();
+        std::fs::write(parts.join("libc.so"), "by Google").unwrap();
         let library = self.library();
         SYSTEMS
             .iter()
@@ -127,17 +130,21 @@ impl Unpacked {
     }
 
     /// A Zig that writes down what it was told, and leaves out what GCC does not know. Like the real one for macOS, it
-    /// empties a file if one asks for its version in the wrong way.
+    /// empties a file if one asks for its version in the wrong way. For Android, it needs a file that says where all is.
     fn put_zig(&self) {
         let log = self.dir.join("said");
         let script = r#"[ "$1" != version ] || exec echo 0.17.1
 echo "$*" >> LOG
-case "$*" in *--version*) : > a.o ;; esac
+case "$*" in
+    *--version*) : > a.o ;;
+    *-android.*) grep -q '^crt_dir=/.*/cns/systems/android/lib$' "$ZIG_LIBC" || exit 1 ;;
+esac
 shift
 for arg; do
     shift
     case $arg in
-        -mcpu=*|-lunwind|-target|*-linux-gnu.*|*-macos.*) ;;
+        -mcpu=*|-lunwind|-target|*-linux-gnu.*|*-macos.*|*-linux-android.*) ;;
+        -dynamic|*/systems/android/lib*) ;;
         -Wl,-dead_strip*|-F*|-framework|CoreFoundation|Security) ;;
         *) set -- "$@" "$arg" ;;
     esac
@@ -243,9 +250,14 @@ fn zig_makes_programs_for_each_system() {
         let start = format!("cc -mcpu=baseline -target {} ", system.zig);
         assert!(said.iter().all(|line| line.starts_with(&start)), "{said:?}");
         let link = said.last().unwrap();
-        let options = match system.is_linux() {
-            true => &[" -Wl,--gc-sections "][..],
-            false => &[" -Wl,-dead_strip ", " -framework Security "],
+        let options = match system.name {
+            "macos-arm64" => &[" -Wl,-dead_strip ", " -framework Security "][..],
+            "android-arm64" => &[
+                " -pie ",
+                " -Wl,-z,max-page-size=16384 ",
+                "/lib/libunwind.a ",
+            ],
+            _ => &[" -Wl,--gc-sections ", " -lunwind"],
         };
         for option in options {
             assert!(link.contains(option), "{link}");
@@ -503,6 +515,131 @@ fn libraries_for_macos_have_other_names() {
     );
 }
 
+/// The start of a library for Linux or Android, and the note that only Android has.
+fn elf(processor: u8, note: &str) -> Vec<u8> {
+    let mut file = vec![0; 64 + 56];
+    file[..7].copy_from_slice(b"\x7fELF\x02\x01\x01");
+    // A library, its processor, where its only part is described, and in how many bytes.
+    for (at, byte) in [(16, 3), (18, processor), (32, 64), (54, 56), (56, 1)] {
+        file[at] = byte;
+    }
+    // A note, where it is, and its size.
+    for (at, byte) in [(64, 4), (72, 120), (96, note.len() as u8)] {
+        file[at] = byte;
+    }
+    file.extend(note.as_bytes());
+    file
+}
+
+/// These are files as on Linux, but no computer has them for itself.
+#[test]
+fn libraries_for_android_come_from_their_makers() {
+    let unpacked = Unpacked::new("android");
+    unpacked.put_all();
+    // Nothing here could link these.
+    unpacked.put_writer("echo");
+    let libs = unpacked.dir.join("libs");
+    std::fs::create_dir(&libs).unwrap();
+    let put = |file: &[u8]| std::fs::write(libs.join("libnumber.so"), file).unwrap();
+    let google = "\x08\0\0\0\x04\0\0\0\x01\0\0\0Android\0\x1d\0\0\0";
+    let help = "Help: whoever makes this library may have one for Android too, in a folder with the name `arm64-v8a`";
+
+    let without = ["--for", "android-arm64", "number.cns"];
+    let says = "it is not known where the library `number` for android-arm64 is";
+    let where_to = format!("{help}; name that, as in `--libraries sdl/arm64-v8a`");
+    unpacked.rejects(&without, says, &where_to);
+    let args = [
+        "--for",
+        "android-arm64",
+        "--libraries",
+        "libs",
+        "number.cns",
+    ];
+    unpacked.rejects(&args, "there is no library `number` in libs", help);
+    for (file, found) in [
+        (elf(183, ""), "linux-arm64"),
+        (elf(62, google), "Android with a processor by Intel or AMD"),
+    ] {
+        put(&file);
+        let says = format!("`libs/libnumber.so` is for {found}, and not for android-arm64");
+        unpacked.rejects(&args, &says, help);
+    }
+    put(&elf(183, google));
+    let args = [&["build", "--native"][..], &args].concat();
+    assert_eq!(unpacked.cns(&args, None), wrote("number"));
+
+    // The last one writes into the log of the phone. What only Linux has is no part of Android.
+    let calls = "extern \"LIBRARY\" {\n    fn abs(n: Int32) -> Int32\n}\n\nfn main() { print(\"${unsafe { abs(1) }}\") }\n";
+    for name in ["c", "m", "dl", "log"] {
+        std::fs::write(
+            unpacked.dir.join("of_c.cns"),
+            calls.replace("LIBRARY", name),
+        )
+        .unwrap();
+        let args = ["build", "--native", "--for", "android-arm64", "of_c.cns"];
+        assert_eq!(unpacked.cns(&args, None), wrote("of_c"));
+        let link = unpacked.said().pop().unwrap();
+        assert!(link.contains(&format!(" -l{name} ")), "{link}");
+    }
+    std::fs::write(
+        unpacked.dir.join("of_c.cns"),
+        calls.replace("LIBRARY", "rt"),
+    )
+    .unwrap();
+    let says = "it is not known where the library `rt` for android-arm64 is";
+    unpacked.rejects(&["--for", "android-arm64", "of_c.cns"], says, help);
+}
+
+/// Nobody has to have what Google makes, and then the other systems still work.
+#[test]
+fn what_android_needs_can_be_missing() {
+    let unpacked = Unpacked::new("no_android");
+    unpacked.put_all();
+    unpacked.put_zig();
+    let android = unpacked.dir.join("cns/systems/android");
+    std::fs::remove_dir_all(&android).unwrap();
+    let archive = concat!("cns-", env!("CARGO_PKG_VERSION"), "-systems.tar.gz");
+    let says = format!(
+        "programs for Android need headers and more by Google, which are not there: {}. It is in {archive}, which is where \
+         `cns` comes from. To unpack that: `tar -xzf {archive} -C \"{}\" --strip-components 1`. If you have built `cns` \
+         yourself, run `release/android.py`\n",
+        android.display(),
+        unpacked.dir.join("cns").display()
+    );
+    let args = ["--native", "--for", "android-arm64", "hello.cns"];
+    unpacked.fails(&args, None, &says);
+    let (this, _) = systems();
+    let args = ["build", "--native", "--for", this.name, "hello.cns"];
+    assert_eq!(unpacked.cns(&args, None), wrote("hello"));
+
+    // The compiler by Google has all that itself.
+    let args = ["--native", "--for", "android-arm64", "hello.cns"];
+    let says = format!(
+        "`cc` makes programs for {}, and not for android-arm64. Leave out `CC` to use Zig, or name the one by Google, such as \
+         `CC=aarch64-linux-android29-clang`\n",
+        this.name
+    );
+    unpacked.fails(&args, Some("cc"), &says);
+    let names =
+        "echo '#define __aarch64__ 1'; echo '#define __linux__ 1'; echo '#define __ANDROID__ 1'";
+    let script = "case \"$*\" in *-dM*) NAMES; exit ;; esac\necho \"$*\" >> said\nexec cc \"$@\"\n";
+    unpacked.script("google", &script.replace("NAMES", names));
+    unpacked.said();
+    let args = ["build", "--native", "--for", "android-arm64", "hello.cns"];
+    assert_eq!(unpacked.cns(&args, Some("google")), wrote("hello"));
+    assert_eq!(unpacked.run("hello"), "hello\n");
+    let said = unpacked.said();
+    let compiled: Vec<_> = said.iter().filter(|line| line.contains(" -c ")).collect();
+    assert_eq!(compiled.len(), 4, "{said:?}");
+    let is_movable = |line: &&String| line.contains(" -fPIC ");
+    assert!(compiled.iter().all(is_movable), "{said:?}");
+    let link = said.last().unwrap();
+    assert!(
+        link.contains(" -pie ") && !link.contains("-dynamic"),
+        "{link}"
+    );
+}
+
 #[test]
 fn what_can_be_missing_or_wrong() {
     let unpacked = Unpacked::new("wrong");
@@ -510,7 +647,7 @@ fn what_can_be_missing_or_wrong() {
     let hello = ["--native", "--for", other.name, "hello.cns"];
 
     let args = ["--native", "--for", "linux-riscv64", "hello.cns"];
-    let says = "programs cannot be made for `linux-riscv64`, only for one of these: linux-x86_64, linux-arm64, macos-arm64, web";
+    let says = "programs cannot be made for `linux-riscv64`, only for one of these: linux-x86_64, linux-arm64, macos-arm64, android-arm64, web";
     unpacked.fails(&args, None, says);
     let args = ["--for", other.name, "hello.cns"];
     unpacked.fails(&args, None, "--for is for --native");

@@ -6,7 +6,7 @@ use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::{env, fs};
 
-use cns_library::{SYSTEMS, System};
+use cns_library::{ANDROID, SYSTEMS, System};
 use flate2::read::GzDecoder;
 
 /// The functions that are in Rust, as an object file or a library.
@@ -38,14 +38,34 @@ fn folder() -> Result<PathBuf, String> {
     Ok(cns.parent().unwrap_or(Path::new("/")).to_path_buf())
 }
 
+/// Where to get what is missing. `script` is for those who have built `cns` themselves.
+fn again(folder: &Path, script: &str) -> String {
+    let archive = concat!("cns-", env!("CARGO_PKG_VERSION"), "-systems.tar.gz");
+    format!(
+        "It is in {archive}, which is where `cns` comes from. To unpack that: \
+         `tar -xzf {archive} -C \"{}\" --strip-components 1`. If you have built `cns` yourself, run `{script}`",
+        folder.display()
+    )
+}
+
+/// The folder with what Zig does not have for Android.
+pub fn android() -> Result<PathBuf, String> {
+    let folder = folder()?;
+    let android = folder.join("systems").join(ANDROID);
+    // This is what every program needs of it.
+    match android.join("lib/libc.so").is_file() {
+        true => Ok(android),
+        false => Err(format!(
+            "programs for Android need headers and more by Google, which are not there: {}. {}",
+            android.display(),
+            again(&folder, "release/android.py")
+        )),
+    }
+}
+
 fn read(system: &System, folder: &Path) -> Result<Vec<u8>, String> {
     let (name, path) = (system.name, folder.join("systems").join(system.file()));
-    let archive = concat!("cns-", env!("CARGO_PKG_VERSION"), "-systems.tar.gz");
-    let again = format!(
-        "It is in {archive}, which is where `cns` comes from. To unpack that: \
-         `tar -xzf {archive} -C \"{}\" --strip-components 1`. If you have built `cns` yourself, run `release/system.sh {name}`",
-        folder.display()
-    );
+    let again = again(folder, &format!("release/system.sh {name}"));
     let packed = fs::read(&path).map_err(|error| match error.kind() {
         ErrorKind::NotFound => format!(
             "programs for {name} need a library that is not there: {}. {again}",

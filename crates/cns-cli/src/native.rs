@@ -78,6 +78,14 @@ const LINK_WITHOUT_SYSTEM: &[&str] = &[
     "-Wl,--build-id=none",
 ];
 
+/// How to put a program for Android together. It has to work anywhere in memory, and so does all of its C. Newer phones have pages of
+/// memory with 16 KB, and those of all others are smaller.
+const LINK_FOR_ANDROID: &[&str] = &["-fPIE", "-pie", "-Wl,-z,max-page-size=16384"];
+
+/// What Android's own compiler adds by itself. The first one ends the calls of a task after an error, and the second one has
+/// calculations that a processor may not know.
+const PARTS_OF_ANDROID: [&str; 2] = ["libunwind.a", "libclang_rt.builtins-aarch64-android.a"];
+
 /// How to put a program for a browser together. It has no `main`, as others call it, which Zig knows as a reactor. Zig puts the
 /// stack in front of everything else, so using too much of it would never change something. C gets half of these 4 MB, and
 /// the browser has most of the calls somewhere else.
@@ -563,6 +571,34 @@ pub struct Compiler {
     pub has_system: bool,
     /// The one that the program is for, if somebody has named it. Then nothing on this computer belongs to it.
     pub system: Option<&'static System>,
+    /// For Zig, if that is Android.
+    android: Option<Android>,
+}
+
+/// The headers and all else that Zig does not have for Android.
+struct Android {
+    folder: PathBuf,
+    /// Tells Zig where they are. This has whole paths in it, so it is only made when somebody needs it.
+    for_zig: PathBuf,
+    /// Removes that at the end. Several threads compile at once, and none of them needs this.
+    _temporary: Mutex<TemporaryFolder>,
+}
+
+impl Android {
+    fn open() -> Result<Self, String> {
+        let folder = systems::android()?;
+        let temporary = TemporaryFolder::new(false);
+        let written = temporary.new_path().and_then(|path| {
+            fs::write(&path, cns_library::android_for_zig(&folder))?;
+            Ok(path)
+        });
+        let for_zig = written.map_err(|error| format!("cannot make a temporary file: {error}"))?;
+        Ok(Android {
+            folder,
+            for_zig,
+            _temporary: Mutex::new(temporary),
+        })
+    }
 }
 
 impl Compiler {
@@ -587,6 +623,7 @@ impl Compiler {
             args: words.map(str::to_string).collect(),
             has_system,
             system,
+            android: None,
         };
         if !has_system && compiler.is_zig() {
             return Err(
@@ -617,6 +654,9 @@ impl Compiler {
             } else {
                 compiler.has_to_be_for(system)?;
             }
+            if compiler.is_zig() && system.is_android() {
+                compiler.android = Some(Android::open()?);
+            }
         }
         Ok(compiler)
     }
@@ -638,6 +678,7 @@ impl Compiler {
         let processor = processors.iter().find(|(name, _)| has(name));
         let found = match processor {
             None if has("__wasm32__") => WEB.name.to_string(),
+            Some((_, processor)) if has("__ANDROID__") => format!("android-{processor}"),
             Some((_, processor)) if has("__linux__") => format!("linux-{processor}"),
             Some((_, processor)) if has("__APPLE__") => format!("macos-{processor}"),
             _ => "another system".to_string(),
@@ -647,6 +688,8 @@ impl Compiler {
         if system.is_linux() {
             let example = system.rust.replace("-unknown", "");
             instead += &format!(", or name another one, such as `CC={example}-gcc`");
+        } else if system.is_android() {
+            instead += ", or name the one by Google, such as `CC=aarch64-linux-android29-clang`";
         }
         if found != wanted {
             return Err(format!(
@@ -667,10 +710,10 @@ impl Compiler {
         name == Some("zig".as_ref()) && self.args.first().is_some_and(|arg| arg == "cc")
     }
 
-    /// Whether the program is for Linux.
-    pub fn is_for_linux(&self) -> bool {
+    /// Whether programs and libraries for this system are files as on Linux.
+    pub fn is_like_linux(&self) -> bool {
         match self.system {
-            Some(system) => system.is_linux(),
+            Some(system) => system.is_like_linux(),
             None => cfg!(target_os = "linux"),
         }
     }
@@ -689,12 +732,18 @@ impl Compiler {
             // An error always ends all of such a program, and there is no debugger that could read its lines.
             options.retain(|option| !["-fexceptions", "-g1"].contains(option));
         }
+        if self.system.is_some_and(System::is_android) {
+            options.push("-fPIC");
+        }
         options
     }
 
     pub fn command(&self) -> Command {
         let mut command = Command::new(&self.program);
         command.args(&self.args);
+        if let Some(android) = &self.android {
+            command.env("ZIG_LIBC", &android.for_zig);
+        }
         command
     }
 
@@ -762,8 +811,11 @@ impl Compiler {
         // not have to contain that.
         if self.is_for_web() {
             command.args(LINK_FOR_WEB);
-        } else if self.is_for_linux() {
+        } else if self.is_like_linux() {
             command.arg("-Wl,--gc-sections");
+            if self.system.is_some_and(System::is_android) {
+                command.args(LINK_FOR_ANDROID);
+            }
         } else {
             command.args(["-Wl,-dead_strip", "-Wl,-dead_strip_dylibs"]);
             for (name, functions) in FRAMEWORKS {
@@ -789,7 +841,13 @@ impl Compiler {
         if self.has_system {
             command.arg("-lm");
         }
-        if self.is_zig() && !self.is_for_web() {
+        if let Some(android) = &self.android {
+            let parts = android.folder.join("lib");
+            // Without the first one, Zig would look for a C library that becomes a part of the program.
+            command.arg("-dynamic");
+            command.arg(format!("-L{}", parts.display()));
+            command.args(PARTS_OF_ANDROID.map(|part| parts.join(part)));
+        } else if self.is_zig() && !self.is_for_web() {
             // This is what ends the calls of a task after an error. Others add it by themselves.
             command.arg("-lunwind");
         }

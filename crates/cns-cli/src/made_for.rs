@@ -16,6 +16,10 @@ const ARCHIVE: &[u8] = b"!<arch>\n";
 /// Gives nothing for a file that is no library.
 pub fn system(file: &[u8], wanted: &str) -> Option<&'static str> {
     let all: Vec<_> = parts(file).into_iter().filter_map(system_of_part).collect();
+    // What is only compiled, and not put together, looks the same for Linux and for Android.
+    if file.starts_with(ARCHIVE) && wanted == "android-arm64" && all == ["linux-arm64"] {
+        return Some("android-arm64");
+    }
     let is_wanted = all.iter().find(|system| **system == wanted);
     is_wanted.or(all.first()).copied()
 }
@@ -78,6 +82,12 @@ fn system_of_one(file: &[u8]) -> Option<&'static str> {
         (2, 183) => "linux-arm64",
         _ => return Some("another processor"),
     };
+    if is_for_android(file).unwrap_or(false) {
+        return Some(match system {
+            "linux-arm64" => "android-arm64",
+            _ => "Android with a processor by Intel or AMD",
+        });
+    }
     let needs = needs(file).unwrap_or_default();
     let is_other = |name: &&[u8]| name.starts_with(b"libc.") && *name != b"libc.so.6";
     match needs.iter().any(is_other) {
@@ -108,20 +118,34 @@ fn system_of_apple(file: &[u8]) -> Option<&'static str> {
     Some(mac)
 }
 
-/// The names of the libraries that this one needs itself.
-fn needs(file: &[u8]) -> Option<Vec<&[u8]>> {
+/// Whether there is a note that says so. Everything that is put together with the parts by Google has one.
+fn is_for_android(file: &[u8]) -> Option<bool> {
+    let name = b"Android\0";
+    let mut notes = parts_of_one(file)?.into_iter().filter(|part| part.0 == 4);
+    Some(notes.any(|(_, at, _, size)| {
+        let note = at.checked_add(size).and_then(|end| file.get(at..end));
+        note.is_some_and(|note| note.windows(name.len()).any(|part| part == name))
+    }))
+}
+
+/// The parts of a file for Linux. About each: what it is, where it is there and later in memory, and its size.
+fn parts_of_one(file: &[u8]) -> Option<Vec<(usize, usize, usize, usize)>> {
     let (start, size, count) = (
         number(file, 32, 8)?,
         number(file, 54, 2)?,
         number(file, 56, 2)?,
     );
-    // For each part of the file: what it is, where it is there and later in memory, and its size.
     let part = |i: usize| {
         let start = start.checked_add(i * size)?;
         let field = |at: usize| number(file, start.checked_add(at)?, 8);
         Some((number(file, start, 4)?, field(8)?, field(16)?, field(32)?))
     };
-    let parts: Vec<_> = (0..count).map_while(part).collect();
+    Some((0..count).map_while(part).collect())
+}
+
+/// The names of the libraries that this one needs itself.
+fn needs(file: &[u8]) -> Option<Vec<&[u8]>> {
+    let parts = parts_of_one(file)?;
     // One of them is a table for whoever starts the program. Each line is a kind and a value, and the last kind is 0.
     let (_, table, ..) = parts.iter().find(|(kind, ..)| *kind == 2)?;
     let table = file.get(*table..)?.as_chunks::<16>().0.iter();
@@ -200,6 +224,23 @@ mod tests {
         [file, table, names].concat()
     }
 
+    /// The same with a note by Google in the place of its first part.
+    fn android(processor: u8) -> Vec<u8> {
+        let mut file = library(2, processor, &["libc.so", "libdl.so"]);
+        let at = file.len();
+        let note = [
+            &[8, 0, 0, 0, 4, 0, 0, 0, 1, 0, 0, 0][..],
+            b"Android\0",
+            &[29, 0, 0, 0],
+        ]
+        .concat();
+        file.extend(&note);
+        file[64] = 4;
+        file[72..80].copy_from_slice(&eight(at));
+        file[96..104].copy_from_slice(&eight(note.len()));
+        file
+    }
+
     /// One for a system by Apple as small as possible. Each of the parts is a kind and what stands in it.
     fn apple(processor: u32, parts: &[(u32, u32)]) -> Vec<u8> {
         let count = parts.len() as u32;
@@ -262,6 +303,20 @@ mod tests {
         for text in ["", "INPUT(libSDL3.so.0)\n", "\x7fEL"] {
             assert_eq!(what(text.as_bytes()), None);
         }
+    }
+
+    #[test]
+    fn one_for_android_has_a_note() {
+        assert_eq!(what(&android(183)), Some("android-arm64"));
+        let intel = Some("Android with a processor by Intel or AMD");
+        assert_eq!(what(&android(62)), intel);
+        // A static library has none, so only the processor counts.
+        let library = archive(&[("a.o/", &library(2, 183, &[]))]);
+        assert_eq!(system(&library, "android-arm64"), Some("android-arm64"));
+        assert_eq!(system(&library, "linux-x86_64"), Some("linux-arm64"));
+        let mut cut = android(183);
+        cut.truncate(cut.len() - 5);
+        assert_ne!(what(&cut), Some("android-arm64"));
     }
 
     #[test]

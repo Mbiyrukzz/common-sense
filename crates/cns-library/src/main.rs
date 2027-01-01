@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::{env, io};
 
-use cns_library::{SYSTEMS, System, ZIG, run};
+use cns_library::{ANDROID, SYSTEMS, System, ZIG, run};
 
 fn main() -> ExitCode {
     let names: Vec<String> = env::args().skip(1).collect();
@@ -115,7 +115,18 @@ impl Tools {
 
         let cargo = env::var_os("CARGO").unwrap_or("cargo".into());
         let (mut command, library) = cns_library::compile(root, &cargo, &build, Some(system.rust));
-        let (cc, ar) = self.scripts(&build, system).map_err(cannot)?;
+        let android = system.is_android().then(|| folder.join(ANDROID));
+        if let Some(android) = &android
+            && !android.is_dir()
+        {
+            return Err(format!(
+                "{} is not there; release/android.py loads it",
+                android.display()
+            ));
+        }
+        let (cc, ar) = self
+            .scripts(&build, system, android.as_deref())
+            .map_err(cannot)?;
         let name = system.rust.replace('-', "_");
         command.arg("--locked");
         command.env(format!("CC_{name}"), cc);
@@ -150,15 +161,27 @@ impl Tools {
 
     /// The C compiler and `ar`, as the packages with C in them call these. They always name the system as Rust does, which
     /// Zig does not understand. If one is compiled without optimization, Zig would add checks that need a library.
-    fn scripts(&self, folder: &Path, system: &System) -> io::Result<(PathBuf, PathBuf)> {
-        let zig = format!(
-            "'{}'",
-            self.zig.display().to_string().replace('\'', r"'\''")
-        );
+    fn scripts(
+        &self,
+        folder: &Path,
+        system: &System,
+        android: Option<&Path>,
+    ) -> io::Result<(PathBuf, PathBuf)> {
+        let quoted = |path: &Path| {
+            let path = path.display().to_string();
+            format!("'{}'", path.replace('\'', r"'\''"))
+        };
+        let zig = quoted(&self.zig);
+        let mut before = String::new();
+        if let Some(android) = android {
+            let libc = folder.join("android.txt");
+            fs::write(&libc, cns_library::android_for_zig(android))?;
+            before = format!("ZIG_LIBC={}\nexport ZIG_LIBC\n", quoted(&libc));
+        }
         let cc = format!(
             "#!/bin/sh\n# With Zig {}.\nfor arg; do\n    shift\n    \
              case $arg in --target=*) ;; *) set -- \"$@\" \"$arg\" ;; esac\ndone\n\
-             exec {zig} cc -target {} {} -fno-sanitize=undefined \"$@\"\n",
+             {before}exec {zig} cc -target {} {} -fno-sanitize=undefined \"$@\"\n",
             self.zig_version,
             system.zig,
             system.processor()

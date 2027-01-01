@@ -23,6 +23,8 @@ This makes the same program as before, but for Linux with an ARM processor. The 
 | `linux-arm64` | Linux with an ARM processor: servers with ARM, the Raspberry Pi from version 3 on with a system of 64 bits |
 | `macos-arm64` | Macs since the end of 2020, once somebody has [tried it](#not-known-yet) |
 
+Since then, `web` and `android-arm64` have joined them, see [Windows, Android and TVs](windows-android-tv.md).
+
 - **Programs for Linux start on every one since 2018:** they need version 2.28 of the C library, or a newer one. That goes for `--for linux-x86_64` on Linux too. So this is how to build what is passed on to others.
 - **Without `--for`, all stays as it is.** The program is for this computer, and the C compiler of the system makes it.
 - **It needs Zig.** That is another language, but `zig cc` is also a C compiler that can build for all of these systems, and brings what each of them needs. It is one download of 57 MB. If it is missing, `cns` says so and how to install it.
@@ -61,6 +63,8 @@ cns-0.2.0-linux-x86_64/
     systems/linux-x86_64.a.gz      for Linux since 2018
     systems/linux-arm64.a.gz
     systems/macos-arm64.a.gz
+    systems/android-arm64.a.gz
+    systems/android/               what Zig does not have for Android: headers and more by Google
     systems/web.a.gz               for browsers
     systems/SDL3.js                only for those who want to change it, as `cns` has it inside
 ```
@@ -70,11 +74,11 @@ The library and the C of a program have to fit together exactly. So `cns` and ea
 The library inside of `cns` is smaller, as the linker of GCC has left out half of it. The one that comes with Rust, which knows all processors, did that too. But then it also left out the table that says how to end the calls of a task.
 Everything worked, until an error in one request ended the whole server. So these are libraries as the compiler makes them. What a program does not need is left out when it is linked, so programs are not larger.
 
-Whoever builds `cns` from source gets none of them, as that takes a compiler for each system. `release/system.sh linux-arm64` makes one, with Rust and Zig.
+Whoever builds `cns` from source gets none of them, as that takes a compiler for each system. `release/system.sh linux-arm64` makes one, with Rust and Zig. For Android, `release/android.py` first takes the folder out of a package by Google, and loads only 4 MB of it.
 
 **What was compiled is kept** as today, for each system apart.
 
-**Libraries of others** are only looked at, except for those [in JavaScript](language.md#libraries-in-javascript), which become a part of the page. `cns` reads in the file which system it is for, as its name does not say so. One for Android or Alpine is for another system too, as these have no glibc. The linker then looks for the
+**Libraries of others** are only looked at, except for those [in JavaScript](language.md#libraries-in-javascript), which become a part of the page. `cns` reads in the file which system it is for, as its name does not say so. One for Alpine is for another system too, as that has no glibc. One for Android has a note in it that says so. The linker then looks for the
 functions that the program calls, and writes the name of the library into the program. It does not look for what the library needs itself. That only has to be there when the program runs, and can come with a newer Linux.
 
 The linker gets this one file, and not the folder. So one can name a folder with everything of another computer, such as its `/usr/lib/aarch64-linux-gnu`. Otherwise, a linker could also take the C library from there, and the program would need a Linux that is as new.
@@ -132,7 +136,7 @@ These include the start of the program and what it prints, and the computer had 
 ## What comes after this
 
 - **Windows:** Zig can build for it. But our library does not work there yet, as it changes between tasks, reserves memory and finds out about errors in ways that only Linux and macOS have.
-- **Android:** its headers and libraries only come from Google, in a package of its own, which `CC` can name. What has to be added are the window, and how a program becomes an app.
+- **Android:** its headers and libraries only come from Google, in a package of its own. The few that a program needs are now with `cns`. What has to be added are the window, and how a program becomes an app.
 - **Browsers and TVs:** WebAssembly cannot change from one task to another by itself, so that needs another way.
 
 `--for`, the files for each system and the folder for libraries are made such that these only add names. [Windows, Android and TVs](windows-android-tv.md) has the plan for them, and says what is there.

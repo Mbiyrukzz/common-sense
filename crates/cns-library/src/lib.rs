@@ -16,7 +16,8 @@ pub struct System {
     pub name: &'static str,
     /// What Rust calls it.
     pub rust: &'static str,
-    /// What Zig calls it. At the end is the version that every program needs at least: of the C library for Linux, and of macOS.
+    /// What Zig calls it. At the end is the version that every program needs at least: of the C library for Linux, of macOS, and the
+    /// number that Android has for its own.
     pub zig: &'static str,
 }
 
@@ -29,8 +30,8 @@ pub const WEB: System = System {
 };
 
 /// All that `--for` knows. Version 2.28 of the C library is from August 2018, and macOS 11 is the first one for processors
-/// by Apple, from November 2020.
-pub const SYSTEMS: [System; 4] = [
+/// by Apple, from November 2020. Android calls its version 10 number 29, which is from September 2019.
+pub const SYSTEMS: [System; 5] = [
     System {
         name: "linux-x86_64",
         rust: "x86_64-unknown-linux-gnu",
@@ -46,6 +47,11 @@ pub const SYSTEMS: [System; 4] = [
         rust: "aarch64-apple-darwin",
         zig: "aarch64-macos.11.0",
     },
+    System {
+        name: "android-arm64",
+        rust: "aarch64-linux-android",
+        zig: "aarch64-linux-android.29",
+    },
     WEB,
 ];
 
@@ -54,6 +60,10 @@ pub const ZIG: &str = "0.17.1";
 
 /// Without this, Zig uses all that the processor of this computer can do, and a program would not start on an older one.
 pub const EVERY_PROCESSOR: &str = "-mcpu=baseline";
+
+/// The folder next to the libraries with what Zig does not have for Android: the headers of its C library, and what every program is
+/// put together with. All of it is by Google, and `release/android.py` loads it.
+pub const ANDROID: &str = "android";
 
 /// The first version of WebAssembly, which all browsers know. Both compilers call it by this name.
 const FIRST_VERSION: &str = "mvp";
@@ -65,6 +75,15 @@ impl System {
 
     pub fn is_linux(&self) -> bool {
         self.name.starts_with("linux-")
+    }
+
+    pub fn is_android(&self) -> bool {
+        self.name.starts_with("android-")
+    }
+
+    /// Whether programs and libraries are files as on Linux. Android has the same kernel, but a C library of its own.
+    pub fn is_like_linux(&self) -> bool {
+        self.is_linux() || self.is_android()
     }
 
     pub fn is_web(&self) -> bool {
@@ -82,7 +101,9 @@ impl System {
     /// Whether this computer has it.
     pub fn is_here(&self) -> bool {
         let is_same = self.rust.starts_with(std::env::consts::ARCH);
-        is_same && self.is_linux() == cfg!(target_os = "linux")
+        let is_mac = self.name.starts_with("macos-");
+        is_same
+            && (self.is_linux() && cfg!(target_os = "linux") || is_mac && cfg!(target_os = "macos"))
     }
 
     /// The name of its file in the folder `systems`.
@@ -94,6 +115,17 @@ impl System {
     pub fn end(&self, made_from: &str) -> String {
         format!("\ncns-library for {} from {made_from}\n", self.name)
     }
+}
+
+/// What Zig wants to know about a C library that it does not have. This is for a file, which the variable `ZIG_LIBC` names. `folder` is
+/// the one called [`ANDROID`], with its whole path.
+pub fn android_for_zig(folder: &Path) -> String {
+    let place = |name: &str| folder.join(name).display().to_string();
+    let (headers, parts) = (place("include"), place("lib"));
+    format!(
+        "include_dir={headers}\nsys_include_dir={headers}/aarch64-linux-android\ncrt_dir={parts}\nmsvc_lib_dir=\n\
+         kernel32_lib_dir=\ncc_dir={parts}\ndarwin_sdk_dir=\n"
+    )
 }
 
 /// The packages with the library in them.

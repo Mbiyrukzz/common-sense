@@ -118,7 +118,7 @@ in the same order. On several, `native_threads` runs random programs that have o
 more programs, with `native_tasks` more of those with tasks, and with `native_outside` more with requests and databases. An error in a
 request frees all that the request had, also if memory runs out anywhere in it. All tests of the real server, the client and real databases
 run a second time with native programs. `tests/arm/run.sh` does all of this for ARM, in an emulator. `tests/systems/run.sh` makes
-programs with `--for`, and runs them on a Linux from 2018, and as pages in Node. The programs in `tests/speed` are for measuring.
+programs with `--for`, and runs them on a Linux from 2018, with the C library of Android, and as pages in Node. The programs in `tests/speed` are for measuring.
 
 `tests/postgres/run.sh` starts a server with PostgreSQL and runs the tests that need one, and `tests/mysql/run.sh` does this with MySQL.
 Without them, `cargo test` leaves these tests out. Both also run the tests of simulated runs with a server: random programs give
@@ -133,7 +133,7 @@ The extension for VS Code has two tests in `editors/vscode`, after `npm ci`: `np
 and `node test/vscode/run.js ../../target/debug/cns` lets a real VS Code find and lose mistakes, format and run a test.
 
 GitHub runs all of this for each push, as `.github/workflows/tests.yml` says: on Linux with processors by Intel or AMD and by ARM, and with
-both servers. It also runs the pages. Whoever starts it by hand, under "Actions", also gets a try on macOS.
+both servers. It also runs the pages, and the programs for Android in an emulator. Whoever starts it by hand, under "Actions", also gets a try on macOS.
 
 ## Release
 
@@ -146,8 +146,9 @@ both servers. It also runs the pages. Whoever starts it by hand, under "Actions"
 What [programs for other systems](docs/other-systems.md) need is in an archive of its own, by `release/systems.sh`. That is the same for all computers, and only has to be made again if something in it has changed:
 
 ```
-rustup target add x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu aarch64-apple-darwin wasm32-unknown-unknown
+rustup target add x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu aarch64-apple-darwin aarch64-linux-android wasm32-unknown-unknown
 export ZIG=$(release/zig.sh)
+python3 release/android.py
 release/system.sh
 sh release/systems.sh
 sh release/build.sh

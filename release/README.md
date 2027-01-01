@@ -58,6 +58,7 @@ cns build --native --for linux-arm64
 | `linux-x86_64` | Linux since the end of 2018 with a processor by Intel or AMD |
 | `linux-arm64` | the same with an ARM processor with 64 bits, such as a Raspberry Pi |
 | `macos-arm64` | macOS from version 11 on, with a processor by Apple |
+| `android-arm64` | Android from version 10 on, with `adb`. There is no app and no window yet |
 | `web` | browsers since 2018, also on a phone. This makes a page, which nobody has to install. It can have a [window](https://github.com/Mbiyrukzz/common-sense/blob/HEAD/docs/language.md#windows-in-a-browser) with a game |
 
 This needs [Zig](https://ziglang.org/download) 0.17.1 as the C compiler, and one more archive in the same folder as `cns`:
@@ -70,3 +71,4 @@ tar -xzf cns-*-systems.tar.gz -C ~/.local/share/cns --strip-components 1
 
 cns-lang is under the MIT licence or the Apache License 2.0, whichever you prefer. The folder `licences` has those of the
 libraries in it. A native program or a page contains `cns-runtime` and some of these libraries. If you give one to others, `LICENSE-MIT` and that folder have to go along.
+What `cns` needs for Android is by Google and others, and their licences are in `systems/android`.

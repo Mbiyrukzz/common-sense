@@ -98,24 +98,35 @@ jobs:
           CNS_CODE_ARGS=--ozone-platform=headless node editors/vscode/test/vscode/run.js target/debug/cns \
             "$RUNNER_TEMP/VSCode-linux-x64/code" "$RUNNER_TEMP/extension/extension"
 
-  # All test programs as pages for a browser. Node takes the place of that.
-  pages:
-    name: Programs in a browser
+  # All test programs as pages for a browser, and for Android. Node takes the place of a browser, and an emulator that of a phone.
+  others:
+    name: Programs for ${{ matrix.system.name }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        system:
+          - name: web
+            rust: wasm32-unknown-unknown
+          - name: android-arm64
+            rust: aarch64-linux-android
+    env:
+      SYSTEM: ${{ matrix.system.name }}
+      TARGET: ${{ matrix.system.rust }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Install Rust
         run: |
-          rustup toolchain install "$RUST" --profile minimal --target wasm32-unknown-unknown
+          rustup toolchain install "$RUST" --profile minimal --target "$TARGET"
           rustup default "$RUST"
       - name: Test
         run: |
           ZIG=$(release/zig.sh)
           export ZIG
-          tests/systems/run.sh web
+          tests/systems/run.sh "$SYSTEM"
 
   servers:
     name: ${{ matrix.server }}

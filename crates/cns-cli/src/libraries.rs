@@ -81,9 +81,12 @@ impl Folder {
                 Ok(Some(found)) if found == wanted => return Ok(Some(path)),
                 Ok(Some(found)) => {
                     let says = format!("`{shown}` is for {found}, and not for {wanted}");
-                    let help = format!(
-                        "take it from a computer with {wanted}, where it has the same name"
-                    );
+                    let help = match system.is_android() {
+                        true => OTHER_FOR_ANDROID.to_string(),
+                        false => format!(
+                            "take it from a computer with {wanted}, where it has the same name"
+                        ),
+                    };
                     for_others.get_or_insert(mistake(says).help(help));
                 }
                 Ok(None) => {
@@ -118,7 +121,7 @@ impl Folder {
                 return Some((2, Reverse(Vec::new())));
             }
             // As in `libz.so.1` and `libz.1.dylib`.
-            let version = match system.is_linux() {
+            let version = match system.is_like_linux() {
                 true => rest.strip_prefix(".so")?,
                 false => rest.strip_suffix(".dylib")?,
             };
@@ -137,6 +140,9 @@ impl Folder {
         files.into_iter().map(|(_, file)| file).collect()
     }
 }
+
+/// Whoever has a library for Android has it for several processors.
+const OTHER_FOR_ANDROID: &str = "whoever makes this library may have one for Android too, in a folder with the name `arm64-v8a`";
 
 /// Where a link leads, also if nothing is there. It can lead to another link.
 fn end_of_link(path: &Path) -> PathBuf {
@@ -196,7 +202,7 @@ pub fn find(
             match find_for(system, library, compiler, folder) {
                 Ok(Found::Arg(arg)) => found.args.push(arg),
                 // One for macOS says its own name.
-                Ok(Found::File(path)) if !system.is_linux() => {
+                Ok(Found::File(path)) if !system.is_like_linux() => {
                     found.args.push(path.display().to_string());
                 }
                 Ok(Found::File(path)) => {
@@ -227,7 +233,7 @@ pub fn find(
 }
 
 fn file_name(library: &str, compiler: &Compiler) -> String {
-    let end = if compiler.is_for_linux() {
+    let end = if compiler.is_like_linux() {
         "so"
     } else {
         "dylib"
@@ -325,6 +331,9 @@ fn has_function(code: &str, name: &str) -> bool {
 /// What belongs to the C library of every Linux, and all but the last two to that of macOS. Zig brings these for each system.
 const OF_C: [&str; 6] = ["c", "m", "dl", "pthread", "rt", "util"];
 
+/// The same for Android, where the last one writes into the log of the phone. They come with `cns`.
+const OF_ANDROID: [&str; 4] = ["c", "m", "dl", "log"];
+
 /// Looks for a library for another system. Nothing that is on this computer belongs to that.
 fn find_for(
     system: &System,
@@ -335,6 +344,8 @@ fn find_for(
     let (name, wanted) = (&library.name, system.name);
     let of_c = if system.is_linux() {
         &OF_C[..]
+    } else if system.is_android() {
+        &OF_ANDROID
     } else {
         &OF_C[..4]
     };
@@ -362,13 +373,16 @@ fn find_for(
         Some(folder) => {
             let folder = folder.path.display();
             let message = format!("there is no library `{name}` in {folder}");
-            let example = match system.is_linux() {
+            let example = match system.is_like_linux() {
                 true => format!("lib{name}.so.1"),
                 false => format!("lib{name}.1.dylib"),
             };
-            mistake(message, neither(name, compiler)).help(format!(
-                "its name can also have a version in it, as in `{example}`, and it has to be for {wanted}"
-            ))
+            mistake(message, neither(name, compiler)).help(match system.is_android() {
+                true => OTHER_FOR_ANDROID.to_string(),
+                false => format!(
+                    "its name can also have a version in it, as in `{example}`, and it has to be for {wanted}"
+                ),
+            })
         }
         None => {
             let message = format!("it is not known where the library `{name}` for {wanted} is");
@@ -379,6 +393,9 @@ fn find_for(
             mistake(message, label.to_string()).help(match folder {
                 Some(folder) => {
                     format!("this computer has one: `--libraries {}`", folder.display())
+                }
+                None if system.is_android() => {
+                    format!("{OTHER_FOR_ANDROID}; name that, as in `--libraries sdl/arm64-v8a`")
                 }
                 None => format!(
                     "take it from a computer with {wanted}, and name the folder that has it, as in \

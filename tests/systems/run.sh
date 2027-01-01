@@ -1,14 +1,16 @@
 #!/bin/sh
 # Makes programs with `--for`, and runs them on a Linux from 2018: `tests/systems/run.sh linux-arm64`, or `linux-x86_64`. For
-# `web`, Node takes the place of a browser. Without a name, one comes after the other. These are the tests of native programs,
-# except for those that need programs from the C compiler of this computer, or what a browser does not have.
+# `web`, Node takes the place of a browser, and `android-arm64` has the C library of Android, but no phone. Without a name, one
+# comes after the other. These are the tests of native programs, except for those that need programs from the C compiler of this
+# computer, or what a browser does not have.
 #
-# This needs Zig as `zig` or as what `ZIG` names, and Rust for these systems, see `release/system.sh`. Those for Linux need podman.
-# The first time, it loads Ubuntu 18.10 for both processors, which is 52 MB. Programs for ARM run in an emulator, also the first
-# time from `tests/arm/Containerfile`. It takes about 4 minutes for each, and 2 more for each library if the source has changed.
+# This needs Zig as `zig` or as what `ZIG` names, and Rust for these systems, see `release/system.sh`. All but `web` need podman.
+# The first time, it loads Ubuntu 18.10 for both processors, which is 52 MB, and 23 MB for Android. Programs for ARM run in an
+# emulator, also the first time from `tests/arm/Containerfile`. It takes about 4 minutes for each, 8 for Android, and 2 more for
+# each library if the source has changed.
 set -eu
 cd "$(dirname "$0")/../.."
-[ $# -gt 0 ] || set -- web linux-x86_64 linux-arm64
+[ $# -gt 0 ] || set -- web linux-x86_64 linux-arm64 android-arm64
 
 zig=$(command -v "${ZIG:-zig}") || { echo "this needs Zig, see release/system.sh"; exit 1; }
 zig=$(realpath "$zig")
@@ -16,7 +18,27 @@ zig=$(realpath "$zig")
 PATH="$(dirname "$zig"):$PATH"
 export PATH
 cargo build --quiet -p cns-cli
+case " $* " in *" android-arm64 "*) python3 release/android.py ;; esac
 release/system.sh "$@"
+
+emulator="$PWD/target/ubuntu-18.10/qemu-aarch64-static"
+get_emulator() {
+    [ ! -x "$emulator" ] || return 0
+    mkdir -p "$(dirname "$emulator")"
+    podman image exists cns-arm || podman build -t cns-arm tests/arm
+    podman run --rm --network=none cns-arm cat /usr/bin/qemu-aarch64-static > "$emulator.part"
+    chmod +x "$emulator.part"
+    mv "$emulator.part" "$emulator"
+}
+
+# All test programs, and those that only need a system. The rest is for `--skip`.
+run_tests() {
+    cargo test --quiet -p cns-cli --no-fail-fast --test native --test native_tasks --test native_threads -- \
+        every_program random_programs_do_the_same the_clock_is variables_arrive a_program_has_as_much_memory \
+        as_many_tasks a_task_can_call_deep real_time_passes a_program_uses_the_cores "$@" || failed="$failed $system"
+    cargo test --quiet -p cns-cli --no-fail-fast --test native_server --test native_client --test native_real_databases ||
+        failed="$failed $system"
+}
 
 failed=
 for system; do
@@ -29,6 +51,17 @@ for system; do
             as_many_tasks a_task_can_call_deep real_time_passes without cancelled page arguments too_many newer \
             javascript ||
             failed="$failed $system"
+        continue
+    fi
+
+    if [ "$system" = android-arm64 ]; then
+        get_emulator
+        android="$PWD/target/android/root"
+        [ -d "$android" ] || tests/systems/android.sh "$android"
+        # A phone has another folder for files that nobody keeps, and this is where the tests look for them.
+        CNS_START="$emulator -L $android -E TMPDIR=${TMPDIR:-/tmp}"
+        export CNS_START CNS_FOR="$system"
+        run_tests --skip a_program_uses_the_cores
         continue
     fi
 
@@ -53,13 +86,7 @@ for system; do
 
     # Its linker and its C library start the programs here, so all tests can look at files, ports and processes as usual.
     if [ "$system" = linux-arm64 ]; then
-        emulator="$PWD/target/ubuntu-18.10/qemu-aarch64-static"
-        if [ ! -x "$emulator" ]; then
-            podman image exists cns-arm || podman build -t cns-arm tests/arm
-            podman run --rm --network=none cns-arm cat /usr/bin/qemu-aarch64-static > "$emulator.part"
-            chmod +x "$emulator.part"
-            mv "$emulator.part" "$emulator"
-        fi
+        get_emulator
         CNS_START="$emulator -L $old"
     else
         CNS_START="$old/lib/$gnu/ld-2.28.so --library-path $old/lib/$gnu:$old/usr/lib/$gnu"
@@ -93,11 +120,6 @@ for system; do
     echo "$system: three programs do the same on Ubuntu 18.10"
 
     # The emulator has a thread of its own, which the test that counts them cannot tell from those of the program.
-    cargo test --quiet -p cns-cli --no-fail-fast --test native --test native_tasks --test native_threads -- \
-        every_program random_programs_do_the_same the_clock_is variables_arrive a_program_has_as_much_memory \
-        as_many_tasks a_task_can_call_deep real_time_passes a_program_uses_the_cores \
-        ${emulate:+--skip a_program_uses_the_cores} || failed="$failed $system"
-    cargo test --quiet -p cns-cli --no-fail-fast --test native_server --test native_client --test native_real_databases ||
-        failed="$failed $system"
+    run_tests ${emulate:+--skip a_program_uses_the_cores}
 done
 [ -z "$failed" ] || { echo "something has failed for$failed"; exit 1; }

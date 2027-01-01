@@ -283,6 +283,12 @@ fn files_do_the_same_as_in_simulated_runs() {
     let dir = make("sql-files-real");
     let (code, out, err) = run(&dir, &["run", "main.cns"]);
     assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    // The C library of Android has other words for this one.
+    let (theirs, ours) = (
+        "Too many symbolic links encountered",
+        "Too many levels of symbolic links",
+    );
+    let out = out.replace(theirs, ours);
     for (found, expected) in out.lines().zip(simulated.1.lines()) {
         assert_eq!(found, expected);
     }

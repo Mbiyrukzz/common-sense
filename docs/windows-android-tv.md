@@ -120,8 +120,8 @@ not know, building the program is an error. An `Int` becomes a number of JavaScr
 
 ### Android
 
-**The compiler.** Zig knows Android, but has none of its headers and libraries. Google has them in [a package of 739 MB](https://developer.android.com/ndk/downloads). Of this, 3 MB are enough: the headers for C, lists of what is in four
-libraries of the system, and two small helpers. They are open source, so they can come with `cns`.
+**The compiler.** Zig knows Android, but has none of its headers and libraries. Google has them in [a package of 739 MB](https://developer.android.com/ndk/downloads). Of this, 4 MB are enough: the headers for C, lists of what is in four
+libraries of the system, and two small helpers. They are open source, so they come with `cns`.
 
 **The app** is a zip file: a description, the icon, the program as `libmain.so`, SDL, and a signature. `cns` writes it itself. The first app makes a key, and `cns` says where that is. Android only takes a newer version of an app if it is signed
 with the same one. So keep a copy before you give an app to others.
@@ -147,7 +147,7 @@ Rust's own library knows the rest, such as names of files and arguments, which h
 
 ## What I tried
 
-There was no phone, no TV and no Windows here. And without the parts of Rust for these systems, a few functions in C stood for our library.
+At first, there was no phone, no TV and no Windows here. And without the parts of Rust for these systems, a few functions in C stood for our library.
 
 **The game runs in a browser.** From the same source, with changes in the C of 3 functions, it has 42 KB, and `SDL3.js` has 60 lines. In Firefox, it prints the same as on Linux, and the pictures are the same except for the letters, which are the browser's own. A picture takes about 1 ms. As one page of 64 KB, it also runs in Chrome, and takes touches.
 
@@ -167,7 +167,7 @@ There was no phone, no TV and no Windows here. And without the parts of Rust for
 
 So in a browser, a program mostly takes two to three times as long as a native one, and with `cns run` three to ten times as long as in a browser. If it mostly works with texts and maps, all three are closer to each other.
 
-**Zig builds for Android** with these 3 MB. The program with tasks starts on this computer with Android's own C library, in an emulator, and does the same. So most tests need no phone. An app that a script of 100 lines has written passes the checks
+**Zig builds for Android** with these few files. The program with tasks starts on this computer with Android's own C library, in an emulator, and does the same. So most tests need no phone. An app that a script of 100 lines has written passes the checks
 of Google's own tools, `apksigner` and `aapt2`.
 
 **Zig builds the game for Windows.** The `blocks.exe` only needs `SDL3.dll` and what each Windows 10 has. It runs fine on a PC with Windows.
@@ -209,7 +209,9 @@ Each is finished with its tests and a part in the language reference before the 
 2. **The game in a browser and on TVs,** with `[app]`, `SDL3.js`, touches and the remote control. *Done,* but nobody has tried it on a TV yet. *Test:* it draws the same pictures as on Linux. A page makes the same files as SDL there, byte for byte: the four pictures of the game, and one
    with all letters. Other tests use keys, a mouse, fingers and the remote control in what takes the place of a browser, and look at each event, at the game, and at how an app ends. Firefox has played it with real touches, in the shape of a phone and of a TV, with 60 pictures a second. An earlier
    form of it was played on a phone. It still needs somebody with a TV by Samsung or LG.
-3. **Programs for Android,** without a window. *Test:* all test programs do the same as in the VM, with Android's own C library in an emulator. So do the tests of the server, the client and SQLite. Some of them also run on a phone.
+3. **Programs for Android,** without a window. *Done.* *Test:* all test programs do the same as in the VM, with Android's own C library in an emulator. So do random ones, and the tests of the server, of the client with TLS and of SQLite. `tests/systems/run.sh android-arm64` does this, and so does
+   GitHub for each push. That has found one mistake: `Env.get("PATH=/")` gave the value of `PATH`, as the C library there stops reading at the `=`. Another test has a script in the place of Zig, and looks at each error and at libraries for other systems.
+   On a phone with Android 15, 143 of the test programs do the same too. A request with HTTPS trusts the certificates there, a server with SQLite answers this laptop, and a calculation in 16 tasks takes 0.7 s on 8 cores instead of 3.0 s on one.
 4. **The game as an app.** *Test:* Google's tools accept it, and find in it what `common.toml` says. It draws the same pictures on a phone, also if a task calls SDL. Somebody plays it on a phone, and on a TV with Android.
 5. **Programs for Windows,** without a window. *Test:* all test programs do the same as in the VM, in [Wine](https://www.winehq.org). An error in a request ends only that one, and tasks can be stopped at any moment. GitHub starts some of them on a real Windows, if somebody runs the workflow by hand.
 6. **The game on Windows.** *Test:* it draws the same pictures, in Wine and on GitHub. Somebody plays it.

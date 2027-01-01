@@ -40,7 +40,9 @@ pub use input::RealInput;
 /// The value of an environment variable. If it is not valid text, no String can have it, and this is as
 /// if it was not there.
 pub fn variable(name: &str) -> Option<String> {
-    std::env::var(name).ok()
+    // No name has this in it. The C library of Android stops reading there, and gives `PATH` for `PATH=/`.
+    let can_be_there = !name.contains('=');
+    can_be_there.then(|| std::env::var(name).ok()).flatten()
 }
 
 /// What comes after the name of this program. A path that is not valid text cannot be used, but the
