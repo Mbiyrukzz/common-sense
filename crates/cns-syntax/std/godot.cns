@@ -1,0 +1,6 @@
+// What a program for Godot can import as `godot`. The classes of Godot are not written here: the compiler has a list of them,
+// see `cns-godot`.
+
+// A struct with this trait is a new kind of node. It has no function that it must have, but the compiler looks for `new`, which
+// says what the node is, and for those that Godot calls, such as `process`.
+pub trait Script {}

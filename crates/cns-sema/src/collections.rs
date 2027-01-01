@@ -6,6 +6,7 @@ use cns_syntax::ast::{self, Ident};
 use cns_syntax::{Diagnostic, Span};
 
 use crate::check::{Checker, error};
+use crate::enums::GET_IT_OUT;
 use crate::hir::*;
 use crate::names::closest;
 use crate::natives::float_help;
@@ -246,6 +247,9 @@ impl Checker<'_, '_> {
         if let Type::Pointer(id) = base.ty {
             return self.pointer_method(base, id, name, args, span);
         }
+        if let Type::Object(class) = base.ty {
+            return self.object_method(base, class, name, args, span);
+        }
         if let Type::Param(id) = base.ty {
             return self.param_method(base, id, name, args, want, span);
         }
@@ -274,7 +278,10 @@ impl Checker<'_, '_> {
                 }
                 if base.ty != Type::Error {
                     let help = float_help(base.ty, &name.name, self.types);
-                    let other = || format!("write a function: `{}(value)`", name.name);
+                    let other = || match self.enum_kind(base.ty) {
+                        Some(EnumKind::Option | EnumKind::Result) => GET_IT_OUT.to_string(),
+                        _ => format!("write a function: `{}(value)`", name.name),
+                    };
                     self.diags.push(
                         Diagnostic::new(
                             "E0206",

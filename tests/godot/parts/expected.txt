@@ -1,0 +1,12 @@
+20 12.0
+false true
+Bright: false
+1 points
+Bright: true
+2 points
+Bright: false
+[R0008] Stopped: no element 3, as they go from 0 to 2
+  in is_small (src/parts.cns:50:40)
+  in sum (src/parts.cns:8:8)
+  in Breaks.process (src/parts.cns:46:49)
+ended with Some(3)

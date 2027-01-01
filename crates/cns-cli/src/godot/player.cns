@@ -1,0 +1,20 @@
+import godot
+
+// Walks with W, A, S and D, the arrow keys or a gamepad.
+struct Player: godot.Script {
+    node: godot.CharacterBody3D
+    speed: Float           // Metres in a second. In the editor, each player can have another one.
+    private fall: Float
+
+    fn new(node: godot.CharacterBody3D) -> Player {
+        return Player { node: node, speed: 5.0, fall: 0.0 }
+    }
+
+    // Godot calls this 60 times in a second.
+    fn physics_process(mut self, seconds: Float) {
+        let way = godot.Input.get_vector("left", "right", "forward", "back")
+        self.fall = if self.node.is_on_floor() { 0.0 } else { self.fall - 9.8 * seconds }
+        self.node.set_velocity(Vector3.new(way.x * self.speed, self.fall, way.y * self.speed))
+        let _ = self.node.move_and_slide()
+    }
+}

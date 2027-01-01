@@ -1,4 +1,4 @@
-# CSBC and CSVM, version 24
+# CSBC and CSVM, version 25
 
 The instruction set is defined in one table in
 `crates/cns-bytecode/src/instr.rs`. This document covers what the table does not.
@@ -115,7 +115,7 @@ The instruction set is defined in one table in
 - Bytes are an object that never changes, like a String, and are shared like one. `==` and the instructions for Lists and Maps work on them as on a
   String. All the rest is done by native functions, also `bytes[i]`. In a native program, both look the same in memory, so `to_bytes` only gives the text another type.
 - A function in C is a function here too, with the name that it has there. All it does is to call `InC` with its name as a String, which stops the program: the VM has no `unsafe` code, so it cannot call C. A native program
-  has the real call in this place.
+  has the real call in this place. `InGodot` is the same for each call to Godot.
 - Raw memory is simulated in `memory.rs`. A Pointer is an Int with its address, and `LoadWhole`, `StoreFloat` and the like read and write one number each, of which the type is the letter that `Number` has for it. A
   struct or an Array becomes several of these. The VM knows each part that was allocated, and for each of its bytes whether somebody has written it. Addresses start at 2^40, there are 2 MiB without an owner between
   two parts, and none is ever used again. So whatever is wrong with one is noticed, and it is the same in each run.

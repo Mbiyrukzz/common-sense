@@ -1,0 +1,16 @@
+import godot
+
+// Two scripts, and the speed has another type.
+struct Player: godot.Script {
+    node: godot.Node3D
+    title: String
+    speed: Int
+
+    fn new(node: godot.Node3D) -> Player { return Player { node: node, title: "fourth", speed: 4 } }
+}
+
+struct Other: godot.Script {
+    node: godot.Node
+
+    fn new(node: godot.Node) -> Other { return Other { node: node } }
+}

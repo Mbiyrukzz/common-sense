@@ -12,7 +12,7 @@ use cns_syntax::{Diagnostic, Span};
 
 use crate::check::Signature;
 use crate::forms::{Does, Forms};
-use crate::hir::{ParamId, Type};
+use crate::hir::{Asked, ParamId, Type};
 use crate::natives::full_name;
 use crate::types::{Found, Types};
 
@@ -29,6 +29,8 @@ pub enum What {
     Native(Native),
     /// Calls this function in C.
     C(usize),
+    /// Calls Godot.
+    Godot(Asked),
     /// Calls a function with a body, with these types for its parameters.
     Call { func: usize, types: Vec<Type> },
     /// Calls a method of a type that the function leaves open.
@@ -75,6 +77,8 @@ pub enum Reached {
     Native(Native),
     /// A function in C, by its position in the program.
     C(usize),
+    /// A function of Godot. Some of them can do anything, such as opening a file.
+    Godot(Asked),
 }
 
 /// A call that leads from one function to another.
@@ -160,7 +164,7 @@ impl Effects {
         // Most programs are done here.
         if !uses
             .iter()
-            .any(|u| matches!(u.what, What::Native(_) | What::C(_)))
+            .any(|u| matches!(u.what, What::Native(_) | What::C(_) | What::Godot(_)))
         {
             return effects;
         }
@@ -190,6 +194,10 @@ impl Effects {
                 }
                 &What::C(func) => {
                     let why = Why::Reaches(Reached::C(func), span);
+                    Offer::Fact(by, Fact::Has(Effect::Raw), why)
+                }
+                &What::Godot(asked) => {
+                    let why = Why::Reaches(Reached::Godot(asked), span);
                     Offer::Fact(by, Fact::Has(Effect::Raw), why)
                 }
                 What::Open { param, name } => {
@@ -261,6 +269,7 @@ impl Effects {
         let target = std.unwrap_or_else(|| match to {
             Reached::Native(native) => full_name(native).unwrap_or_else(|| native.to_string()),
             Reached::C(func) => self.funcs[func].name.clone(),
+            Reached::Godot(asked) => format!("godot.{}", asked.name()),
         });
         Way { steps, to, target }
     }

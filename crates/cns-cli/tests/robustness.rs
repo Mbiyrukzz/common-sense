@@ -7,6 +7,8 @@ use std::path::Path;
 use std::rc::Rc;
 
 use cns_bytecode::VerifiedModule;
+use cns_ir::NativeLimits;
+use cns_syntax::Purpose;
 use cns_vm::{
     Answer, Databases, Disk, Done, Exit, FileError, Host, Input, Limits, NoLine, Query, Refused,
     SqlError, Trap, Value, Wants,
@@ -32,7 +34,7 @@ impl Random {
 /// `shop/orders`.
 type Files = Vec<(String, String)>;
 
-/// Every program in `tests/conformance`. Those with several files are folders.
+/// Every program in `tests/conformance`, and the games in `tests/godot`. Those with several files are folders.
 fn programs() -> Vec<Files> {
     fn add(files: &mut Files, folder: &Path, prefix: &str) {
         for entry in std::fs::read_dir(folder).unwrap() {
@@ -46,9 +48,11 @@ fn programs() -> Vec<Files> {
             }
         }
     }
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/conformance");
-    let entries = std::fs::read_dir(dir).unwrap();
-    let mut paths: Vec<_> = entries.map(|entry| entry.unwrap().path()).collect();
+    let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests");
+    let entries = |name: &str| std::fs::read_dir(tests.join(name)).unwrap();
+    let paths = |name| entries(name).map(|entry| entry.unwrap().path());
+    let mut paths: Vec<_> = paths("conformance").chain(paths("godot")).collect();
+    paths.retain(|path| path.is_dir() || path.extension().is_some_and(|ext| ext == "cns"));
     paths.sort();
     let read = |path: std::path::PathBuf| {
         let mut files = Files::new();
@@ -338,11 +342,34 @@ fn compile_files(files: &[(String, String)]) -> Option<cns_bytecode::Module> {
             help: None,
         })
     };
-    let (tree, diags) = cns_syntax::load("main", files[0].clone(), Vec::new(), &[], &mut find);
+    let is_for_godot = files.iter().any(|(_, text)| text.contains("import godot"));
+    let purpose = Purpose {
+        is_for_godot,
+        ..Purpose::default()
+    };
+    let (path, start, others) = match is_for_godot {
+        true => {
+            let others = files.iter().map(|file| (file.0.clone(), file.clone()));
+            let nothing = ("(start)".to_string(), "fn main() { }".to_string());
+            ("", nothing, others.collect())
+        }
+        false => ("main", files[0].clone(), Vec::new()),
+    };
+    let (tree, diags) = cns_syntax::load_with(purpose, path, start, others, &[], &mut find);
     if !diags.is_empty() {
         return None;
     }
     let program = cns_sema::check(&tree).ok()?;
+    if is_for_godot {
+        // Godot gets what becomes of the C. The bytecode is only for the tests in such a program.
+        let limits = NativeLimits {
+            memory: 1 << 30,
+            tasks: 100,
+            has_system: true,
+            has_stacks: true,
+        };
+        let _ = cns_ir::to_c(&program, &tree.sources, limits);
+    }
     cns_ir::compile(&program, &tree.sources).ok()
 }
 

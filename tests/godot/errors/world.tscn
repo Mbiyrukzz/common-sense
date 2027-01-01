@@ -1,0 +1,27 @@
+[gd_scene format=3]
+
+[node name="World" type="Node"]
+
+[node name="New" type="New" parent="."]
+
+[node name="EnterTree" type="EnterTree" parent="."]
+
+[node name="Ready" type="Ready" parent="."]
+
+[node name="Process" type="Process" parent="."]
+
+[node name="PhysicsProcess" type="PhysicsProcess" parent="."]
+
+[node name="Listens" type="Listens" parent="."]
+
+[node name="Gives" type="Gives" parent="."]
+
+[node name="ExitTree" type="ExitTree" parent="."]
+
+[node name="TooDeep" type="TooDeep" parent="."]
+
+[node name="TooMuch" type="TooMuch" parent="."]
+
+[node name="Gone" type="Gone" parent="."]
+
+[node name="GoesOn" type="GoesOn" parent="."]

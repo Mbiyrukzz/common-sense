@@ -25,6 +25,8 @@ mod urls;
 #[cfg(not(target_arch = "wasm32"))]
 mod files;
 #[cfg(not(target_arch = "wasm32"))]
+mod guest;
+#[cfg(not(target_arch = "wasm32"))]
 mod http;
 #[cfg(not(target_arch = "wasm32"))]
 mod sql;
@@ -44,6 +46,7 @@ use std::ffi::{CStr, c_char, c_int};
 use std::fmt::Display;
 use std::hash::{BuildHasher, RandomState};
 use std::io;
+use std::mem::ManuallyDrop;
 use std::panic::resume_unwind;
 #[cfg(not(target_arch = "wasm32"))]
 use std::process::exit;
@@ -247,6 +250,13 @@ fn stop(kind: TrapKind) -> ! {
     }
     // SAFETY: C keeps this up to date.
     let mut lines = unsafe { trace(here().top, !is_stopped) };
+    #[cfg(not(target_arch = "wasm32"))]
+    if guest::is_guarded() && !is_in_c {
+        drop(lock);
+        // SAFETY: as for `trace`.
+        unsafe { guest::show(&kind, &lines, here().top) };
+        fail()
+    }
     let request = match works_for {
         WorksFor::Request(request) => Some(request),
         WorksFor::Program | WorksFor::Nobody => None,
@@ -290,6 +300,8 @@ fn report(kind: &TrapKind, lines: Vec<String>) {
 /// Ends the program. The responses that it has already given still go out.
 fn leave(code: i32) -> ! {
     tasks::close();
+    #[cfg(not(target_arch = "wasm32"))]
+    guest::end_host(code);
     exit(code)
 }
 
@@ -508,6 +520,9 @@ fn print(value: impl Display) {
 fn print(value: impl Display) {
     use std::io::Write;
 
+    if guest::has_host() {
+        return guest::say(&value.to_string());
+    }
     match writeln!(io::stdout(), "{value}") {
         Ok(()) => {}
         // The reader went away, as in `./program | head`. Not an error.
@@ -552,12 +567,14 @@ pub unsafe extern "C-unwind" fn cns_print_text(value: *const Text) {
 pub unsafe extern "C-unwind" fn cns_format(parts: *const Part, count: usize) -> *mut Text {
     thread_local! {
         /// Kept, so that not each String is allocated twice. While somebody uses it, there is an empty one here, as
-        /// an error can call a function that shows it.
-        static TEXT: RefCell<String> = const { RefCell::new(String::new()) };
+        /// an error can call a function that shows it. Nobody frees it: a thread that still has to do so at its end would
+        /// keep this library in memory, if it is one in another program.
+        static TEXT: RefCell<ManuallyDrop<String>> =
+            const { RefCell::new(ManuallyDrop::new(String::new())) };
     }
     // SAFETY: the caller promises this.
     let parts = unsafe { std::slice::from_raw_parts(parts, count) };
-    let mut text = TEXT.take();
+    let mut text = ManuallyDrop::into_inner(TEXT.take());
     text.clear();
     for part in parts {
         // SAFETY: `kind` says which of the values is there.
@@ -574,7 +591,7 @@ pub unsafe extern "C-unwind" fn cns_format(parts: *const Part, count: usize) -> 
         }
     }
     let made = or_stop(New.copy(&text));
-    TEXT.set(text);
+    TEXT.set(ManuallyDrop::new(text));
     made
 }
 

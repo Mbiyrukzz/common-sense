@@ -33,9 +33,10 @@ get_emulator() {
 
 # All test programs, and those that only need a system. The rest is for `--skip`.
 run_tests() {
-    cargo test --quiet -p cns-cli --no-fail-fast --test native --test native_tasks --test native_threads -- \
+    cargo test --quiet -p cns-cli --no-fail-fast --test native --test native_tasks --test native_threads --test native_godot -- \
         every_program random_programs_do_the_same the_clock_is variables_and_arguments a_program_has_as_much_memory \
-        as_many_tasks a_task_can_call_deep real_time_passes a_program_uses_the_cores "$@" || failed="$failed $system"
+        as_many_tasks a_task_can_call_deep real_time_passes a_program_uses_the_cores a_library_can_be_loaded "$@" ||
+        failed="$failed $system"
     cargo test --quiet -p cns-cli --no-fail-fast --test native_server --test native_client --test native_real_databases ||
         failed="$failed $system"
 }

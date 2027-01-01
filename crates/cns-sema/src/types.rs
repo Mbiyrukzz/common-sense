@@ -5,10 +5,11 @@ use std::collections::{HashMap, HashSet};
 
 use cns_syntax::ast::{self, Ident, Path, TypeExpr};
 use cns_syntax::{
-    Diagnostic, HIDDEN, Program, SQL, STD_BARE, STD_LISTS, STD_RAW, STD_SQL, STD_VECTORS, Span,
-    VECTORS,
+    Diagnostic, GODOT, HIDDEN, Program, SQL, STD_BARE, STD_LISTS, STD_RAW, STD_SQL, STD_VECTORS,
+    Span, VECTORS, is_std_path,
 };
 
+use crate::godot::is_counted;
 use crate::hir::{
     Array, Channel, Compound, Constraint, Enum, EnumId, EnumKind, Field, FuncType, List, Map, Mode,
     OnlyOne, Param, ParamId, Pointer, Struct, StructId, Task, TraitId, Type, Variant, Whole,
@@ -180,6 +181,9 @@ pub struct Types<'a> {
     pub raw: Option<usize>,
     /// The one for programs without a system.
     pub bare: Option<usize>,
+    /// The module `godot`, if the program has it, and its trait for scripts.
+    pub godot: Option<usize>,
+    pub script: Option<Type>,
     /// What the type parameters around the current code stand for.
     pub scope: HashMap<String, Type>,
     /// The type `Json`, if it was used before.
@@ -343,6 +347,8 @@ impl<'a> Types<'a> {
         let (row, column) = (in_sql("Row"), in_sql("Column"));
         let lists = program.std_module(STD_LISTS);
         let ordered = lists.and_then(|lists| ids.get(&(lists, "Ordered")).copied());
+        let godot = program.std_module(GODOT);
+        let script = godot.and_then(|godot| ids.get(&(godot, "Script")).copied());
         let mut types = Types {
             ids,
             homes,
@@ -374,6 +380,8 @@ impl<'a> Types<'a> {
             vectors: program.std_module(STD_VECTORS),
             raw: program.std_module(STD_RAW),
             bare: program.std_module(STD_BARE),
+            godot,
+            script,
             scope: HashMap::new(),
             json: None,
             file_error: None,
@@ -1008,7 +1016,9 @@ impl<'a> Types<'a> {
 
     /// The struct or enum in another module, if it may be used.
     pub fn public_type(&self, module: usize, name: &str) -> Option<Type> {
-        let ty = *self.ids.get(&(module, name))?;
+        let Some(&ty) = self.ids.get(&(module, name)) else {
+            return self.class_in(module, name);
+        };
         self.homes[&ty].public.then_some(ty)
     }
 
@@ -1018,6 +1028,9 @@ impl<'a> Types<'a> {
             return self.unknown_module(module);
         };
         if let Some(diag) = self.private_type(index, name) {
+            return diag;
+        }
+        if let Some(diag) = self.refused_class(index, module, name) {
             return diag;
         }
         let message = format!("module `{}` has no type `{}`", module.name, name.name);
@@ -1034,6 +1047,9 @@ impl<'a> Types<'a> {
             && self.at_path(path).is_none()
         {
             return self.not_at_path(module, &path.name);
+        }
+        if let Some(Type::Object(class)) = self.at_path(path) {
+            return self.class_as_struct(path, class);
         }
         let mut diag = Diagnostic::new(
             "E0304",
@@ -1060,7 +1076,8 @@ impl<'a> Types<'a> {
     pub fn public_types(&self, module: usize) -> impl Iterator<Item = &'a str> + '_ {
         let ids = self.ids.iter();
         let ids = ids.filter(move |((m, _), ty)| *m == module && self.homes[ty].public);
-        ids.map(|(&(_, name), _)| name)
+        let classes = self.class_names(module).map(|name| -> &'a str { name });
+        ids.map(|(&(_, name), _)| name).chain(classes)
     }
 
     pub fn unknown_module(&self, name: &Ident) -> Diagnostic {
@@ -1837,6 +1854,8 @@ impl<'a> Types<'a> {
             Type::Bool => !matches!(constraint, Sortable | Number),
             Type::Bytes => matches!(constraint, Equal | Plain | Key),
             Type::Pointer(_) => matches!(constraint, Equal | Plain),
+            // For the others, somebody has to count who uses them.
+            Type::Object(class) => matches!(constraint, Equal | Plain) && !is_counted(class),
             Type::String | Type::Date | Type::Time | Type::Duration => constraint != Number,
             Type::Struct(_) | Type::Enum(_) if constraint == Text => {
                 if self.known_enum(ty).is_some() {
@@ -1944,7 +1963,7 @@ impl<'a> Types<'a> {
         if let Some(declared) = self.declared_type(ty) {
             let path = self.home(declared).map_or("", |home| self.path(home));
             let ty = self.base_name(ty);
-            return match (path.starts_with("std/"), declared) {
+            return match (is_std_path(path), declared) {
                 (true, _) => {
                     format!("`{ty}` is not made for this; use the parts of it that you need")
                 }
@@ -2216,6 +2235,7 @@ impl<'a> Types<'a> {
             Type::Param(id) => self.params[id].name.clone(),
             Type::Link => LINKS[0].0.to_string(),
             Type::OwnLink => LINKS[1].0.to_string(),
+            Type::Object(class) => self.class_name(class),
             Type::Unit => "nothing".to_string(),
             Type::Error => "unknown".to_string(),
             Type::Struct(_) | Type::Enum(_) | Type::Trait(_) => self.home_name(ty),
@@ -2249,7 +2269,7 @@ impl<'a> Types<'a> {
     /// Whether a type is declared in the source of this program, and not in the standard library.
     pub fn is_declared_here(&self, ty: Type) -> bool {
         let home = self.declared_type(ty).and_then(|ty| self.homes.get(&ty));
-        home.is_some_and(|home| !self.path(home.module).starts_with("std/"))
+        home.is_some_and(|home| !is_std_path(self.path(home.module)))
     }
 
     /// The name of a declared type, with its module if that is another one.
@@ -2263,17 +2283,16 @@ impl<'a> Types<'a> {
         if home.module == self.module || self.declared(name) == Some(declared) {
             return name.clone();
         }
+        format!("{}.{name}", self.module_name(home.module))
+    }
+
+    /// What the current module calls another one, or else the last part of its path.
+    pub fn module_name(&self, module: usize) -> &'a str {
         let imports = self.imports[self.module].iter();
-        let imports = imports.filter(|&(_, &module)| module == home.module);
-        let module = match imports.map(|(&name, _)| name).min() {
-            Some(module) => module,
-            None => self
-                .path(home.module)
-                .rsplit('/')
-                .next()
-                .unwrap_or_default(),
-        };
-        format!("{module}.{name}")
+        let imports = imports.filter(|&(_, &found)| found == module);
+        let name = imports.map(|(&name, _)| name).min();
+        let path = self.path(module);
+        name.unwrap_or_else(|| path.rsplit('/').next().unwrap_or_default())
     }
 
     /// True if storing or passing on a value of this type moves it. That goes

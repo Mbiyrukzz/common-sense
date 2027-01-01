@@ -220,11 +220,10 @@ static void cns_free_handle(cns_handle *handle) {
     cns_free(handle, sizeof(cns_handle) + handle->head.kind->item);
 }
 
-/* Set by those programs that have databases. */
-void (*cns_close_link)(uint64_t id);
+void (*cns_close_link)(uint64_t id), (*cns_close_object)(uint64_t id);
 
-static void cns_free_link(cns_link *link) {
-    if (link->is_open) cns_close_link(link->id);
+static void cns_free_link(cns_link *link, void (*close)(uint64_t id)) {
+    if (link->is_open) close(link->id);
     cns_free(link, sizeof(cns_link));
 }
 
@@ -240,7 +239,8 @@ static void cns_free_memory(cns_list *list) {
     case CNS_MAP: return cns_free_map(list);
     case CNS_TASK: return cns_free_handle((cns_handle *)list);
     case CNS_CHANNEL: return cns_free_channel((cns_channel *)list);
-    case CNS_LINK: return cns_free_link((cns_link *)list);
+    case CNS_LINK: return cns_free_link((cns_link *)list, cns_close_link);
+    case CNS_IN_GODOT: return cns_free_link((cns_link *)list, cns_close_object);
     }
 }
 

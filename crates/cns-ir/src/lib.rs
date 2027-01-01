@@ -6,6 +6,7 @@ mod channels;
 mod codegen;
 mod collections;
 mod externals;
+mod godot;
 mod layout;
 mod lower;
 pub mod mir;
@@ -26,7 +27,7 @@ pub use native::{CFile, CProgram, Function, Library, NativeLimits, is_in_javascr
 /// format.
 pub fn compile(program: &hir::Program, sources: &Sources) -> Result<Module, Vec<Diagnostic>> {
     let layouts = layout::Layouts::new(program);
-    let lower = |func| lower::lower(program, &layouts, func);
+    let lower = |func| lower::lower(program, &layouts, func, false);
     let bodies: Vec<mir::Body> = program.funcs.iter().map(lower).collect();
 
     // A generic function is checked as written, for types of which nothing is
@@ -63,7 +64,7 @@ pub fn compile_more(
     let needed = program.needed(more.iter().flat_map(|func| func.calls()));
     let own = program.funcs.iter().zip(needed).map(|(func, is_needed)| {
         if is_needed {
-            return lower::lower(program, &layouts, func);
+            return lower::lower(program, &layouts, func, false);
         }
         mir::Body {
             name: func.name.clone(),
@@ -81,7 +82,7 @@ pub fn compile_more(
     });
     let more = more
         .iter()
-        .map(|func| lower::lower(program, &layouts, func));
+        .map(|func| lower::lower(program, &layouts, func, false));
     let bodies: Vec<mir::Body> = own.chain(more).collect();
     codegen::generate(&bodies, layouts.collections(), program.main, sources)
 }
@@ -94,8 +95,12 @@ pub fn to_c(
     limits: NativeLimits,
 ) -> Result<CProgram, Vec<Diagnostic>> {
     let layouts = layout::Layouts::new(program);
-    let lower = |func| lower::lower(program, &layouts, func);
+    let lower = |func| lower::lower(program, &layouts, func, true);
     let bodies: Vec<mir::Body> = program.funcs.iter().map(lower).collect();
     let collections = layouts.collections();
-    native::generate(&bodies, &collections, program.main, sources, limits)
+    let start = match program.is_for_godot {
+        true => native::Start::Scripts(godot::scripts(program, &layouts)),
+        false => native::Start::Main(program.main),
+    };
+    native::generate(&bodies, &collections, &start, sources, limits)
 }

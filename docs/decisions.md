@@ -755,6 +755,23 @@ learn. Natively, they take as long as the same calculation with a variable for e
 **`a * b` with two vectors multiplies each number with the one at the same place,** as all other operators do, and as Godot and graphics cards have it. The products that one finds in books are `dot` and `cross`. In a `*`,
 nobody could see which one is meant.
 
+**A script for Godot has a node, and is none.** In other languages for Godot, a player is a CharacterBody3D with more in it. Here, a struct cannot belong to another one, and we did not want that only for games. So a script keeps its node in a
+field, and the parameter of `new` says which class it has. One writes `self.node` a little more often, and sees what belongs to Godot.
+
+**All functions of Godot come from its own list.** Nobody writes them down by hand, so none has a wrong type, and a new version of Godot needs no work. A function that gets something that `cns` cannot pass on yet is an error that says what it is. Nothing is left
+out without a word.
+
+**What can be missing in Godot is an Option, also where it never is in practice.** Godot's list only says for some functions that there is always an answer. For `get_tree`, it does not, as a node outside of the world has no tree. So a program has to say what happens then.
+
+**A call in the middle waits only if somebody changes fields.** With `mut self`, a function has the fields for itself until it ends, as everywhere in the language. Godot can call the same script again before that. Two that only read can run inside of each other, and
+all others wait. For a value that Godot needs at once, waiting is not possible. This is an error, as any value that we give could be wrong.
+
+**An error ends a script for good.** It could get the next picture again, and maybe work. But an error in the middle of a change leaves fields that do not fit together, and then the next error says nothing about the first one. So only the first one is shown, once, and not 60 times in a second.
+
+**A wrong use from outside stops nothing.** If a scene or a script in another language gives a field a number that does not fit, our program has done nothing wrong. So Godot shows R0042, the field stays as it was, and the script goes on.
+
+**The library shows Godot only one function.** On Linux and Android, everything else in it is hidden, and on macOS, each library looks into itself first. So two libraries by `cns` can be in the same game, such as one for the game and one that somebody else has made, and never mix up what they have with the same name.
+
 ## Next, in order
 
 The [roadmap](roadmap.md) has the goals and the order. The first step for [native programs](native.md) showed that they

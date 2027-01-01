@@ -175,8 +175,8 @@ impl Lower<'_> {
         self.end(Terminator::Return(given), span);
     }
 
-    /// Writes something to these slots, for values that then come from C.
-    fn start_with_nothing(&mut self, ty: Type, slots: Slots, span: Span) {
+    /// Writes something to these slots, for values that then come from C or from Godot.
+    pub fn start_with_nothing(&mut self, ty: Type, slots: Slots, span: Span) {
         if let Type::Enum(_) = ty {
             // The second variant is `None`.
             return self.finish_variant(ty, 1, slots.first, span);
@@ -187,7 +187,9 @@ impl Lower<'_> {
                 Ty::Float => Rvalue::Float(0.0),
                 Ty::Bool => Rvalue::Bool(false),
                 Ty::Str => Rvalue::Str(String::new()),
-                Ty::Bytes | Ty::Collection(_) => unreachable!("C gives none of these"),
+                // Something that Godot counts.
+                Ty::Collection(_) => Rvalue::New,
+                Ty::Bytes => unreachable!("neither of them gives these"),
             };
             self.assign(slot, nothing, span);
         }

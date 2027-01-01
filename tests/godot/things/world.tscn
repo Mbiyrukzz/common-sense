@@ -1,0 +1,14 @@
+[gd_scene format=3]
+
+[node name="World" type="Node3D"]
+
+[node name="Things" type="Things" parent="."]
+
+[node name="Child" type="MeshInstance3D" parent="Things"]
+
+[node name="Inner" type="Node" parent="Things/Child"]
+
+[node name="Elsewhere" type="Elsewhere" parent="."]
+process_thread_group = 2
+
+[node name="Listens" type="Listens" parent="."]

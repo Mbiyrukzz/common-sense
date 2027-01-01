@@ -1,6 +1,6 @@
 # 3D games and native UI
 
-*Status: approved on 2026-12-31. A trial with Godot [works](#what-i-tried), and [vectors](language.md#vectors) are there. The rest is not in `cns` yet. The [steps](#steps) say what comes when.*
+*Status: approved on 2026-12-31. [Vectors](language.md#vectors) are there, and games with [Godot](language.md#games-with-godot), which can call many of its functions. The rest is not in `cns` yet. The [steps](#steps) say what comes when.*
 
 A program can open a window today, and draw boxes and letters in it. That is enough for `examples/blocks`. This document is about two things that need much more:
 
@@ -26,12 +26,12 @@ name = "island"
 
 ```
 $ cns build --native
-wrote cns/libisland.so
+wrote cns/libisland.linux-x86_64.so
 wrote cns/island.gdextension
 $ cns run --native
 ```
 
-Godot finds both files by itself. `cns run --native` builds them and starts the game. `cns new --godot island` makes such a project, with a floor, a light and somebody who can walk.
+Godot finds both files by itself. `cns run --native` builds them and starts the game. `cns new --godot island` makes such a project, with a meadow, a sun and somebody who can walk.
 
 ### A script
 
@@ -296,6 +296,10 @@ The other way, a call from Godot to a script takes 18 ns more because an error i
 
 **A new version of the library loads while the editor is open.** I changed it three times, and each time, the new one made all nodes in the editor again. This only works if nothing of the old one is left. At first it stayed, as the runtime had asked the system to free some memory at the end of the thread, and that thread belongs to Godot.
 
+**The real thing is as fast as the trial.** With what `cns build --native` makes, `is_processing` takes 12 ns and `rotate_y` 44 ns, and Godot's own language needs 27 ns for the first. 20,000 nodes with a script that counts take 0.13 to 0.18 microseconds each in a picture, and most of that is Godot itself.
+
+**Whoever closes the editor within a second after it has loaded a library can see it crash.** It writes its own documentation again then, in another thread, and that one goes on with something that is gone. In 3 of 8 tries, this happened without anything of ours being active, and never in 12 tries when I waited for 5 seconds.
+
 ## Choices
 
 **Godot, and not Unreal or Unity.** It is open source, its interface is in C, and it runs on a small laptop. Unity's interface is for C#, and Unreal's for C++. Both have terms that can change.
@@ -320,7 +324,7 @@ Each is finished with its tests and a part in the language reference before the 
 
 1. **A trial.** *Done.* Godot loads a library by `cns`, put together by hand. A cube turns, and a wrong List position does not end the editor. *Measured:* one call to Godot, [with and without the question](#what-i-tried) whether the object is there.
 2. **[Vectors](language.md#vectors) and [more for Float](language.md#calculating-with-float),** in the VM and natively. *Done.* *Test:* random calculations give the same in both, in constants, and on each system.
-3. **`[godot]`:** scripts, fields in the editor, errors, `cns run --native`, `cns new --godot`. *Test:* Godot without a window runs a small game, here and on GitHub. An error in each place leaves it running.
+3. **[`[godot]`](language.md#games-with-godot):** scripts, fields in the editor, errors, `cns run --native`, `cns new --godot`. *Done.* *Test:* Godot without a window runs a small game, here and on GitHub. An error in each place leaves it running.
 4. **All functions of Godot,** out of its list. *Test:* each one compiles. Those with special types are called, and give the same as in Godot's own language. Calls to objects that are gone are errors.
 5. **Tasks.** *Test:* the random programs with tasks do the same inside of Godot as outside. Closing the game at any moment leaves nothing behind.
 6. **The game: an island of 4 × 4 km,** with mountains, a forest, water, day and night, and somebody who walks through it. *Test:* it never stops to load, on a PC with a graphics card at 60 pictures a second. It also runs on a phone, with simpler light. Somebody plays it.

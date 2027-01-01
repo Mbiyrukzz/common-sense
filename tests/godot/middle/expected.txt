@@ -1,0 +1,20 @@
+Waits: new 0, enter 0
+SCRIPT ERROR: [R0042] Not called: Godot needs an answer at once, but another function of this script is changing its fields
+          at: Gives.get_minimum_size (src/middle.cns:88)
+Gives: (0.0, 0.0) in the middle
+Gives: (0.0, 0.0) in the middle
+Waits: new 0, enter 0, before 2
+Waits: new 0, enter 0, before 2, between 2
+Waits: new 0, enter 0, before 2, between 2, after 2
+Waits: new 0, enter 0, before 2, between 2, after 2, exit 2
+Waits: new 0, enter 0, before 2, between 2, after 2, exit 2, enter 2
+Reads: exit, new 0
+Reads: goes on, new 0
+Fails: goes on
+SCRIPT ERROR: [R0008] Stopped: no element 3, as the only one is 0
+  in Fails.exit_tree (src/middle.cns:65:36)
+          at: Fails.exit_tree (src/middle.cns:65)
+Gives: (11.0, 20.5) later
+there: Gives, Look, Waits, Fails
+Waits: new 0, enter 0, before 2, between 2, after 2, exit 2, enter 2, exit 30
+ended with Some(0)

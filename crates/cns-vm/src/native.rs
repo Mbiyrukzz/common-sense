@@ -630,6 +630,7 @@ pub fn call(
             regs.give_text(http::query(regs.str(0), regs.str(1)), room)
         }
         Native::InC => Err(TrapKind::InC(regs.str(0).to_string())),
+        Native::InGodot => Err(TrapKind::InGodot(regs.str(0).to_string())),
 
         Native::CheckAddress => not_zero(regs.int(0)),
         Native::MoveAddress => regs.give(moved(regs.int(0), regs.int(1), regs.int(2))?),

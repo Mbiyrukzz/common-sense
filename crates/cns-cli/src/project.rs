@@ -10,7 +10,9 @@ use std::rc::Rc;
 use cns_bytecode::Effect;
 use cns_sema::allow::Line;
 use cns_sema::names::closest;
-use cns_syntax::{Diagnostic, ENTRY, MAX_SOURCE, Missing, Package, Sources, Span, Text, Wanted};
+use cns_syntax::{
+    Diagnostic, ENTRY, GODOT, MAX_SOURCE, Missing, Package, Sources, Span, Text, Wanted,
+};
 use toml::Spanned;
 use toml::de::{DeString, DeTable, DeValue};
 
@@ -33,6 +35,8 @@ pub struct Root {
     pub area: Option<usize>,
     /// What the program is as an app, if it is one.
     pub app: Option<App>,
+    /// Whether Godot starts it.
+    pub is_for_godot: bool,
     open: Rc<Open>,
 }
 
@@ -62,17 +66,20 @@ pub struct Target {
     pub project: Option<(PathBuf, String)>,
     /// How much memory it has, if it runs without a system.
     pub area: Option<usize>,
+    /// Whether Godot starts it. Also true for a single file of such a project.
+    pub is_for_godot: bool,
 }
 
 impl Target {
     /// For a command that was given a file.
     pub fn file(file: PathBuf) -> Self {
         // If something is wrong there, whoever reads the file finds it too.
-        let area = Root::of(&file).ok().and_then(|(root, _)| root.area);
+        let root = Root::of(&file).ok().map(|(root, _)| root);
         Target {
             file,
             project: None,
-            area,
+            area: root.as_ref().and_then(|root| root.area),
+            is_for_godot: root.is_some_and(|root| root.is_for_godot),
         }
     }
 
@@ -80,6 +87,11 @@ impl Target {
     pub fn is_library(&self) -> bool {
         let src = self.file.parent().filter(|_| self.project.is_some());
         src.is_some_and(Path::is_dir) && !self.file.exists()
+    }
+
+    /// Whether it starts in its file. A library starts nowhere, and a program for Godot in each script.
+    pub fn has_start(&self) -> bool {
+        !self.is_library() && !self.is_for_godot
     }
 }
 
@@ -97,11 +109,12 @@ pub fn current() -> Result<Target, Problem> {
     let mut shown = PathBuf::new();
     for dir in here.ancestors() {
         if dir.join(MANIFEST).is_file() {
-            let Manifest { name, area, .. } = manifest(&shown.join(MANIFEST))?;
+            let manifest = manifest(&shown.join(MANIFEST))?;
             return Ok(Target {
                 file: shown.join("src/main.cns"),
-                project: Some((shown, name)),
-                area,
+                project: Some((shown, manifest.name)),
+                area: manifest.area,
+                is_for_godot: manifest.godot.is_some(),
             });
         }
         shown.push("..");
@@ -161,6 +174,7 @@ impl Root {
             paths: vec![Vec::new()],
             area: None,
             app: None,
+            is_for_godot: false,
             open: Rc::clone(open),
         };
         Ok((root, name.into_owned()))
@@ -312,6 +326,11 @@ impl Root {
         if wanted.name.is_some() {
             return None;
         }
+        if path == GODOT {
+            let help = "this is there in projects for Godot, which have the line `[godot]` in their common.toml; \
+                        `cns new --godot island` makes one";
+            return Some(help.to_string());
+        }
         // It may be meant as the name of a package.
         let (first, rest) = path.split_once('/').unwrap_or((path, ""));
         let names = |package: &'_ Package| -> Vec<String> {
@@ -402,6 +421,8 @@ struct Manifest {
     area: Option<usize>,
     /// The icon is as written there, and nobody has looked at it yet.
     app: Option<(App, Span)>,
+    /// Where `[godot]` is, if it is there.
+    godot: Option<Span>,
 }
 
 /// What a program without a system has if `common.toml` does not say it.
@@ -434,7 +455,7 @@ fn packages(dir: &Path, shown: &Path) -> Result<Root, Problem> {
     let mut folders = vec![(dir.to_path_buf(), shown.to_path_buf())];
     let mut packages = vec![Package::default()];
     let (mut lines, mut paths) = (Vec::new(), Vec::new());
-    let (mut area, mut app) = (None, None);
+    let (mut area, mut app, mut godot) = (None, None, None);
     // Where each dependency is written.
     let mut spans: Vec<Vec<Span>> = Vec::new();
     // This loop makes the list longer.
@@ -456,6 +477,7 @@ fn packages(dir: &Path, shown: &Path) -> Result<Root, Problem> {
                     packages[0].name = manifest.name;
                     // It is the program that has a system or not, and with it all that it uses.
                     area = manifest.area;
+                    godot = manifest.godot;
                     app = manifest.app.and_then(|(mut own, span)| {
                         let found = icon(&dir.join(&own.icon));
                         own.icon = shown.join(own.icon);
@@ -475,6 +497,14 @@ fn packages(dir: &Path, shown: &Path) -> Result<Root, Problem> {
                 Vec::new()
             }
         };
+        // In a program for Godot, this is also so for the packages that it uses.
+        let own = format!("src/{GODOT}.cns");
+        if let Some(span) = godot.filter(|_| dir.join(&own).exists()) {
+            let message = format!("`{GODOT}` would mean two things in an import");
+            let label = format!("there is also {}", shown.join(own).display());
+            let help = "give that file another name";
+            diags.push(Diagnostic::new("E0601", span, message, label).help(help));
+        }
         for Dependency {
             name,
             path,
@@ -483,6 +513,13 @@ fn packages(dir: &Path, shown: &Path) -> Result<Root, Problem> {
             path_span,
         } in dependencies
         {
+            if godot.is_some() && name == GODOT {
+                let message = format!("`{name}` would mean two things in an import");
+                let label = format!("with `[{GODOT}]`, it is Godot itself");
+                let help =
+                    "files use the name written here, so the package can have a different one";
+                diags.push(Diagnostic::new("E0601", name_span, message, label).help(help));
+            }
             let own = [format!("src/{name}.cns"), format!("src/{name}")];
             if let Some(own) = own.iter().find(|own| dir.join(own).exists()) {
                 let message = format!("`{name}` would mean two things in an import");
@@ -533,6 +570,7 @@ fn packages(dir: &Path, shown: &Path) -> Result<Root, Problem> {
         paths,
         area,
         app,
+        is_for_godot: godot.is_some(),
         open: Rc::default(),
     })
 }
@@ -622,15 +660,16 @@ fn check_manifest(text: &str, start: usize) -> Result<Manifest, Vec<Diagnostic>>
     let mut has_system = true;
     let mut version: Option<(&str, Range<usize>)> = None;
     let mut app = None;
+    let mut godot = None;
     // How much there is, and where that is written.
     let mut memory: Option<(usize, Range<usize>)> = None;
     for (section, content) in table.get_ref() {
         let section_name = section.get_ref().as_ref();
-        if !["package", "dependencies", "app"].contains(&section_name) {
+        if !["package", "dependencies", "app", "godot"].contains(&section_name) {
             let later = ["runtime", "security"];
             let label = match later.contains(&section_name) {
                 true => "not supported yet",
-                false => "there are `package`, `dependencies` and `app`",
+                false => "there are `package`, `dependencies`, `app` and `godot`",
             };
             let message = format!("unknown section `{section_name}`");
             diags.push(problem(section.span(), message, label));
@@ -659,6 +698,14 @@ fn check_manifest(text: &str, start: usize) -> Result<Manifest, Vec<Diagnostic>>
                     }
                 }
             }
+            continue;
+        }
+        if section_name == "godot" {
+            for (key, _) in settings {
+                let message = format!("unknown setting `{}`", key.get_ref());
+                diags.push(problem(key.span(), message, "there are none for Godot"));
+            }
+            godot = Some(section.span());
             continue;
         }
         if section_name == "app" {
@@ -752,12 +799,23 @@ fn check_manifest(text: &str, start: usize) -> Result<Manifest, Vec<Diagnostic>>
         let label = "`system = \"none\"` says that it is one";
         diags.push(problem(at.clone(), message, label));
     }
+    if let (Some(at), false, true) = (&godot, has_system, diags.is_empty()) {
+        let message = "a program without a system cannot be for Godot".to_string();
+        let label = "`system = \"none\"` says that it is one";
+        diags.push(problem(at.clone(), message, label));
+    }
+    if let (Some((.., at)), Some(_), true) = (&app, &godot, diags.is_empty()) {
+        let message = "a program for Godot cannot be an app of its own".to_string();
+        let label = "Godot makes the app, and has settings for what is written here";
+        diags.push(problem(at.clone(), message, label));
+    }
     match name {
         Some(name) if diags.is_empty() => Ok(Manifest {
             name,
             dependencies,
             area: (!has_system).then(|| memory.map_or(USUAL_AREA, |(bytes, _)| bytes)),
             app: app.map(|(app, icon, _)| (app, span(icon))),
+            godot: godot.map(span),
         }),
         _ => {
             diags.sort_by_key(|diag| diag.span.start);
@@ -1039,6 +1097,11 @@ mod tests {
             assert_eq!(icon.end - icon.start, 12);
         }
         assert!(check_manifest(name, 0).unwrap().app.is_none());
+        let godot = check_manifest(&format!("{name}[godot]\n"), 0)
+            .unwrap()
+            .godot;
+        assert_eq!(godot.map(|span| (span.start, span.end)), Some((27, 32)));
+        assert!(check_manifest(name, 0).unwrap().godot.is_none());
         for (from, to) in [
             ("\"Blocks\"", "1"),
             ("Blocks", ""),
@@ -1061,6 +1124,7 @@ mod tests {
             ("[app]", "version = \"256.0.0\"\n[app]"),
             ("[app]", "version = \"0.0.99999999999\"\n[app]"),
             ("[app]", "system = \"none\"\n[app]"),
+            ("[app]", "[godot]\n[app]"),
         ] {
             let wrong = format!("{name}{}", app.replace(from, to));
             assert_eq!(check_manifest(&wrong, 0).err().unwrap().len(), 1, "{wrong}");
@@ -1076,6 +1140,9 @@ mod tests {
             "[package]\nname = \"a\"\nversion = \"1..2\"",
             "[package]\nname = \"a\"\nother = 1",
             "[package]\nname = \"a\"\n[security]",
+            "[package]\nname = \"a\"\n[godot]\nversion = \"4.8\"",
+            "[package]\nname = \"a\"\nsystem = \"none\"\n[godot]",
+            "godot = true\n[package]\nname = \"a\"",
             "[package]\nname = \"a\"\nsystem = \"linux\"",
             "[package]\nname = \"a\"\nmemory = \"16 MiB\"",
             "[package]\nname = \"a\"\nsystem = \"none\"\nmemory = 16",

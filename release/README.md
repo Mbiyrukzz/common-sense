@@ -45,6 +45,9 @@ The [tutorial](https://github.com/Mbiyrukzz/common-sense/blob/HEAD/docs/tutorial
 `cns help` lists all commands. Only `cns build --native` needs something else, a C compiler: `sudo apt install gcc` or
 `sudo dnf install gcc`.
 
+`cns new --godot island` makes a small game in 3D. It needs [Godot](https://godotengine.org/download) 4.8 too, a free engine for games. The
+[language reference](https://github.com/Mbiyrukzz/common-sense/blob/HEAD/docs/language.md#games-with-godot) has more about that.
+
 ## Programs for others
 
 A program by `cns build --native` starts on computers like yours. For all others, `--for` names the system:

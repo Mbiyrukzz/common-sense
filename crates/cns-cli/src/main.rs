@@ -4,6 +4,7 @@ mod apk;
 mod app;
 mod effects;
 mod formatting;
+mod godot;
 mod key;
 mod libraries;
 mod lsp;
@@ -28,7 +29,7 @@ use ariadne::{Color, Config, IndexType, Label, Report, ReportKind};
 use cns_bytecode::{FuncIdx, MAGIC, Module, VerifiedModule};
 use cns_ir::{CProgram, NativeLimits};
 use cns_library::System;
-use cns_syntax::{Diagnostic, Sources, Tests, Text};
+use cns_syntax::{Diagnostic, Purpose, Sources, Tests, Text};
 use cns_system::databases::TemporaryFolder;
 use cns_system::files::RealDisk;
 use cns_system::network::RealNetwork;
@@ -37,6 +38,7 @@ use cns_system::test_servers::TestServer;
 use cns_system::{RealClock, RealInput, say};
 use cns_vm::{Exit, Host, Limits, Trap, TrapKind};
 
+use crate::godot::{Files, Godot};
 use crate::libraries::Folder;
 use crate::native::Trouble;
 use crate::project::{App, Open, Problem, Root, Target};
@@ -49,7 +51,8 @@ cns-lang, the Common Sense language
 Usage: cns <command> [file]
 
 Commands:
-  new <folder>            Make a new project, with a program that says hello
+  new <folder> [--godot]  Make a new project, with a program that says hello. With
+                          --godot, it is a game for Godot, in which somebody walks
   run [file] [-- args]    Run a program (.cns source or .csbc bytecode). It gets
                           what comes after `--`, and decides about the exit code
   test [file] [name]      Run the tests of a project or file. With a name, only
@@ -129,7 +132,11 @@ Options for test:
 
 Without a file, this is about the project in the current folder: the one with a
 common.toml, which starts at src/main.cns. A project without that file is a
-library, which has nothing to run or build.";
+library, which has nothing to run or build.
+
+A project for Godot has the line [godot] in its common.toml. `cns build --native`
+makes a library of it, which goes into its folder cns. `cns run --native` does
+the same and starts Godot, which gets what comes after `--`.";
 
 /// How a command can fail, which decides the exit code.
 enum Failure {
@@ -183,16 +190,21 @@ fn command(args: &[String]) -> Result<(), Failure> {
     };
     match name.as_str() {
         "new" => {
-            let options = Options::parse(rest, &[], &[])?;
+            let options = Options::parse(rest, &[], &["--godot"])?;
+            let is_for_godot = options.has("--godot");
             let folder = options
                 .file
                 .ok_or("name a folder, as in `cns new my-api`".to_string())?;
-            for path in new::make(&folder)? {
+            for path in new::make(&folder, is_for_godot)? {
                 println!("wrote {}", path.display());
             }
+            let run = match is_for_godot {
+                true => "cns run --native",
+                false => "cns run",
+            };
             match folder.file_name() {
-                Some(_) => println!("To start it: cd {} && cns run", folder.display()),
-                None => println!("To start it: cns run"),
+                Some(_) => println!("To start it: cd {} && {run}", folder.display()),
+                None => println!("To start it: {run}"),
             }
             Ok(())
         }
@@ -238,7 +250,7 @@ fn command(args: &[String]) -> Result<(), Failure> {
                                connects to the server that the program names";
                 return Err(Failure::Other(message.to_string()));
             }
-            let target = options.program()?;
+            let target = options.program(false)?;
             let limits = options.limits(&target)?;
             let module = load(&target)?;
             let simulation = Simulation {
@@ -379,8 +391,20 @@ fn command(args: &[String]) -> Result<(), Failure> {
             let is_web = system.is_some_and(System::is_web);
             let is_android = system.is_some_and(System::is_android);
             let folder = folder.map(Folder::open).transpose()?;
-            let target = options.program()?;
+            let writes_c = options.value("--c").is_some();
+            let target = options.program(native || writes_c)?;
             let limits = options.native_limits(&target, system)?;
+            if target.is_for_godot && native {
+                if options.value("-o").is_some() {
+                    let message = "a library for Godot is in the folder `cns` of the project, where Godot finds it; \
+                                   leave out -o";
+                    return Err(Failure::Other(message.to_string()));
+                }
+                let files = build_for_godot(&target, limits, system, folder.as_ref())?;
+                println!("wrote {}", files.library.display());
+                println!("wrote {}", files.tell()?.display());
+                return Ok(());
+            }
             // The program without an extension.
             let whole = match &target.project {
                 Some((folder, name)) => folder.join(name),
@@ -447,7 +471,7 @@ fn command(args: &[String]) -> Result<(), Failure> {
         "disasm" => {
             let options = Options::parse(rest, &[], &[])?;
             // Not verified on purpose: this is how to inspect a broken module.
-            let module = read_module(&options.program()?)?;
+            let module = read_module(&options.program(false)?)?;
             print_all(&cns_bytecode::disassemble(&module))
         }
         "effects" => {
@@ -495,8 +519,16 @@ fn run_native(options: &Options, args: &[String]) -> Result<(), Failure> {
             "{other} is for runs in the VM; leave out --native, or {other}"
         )));
     }
-    let target = options.program()?;
+    let target = options.program(true)?;
     let limits = options.native_limits(&target, None)?;
+    if target.is_for_godot {
+        let (project, _) = whole_project(&target)?;
+        // Nobody has to wait for the C compiler if the game cannot start after that.
+        let godot = Godot::find(project)?;
+        let files = build_for_godot(&target, limits, None, None)?;
+        files.tell()?;
+        return Err(Failure::Other(godot.start(&files, args)));
+    }
     if !limits.has_system && !args.is_empty() {
         let message = "a program without a system gets no arguments";
         return Err(Failure::Other(message.to_string()));
@@ -507,6 +539,36 @@ fn run_native(options: &Options, args: &[String]) -> Result<(), Failure> {
         0 => Ok(()),
         code => Err(Failure::Ended(code)),
     }
+}
+
+/// The folder and the name of a project for Godot, which is always built as a whole.
+fn whole_project(target: &Target) -> Result<&(PathBuf, String), Failure> {
+    target.project.as_ref().ok_or_else(|| {
+        let file = target.file.display();
+        Failure::Other(format!(
+            "{file} is a part of a program for Godot, and cannot be built alone; leave out its name"
+        ))
+    })
+}
+
+/// Makes the library of a project for Godot.
+fn build_for_godot(
+    target: &Target,
+    limits: NativeLimits,
+    system: Option<&'static System>,
+    others: Option<&Folder>,
+) -> Result<Files, Failure> {
+    let (project, name) = whole_project(target)?;
+    if system.is_some_and(System::is_web) {
+        let message = "a game with Godot cannot run in a browser, as its libraries have to be made in another way there";
+        return Err(Failure::Other(message.to_string()));
+    }
+    let (program, sources, _) = to_c(target, limits, system)?;
+    let files = Files::of(project, name, system);
+    files.make_folder()?;
+    let built = native::build_library(program, &sources, system, others, &files.library);
+    built.map_err(|trouble| no_program(trouble, &sources))?;
+    Ok(files)
 }
 
 const ONLY_ONE: &str = "only one file can be given";
@@ -637,8 +699,18 @@ impl Options {
     }
 
     /// The same for commands that need something to run.
-    fn program(&self) -> Result<Target, Problem> {
+    fn program(&self, is_native: bool) -> Result<Target, Problem> {
         let target = self.target()?;
+        if target.is_for_godot {
+            return match is_native {
+                true => Ok(target),
+                false => Err(Problem::Other(
+                    "this project is for Godot, which starts it as a native program; \
+                     use `cns run --native` or `cns build --native`"
+                        .to_string(),
+                )),
+            };
+        }
         match target.is_library() {
             true => Err(Problem::Other(format!(
                 "there is no {}, so this project is a library; \
@@ -692,7 +764,8 @@ fn test(mut options: Options, mut names: Vec<String>) -> Result<(), Failure> {
     let compiled = compile_anyway(&target, text, whole, Tests::Wanted)?;
     let compiled = accepted(compiled, whole, server.as_ref())?;
     let all = compiled.checked.tests.iter();
-    let all = all.filter(|test| whole || test.module == 0);
+    let modules = &compiled.source.modules;
+    let all = all.filter(|test| whole || modules[test.module].path == compiled.file);
     let mut tests: Vec<Test> = all
         .map(|test| Test {
             module: compiled.source.modules[test.module].path.clone(),
@@ -770,6 +843,11 @@ fn to_c(
     if !diags.is_empty() {
         return Err(reject(&diags, sources));
     }
+    if target.is_for_godot && compiled.checked.scripts.is_empty() {
+        let message = "there is no script in this project, so Godot would do nothing with it. A struct with the trait \
+                       `godot.Script` is one; `cns new --godot island` makes a project with an example";
+        return Err(Failure::Other(message.to_string()));
+    }
     let code = cns_ir::to_c(&compiled.checked, sources, limits);
     let code = code.map_err(|diags| reject(&diags, sources))?;
     verify(compiled.module, &target.file)?;
@@ -789,12 +867,16 @@ enum Input {
     Bytecode(Module),
 }
 
-/// Reads and decodes a file, judging by its content. For a library, which has no
-/// such file, this gives a program that does nothing.
+/// A program that does nothing.
+fn nothing() -> Text {
+    ("(start)".to_string(), "fn main() { }".to_string())
+}
+
+/// Reads and decodes a file, judging by its content. For a project that does not start in a file, this gives a
+/// program that does nothing.
 fn read(target: &Target) -> Result<Input, Problem> {
-    if target.is_library() {
-        let nothing = ("(start)".to_string(), "fn main() { }".to_string());
-        return Ok(Input::Source(nothing));
+    if target.project.is_some() && !target.has_start() {
+        return Ok(Input::Source(nothing()));
     }
     let path = &target.file;
     let bytes = std::fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
@@ -809,6 +891,8 @@ fn read(target: &Target) -> Result<Input, Problem> {
 /// A program without errors, and what became of it.
 struct Compiled {
     root: Root,
+    /// The path of the module that the command is about.
+    file: String,
     source: cns_syntax::Program,
     checked: cns_sema::hir::Program,
     module: Module,
@@ -818,13 +902,16 @@ struct Compiled {
 
 /// Compiles the program that starts with this text, to run it.
 fn compile(target: &Target, text: Text) -> Result<Compiled, Failure> {
-    let compiled = compile_anyway(target, text, false, Tests::LeftOut)?;
-    Ok(accepted(compiled, false, None)?)
+    // Nothing imports the scripts, and Godot knows all of them.
+    let whole = target.is_for_godot && target.project.is_some();
+    let compiled = compile_anyway(target, text, whole, Tests::LeftOut)?;
+    Ok(accepted(compiled, whole, None)?)
 }
 
 /// Looks for mistakes like `cns check`, with what is open in an editor. Gives all files of the program.
 fn check(target: &Target, open: &Rc<Open>) -> Result<Sources, Problem> {
     let file = target.file.canonicalize().ok();
+    let file = file.filter(|_| target.has_start());
     let text = match file.and_then(|file| open.get(&file)) {
         Some(text) => (target.file.display().to_string(), text.clone()),
         None => match read(target)? {
@@ -859,6 +946,7 @@ fn accepted(
 ) -> Result<Compiled, Problem> {
     let mut diags = effects::not_allowed(&compiled);
     diags.extend(effects::without_system(&compiled));
+    diags.extend(effects::not_in_godot(&compiled));
     let queries = queries::check(&compiled, whole, server)?;
     diags.extend(queries.mistakes);
     match diags.is_empty() {
@@ -888,16 +976,28 @@ fn compile_with(
     tests: Tests,
     open: &Rc<Open>,
 ) -> Result<Compiled, Problem> {
-    let (root, name) = Root::with(&target.file, open)?;
-    // No import can lead to a module without a name.
-    let name = if target.is_library() { "" } else { &name };
-    let (others, problems) = match whole {
+    let (root, file) = Root::with(&target.file, open)?;
+    let (mut others, problems) = match whole {
         true => root.all(),
         false => (Vec::new(), Vec::new()),
     };
+    let (name, start) = match target.has_start() {
+        true => (file.as_str(), text),
+        // No import can lead to a module without a name.
+        false if target.project.is_some() => ("", text),
+        // This is one file of a program for Godot.
+        false => {
+            others.push((file.clone(), text));
+            ("", nothing())
+        }
+    };
+    let purpose = Purpose {
+        tests,
+        is_for_godot: target.is_for_godot,
+    };
     let packages = &root.packages;
     let (source, diags) =
-        cns_syntax::load_with(tests, name, text, others, packages, &mut |wanted| {
+        cns_syntax::load_with(purpose, name, start, others, packages, &mut |wanted| {
             root.find(wanted)
         });
     let compiled = match diags.is_empty() {
@@ -916,6 +1016,7 @@ fn compile_with(
         Some(problem) => Err(Problem::Other(problem)),
         None => Ok(Compiled {
             root,
+            file,
             source,
             checked,
             module,

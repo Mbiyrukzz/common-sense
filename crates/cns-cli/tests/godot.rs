@@ -1,0 +1,475 @@
+//! Projects for Godot, as far as no Godot is needed: what the compiler says about scripts and calls, and what the commands do
+//! there. `native_godot.rs` starts games.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+const MANIFEST: &str = "[package]\nname = \"game\"\n\n[godot]\n";
+
+/// A folder of its own for a test, with these files in it.
+fn project(name: &str, files: &[(&str, &str)]) -> PathBuf {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("godot")
+        .join(name);
+    // Left over from the last time.
+    let _ = std::fs::remove_dir_all(&dir);
+    for (path, text) in files {
+        let path = dir.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    dir
+}
+
+/// The exit code and all output of `cns` in `dir`. There is no Godot.
+fn cns(dir: &Path, args: &[&str]) -> (i32, String) {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_cns"));
+    command.args(args).current_dir(dir).env("GODOT", "/nowhere");
+    let output = command.output().unwrap();
+    let text = [output.stdout, output.stderr].concat();
+    let text = String::from_utf8(text).unwrap();
+    (output.status.code().unwrap(), text)
+}
+
+/// A script, and what is in its function `ready`.
+fn with_ready(name: &str, body: &str) -> String {
+    format!(
+        "struct {name}: godot.Script {{\n    node: godot.Node3D\n\n    \
+         fn new(node: godot.Node3D) -> {name} {{ return {name} {{ node: node }} }}\n\n    \
+         fn ready(mut self) {{\n        {body}\n    }}\n}}\n"
+    )
+}
+
+#[test]
+fn a_new_game_has_all_it_needs() {
+    let dir = project("new", &[("full/notes.txt", "mine")]);
+    let made = "wrote island/common.toml\nwrote island/src/player.cns\nwrote island/project.godot\n\
+                wrote island/world.tscn\nwrote island/.gitignore\n\
+                To start it: cd island && cns run --native\n";
+    for args in [["new", "island", "--godot"], ["new", "--godot", "island"]] {
+        assert_eq!(cns(&dir, &args), (0, made.to_string()));
+        let island = dir.join("island");
+        assert_eq!(cns(&island, &["check"]), (0, "no errors\n".to_string()));
+        assert_eq!(cns(&island, &["fmt", "--check"]).0, 0);
+        let about = std::fs::read_to_string(island.join("project.godot")).unwrap();
+        assert!(about.contains("config/name=\"island\""), "{about}");
+        std::fs::remove_dir_all(island).unwrap();
+    }
+    let (code, text) = cns(&dir, &["new", "--godot", "full"]);
+    assert!(code == 2 && text.contains("is not empty"), "{code} {text}");
+}
+
+/// What is wrong in a file after `import godot`, the first line of its only error, and a part of the help.
+const WRONG_SCRIPTS: &[(&str, &str, &str)] = &[
+    (
+        "struct A: godot.Script { node: godot.Node }",
+        "[E0370] Error: the script `A` has no `new`",
+        "add `fn new(node: godot.Node3D) -> A`",
+    ),
+    (
+        "struct A: godot.Script { n: Int\n    fn new() -> A { return A { n: 1 } } }",
+        "[E0370] Error: `new` is not what Godot needs",
+        "write `fn new(node: godot.Node3D) -> A`",
+    ),
+    (
+        "struct A: godot.Script { n: Int\n    fn new(paint: godot.Material) -> A { return A { n: 1 } } }",
+        "[E0370] Error: `new` is not what Godot needs",
+        "with the class that its node has",
+    ),
+    (
+        "struct A: godot.Script { n: Int\n    fn new(node: godot.Light3D) -> A { return A { n: 1 } } }",
+        "[E0370] Error: a script cannot be a `godot.Light3D`",
+        "choose one that belongs to it",
+    ),
+    (
+        "enum A: godot.Script { B, C }",
+        "[E0370] Error: `A` is an enum, which cannot be a script",
+        "",
+    ),
+    (
+        "struct A<T>: godot.Script { it: T\n    fn new(node: godot.Node) -> A<T> { return A.new(node) } }",
+        "[E0370] Error: the script `A` has type parameters",
+        "knows nothing about types of cns",
+    ),
+    (
+        "struct Node3D: godot.Script { n: Int\n    fn new(node: godot.Node) -> Node3D { return Node3D { n: 1 } } }",
+        "[E0370] Error: Godot has a class `Node3D` as well",
+        "choose another name; for what Godot has, write `godot.Node3D`",
+    ),
+    (
+        "struct A: godot.Script { position: Vector3\n    fn new(node: godot.Node3D) -> A { return A { position: node.get_position() } } }",
+        "[E0370] Error: a `godot.Node3D` has something called `position` as well",
+        "or make this one `private`",
+    ),
+    (
+        "struct A: godot.Script { n: Int\n    fn new(node: godot.Node) -> A { return A { n: 1 } }\n    fn process(self) { } }",
+        "[E0370] Error: Godot calls `process`, but not like this",
+        "write `fn process(self, delta: Float)`, or choose another name",
+    ),
+    (
+        "struct A: godot.Script { n: Int\n    fn new(node: godot.Node) -> A { return A { n: 1 } }\n    fn process(self, delta: Float) -> Int { return 1 } }",
+        "[E0370] Error: Godot calls `process`, but not like this",
+        "write `fn process(self, delta: Float)`",
+    ),
+    (
+        "struct A: godot.Script { n: Int\n    fn new(node: godot.Node) -> A { return A { n: 1 } }\n    fn _ready(self) { } }",
+        "[E0370] Error: here, this function is called `ready`",
+        "",
+    ),
+    (
+        "struct A: godot.Script { n: Int\n    fn new(node: godot.Node) -> A { return A { n: 1 } }\n    fn physic_process(self, delta: Float) { } }",
+        "[E0370] Error: nobody calls `physic_process`",
+        "did you mean `physics_process`?",
+    ),
+    (
+        "struct A: godot.Script { n: Int\n    fn new(node: godot.Node3D) -> A { return A { n: 1 } }\n    fn get_configuration_warnings(self) -> List<String> { return [] } }",
+        "[E0369] Error: Godot calls `_get_configuration_warnings`, which cannot be used yet",
+        "choose another name",
+    ),
+    (
+        "fn main() { }",
+        "[E0302] Error: a program for Godot has no `main`",
+        "what happens first goes into `ready` of a script",
+    ),
+    (
+        "fn show(node: godot.Nod3D) { }",
+        "[E0304] Error: module `godot` has no type `Nod3D`",
+        "did you mean `godot.Node3D`?",
+    ),
+    (
+        "fn show(node: godot.EditorInterface) { }",
+        "[E0369] Error: `godot.EditorInterface` is only in the editor of Godot",
+        "where there is no editor",
+    ),
+    (
+        "fn show(node: godot.Object) { }",
+        "[E0369] Error: `godot.Object` cannot be used yet",
+        "say which class it has, such as `Node`",
+    ),
+];
+
+/// The same for what is in a function of a script.
+const WRONG_CALLS: &[(&str, &str, &str)] = &[
+    (
+        "self.node.rotate_y(1)",
+        "[E0310] Error: expected Float, found Int",
+        "write `1.0`",
+    ),
+    (
+        "self.node.rotate_y(true)",
+        "[E0310] Error: expected Float, found Bool",
+        "it is `rotate_y(angle: Float)`",
+    ),
+    (
+        "self.node.rotate_y()",
+        "[E0315] Error: `rotate_y` takes 1 argument, not 0",
+        "it is `rotate_y(angle: Float)`",
+    ),
+    (
+        "self.node.look_at()",
+        "[E0315] Error: `look_at` takes 1 to 3 arguments, not 0",
+        "up: Vector3 = ..., use_model_front: Bool = false)`",
+    ),
+    (
+        "self.node.rotat_y(1.0)",
+        "[E0316] Error: `godot.Node3D` has no function `rotat_y`",
+        "did you mean `rotate_y`?",
+    ),
+    (
+        "self.node.position(1.0)",
+        "[E0316] Error: `godot.Node3D` has no function `position`",
+        "`.get_position()` gives it, and `.set_position(...)` changes it",
+    ),
+    (
+        "print(self.node.position)",
+        "[E0316] Error: godot.Node3D has no fields",
+        "`.get_position()` gives it, and `.set_position(...)` changes it",
+    ),
+    (
+        "self.node.free()",
+        "[E0316] Error: `godot.Node3D` has no function `free`",
+        "`.queue_free()` removes a node",
+    ),
+    (
+        "self.node._ready()",
+        "[E0369] Error: only Godot calls `_ready`",
+        "a script can have it, as `fn ready(mut self)`",
+    ),
+    (
+        "self.node.get_children()",
+        "[E0369] Error: `godot.Node3D.get_children` cannot be used yet",
+        "numbers, Bool, String, vectors and objects work so far",
+    ),
+    (
+        "self.node.get_tree().quit()",
+        "[E0206] Error: Option<godot.SceneTree> has no methods",
+        "get the value out with `match` or `?`",
+    ),
+    (
+        "self.node.add_child(self.node.get_parent())",
+        "[E0310] Error: expected godot.Node, found Option<godot.Node>",
+        "get the value out with `match` or `?`",
+    ),
+    (
+        "self.node.add_child(godot.Camera3D.from(self.node))",
+        "[E0310] Error: expected godot.Node, found Option<godot.Camera3D>",
+        "get the value out with `match` or `?`",
+    ),
+    (
+        "self.node.add_child(godot.BoxMesh.new())",
+        "[E0310] Error: expected godot.Node, found godot.BoxMesh",
+        "it is `add_child(node: godot.Node, ",
+    ),
+    (
+        "let camera: godot.Camera3D = self.node",
+        "[E0310] Error: expected godot.Camera3D, found godot.Node3D",
+        "",
+    ),
+    (
+        "let camera = godot.Camera2D.from(self.node)",
+        "[E0310] Error: a `godot.Node3D` is never a `godot.Camera2D`",
+        "",
+    ),
+    (
+        "print(self.node == godot.BoxMesh.new())",
+        "[E0313] Error: `==` cannot be used on godot.Node3D and godot.BoxMesh",
+        "",
+    ),
+    (
+        "self.node.get_child_count()",
+        "[E0307] Error: this value is never used",
+        "if the program does not need it, write `let _ = ...`",
+    ),
+    (
+        "print(self.node)",
+        "[E0322] Error: godot.Node3D has no text form",
+        "such as `.get_name()`",
+    ),
+    (
+        "let names: Map<godot.Node3D, Int> = [:]",
+        "[E0333] Error: godot.Node3D cannot be the key of a Map",
+        "",
+    ),
+    (
+        "godot.Node3D.rotate_y(1.0)",
+        "[E0340] Error: `rotate_y` is called on an object, not on `godot.Node3D`",
+        "write `node.rotate_y(...)`",
+    ),
+    (
+        "let light = godot.Light3D.new()",
+        "[E0369] Error: `godot.Light3D` cannot be made",
+        "make one that belongs to it, such as `godot.AreaLight3D`",
+    ),
+    (
+        "let keys = godot.Input.new()",
+        "[E0369] Error: there is only one `godot.Input`",
+        "as in `godot.Input.name(...)`",
+    ),
+    (
+        "let keys = godot.Input",
+        "[E0311] Error: `godot.Input` is a class of Godot, not a value",
+        "as in `godot.Input.name(...)`",
+    ),
+    (
+        "let box = godot.BoxMesh { }",
+        "[E0304] Error: `godot.BoxMesh` is a class of Godot, not a struct",
+        "to make one, write `godot.BoxMesh.new()`",
+    ),
+    (
+        "godot.EditorInterface.save_scene()",
+        "[E0369] Error: `godot.EditorInterface` is only in the editor of Godot",
+        "where there is no editor",
+    ),
+    (
+        "sleep(Duration.seconds(1))",
+        "[E0603] Error: a script for Godot cannot `sleep`",
+        "add up the seconds that `process` gets",
+    ),
+    (
+        "let line = Input.line()",
+        "[E0603] Error: a script for Godot cannot read what somebody types",
+        "the way there is `a.A.ready > Input.line`; the game would stand still",
+    ),
+    (
+        "scope { }",
+        "[E0603] Error: a script for Godot cannot use tasks yet",
+        "what takes long can be done in several parts",
+    ),
+];
+
+#[test]
+fn mistakes_have_an_error_with_advice() {
+    let check = |name: &str, source: &str, error: &str, help: &str| {
+        let source = format!("import godot\n\n{source}\n");
+        let dir = project(name, &[("common.toml", MANIFEST), ("src/a.cns", &source)]);
+        let (code, text) = cns(&dir, &["check"]);
+        let errors: Vec<&str> = text.lines().filter(|line| line.starts_with("[E")).collect();
+        assert!(code == 1 && errors == [error], "{source}\n{text}");
+        let shown = text.lines().any(|line| {
+            let advice = line.split_once("Help: ");
+            advice.map_or(help.is_empty(), |(_, advice)| advice.contains(help))
+        });
+        assert!(shown, "{source}\n{text}");
+    };
+    for (i, (source, error, help)) in WRONG_SCRIPTS.iter().enumerate() {
+        check(&format!("script{i}"), source, error, help);
+    }
+    for (i, (body, error, help)) in WRONG_CALLS.iter().enumerate() {
+        // The value may have a name that nobody uses.
+        check(&format!("call{i}"), &with_ready("A", body), error, help);
+    }
+}
+
+#[test]
+fn each_script_has_its_own_name() {
+    let script = with_ready("Oak", "print(1)");
+    let source = format!("import godot\n\n{script}");
+    let other = ("other/src/lib.cns", source.replace("struct", "pub struct"));
+    let files = [
+        ("common.toml", MANIFEST.to_string()),
+        ("src/a.cns", source.clone()),
+        ("src/b.cns", source),
+    ];
+    let files: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(path, text)| (*path, &text[..]))
+        .collect();
+    let dir = project("names", &files);
+    let (code, text) = cns(&dir, &["check"]);
+    assert_eq!(code, 1);
+    assert!(
+        text.starts_with("[E0370] Error: two scripts are called `Oak`\n"),
+        "{text}"
+    );
+    assert!(text.contains("the first one") && text.contains("each needs its own name"));
+
+    // Also one of a package.
+    std::fs::remove_file(dir.join("src/b.cns")).unwrap();
+    std::fs::create_dir_all(dir.join("other/src")).unwrap();
+    std::fs::write(
+        dir.join("other/common.toml"),
+        "[package]\nname = \"other\"\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join(other.0), other.1).unwrap();
+    let manifest = MANIFEST.replace(
+        "[godot]",
+        "[godot]\n\n[dependencies]\nother = { path = \"other\", allow = [\"raw\"] }",
+    );
+    std::fs::write(dir.join("common.toml"), manifest).unwrap();
+    std::fs::write(dir.join("src/c.cns"), "import other\n").unwrap();
+    let (code, text) = cns(&dir, &["check"]);
+    assert_eq!(code, 1);
+    assert!(
+        text.starts_with("[E0370] Error: two scripts are called `Oak`\n"),
+        "{text}"
+    );
+}
+
+#[test]
+fn packages_need_to_be_allowed_to_call_godot() {
+    let turn = "import godot\n\npub fn turn(node: godot.Node3D) { node.rotate_y(0.1) }\n";
+    let game = format!(
+        "import godot\nimport turns\n\n{}",
+        with_ready("A", "turns.turn(self.node)")
+    );
+    let manifest = |allow: &str| {
+        format!("{MANIFEST}\n[dependencies]\nturns = {{ path = \"turns\"{allow} }}\n")
+    };
+    let dir = project(
+        "packages",
+        &[
+            ("common.toml", &manifest("")),
+            ("src/a.cns", &game),
+            ("turns/common.toml", "[package]\nname = \"turns\"\n"),
+            ("turns/src/lib.cns", turn),
+        ],
+    );
+    let (code, text) = cns(&dir, &["check"]);
+    assert_eq!(code, 1);
+    assert!(
+        text.starts_with(
+            "[E0602] Error: `turns` is not allowed to call Godot, which can do anything\n"
+        ),
+        "{text}"
+    );
+    std::fs::write(dir.join("common.toml"), manifest(", allow = [\"raw\"]")).unwrap();
+    assert_eq!(cns(&dir, &["check"]), (0, "no errors\n".to_string()));
+    let (_, text) = cns(&dir, &["effects"]);
+    assert!(text.contains("> godot.Node3D.rotate_y"), "{text}");
+
+    // Alone, it is no project for Godot, and the error says what would make it one.
+    let (code, text) = cns(&dir.join("turns"), &["check"]);
+    assert!(
+        code == 1 && text.contains("which have the line `[godot]`"),
+        "{text}"
+    );
+}
+
+#[test]
+fn godot_starts_it_as_a_native_program() {
+    let script = format!("import godot\n\n{}", with_ready("A", "print(1)"));
+    let dir = project(
+        "commands",
+        &[("common.toml", MANIFEST), ("src/a.cns", &script)],
+    );
+    for args in [&["run"][..], &["run", "src/a.cns"], &["build"], &["disasm"]] {
+        let (code, text) = cns(&dir, args);
+        assert!(
+            code == 2 && text.contains("use `cns run --native` or `cns build --native`"),
+            "{text}"
+        );
+    }
+    for (args, why) in [
+        (
+            &["build", "--native", "--for", "web"][..],
+            "cannot run in a browser",
+        ),
+        (&["build", "--native", "-o", "game"], "leave out -o"),
+        (&["build", "--native", "src/a.cns"], "cannot be built alone"),
+        (&["run", "--native", "src/a.cns"], "cannot be built alone"),
+        (&["run", "--native"], "there is no project.godot"),
+    ] {
+        let (code, text) = cns(&dir, args);
+        assert!(code == 2 && text.contains(why), "{args:?}: {code} {text}");
+    }
+    std::fs::write(dir.join("project.godot"), "config_version=5\n").unwrap();
+    let (code, text) = cns(&dir, &["run", "--native"]);
+    assert!(
+        code == 2 && text.contains("name it in the variable GODOT"),
+        "{text}"
+    );
+    assert!(!dir.join("cns").exists(), "nothing was built for that");
+
+    // Without a script, there would be nothing in Godot.
+    std::fs::write(
+        dir.join("src/a.cns"),
+        "pub fn twice(n: Int) -> Int { return 2 * n }\n",
+    )
+    .unwrap();
+    assert_eq!(cns(&dir, &["check"]).0, 0);
+    let (code, text) = cns(&dir, &["build", "--native"]);
+    assert!(code == 2 && text.contains("script"), "{text}");
+}
+
+#[test]
+fn what_godot_has_nothing_to_do_with_can_be_tested() {
+    let source = format!(
+        "import godot\n\nfn twice(n: Int) -> Int {{ return 2 * n }}\n\n\
+         test \"twice\" {{ assert(twice(2) == 4) }}\n\n\
+         test \"a node\" {{\n    let node = godot.Node.new()\n    print(node.get_name())\n}}\n\n{}",
+        with_ready("A", "print(twice(1))")
+    );
+    let dir = project(
+        "tests",
+        &[("common.toml", MANIFEST), ("src/a.cns", &source)],
+    );
+    let (code, text) = cns(&dir, &["test"]);
+    assert_eq!(code, 3);
+    assert!(
+        text.starts_with("a: twice ... ok\na: a node ... stopped\n[R0027] Stopped: "),
+        "{text}"
+    );
+    assert!(text.contains("(src/a.cns:8:"), "{text}");
+    assert_eq!(cns(&dir, &["check"]), (0, "no errors\n".to_string()));
+}

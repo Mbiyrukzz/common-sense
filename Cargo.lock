@@ -84,6 +84,7 @@ dependencies = [
  "ariadne",
  "aws-lc-rs",
  "cns-bytecode",
+ "cns-godot",
  "cns-ir",
  "cns-library",
  "cns-sema",
@@ -102,10 +103,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "cns-godot"
+version = "0.1.1"
+dependencies = [
+ "cns-bytecode",
+ "flate2",
+ "serde_json",
+]
+
+[[package]]
 name = "cns-ir"
 version = "0.1.1"
 dependencies = [
  "cns-bytecode",
+ "cns-godot",
  "cns-sema",
  "cns-syntax",
 ]
@@ -128,6 +139,7 @@ name = "cns-sema"
 version = "0.1.1"
 dependencies = [
  "cns-bytecode",
+ "cns-godot",
  "cns-syntax",
  "cns-vm",
 ]

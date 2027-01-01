@@ -1,0 +1,931 @@
+//! Programs for Godot: its classes as types, calls of their functions, and scripts, which are structs that Godot makes and calls.
+
+use std::collections::{HashMap, HashSet};
+
+use cns_godot::{Class, Classes, Function, OBJECT, Param, Usual, Value};
+use cns_syntax::ast::{self, Ident, Path};
+use cns_syntax::{Diagnostic, GODOT, Program as Source, Span, VECTORS};
+
+use crate::check::{Checker, Signature, error};
+use crate::effects::{Use, What};
+use crate::hir::*;
+use crate::names::closest;
+use crate::types::Types;
+
+/// Makes an object. Godot has no function with this name, or the next one, that is called on a class.
+const NEW: &str = "new";
+/// Gives an object as one of this class, if it is that.
+const FROM: &str = "from";
+
+/// What can go to Godot and back.
+const KNOWN: &str = "numbers, Bool, String, vectors and objects work so far";
+
+/// Whether Godot counts who uses the objects of a class. All others are there until somebody frees them.
+pub fn is_counted(class: ClassId) -> bool {
+    Classes::all().get(class).is_counted
+}
+
+/// Why a program cannot name a class, and what to do instead.
+fn refused(class: &Class) -> Option<(&'static str, &'static str, &'static str)> {
+    if class.is_for_editor {
+        let help = "a program runs in the game, where there is no editor";
+        return Some(("is only in the editor of Godot", "not in a game", help));
+    }
+    let help = "say which class it has, such as `Node`";
+    let is_any = class.name == OBJECT;
+    is_any.then_some(("cannot be used yet", "this can be anything", help))
+}
+
+impl Types<'_> {
+    /// The classes of Godot, if this is its module.
+    fn classes_in(&self, module: usize) -> Option<&'static Classes> {
+        (Some(module) == self.godot).then(Classes::all)
+    }
+
+    /// The class with this name, if it is in this module and a program can use it.
+    pub fn class_in(&self, module: usize, name: &str) -> Option<Type> {
+        let classes = self.classes_in(module)?;
+        let class = classes.named(name)?;
+        let is_there = refused(classes.get(class)).is_none();
+        is_there.then_some(Type::Object(class))
+    }
+
+    /// The names of all these.
+    pub fn class_names(&self, module: usize) -> impl Iterator<Item = &'static str> + use<> {
+        let classes = self.classes_in(module).into_iter();
+        let classes = classes.flat_map(|all| (0..all.count()).map(|id| all.get(id)));
+        let classes = classes.filter(|class| refused(class).is_none());
+        classes.map(|class| class.name)
+    }
+
+    /// Such as `godot.Node3D`.
+    pub fn class_name(&self, class: ClassId) -> String {
+        let module = self.godot.map_or(GODOT, |godot| self.module_name(godot));
+        format!("{module}.{}", Classes::all().get(class).name)
+    }
+
+    /// The error for a class that Godot has, but that a program cannot use.
+    pub fn refused_class(&self, index: usize, module: &Ident, name: &Ident) -> Option<Diagnostic> {
+        let classes = self.classes_in(index)?;
+        let (why, label, help) = refused(classes.get(classes.named(&name.name)?))?;
+        let message = format!("`{}.{}` {why}", module.name, name.name);
+        Some(Diagnostic::new("E0369", name.span, message, label).help(help))
+    }
+
+    /// The error for a class that is used like a struct, as in `godot.Node3D { }`.
+    pub fn class_as_struct(&self, path: &Path, class: ClassId) -> Diagnostic {
+        let message = format!("`{path}` is a class of Godot, not a struct");
+        let mut diag = Diagnostic::new("E0304", path.span(), message, "has no fields");
+        diag.help = self.making(class);
+        diag
+    }
+
+    /// How to get an object of a class, if a program can make one or there is only this one.
+    pub fn making(&self, class: ClassId) -> Option<String> {
+        let (class, name) = (Classes::all().get(class), self.class_name(class));
+        if class.is_single {
+            return Some(format!(
+                "call its functions on the class, as in `{name}.name(...)`"
+            ));
+        }
+        class
+            .can_be_made
+            .then(|| format!("to make one, write `{name}.new()`"))
+    }
+
+    /// Whether what has the type `from` is also a `to`: an object of a class that belongs to the other, or an Option of one.
+    pub fn is_above(&self, from: Type, to: Type) -> bool {
+        let option = |ty| match ty {
+            Type::Enum(id) if self.enums[id].kind == EnumKind::Option => self.args(ty).first(),
+            _ => None,
+        };
+        match (from, to) {
+            (Type::Object(from), Type::Object(to)) => Classes::all().is_a(from, to),
+            _ => match (option(from), option(to)) {
+                (Some(&from @ Type::Object(_)), Some(&to @ Type::Object(_))) => {
+                    self.is_above(from, to)
+                }
+                _ => false,
+            },
+        }
+    }
+
+    /// An object of Godot as one of the class that is wanted, if its own belongs to that. Gives back all other values.
+    pub fn raised(&self, value: Expr, want: Type) -> Expr {
+        if value.ty == want || !self.is_above(value.ty, want) {
+            return value;
+        }
+        Expr {
+            span: value.span,
+            ty: want,
+            kind: ExprKind::Up(Box::new(value)),
+        }
+    }
+
+    /// The same for two objects that are compared.
+    pub fn side_by_side(&self, left: Expr, right: Expr) -> (Expr, Expr) {
+        match (left.ty, right.ty) {
+            (Type::Object(_), Type::Object(_)) => {
+                let right = self.raised(right, left.ty);
+                (self.raised(left, right.ty), right)
+            }
+            _ => (left, right),
+        }
+    }
+
+    /// The type of something that Godot takes or gives. Nothing if there is none for it here yet.
+    pub fn of_godot(&self, value: Value) -> Option<Type> {
+        Some(match value {
+            Value::Whole(_) => Type::Int,
+            Value::Float => Type::Float,
+            Value::Bool => Type::Bool,
+            Value::Text(_) => Type::String,
+            Value::Vector(size) => {
+                let mut all = VECTORS.iter();
+                self.vector_type(all.find(|(_, known)| *known == size)?.0)?
+            }
+            Value::Object(class) => Type::Object(class),
+            Value::Enum(_) | Value::Other(_) => return None,
+        })
+    }
+
+    /// The name of that type, or what Godot calls it. An object that can be missing is an Option.
+    fn godot_name(&self, value: Value, is_there: bool) -> String {
+        let name = match value {
+            Value::Enum(name) | Value::Other(name) => name.replace("typedarray::", "Array of "),
+            _ => self
+                .of_godot(value)
+                .map_or(String::new(), |ty| self.name(ty)),
+        };
+        match value {
+            Value::Object(_) if !is_there => format!("Option<{name}>"),
+            _ => name,
+        }
+    }
+
+    /// What is between the parentheses and behind them, if one writes down a function of Godot.
+    fn types_of(&self, func: &Function, first: Option<&str>) -> String {
+        let params = func.params.iter().map(|param| {
+            let ty = self.godot_name(param.value, param.is_needed);
+            let usual = param.usual.map_or(String::new(), |usual| match usual {
+                Usual::Whole(value) => format!(" = {value}"),
+                Usual::Float(value) => format!(" = {value:?}"),
+                Usual::Bool(value) => format!(" = {value}"),
+                Usual::Text(text) => format!(" = {text:?}"),
+                Usual::Nothing => " = None".to_string(),
+                Usual::Vector(_) | Usual::Other => " = ...".to_string(),
+            });
+            format!("{}: {ty}{usual}", param.name)
+        });
+        let params: Vec<String> = first.map(String::from).into_iter().chain(params).collect();
+        let gives = func.gives.map_or(String::new(), |gives| {
+            format!(" -> {}", self.godot_name(gives, func.gives_always))
+        });
+        format!("({}){gives}", params.join(", "))
+    }
+
+    /// The fields of a script that Godot's editor shows. It has no way to show those of other types.
+    fn in_editor(&self, script: StructId) -> Vec<(usize, InEditor)> {
+        let fields = self.structs[script].fields.iter().enumerate();
+        let fields = fields.filter(|(_, field)| field.private.is_none());
+        let fields = fields.filter_map(|(index, field)| {
+            let form = match field.ty {
+                Type::Float => InEditor::Float,
+                Type::Float32 => InEditor::Float32,
+                Type::Bool => InEditor::Bool,
+                Type::String => InEditor::Text,
+                Type::Enum(id) => {
+                    let found = &self.enums[id];
+                    let is_empty = |variant: &Variant| variant.payload.is_empty();
+                    if found.kind != EnumKind::Declared || !found.variants.iter().all(is_empty) {
+                        return None;
+                    }
+                    let names = found.variants.iter().map(|variant| variant.name.clone());
+                    InEditor::Choice(names.collect())
+                }
+                ty => match self.vector(ty) {
+                    Some(size) => InEditor::Vector(size),
+                    None => InEditor::Whole(ty.whole()?),
+                },
+            };
+            Some((index, form))
+        });
+        fields.collect()
+    }
+
+    /// Why a function cannot be used yet, in a call with this many arguments.
+    fn missing(&self, func: &Function, given: usize) -> Option<String> {
+        if func.is_open {
+            return Some("it takes any number of values".to_string());
+        }
+        let is_there = |value| self.of_godot(value).is_some();
+        let mut params = func.params.iter().enumerate();
+        let missing = params.find(|(i, param)| match param.usual {
+            Some(usual) if *i >= given => usual == Usual::Other,
+            _ => !is_there(param.value),
+        });
+        let one = |value| {
+            let ty = self.godot_name(value, true);
+            let article = if ty.starts_with(['A', 'E', 'I', 'O', 'U']) {
+                "an"
+            } else {
+                "a"
+            };
+            format!("{article} `{ty}`")
+        };
+        if let Some((_, param)) = missing {
+            return Some(format!(
+                "its parameter `{}` is {}",
+                param.name,
+                one(param.value)
+            ));
+        }
+        let gives = func.gives.filter(|&gives| !is_there(gives))?;
+        Some(format!("it gives {}", one(gives)))
+    }
+}
+
+impl Checker<'_, '_> {
+    /// `object.name(args)`.
+    pub fn object_method(
+        &mut self,
+        base: Expr,
+        class: ClassId,
+        name: &Ident,
+        args: &[ast::Arg],
+        span: Span,
+    ) -> Expr {
+        match self.class_function(class, name, true) {
+            Some(func) => self.ask(class, func, Some(base), name, args, span),
+            None => self.nothing_with(args, span),
+        }
+    }
+
+    /// `godot.Input.name(args)`, or `godot.Input.name` if there are no `args`.
+    pub fn on_class(
+        &mut self,
+        class: ClassId,
+        name: &Ident,
+        args: Option<&[ast::Arg]>,
+        span: Span,
+    ) -> Expr {
+        let Some(args) = args else {
+            let is_own = [NEW, FROM].contains(&name.name.as_str());
+            if is_own || self.class_function(class, name, false).is_some() {
+                let base = self.types.class_name(class);
+                self.not_a_value(&base, name, &format!("{}(...)", name.name));
+            }
+            return error(span);
+        };
+        match name.name.as_str() {
+            NEW => return self.new_object(class, name, args, span),
+            FROM => return self.object_as(class, name, args, span),
+            _ => {}
+        }
+        match self.class_function(class, name, false) {
+            Some(func) => self.ask(class, func, None, name, args, span),
+            None => self.nothing_with(args, span),
+        }
+    }
+
+    /// For a call that is wrong in any case: reports what is wrong in its arguments.
+    fn nothing_with(&mut self, args: &[ast::Arg], span: Span) -> Expr {
+        for arg in args {
+            self.value(&arg.expr, None);
+        }
+        error(span)
+    }
+
+    /// The function with this name that can be called on an object of a class, or on the class itself. Gives nothing after
+    /// reporting that there is none.
+    fn class_function(
+        &mut self,
+        class: ClassId,
+        name: &Ident,
+        on_object: bool,
+    ) -> Option<&'static Function> {
+        let classes = Classes::all();
+        let base = self.types.class_name(class);
+        let is_own = [NEW, FROM].contains(&name.name.as_str());
+        let Some((_, func)) = classes.function(class, &name.name) else {
+            let message = format!("`{base}` has no function `{}`", name.name);
+            let diag = Diagnostic::new("E0316", name.span, message, "unknown function");
+            let help = match is_own && on_object {
+                true => Some(format!("write `{base}.{}(...)`", name.name)),
+                false => similar_function(class, &name.name, on_object),
+            };
+            self.diags.push(match help {
+                Some(help) => diag.help(help),
+                None => diag.help(
+                    "its functions are in the documentation of Godot, and have the same names here",
+                ),
+            });
+            return None;
+        };
+        let is_single = classes.get(class).is_single;
+        let diag = if func.is_virtual {
+            let message = format!("only Godot calls `{}`", name.name);
+            let known = name.name.trim_start_matches('_');
+            let types = self.types.types_of(func, Some("mut self"));
+            Diagnostic::new("E0369", name.span, message, "not for programs")
+                .help(format!("a script can have it, as `fn {known}{types}`"))
+        } else if on_object && func.is_static {
+            let message = format!("`{}` is not called on an object", name.name);
+            Diagnostic::new("E0340", name.span, message, "belongs to the class")
+                .help(format!("write `{base}.{}(...)`", name.name))
+        } else if !on_object && !func.is_static && !is_single {
+            let message = format!("`{}` is called on an object, not on `{base}`", name.name);
+            Diagnostic::new("E0340", name.span, message, "which one is meant?")
+                .help(format!("write `node.{}(...)`", name.name))
+        } else {
+            return Some(func);
+        };
+        self.diags.push(diag);
+        None
+    }
+
+    /// Calls a function of Godot, on an `object` if it belongs to one.
+    fn ask(
+        &mut self,
+        class: ClassId,
+        func: &'static Function,
+        object: Option<Expr>,
+        name: &Ident,
+        args: &[ast::Arg],
+        span: Span,
+    ) -> Expr {
+        let before = self.diags.len();
+        let written = format!("{}{}", func.name, self.types.types_of(func, None));
+        if let Some(why) = self.types.missing(func, args.len()) {
+            let message = format!(
+                "`{}.{}` cannot be used yet",
+                self.types.class_name(class),
+                func.name
+            );
+            let diag = Diagnostic::new("E0369", name.span, message, why);
+            self.diags.push(diag.help(KNOWN));
+            return self.nothing_with(args, span);
+        }
+        let mut values: Vec<Expr> = object.into_iter().collect();
+        let is_failed = values.iter().any(|value| value.ty == Type::Error);
+        for (i, arg) in args.iter().enumerate() {
+            let value = match func.params.get(i) {
+                Some(param) => self.for_godot(arg, param, name, &written),
+                None => self.value(&arg.expr, None),
+            };
+            values.push(value);
+        }
+        let most = func.params.len();
+        let least = func.params.iter().filter(|param| param.usual.is_none());
+        let least = least.count();
+        if !(least..=most).contains(&args.len()) {
+            let plural = if most == 1 { "" } else { "s" };
+            let count = match least == most {
+                true => format!("{most} argument{plural}"),
+                false => format!("{least} to {most} arguments"),
+            };
+            let message = format!("`{}` takes {count}, not {}", name.name, args.len());
+            self.diags.push(
+                Diagnostic::new("E0315", name.span, message, "wrong number of arguments")
+                    .help(format!("it is `{written}`")),
+            );
+            return error(span);
+        }
+        let usual = func.params[args.len()..].iter();
+        let usual: Vec<Expr> = usual.map(|param| self.usual(param, name.span)).collect();
+        values.extend(usual);
+        let asked = Asked::Call(class, func);
+        self.note_use(What::Godot(asked), span);
+        let ty = match func.gives {
+            None => Type::Unit,
+            Some(value) => {
+                let ty = self.types.of_godot(value).unwrap_or(Type::Error);
+                match value {
+                    Value::Object(_) if !func.gives_always => {
+                        self.types.option(ty, span, self.diags)
+                    }
+                    _ => ty,
+                }
+            }
+        };
+        if is_failed || self.diags.len() > before {
+            // What comes out is clear, so whatever follows can be checked. Nothing is no value to miss.
+            let ty = if ty == Type::Unit { Type::Error } else { ty };
+            return Expr { ty, ..error(span) };
+        }
+        let kind = ExprKind::Godot(asked, values);
+        Expr { kind, ty, span }
+    }
+
+    /// What to compare to find out whether two objects are the same. The program has the number of most of them, and asks for it if Godot
+    /// counts who uses an object. Gives back all other values.
+    pub fn compared(&mut self, value: Expr) -> Expr {
+        let Type::Object(class) = value.ty else {
+            return value;
+        };
+        let number = Classes::all().function(class, "get_instance_id");
+        let Some((_, number)) = number.filter(|_| is_counted(class)) else {
+            return value;
+        };
+        let (asked, span) = (Asked::Call(class, number), value.span);
+        self.note_use(What::Godot(asked), span);
+        Expr {
+            kind: ExprKind::Godot(asked, vec![value]),
+            ty: Type::Int,
+            span,
+        }
+    }
+
+    /// One argument of a call to Godot.
+    fn for_godot(&mut self, arg: &ast::Arg, param: &Param, name: &Ident, written: &str) -> Expr {
+        let Some(want) = self.types.of_godot(param.value) else {
+            return self.value(&arg.expr, None);
+        };
+        let can_be_missing = matches!(param.value, Value::Object(_)) && !param.is_needed;
+        let option = can_be_missing.then(|| self.types.option(want, arg.expr.span, self.diags));
+        let value = self.value(&arg.expr, option.or(Some(want)));
+        if arg.mutable {
+            self.not_changed(name, value.span, None);
+        }
+        let span = value.span;
+        if let Some(option) = option {
+            if value.ty == option {
+                return value;
+            }
+            let value = self.types.raised(value, want);
+            self.expect_type(&value, want, |diag| with_help(diag, written));
+            return Expr {
+                kind: ExprKind::Variant(0, vec![value]),
+                ty: option,
+                span,
+            };
+        }
+        self.expect_type(&value, want, |diag| with_help(diag, written));
+        match param.value {
+            // The others have all 64 bits.
+            Value::Whole(of) if of.bits() < 64 && value.ty == Type::Int => {
+                self.number_as(of.into(), value, span)
+            }
+            _ => value,
+        }
+    }
+
+    /// What Godot takes for a parameter that a call leaves out.
+    fn usual(&mut self, param: &Param, span: Span) -> Expr {
+        let plain = |kind, ty| Expr { kind, ty, span };
+        let float = |value| plain(ExprKind::Float(value), Type::Float);
+        match (param.usual, param.value) {
+            (Some(Usual::Whole(value)), _) => plain(ExprKind::Int(value), Type::Int),
+            (Some(Usual::Float(value)), _) => float(value),
+            (Some(Usual::Bool(value)), _) => plain(ExprKind::Bool(value), Type::Bool),
+            (Some(Usual::Text(text)), _) => plain(ExprKind::Str(text.to_string()), Type::String),
+            (Some(Usual::Vector(values)), Value::Vector(size)) => {
+                let fields = values.into_iter().take(size).map(float).enumerate();
+                let ty = self.types.of_godot(param.value).unwrap_or(Type::Error);
+                plain(ExprKind::Struct(fields.collect()), ty)
+            }
+            (Some(Usual::Nothing), Value::Object(class)) => {
+                let ty = self.types.option(Type::Object(class), span, self.diags);
+                plain(ExprKind::Variant(1, Vec::new()), ty)
+            }
+            // `missing` has found these before.
+            _ => error(span),
+        }
+    }
+
+    /// `godot.Node3D.new()`.
+    fn new_object(&mut self, class: ClassId, name: &Ident, args: &[ast::Arg], span: Span) -> Expr {
+        let classes = Classes::all();
+        let found = classes.get(class);
+        let base = self.types.class_name(class);
+        if found.is_single {
+            let message = format!("there is only one `{base}`");
+            let mut diag = Diagnostic::new("E0369", name.span, message, "cannot be made");
+            diag.help = self.types.making(class);
+            self.diags.push(diag);
+            return self.nothing_with(args, span);
+        }
+        if !found.can_be_made {
+            let mut all = (0..classes.count()).filter(|&id| classes.is_a(id, class));
+            let other = all.find(|&id| {
+                let class = classes.get(id);
+                class.can_be_made && !class.is_single && refused(class).is_none()
+            });
+            let message = format!("`{base}` cannot be made");
+            let label = "only says what other classes have in common";
+            let mut diag = Diagnostic::new("E0369", name.span, message, label);
+            if let Some(other) = other {
+                let other = self.types.class_name(other);
+                diag = diag.help(format!("make one that belongs to it, such as `{other}`"));
+            }
+            self.diags.push(diag);
+            return self.nothing_with(args, span);
+        }
+        for arg in args {
+            self.value(&arg.expr, None);
+        }
+        if !self.check_arg_count(name, args.len(), 0, None) {
+            return error(span);
+        }
+        let asked = Asked::New(class);
+        self.note_use(What::Godot(asked), span);
+        Expr {
+            kind: ExprKind::Godot(asked, Vec::new()),
+            ty: Type::Object(class),
+            span,
+        }
+    }
+
+    /// `godot.Camera3D.from(node)`, where `node` can also be an Option.
+    fn object_as(&mut self, class: ClassId, name: &Ident, args: &[ast::Arg], span: Span) -> Expr {
+        let values = args.iter().map(|arg| {
+            let value = self.value(&arg.expr, None);
+            if arg.mutable {
+                self.not_changed(name, value.span, None);
+            }
+            value
+        });
+        let mut values: Vec<Expr> = values.collect();
+        if !self.check_arg_count(name, args.len(), 1, None) {
+            return error(span);
+        }
+        let value = values.remove(0);
+        let inner = match self.enum_kind(value.ty) {
+            Some(EnumKind::Option) => self.payload(value.ty, 0),
+            _ => None,
+        };
+        let base = self.types.class_name(class);
+        let from = match inner.unwrap_or(value.ty) {
+            Type::Object(from) => from,
+            Type::Error => return error(span),
+            _ => {
+                let found = self.types.name(value.ty);
+                let message = format!("expected an object of Godot, found {found}");
+                let label = format!("this is {found}");
+                self.diags
+                    .push(
+                        Diagnostic::new("E0310", value.span, message, label).help(format!(
+                            "`{base}.{FROM}` gives an object as a `{base}`, if it is one"
+                        )),
+                    );
+                return error(span);
+            }
+        };
+        let classes = Classes::all();
+        if !classes.is_a(from, class) && !classes.is_a(class, from) {
+            let found = self.types.class_name(from);
+            let message = format!("a `{found}` is never a `{base}`");
+            let label = format!("this is {}", self.types.name(value.ty));
+            self.diags
+                .push(Diagnostic::new("E0310", value.span, message, label));
+            return error(span);
+        }
+        let value = match inner {
+            Some(_) => value,
+            None => Expr {
+                span: value.span,
+                ty: self.types.option(value.ty, span, self.diags),
+                kind: ExprKind::Variant(0, vec![value]),
+            },
+        };
+        let asked = Asked::From(class);
+        self.note_use(What::Godot(asked), span);
+        let ty = self.types.option(Type::Object(class), span, self.diags);
+        Expr {
+            kind: ExprKind::Godot(asked, vec![value]),
+            ty,
+            span,
+        }
+    }
+}
+
+/// Adds what a function of Godot takes, unless there is better advice.
+fn with_help(diag: Diagnostic, written: &str) -> Diagnostic {
+    match diag.help {
+        Some(_) => diag,
+        None => diag.help(format!("it is `{written}`")),
+    }
+}
+
+/// How to get to what somebody took for a field of an object.
+pub fn field_help(class: ClassId, name: &str) -> Option<String> {
+    let has = |name: &str| {
+        let found = Classes::all().function(class, name);
+        found.is_some_and(|(_, func)| !func.is_virtual && !func.is_static)
+    };
+    let gives = ["get", "is"].map(|start| format!("{start}_{name}"));
+    let gives = gives.into_iter().find(|name| has(name));
+    let changes = Some(format!("set_{name}")).filter(|name| has(name));
+    match (gives, changes) {
+        (Some(gives), Some(changes)) => Some(format!(
+            "`.{gives}()` gives it, and `.{changes}(...)` changes it"
+        )),
+        (Some(gives), None) => Some(format!("`.{gives}()` gives it")),
+        (None, Some(changes)) => Some(format!("`.{changes}(...)` changes it")),
+        (None, None) if has(name) => Some(format!("to call the function, write `.{name}(...)`")),
+        (None, None) => None,
+    }
+}
+
+/// What somebody may have meant who wrote the name of a function that a class does not have.
+fn similar_function(class: ClassId, name: &str, on_object: bool) -> Option<String> {
+    if let Some(help) = field_help(class, name).filter(|_| on_object) {
+        return Some(help);
+    }
+    let classes = Classes::all();
+    if name == "free" && on_object && classes.is_node(class) {
+        return Some(
+            "`.queue_free()` removes a node, as soon as nothing uses it any more".to_string(),
+        );
+    }
+    let is_single = classes.get(class).is_single;
+    let all = classes.line(class).flat_map(|id| classes.functions(id));
+    let all = all.filter(|func| match on_object {
+        _ if func.is_virtual => false,
+        true => !func.is_static,
+        false => func.is_static || is_single,
+    });
+    let own = [NEW, FROM].into_iter().filter(|_| !on_object);
+    let similar = closest(name, all.map(|func| func.name).chain(own))?;
+    Some(format!("did you mean `{similar}`?"))
+}
+
+/// Finds the structs that say that they are a script, and checks that Godot can make and call them.
+pub fn scripts(
+    program: &Source,
+    types: &mut Types,
+    members: &HashMap<(Type, &str), usize>,
+    signatures: &[Signature],
+    diags: &mut Vec<Diagnostic>,
+) -> Vec<Script> {
+    let Some(wanted) = types.script else {
+        return Vec::new();
+    };
+    let modules = || program.modules.iter().enumerate();
+    let enums = modules().flat_map(|(_, module)| &module.file.enums);
+    for (id, decl) in enums.enumerate() {
+        if let Some(span) = types.has_trait(Type::Enum(id), wanted) {
+            let message = format!("`{}` is an enum, which cannot be a script", decl.name.name);
+            let label = "only for structs";
+            diags.push(Diagnostic::new("E0370", span, message, label));
+        }
+    }
+    let mut scripts: Vec<Script> = Vec::new();
+    let structs = modules().flat_map(|(m, module)| {
+        let all = module.file.structs.iter();
+        all.map(move |decl| (m, decl))
+    });
+    for (ty, (module, decl)) in structs.enumerate() {
+        let Some(span) = types.has_trait(Type::Struct(ty), wanted) else {
+            continue;
+        };
+        types.module = module;
+        let name = &decl.name;
+        if !decl.type_params.is_empty() {
+            let message = format!("the script `{}` has type parameters", name.name);
+            let label = "nobody says what they are";
+            let help = "Godot makes the scripts, and knows nothing about types of cns";
+            diags.push(Diagnostic::new("E0370", name.span, message, label).help(help));
+            continue;
+        }
+        if let Some(class) = Classes::all().named(&name.name) {
+            let message = format!("Godot has a class `{}` as well", name.name);
+            let label = "a script is a class there";
+            let class = types.class_name(class);
+            diags.push(
+                Diagnostic::new("E0370", name.span, message, label).help(format!(
+                    "choose another name; for what Godot has, write `{class}`"
+                )),
+            );
+            continue;
+        }
+        if let Some(first) = scripts.iter().find(|script| script.name == name.name) {
+            let message = format!("two scripts are called `{}`", name.name);
+            diags.push(
+                Diagnostic::new("E0370", name.span, message, "the second one")
+                    .note(first.span, "the first one")
+                    .help("in Godot, all of them are in one place, so each needs its own name"),
+            );
+            continue;
+        }
+        let Some((new, class)) = script_new(ty, decl, span, types, members, signatures, diags)
+        else {
+            continue;
+        };
+        let fields = types.in_editor(ty);
+        for (index, _) in &fields {
+            let field = &decl.fields[*index].name;
+            // Godot calls the functions for a field like this.
+            let mut all = ["get", "set", "is"]
+                .into_iter()
+                .map(|start| format!("{start}_{}", field.name));
+            let all = all.find_map(|name| Classes::all().function(class, &name));
+            if let Some((_, func)) = all {
+                let class = types.class_name(class);
+                let message = format!("a `{class}` has something called `{}` as well", field.name);
+                let label = format!("see `{}`", func.name);
+                diags.push(
+                    Diagnostic::new("E0370", field.span, message, label).help(
+                        "fields are in the editor next to what the node has, so choose another name, or make this one `private`",
+                    ),
+                );
+            }
+        }
+        let mut script = Script {
+            name: name.name.clone(),
+            ty,
+            span: name.span,
+            class,
+            fields,
+            new: signatures[new].id,
+            calls: Vec::new(),
+            written: vec![new],
+        };
+        for func in &decl.funcs {
+            let index = members.get(&(Type::Struct(ty), func.name.name.as_str()));
+            // The second one with a name was reported.
+            let index = index.filter(|&&index| signatures[index].span == func.name.span);
+            let Some(&index) = index else { continue };
+            if let Some(called) = script_call(class, func, &signatures[index], types, diags) {
+                script.calls.push((called, signatures[index].id));
+                script.written.push(index);
+            }
+        }
+        scripts.push(script);
+    }
+    scripts
+}
+
+/// The function of a script that says what it is a kind of, by its position, and the class that it says.
+fn script_new(
+    ty: StructId,
+    decl: &ast::Struct,
+    span: Span,
+    types: &Types,
+    members: &HashMap<(Type, &str), usize>,
+    signatures: &[Signature],
+    diags: &mut Vec<Diagnostic>,
+) -> Option<(usize, ClassId)> {
+    let name = &decl.name.name;
+    let node = types.class_name(Classes::all().named("Node3D")?);
+    let right = format!("fn {NEW}(node: {node}) -> {name}");
+    let Some(&index) = members.get(&(Type::Struct(ty), NEW)) else {
+        let message = format!("the script `{name}` has no `{NEW}`");
+        let label = "this asks for it";
+        diags.push(
+            Diagnostic::new("E0370", span, message, label)
+                .help(format!("add `{right}`, with the class that its node has")),
+        );
+        return None;
+    };
+    let signature = &signatures[index];
+    if signature.ret == Type::Error || signature.params.iter().any(|(_, ty)| *ty == Type::Error) {
+        return None;
+    }
+    let class = match signature.params[..] {
+        [(Mode::Read | Mode::Take, Type::Object(class))]
+            if !signature.has_self
+                && signature.ret == Type::Struct(ty)
+                && Classes::all().is_node(class) =>
+        {
+            class
+        }
+        _ => {
+            let message = format!("`{NEW}` is not what Godot needs");
+            diags.push(
+                Diagnostic::new("E0370", signature.span, message, "declared differently")
+                    .note(span, "asked for here")
+                    .help(format!("write `{right}`, with the class that its node has")),
+            );
+            return None;
+        }
+    };
+    if !Classes::all().get(class).can_be_made {
+        let class = types.class_name(class);
+        let message = format!("a script cannot be a `{class}`");
+        let label = "only says what other classes have in common";
+        diags.push(
+            Diagnostic::new("E0370", signature.span, message, label)
+                .help("choose one that belongs to it"),
+        );
+        return None;
+    }
+    Some((index, class))
+}
+
+/// What Godot calls a function in a script by, if it calls it at all. Checks that it has the right types.
+fn script_call(
+    class: ClassId,
+    func: &ast::Func,
+    signature: &Signature,
+    types: &mut Types,
+    diags: &mut Vec<Diagnostic>,
+) -> Option<&'static Function> {
+    let name = &func.name;
+    let virtuals = |name: &str| {
+        let found = Classes::all().function(class, name);
+        found.map(|(_, func)| func).filter(|func| func.is_virtual)
+    };
+    if let Some(called) = virtuals(&name.name) {
+        let known = called.name.trim_start_matches('_');
+        let message = format!("here, this function is called `{known}`");
+        let label = "without the `_`";
+        diags.push(Diagnostic::new("E0370", name.span, message, label));
+        return None;
+    }
+    let called = virtuals(&format!("_{}", name.name))?;
+    let is_taken = signature.params.first();
+    let is_taken = signature.has_self && is_taken.is_some_and(|(mode, _)| *mode == Mode::Take);
+    let mark = if is_taken { "mut self" } else { "self" };
+    let mark = match func.receiver.as_ref().map(|receiver| receiver.mode) {
+        Some(Mode::Read) => mark,
+        _ => "mut self",
+    };
+    let right = format!("fn {}{}", name.name, types.types_of(called, Some(mark)));
+    if let Some(why) = types.missing(called, called.params.len()) {
+        let message = format!("Godot calls `{}`, which cannot be used yet", called.name);
+        diags.push(
+            Diagnostic::new("E0369", name.span, message, why).help(format!(
+                "{KNOWN}; for a function that only the program calls, choose another name"
+            )),
+        );
+        return None;
+    }
+    let types_of_all = signature.params.iter().map(|&(_, ty)| ty);
+    if types_of_all
+        .chain([signature.ret])
+        .any(|ty| ty == Type::Error)
+    {
+        return None;
+    }
+    let mut wanted = |value: Value, is_there: bool| {
+        let ty = types.of_godot(value).unwrap_or(Type::Error);
+        match value {
+            Value::Object(_) if !is_there => types.option(ty, name.span, diags),
+            _ => ty,
+        }
+    };
+    let params = called.params.iter();
+    let params: Vec<Type> = params.map(|p| wanted(p.value, p.is_needed)).collect();
+    let gives = called.gives;
+    let gives = gives.map_or(Type::Unit, |value| wanted(value, called.gives_always));
+    let given = signature.params.iter().skip(1);
+    let fits = signature.has_self
+        && !is_taken
+        && func.type_params.is_empty()
+        && given.clone().all(|(mode, _)| *mode != Mode::Mut)
+        && given.map(|&(_, ty)| ty).eq(params)
+        && signature.ret == gives;
+    if fits {
+        return Some(called);
+    }
+    let message = format!("Godot calls `{}`, but not like this", name.name);
+    diags.push(
+        Diagnostic::new("E0370", name.span, message, "declared differently").help(format!(
+            "write `{right}`, or choose another name if only the program calls it"
+        )),
+    );
+    None
+}
+
+/// Reports functions of scripts that nobody calls, if their name is nearly one that Godot calls.
+pub fn check_forgotten(
+    scripts: &[Script],
+    members: &HashMap<(Type, &str), usize>,
+    signatures: &[Signature],
+    uses: &[Use],
+    diags: &mut Vec<Diagnostic>,
+) {
+    if scripts.is_empty() {
+        return;
+    }
+    let called = uses.iter().filter_map(|used| match used.what {
+        What::Call { func, .. } => Some(func),
+        _ => None,
+    });
+    let called: HashSet<usize> = called.collect();
+    let classes = Classes::all();
+    for (&(ty, name), &index) in members {
+        let Some(script) = scripts.iter().find(|s| Type::Struct(s.ty) == ty) else {
+            continue;
+        };
+        let func = &signatures[index];
+        let is_known = script.written.contains(&index) || called.contains(&index);
+        if is_known || func.public || func.is_derived || !func.has_self {
+            continue;
+        }
+        let all = classes
+            .line(script.class)
+            .flat_map(|id| classes.functions(id));
+        let all = all.filter(|func| func.is_virtual);
+        let all = all.map(|func| func.name.trim_start_matches('_'));
+        if let Some(similar) = closest(name, all) {
+            let message = format!("nobody calls `{name}`");
+            let label = format!("Godot calls `{similar}`");
+            diags.push(
+                Diagnostic::new("E0370", func.span, message, label)
+                    .help(format!("did you mean `{similar}`?")),
+            );
+        }
+    }
+}

@@ -20,9 +20,14 @@ test \"it greets by name\" {
 }
 ";
 
+/// The same for Godot: somebody who walks over a meadow.
+const PLAYER: &str = include_str!("godot/player.cns");
+const SETTINGS: &str = include_str!("godot/project.godot");
+const WORLD: &str = include_str!("godot/world.tscn");
+
 /// Makes the project in this folder, and gives the files in it. The folder can be there already, but only
 /// with `.git` in it. Nothing is overwritten.
-pub fn make(folder: &Path) -> Result<Vec<PathBuf>, String> {
+pub fn make(folder: &Path, is_for_godot: bool) -> Result<Vec<PathBuf>, String> {
     let shown = folder.display();
     let cannot = |path: &Path, e| format!("cannot make {}: {e}", path.display());
     let name = match folder.file_name() {
@@ -61,20 +66,25 @@ pub fn make(folder: &Path) -> Result<Vec<PathBuf>, String> {
 
     let src = folder.join("src");
     fs::create_dir_all(&src).map_err(|e| cannot(&src, e))?;
-    let files = [
-        (
-            folder.join(MANIFEST),
-            format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n"),
-        ),
-        (src.join("main.cns"), MAIN.to_string()),
-        // What `cns build` makes.
-        (
-            folder.join(".gitignore"),
-            format!("/{name}\n/{name}.csbc\n"),
-        ),
-    ];
+    let manifest = format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n");
+    // The last one has what `cns build` makes, and what Godot makes.
+    let files = match is_for_godot {
+        false => vec![
+            (MANIFEST, manifest),
+            ("src/main.cns", MAIN.to_string()),
+            (".gitignore", format!("/{name}\n/{name}.csbc\n")),
+        ],
+        true => vec![
+            (MANIFEST, format!("{manifest}\n[godot]\n")),
+            ("src/player.cns", PLAYER.to_string()),
+            ("project.godot", SETTINGS.replace("{name}", &name)),
+            ("world.tscn", WORLD.to_string()),
+            (".gitignore", "/.godot/\n/cns/\n".to_string()),
+        ],
+    };
     let mut made = Vec::new();
     for (path, text) in files {
+        let path = folder.join(path);
         let mut file = OpenOptions::new();
         let file = file.write(true).create_new(true).open(&path);
         let written = file.and_then(|mut file| file.write_all(text.as_bytes()));

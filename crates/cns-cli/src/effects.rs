@@ -1,9 +1,12 @@
 //! What packages do to the world outside of the program, and what they may.
 
+use std::collections::HashSet;
+
 use cns_bytecode::Effect;
 use cns_sema::allow::Allowed;
 use cns_sema::effects::Written;
-use cns_syntax::{Diagnostic, ENTRY, Program, Span};
+use cns_sema::hir::{self, ExprKind, FuncId, Piece, StmtKind};
+use cns_syntax::{Diagnostic, ENTRY, Program, Span, is_std};
 use cns_vm::TRACE_ENDS;
 
 use crate::Compiled;
@@ -71,8 +74,13 @@ pub fn not_allowed(compiled: &Compiled) -> Vec<Diagnostic> {
     let diags = missing.into_iter().map(|missing| {
         let (from, to, effect) = (missing.from, missing.to, missing.effect);
         let name = root.name_for(from, to);
-        let message = format!("`{name}` is not allowed to {}", what_it_is(effect));
-        let mut label = format!("this leads to `{}`", missing.way.target);
+        let target = &missing.way.target;
+        let what = match target.starts_with("godot.") {
+            true => "call Godot, which can do anything",
+            false => what_it_is(effect),
+        };
+        let message = format!("`{name}` is not allowed to {what}");
+        let mut label = format!("this leads to `{target}`");
         if !missing.call.is_direct {
             // The code here does not show that it is this function that matters.
             let method = func_name(from, &effects.funcs[missing.call.to], program);
@@ -149,16 +157,108 @@ pub fn not_native(compiled: &Compiled) -> Vec<Diagnostic> {
     diags
 }
 
+/// If Godot runs the program: an error for each thing that a script cannot do. It always runs from the beginning to the end, as
+/// the game stands still until then.
+pub fn not_in_godot(compiled: &Compiled) -> Vec<Diagnostic> {
+    if !compiled.root.is_for_godot {
+        return Vec::new();
+    }
+    let needing = [Effect::Network, Effect::Databases, Effect::Input];
+    let because = Because {
+        code: "E0603",
+        who: "a script for Godot",
+        help: "; the game would stand still until an answer is there",
+    };
+    let mut diags = missing(&needing, because, compiled);
+
+    let (checked, sources) = (&compiled.checked, &compiled.source.sources);
+    let first = checked.scripts.iter().flat_map(|script| {
+        let calls = script.calls.iter().map(|&(_, func)| func);
+        calls.chain([script.new])
+    });
+    // Each with the place where the program calls the standard library, if this is a part of it.
+    let mut left: Vec<(FuncId, Option<Span>)> = first.map(|func| (func, None)).collect();
+    let mut seen: HashSet<FuncId> = left.iter().map(|&(func, _)| func).collect();
+    let mut found: Vec<(Waits, Span)> = Vec::new();
+    while let Some((func, called)) = left.pop() {
+        hir::walk(&checked.funcs[func].body, &mut |piece| {
+            let span = match piece {
+                Piece::Stmt(stmt) => stmt.span,
+                Piece::Expr(expr) => expr.span,
+            };
+            let in_std = is_std(&sources.files()[sources.index(span)].name);
+            let own = if in_std { called } else { None };
+            if let Some(waits) = Waits::of(piece)
+                && !found.iter().any(|(known, _)| *known == waits)
+            {
+                found.push((waits, own.unwrap_or(span)));
+            }
+            if let Some(func) = hir::called(piece)
+                && seen.insert(func)
+            {
+                left.push((func, own.or(Some(span))));
+            }
+        });
+    }
+    diags.extend(found.into_iter().map(|(waits, span)| {
+        let (what, label, help) = waits.says();
+        let message = format!("a script for Godot cannot {what}");
+        Diagnostic::new("E0603", span, message, label).help(help)
+    }));
+    diags.sort_by_key(|diag| diag.span.start);
+    diags
+}
+
+/// What no script can do, and is no effect.
+#[derive(Clone, Copy, PartialEq)]
+enum Waits {
+    Tasks,
+    Sleep,
+}
+
+impl Waits {
+    fn of(piece: Piece) -> Option<Waits> {
+        match piece {
+            Piece::Stmt(stmt) => {
+                matches!(stmt.kind, StmtKind::Scope { .. }).then_some(Waits::Tasks)
+            }
+            Piece::Expr(expr) => match expr.kind {
+                ExprKind::Spawn(..) | ExprKind::Channel(_) => Some(Waits::Tasks),
+                ExprKind::Sleep(_) => Some(Waits::Sleep),
+                _ => None,
+            },
+        }
+    }
+
+    /// What it cannot do, a label and some help.
+    fn says(self) -> (&'static str, &'static str, &'static str) {
+        match self {
+            Waits::Tasks => (
+                "use tasks yet",
+                "this has to do with tasks",
+                "Godot calls it for each picture, so what takes long can be done in several parts",
+            ),
+            Waits::Sleep => (
+                "`sleep`",
+                "the game would stand still until then",
+                "add up the seconds that `process` gets, and do it when enough of them are over",
+            ),
+        }
+    }
+}
+
 /// An error for each of these effects that the program has.
 fn missing(needing: &[Effect], because: Because, compiled: &Compiled) -> Vec<Diagnostic> {
     let effects = &compiled.checked.effects;
     // Tests do not run in such a program, so they can do all of this.
     let is_main = |func: &Written| func.module == 0 && func.name == "main";
-    let Some(main) = effects.funcs.iter().position(is_main) else {
-        return Vec::new();
-    };
+    let main = effects.funcs.iter().position(is_main);
+    let scripts = compiled.checked.scripts.iter();
+    let scripts = scripts.flat_map(|script| &script.written).copied();
+    let first: Vec<usize> = main.into_iter().chain(scripts).collect();
     let ways = needing.iter().filter_map(|&effect| {
-        let way = effects.way(main, effect)?;
+        let ways = first.iter().filter_map(|&func| effects.way(func, effect));
+        let way = ways.min_by_key(|way| way.steps.len())?;
         Some((effect, way))
     });
     let mut diags: Vec<Diagnostic> = ways

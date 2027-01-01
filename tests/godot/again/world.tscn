@@ -1,0 +1,6 @@
+[gd_scene format=3]
+
+[node name="World" type="Node"]
+
+[node name="Player" type="Player" parent="."]
+speed = 9.5

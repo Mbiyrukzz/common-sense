@@ -1,0 +1,16 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://look.gd" id="1"]
+
+[node name="World" type="Node"]
+
+[node name="Waits" type="Waits" parent="."]
+
+[node name="Reads" type="Reads" parent="."]
+
+[node name="Fails" type="Fails" parent="."]
+
+[node name="Gives" type="Gives" parent="."]
+
+[node name="Look" type="Node" parent="."]
+script = ExtResource("1")

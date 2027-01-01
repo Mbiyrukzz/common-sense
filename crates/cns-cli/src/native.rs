@@ -41,6 +41,13 @@ const COMMON: [(&str, &str); 2] = [
 /// What comes before `main` in an app for Android.
 const APP: (&str, &str) = ("cns_app", include_str!("../../cns-runtime/src/cns_app.c"));
 
+/// What is between Godot and the scripts in a library for it, and what the C of these starts with.
+const FOR_GODOT: (&str, &str) = (
+    "cns_godot",
+    include_str!("../../cns-runtime/src/cns_godot.c"),
+);
+const HEADER_FOR_GODOT: &str = include_str!("../../cns-runtime/src/cns_godot.h");
+
 /// What a program without a system has instead of one, and where everything in it is.
 const BARE: (&str, &str) = ("cns_bare", include_str!("../../cns-runtime/src/cns_bare.c"));
 const PLACES: (&str, &str) = (
@@ -94,6 +101,13 @@ const LINK_FOR_ANDROID: &[&str] = &["-fPIE", "-pie"];
 const LINK_FOR_APP: &[&str] = &["-shared", "-Wl,-soname,libmain.so"];
 const FUNCTIONS_OF_APP: (&str, &str) = ("app.map", "{ global: SDL_main; local: *; };\n");
 
+/// The same for Godot. Without the last one, it would only turn out when Godot loads the library that something is missing.
+const LINK_FOR_GODOT: &[&str] = &["-shared", "-Wl,-z,defs"];
+const FUNCTIONS_FOR_GODOT: (&str, &str) = ("godot.map", "{ global: cns_godot; local: *; };\n");
+
+/// What the C of such a library also gets. Other libraries have functions with the same names as ours, which must not take their place.
+const OPTIONS_FOR_GODOT: &[&str] = &["-fPIC", "-fvisibility=hidden"];
+
 /// What Android's own compiler adds by itself. The first one ends the calls of a task after an error, and the second one has
 /// calculations that a processor may not know.
 const PARTS_OF_ANDROID: [&str; 2] = ["libunwind.a", "libclang_rt.builtins-aarch64-android.a"];
@@ -131,7 +145,7 @@ impl Speed {
         // Those that never change are only made once.
         let is_common = COMMON
             .iter()
-            .chain([&BARE])
+            .chain([&BARE, &FOR_GODOT])
             .any(|(name, _)| *name == file.name);
         match self {
             Speed::Now if !is_common => "-O1",
@@ -154,7 +168,9 @@ impl From<String> for Trouble {
 }
 
 fn with_common(mut program: CProgram) -> CProgram {
-    program.files.extend(COMMON.map(|(name, code)| CFile {
+    let for_godot = program.is_for_godot.then_some(FOR_GODOT);
+    let all = COMMON.into_iter().chain(for_godot);
+    program.files.extend(all.map(|(name, code)| CFile {
         name: name.to_string(),
         code: code.to_string(),
         is_own: false,
@@ -178,10 +194,13 @@ fn write_all(folder: &Path, program: &CProgram, runtime: &[u8]) -> Result<Vec<Pa
         (name.to_string(), places.as_bytes()),
     ];
     let bare = bare.into_iter().filter(|_| !program.limits.has_system);
+    let for_godot = ("cns_godot.h".to_string(), HEADER_FOR_GODOT.as_bytes());
+    let for_godot = program.is_for_godot.then_some(for_godot);
     let others = [
         ("cns.h".to_string(), HEADER.as_bytes()),
         ("cns_runtime.o".to_string(), runtime),
     ];
+    let others = others.into_iter().chain(for_godot);
     let mut paths = Vec::new();
     for (name, content) in code.chain(others).chain(bare) {
         let path = folder.join(name);
@@ -207,6 +226,38 @@ pub fn build(
     let cache = Cache::open(&compiler);
     let builder = Builder::new(program, sources, compiler, others, Speed::Program)?;
     builder.build(cache.as_ref(), out)
+}
+
+/// Compiles the C into a library for Godot. If it is the same as the one that is there, that stays: an editor that is open would load
+/// each new one again.
+pub fn build_library(
+    program: CProgram,
+    sources: &Sources,
+    system: Option<&'static System>,
+    others: Option<&Folder>,
+    out: &Path,
+) -> Result<(), Trouble> {
+    let mut compiler = Compiler::new(program.limits.has_system, system)?;
+    compiler.form = Form::Godot;
+    let cache = Cache::open(&compiler);
+    let builder = Builder::new(program, sources, compiler, others, Speed::Program)?;
+    // Godot may have loaded the one from before, so nobody may write into that. An open editor does not look into a folder like this.
+    let folder = out.with_file_name(format!(".new-{}", std::process::id()));
+    let new = folder.join(out.file_name().unwrap_or_default());
+    let cannot = |error| Trouble::Other(format!("cannot write {}: {error}", out.display()));
+    fs::create_dir(&folder).map_err(cannot)?;
+    let made = builder.build(cache.as_ref(), &new).and_then(|()| {
+        let is_same = match (fs::read(&new), fs::read(out)) {
+            (Ok(new), Ok(known)) => new == known,
+            _ => false,
+        };
+        match is_same {
+            true => Ok(()),
+            false => fs::rename(&new, out).map_err(cannot),
+        }
+    });
+    let _ = fs::remove_dir_all(&folder);
+    made
 }
 
 /// Compiles the C into a page for browsers. It goes into a folder, together with what TVs have to know if it is an app. The libraries
@@ -284,7 +335,7 @@ pub fn build_app(
     });
     let uses_network = program.uses_network;
     let mut compiler = Compiler::new(program.limits.has_system, Some(system))?;
-    compiler.is_app = true;
+    compiler.form = Form::App;
     let cache = Cache::open(&compiler);
     let builder = Builder::new(program, sources, compiler, others, Speed::Program)?;
     let temporary = TemporaryFolder::new(false);
@@ -655,8 +706,19 @@ pub struct Compiler {
     pub system: Option<&'static System>,
     /// For Zig, if that is Android.
     android: Option<Android>,
-    /// Whether the program becomes a part of an app for Android.
-    pub is_app: bool,
+    /// What the program becomes.
+    pub form: Form,
+}
+
+/// What others make of a program.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Form {
+    /// It starts by itself.
+    Program,
+    /// A part of an app for Android.
+    App,
+    /// A library that Godot loads.
+    Godot,
 }
 
 /// The headers and all else that Zig does not have for Android.
@@ -708,7 +770,7 @@ impl Compiler {
             has_system,
             system,
             android: None,
-            is_app: false,
+            form: Form::Program,
         };
         if !has_system && compiler.is_zig() {
             return Err(
@@ -817,7 +879,9 @@ impl Compiler {
             // An error always ends all of such a program, and there is no debugger that could read its lines.
             options.retain(|option| !["-fexceptions", "-g1"].contains(option));
         }
-        if self.system.is_some_and(System::is_android) {
+        if self.form == Form::Godot {
+            options.extend(OPTIONS_FOR_GODOT);
+        } else if self.system.is_some_and(System::is_android) {
             options.push("-fPIC");
         }
         options
@@ -898,22 +962,37 @@ impl Compiler {
             command.args(LINK_FOR_WEB);
         } else if self.is_like_linux() {
             command.arg("-Wl,--gc-sections");
-            if self.system.is_some_and(System::is_android) {
+            let is_android = self.system.is_some_and(System::is_android);
+            if is_android {
                 command.arg(PAGES_OF_ANDROID);
-                command.args(match self.is_app {
-                    true => LINK_FOR_APP,
-                    false => LINK_FOR_ANDROID,
-                });
             }
-            if self.is_app {
-                let (name, functions) = FUNCTIONS_OF_APP;
+            let (args, functions) = match self.form {
+                Form::Program if is_android => (LINK_FOR_ANDROID, None),
+                Form::Program => (&[][..], None),
+                Form::App => (LINK_FOR_APP, Some(FUNCTIONS_OF_APP)),
+                Form::Godot => (LINK_FOR_GODOT, Some(FUNCTIONS_FOR_GODOT)),
+            };
+            command.args(args);
+            if let Some((name, functions)) = functions {
                 let path = folder.join(name);
                 let written = fs::write(&path, functions);
                 written.map_err(|error| format!("cannot write to {}: {error}", path.display()))?;
                 command.arg(format!("-Wl,--version-script={}", path.display()));
+            }
+            if self.form == Form::App {
                 command.arg(systems::sdl()?.join(systems::SDL)).arg("-llog");
             }
         } else {
+            if self.form == Form::Godot {
+                // Without a name, it would get its path on this computer.
+                let name = out.file_name().unwrap_or_default().display();
+                command.arg("-shared");
+                command.arg(format!("-Wl,-install_name,@rpath/{name}"));
+                // Zig cannot do this. A library looks into itself first there, so no other one can take the place of its functions.
+                if !self.is_zig() {
+                    command.arg("-Wl,-exported_symbol,_cns_godot");
+                }
+            }
             command.args(["-Wl,-dead_strip", "-Wl,-dead_strip_dylibs"]);
             for (name, functions) in FRAMEWORKS {
                 if self.is_zig() {
@@ -1050,6 +1129,9 @@ impl Cache {
             HEADER.as_bytes(),
         ] {
             add(&mut common, part);
+        }
+        if compiler.form == Form::Godot {
+            add(&mut common, HEADER_FOR_GODOT.as_bytes());
         }
         let cache = Cache { folder, common };
         // It is no problem if this does not work.

@@ -1,0 +1,5 @@
+# A package for games. With [godot], it can also be checked and tested alone.
+[package]
+name = "lamps"
+
+[godot]

@@ -14,3 +14,5 @@ cns-syntax.workspace = true
 cns-bytecode.workspace = true
 # Only for what calculates constants, so that they are the same as in a program that runs.
 cns-vm.workspace = true
+# The classes and functions of Godot.
+cns-godot.workspace = true

@@ -115,6 +115,16 @@ const HERE: &[&str] = &["cc", "-fexceptions", LOOKS[0], LOOKS[1]];
 /// The same for tasks without stacks, see `cns_saved` in `cns.h`.
 const WITHOUT_STACKS: &[&str] = &["cc", "-fexceptions", "-DCNS_RETURNS", LOOKS[0], LOOKS[1]];
 
+/// A library for Godot.
+const GODOT: &[&str] = &[
+    "cc",
+    "-fexceptions",
+    "-fPIC",
+    "-fvisibility=hidden",
+    LOOKS[0],
+    LOOKS[1],
+];
+
 /// For browsers.
 const WEB: &[&str] = &[
     "zig",
@@ -191,6 +201,13 @@ fn compile(compiler: &[&str], args: &[&Path]) -> Result<(), String> {
 /// The same for this computer with other options, which say what else it looks for.
 pub fn compile_with(options: &[&str], args: &[&Path]) -> Result<(), String> {
     compile(&[&["cc", "-fexceptions"], options].concat(), args)
+}
+
+/// Makes a library for Godot that watches itself from the C in a folder.
+pub fn build_watched_library(folder: &Path, out: &Path) -> Result<(), String> {
+    static FOR_GODOT: LazyLock<Watched> =
+        LazyLock::new(|| Watched::new("godot", GODOT, &["-shared", "-Wl,-z,defs"]));
+    FOR_GODOT.build(folder, out)
 }
 
 /// Makes a program that watches itself from the C in a folder.

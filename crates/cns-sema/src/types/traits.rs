@@ -51,9 +51,9 @@ impl Types<'_> {
         known.map(|&(_, constraint)| constraint)
     }
 
-    /// Whether this trait only tells the compiler to write something.
+    /// Whether this trait only tells the compiler something, and has no functions.
     pub fn is_only_a_mark(&self, of: Type) -> bool {
-        Some(of) == self.row || Some(of) == self.column
+        [self.row, self.column, self.script].contains(&Some(of))
     }
 
     /// The names of all constraints, as the current module would write them.
@@ -431,6 +431,12 @@ impl Types<'_> {
         };
         diags.push(diag);
         None
+    }
+
+    /// Where a declared type says that it has a trait.
+    pub fn has_trait(&self, ty: Type, wanted: Type) -> Option<Span> {
+        let mut all = self.implemented.get(&ty)?.iter();
+        all.find(|has| has.ty == wanted).map(|has| has.span)
     }
 
     /// The declared types with the traits they have.

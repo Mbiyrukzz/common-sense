@@ -1,0 +1,35 @@
+true 0 true false
+true 5 true false
+true 5 true false
+true 9 true false
+true 1024 true false
+New name at /root/World/New name
+true true false
+Node false false
+true true
+(0.10000000149011612, 10000000000.0, -3.25) (1.100000023841858, 10000000000.0, -2.25)
+true
+true
+0.75, 1
+the field has it too: 1
+the mesh as well: 2
+true StandardMaterial3D 3
+0.75, 3
+no ShaderMaterial
+not any more: 2
+0: (0.0, 1.0, 1.0) 1
+4: (5.0, 1.0, 1.0) 1
+8: (9.0, 1.0, 1.0) 1
+a node has it: 2
+InputEventAction true
+no key
+InputEventKey true
+a key: true false
+SCRIPT ERROR: [R0042] Not called: all scripts are in the thread in which Godot has started, and this is another one
+          at: Elsewhere.process (src/things.cns:118)
+1 true false
+SCRIPT ERROR: [R0008] Stopped: no element 3, as the only one is 0
+  in Things.process (src/things.cns:30:19)
+          at: Things.process (src/things.cns:30)
+Elsewhere: still here
+ended with Some(0)

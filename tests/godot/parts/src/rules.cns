@@ -1,0 +1,7 @@
+// Nothing of Godot is in here, so `cns test` can try it.
+
+pub fn points(steps: Int) -> Int { return steps / 10 }
+
+test "ten steps are a point" {
+    assert(points(25) == 2)
+}

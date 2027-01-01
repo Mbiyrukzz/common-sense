@@ -17,8 +17,8 @@ pub use derive::{
 pub use diag::{Diagnostic, Span};
 pub use lexer::query_at;
 pub use modules::{
-    ENTRY, Missing, Module, Package, Program, STD, STD_BARE, STD_JSON, STD_LISTS, STD_RAW, STD_SQL,
-    STD_VECTORS, Tests, Text, Wanted, is_std, load, load_with,
+    ENTRY, GODOT, Missing, Module, Package, Program, Purpose, STD, STD_BARE, STD_JSON, STD_LISTS,
+    STD_RAW, STD_SQL, STD_VECTORS, Tests, Text, Wanted, is_std, is_std_path, load, load_with,
 };
 pub use parser::{is_c_file, only_the_variant, tests_in};
 pub use source::{MAX_SOURCE, Source, Sources};

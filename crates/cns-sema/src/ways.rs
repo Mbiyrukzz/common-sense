@@ -1046,6 +1046,9 @@ impl<'a> Follower<'a> {
                 None => (format!("{op:?} {:?}", expr.ty), args.iter().collect()),
                 Some(_) => (String::new(), args.iter().collect()),
             },
+            // Nobody here knows what Godot does.
+            ExprKind::Godot(_, args) => (String::new(), args.iter().collect()),
+            ExprKind::Up(inner) => return self.value(inner, way),
             ExprKind::Wrapping(op, first, second) => (
                 format!("Wrapping {op:?} {:?}", expr.ty),
                 vec![first, second],

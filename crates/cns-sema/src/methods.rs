@@ -425,6 +425,9 @@ impl<'a> Checker<'a, '_> {
         if is_primitive(ty) {
             return self.on_builtin(ty, name, args, span);
         }
+        if let Type::Object(class) = ty {
+            return self.on_class(class, name, args, span);
+        }
         let found = self.member(ty, &name.name);
         if let (Some(func), Some(args)) = (found, args)
             && !func.1.has_self

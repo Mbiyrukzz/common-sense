@@ -203,6 +203,8 @@ pub enum TrapKind {
     Whole(Wrong),
     /// In the VM, a function in C was called. With its name.
     InC(String),
+    /// The same for a function of Godot, such as `Node3D.rotate_y`.
+    InGodot(String),
     /// These are only in native programs. C gave a pointer to nothing.
     NothingFromC,
     /// C takes a zero for the end of a text.
@@ -229,6 +231,10 @@ pub enum TrapKind {
     SecondDevice,
     /// In a browser, a call of JavaScript did not work. This says what it did, as in "has failed".
     JavaScript(String),
+    /// Somebody has freed this object of Godot. With its class.
+    Gone(String),
+    /// The Godot that runs the program does not have this, such as `Node3D.rotate_y`.
+    NotInGodot(String),
     /// The processor has found a mistake, in a program that has no system. With its number for that, and the address
     /// that is not there.
     Processor {
@@ -284,7 +290,7 @@ impl TrapKind {
             TrapKind::Whole(Wrong::DividedByZero) => "R0002",
             TrapKind::Whole(Wrong::Number(_)) => "R0004",
             TrapKind::Whole(Wrong::Moved { .. }) => "R0026",
-            TrapKind::InC(_) => "R0027",
+            TrapKind::InC(_) | TrapKind::InGodot(_) => "R0027",
             TrapKind::NothingFromC => "R0028",
             TrapKind::ZeroInText => "R0029",
             TrapKind::WaitsInC => "R0030",
@@ -295,6 +301,7 @@ impl TrapKind {
             TrapKind::NoSuchLine { .. } => "R0038",
             TrapKind::SecondDevice => "R0039",
             TrapKind::JavaScript(_) => "R0040",
+            TrapKind::Gone(_) | TrapKind::NotInGodot(_) => "R0041",
         }
     }
 }
@@ -381,6 +388,12 @@ impl fmt::Display for TrapKind {
                     "`{name}` is in C, which only native programs can call, as with `cns run --native`"
                 );
             }
+            TrapKind::InGodot(name) => {
+                return write!(
+                    f,
+                    "`{name}` is a part of Godot, which is not here; it starts the program with `cns run --native`"
+                );
+            }
             TrapKind::NothingFromC => {
                 "C gave a pointer to nothing, and the declaration says that something is there"
             }
@@ -405,6 +418,12 @@ impl fmt::Display for TrapKind {
             }
             TrapKind::SecondDevice => "another task simulates the device already",
             TrapKind::JavaScript(what) => return write!(f, "JavaScript {what}"),
+            TrapKind::Gone(class) => {
+                return write!(f, "this {class} is gone, as somebody has freed it");
+            }
+            TrapKind::NotInGodot(name) => {
+                return write!(f, "this version of Godot has no `{name}` of this kind");
+            }
             TrapKind::Processor { error, address } => {
                 return match error {
                     6 => write!(f, "the processor does not know this instruction"),

@@ -1,0 +1,24 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://look.gd" id="1"]
+
+[node name="World" type="Node"]
+
+[node name="Usual" type="Animal" parent="."]
+
+[node name="Fast" type="Animal" parent="."]
+speed = 99.5
+light = 0.3
+legs = 6
+small = 7
+shy = false
+title = "of the scene"
+home = Vector3(-1, -2, -3)
+flat = Vector2(9, 8)
+four = Vector4(4, 3, 2, 1)
+mood = 2
+
+[node name="Counter" type="Counter" parent="."]
+
+[node name="Look" type="Node" parent="."]
+script = ExtResource("1")

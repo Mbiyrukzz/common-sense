@@ -1,0 +1,67 @@
+import godot
+
+enum Mood { Calm, Angry, Asleep }
+
+// Fields of all types that are in the editor, and some that are not.
+struct Animal: godot.Script {
+    node: godot.Node3D
+    speed: Float
+    light: Float32
+    legs: Int
+    small: UInt8
+    shy: Bool
+    title: String
+    home: Vector3
+    flat: Vector2
+    four: Vector4
+    mood: Mood
+    friends: List<String>
+    private pictures: Int
+
+    fn new(node: godot.Node3D) -> Animal {
+        return Animal {
+            node: node,
+            speed: 2.5,
+            light: 0.1,
+            legs: 4,
+            small: 200,
+            shy: true,
+            title: "ä${node.get_child_count()}",
+            home: Vector3.new(1.0, 2.0, 3.0),
+            flat: Vector2.new(0.5, 0.25),
+            four: Vector4.new(1.0, 2.0, 3.0, 4.0),
+            mood: Mood.Angry,
+            friends: ["Ann"],
+            pictures: 0,
+        }
+    }
+
+    fn ready(self) { self.show() }
+
+    fn process(mut self, seconds: Float) {
+        self.pictures += 1
+        if self.pictures == 3 {
+            self.show()
+            self.title = "by itself"
+            self.mood = Mood.Asleep
+            self.legs += 1
+        }
+    }
+
+    fn show(self) {
+        let mood = match self.mood { Calm => "calm", Angry => "angry", Asleep => "asleep" }
+        print("${self.node.get_name()}: ${self.speed} ${self.light} ${self.legs} ${self.small} ${self.shy} ${self.title} ${mood}")
+        print("    ${self.home} ${self.flat} ${self.four} ${self.friends.len()}")
+    }
+}
+
+// This adds one in each picture, to have something to look at while it runs.
+struct Counter: godot.Script {
+    node: godot.Node
+    count: Int
+    step: Int8
+
+    fn new(node: godot.Node) -> Counter { return Counter { node: node, count: 0, step: 1 } }
+
+    fn process(mut self, seconds: Float) { self.count += to_int(self.step) }
+}

@@ -13,6 +13,7 @@ cns-syntax = { path = "crates/cns-syntax" }
 cns-sema = { path = "crates/cns-sema" }
 cns-ir = { path = "crates/cns-ir" }
 cns-bytecode = { path = "crates/cns-bytecode" }
+cns-godot = { path = "crates/cns-godot" }
 cns-vm = { path = "crates/cns-vm" }
 cns-system = { path = "crates/cns-system" }
 cns-library = { path = "crates/cns-library" }

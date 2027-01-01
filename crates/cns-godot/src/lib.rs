@@ -1,0 +1,399 @@
+//! The classes of Godot with their functions, for programs that `import godot`.
+//!
+//! Godot itself writes a list of all that it has. `classes.txt` is what we need of it, and the program in `examples` makes that. Each line
+//! has several parts, with a tab between them:
+//!
+//! - For a class, its name after a `=`, the class that it belongs to or `-`, and some marks: `c` if Godot counts who uses an object of
+//!   it, `m` if one can make them, `e` if only the editor has it, and `s` if there is one object that everybody knows by this name.
+//! - Then follow its functions: the name, some marks with a number, the type of the result or `-`, and a name and type for each parameter.
+//!   The marks are `s` if it belongs to no object, `v` if Godot calls it and scripts can write it, and `o` if it takes any number of values.
+//!   Godot wants to have the number when we ask for a function, so that it is surely the one that was meant.
+
+use std::collections::HashMap;
+use std::io::Read;
+use std::sync::OnceLock;
+
+use cns_bytecode::Whole;
+use flate2::read::GzDecoder;
+
+const PACKED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/classes.gz"));
+
+/// A class, by its position in the list.
+pub type ClassId = usize;
+
+/// The class that all others belong to. It can be of any kind.
+pub const OBJECT: &str = "Object";
+
+/// The class of everything that can be in a scene.
+pub const NODE: &str = "Node";
+
+/// How a type ends if the object has to be there.
+const NEEDED: &str = ":required";
+
+/// All classes.
+pub struct Classes {
+    /// Such as `4.8`. A game needs at least this one.
+    pub version: &'static str,
+    all: Vec<Class>,
+    ids: HashMap<&'static str, ClassId>,
+}
+
+pub struct Class {
+    pub name: &'static str,
+    /// The one that it belongs to. All objects of this class are also objects of that one.
+    pub parent: Option<ClassId>,
+    /// Whether an object goes away with the last one that uses it. All others stay until somebody frees them.
+    pub is_counted: bool,
+    pub can_be_made: bool,
+    /// Whether it is missing in a finished game.
+    pub is_for_editor: bool,
+    /// Whether its functions are called by the name of the class, as there is only one object.
+    pub is_single: bool,
+    /// The lines with its functions.
+    lines: &'static str,
+    /// Most programs only need a few classes, so their lines are only read then.
+    functions: OnceLock<Vec<Function>>,
+}
+
+#[derive(Debug)]
+pub struct Function {
+    /// As in Godot. If Godot calls it, this starts with a `_`.
+    pub name: &'static str,
+    pub is_static: bool,
+    /// Whether Godot calls it, and scripts write it.
+    pub is_virtual: bool,
+    /// Whether more values can follow.
+    pub is_open: bool,
+    /// What Godot wants to have with the name.
+    pub hash: u32,
+    pub gives: Option<Value>,
+    /// Whether an object that it gives is always there. Most can also give none.
+    pub gives_always: bool,
+    pub params: Vec<Param>,
+}
+
+#[derive(Debug)]
+pub struct Param {
+    pub name: &'static str,
+    pub value: Value,
+    /// Whether it has to be an object. Most can also be none.
+    pub is_needed: bool,
+    /// What Godot takes if a call ends before this one.
+    pub usual: Option<Usual>,
+}
+
+/// The type of a value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Value {
+    /// Godot passes all of them with 64 bits, but some have to fit into fewer.
+    Whole(Whole),
+    Float,
+    Bool,
+    Text(Text),
+    /// A vector with this many numbers.
+    Vector(usize),
+    Object(ClassId),
+    /// One of some whole numbers that have names. `cns` does not have these yet, and this is what Godot calls them.
+    Enum(&'static str),
+    /// The same for a value of any other type.
+    Other(&'static str),
+}
+
+/// For Godot, these are different types. Here, all of them are a String.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Text {
+    String,
+    /// It is faster to compare two of these.
+    Name,
+    /// Where a node is, as seen from another one.
+    Path,
+}
+
+/// What a parameter is if nobody says it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Usual {
+    Whole(i64),
+    Float(f64),
+    Bool(bool),
+    Text(&'static str),
+    /// The numbers that are left are 0.
+    Vector([f64; 4]),
+    /// No object.
+    Nothing,
+    /// A value of a type that `cns` does not have yet.
+    Other,
+}
+
+impl Classes {
+    /// The list. The first call unpacks it.
+    pub fn all() -> &'static Classes {
+        static ALL: OnceLock<Classes> = OnceLock::new();
+        ALL.get_or_init(|| {
+            let mut text = String::new();
+            let unpacked = GzDecoder::new(PACKED).read_to_string(&mut text);
+            unpacked.expect("the build script has packed a text");
+            // It is needed until the end.
+            Classes::read(text.leak())
+        })
+    }
+
+    fn read(text: &'static str) -> Classes {
+        let is_note = |line: &&str| line.starts_with('#');
+        let notes: usize = text
+            .split_inclusive('\n')
+            .take_while(is_note)
+            .map(str::len)
+            .sum();
+        let mut parts = text[notes..].split("\n=");
+        let version = parts.next().and_then(|line| line.strip_prefix("version "));
+        let parts: Vec<&str> = parts.collect();
+        let name = |part: &&'static str| part.split('\t').next().unwrap_or_default();
+        let ids = parts.iter().map(name).zip(0..);
+        let ids: HashMap<&str, ClassId> = ids.collect();
+        let all = parts.iter().map(|part| {
+            let (head, lines) = part.split_once('\n').unwrap_or((part, ""));
+            let mut head = head.split('\t').skip(1);
+            let parent = head.next().and_then(|name| ids.get(name).copied());
+            let marks = head.next().unwrap_or_default();
+            Class {
+                name: name(part),
+                parent,
+                is_counted: marks.contains('c'),
+                can_be_made: marks.contains('m'),
+                is_for_editor: marks.contains('e'),
+                is_single: marks.contains('s'),
+                lines,
+                functions: OnceLock::new(),
+            }
+        });
+        Classes {
+            version: version.expect("the list starts with it"),
+            all: all.collect(),
+            ids,
+        }
+    }
+
+    pub fn named(&self, name: &str) -> Option<ClassId> {
+        self.ids.get(name).copied()
+    }
+
+    pub fn get(&self, id: ClassId) -> &Class {
+        &self.all[id]
+    }
+
+    /// How many classes there are. Their numbers start at 0.
+    pub fn count(&self) -> usize {
+        self.all.len()
+    }
+
+    /// The names of all classes.
+    pub fn names(&self) -> impl Iterator<Item = &'static str> + '_ {
+        self.all.iter().map(|class| class.name)
+    }
+
+    /// This class, and all that it belongs to.
+    pub fn line(&self, id: ClassId) -> impl Iterator<Item = ClassId> + '_ {
+        std::iter::successors(Some(id), |&id| self.all[id].parent)
+    }
+
+    /// Whether each object of a class is also one of the other.
+    pub fn is_a(&self, id: ClassId, other: ClassId) -> bool {
+        self.line(id).any(|id| id == other)
+    }
+
+    /// Whether objects of this class can be in a scene.
+    pub fn is_node(&self, id: ClassId) -> bool {
+        self.line(id).any(|id| self.all[id].name == NODE)
+    }
+
+    /// The functions that a class has itself, in the order of their names in Godot.
+    pub fn functions(&self, id: ClassId) -> &[Function] {
+        let class = &self.all[id];
+        class.functions.get_or_init(|| {
+            let lines = class.lines.lines();
+            lines.map(|line| self.read_function(line)).collect()
+        })
+    }
+
+    /// The function with this name that objects of a class have, and the class that it is from.
+    pub fn function(&self, id: ClassId, name: &str) -> Option<(ClassId, &Function)> {
+        self.line(id).find_map(|id| {
+            let mut own = self.functions(id).iter();
+            Some((id, own.find(|func| func.name == name)?))
+        })
+    }
+
+    fn read_function(&self, line: &'static str) -> Function {
+        let mut parts = line.split('\t');
+        let mut next = || parts.next().unwrap_or_default();
+        let (name, marks, gives) = (next(), next(), next());
+        let (marks, hash) = marks.split_at(marks.find(|c: char| c.is_ascii_digit()).unwrap_or(0));
+        let params = parts.map(|part| {
+            let (name, rest) = part.split_once(' ').unwrap_or((part, ""));
+            let (ty, usual) = match rest.split_once('=') {
+                Some((ty, usual)) => (ty, Some(usual)),
+                None => (rest, None),
+            };
+            let value = self.value(ty);
+            Param {
+                name,
+                value,
+                is_needed: ty.ends_with(NEEDED),
+                usual: usual.map(|text| Usual::read(value, text)),
+            }
+        });
+        Function {
+            name,
+            is_static: marks.contains('s'),
+            is_virtual: marks.contains('v'),
+            is_open: marks.contains('o'),
+            hash: hash.parse().unwrap_or_default(),
+            gives: (gives != "-").then(|| self.value(gives)),
+            gives_always: gives.ends_with(NEEDED),
+            params: params.collect(),
+        }
+    }
+
+    fn value(&self, ty: &'static str) -> Value {
+        let (name, form) = match ty.split_once(':') {
+            Some(("enum" | "bitfield", name)) => return Value::Enum(name.trim_start_matches(':')),
+            // Others have a `::` in them, and then a name.
+            Some((name, form)) if !form.starts_with(':') => (name, form),
+            _ => (ty, ""),
+        };
+        match name {
+            "int" => Value::Whole(match form {
+                "int8" => Whole::Int8,
+                "int16" => Whole::Int16,
+                "int32" => Whole::Int32,
+                "uint8" => Whole::UInt8,
+                "uint16" => Whole::UInt16,
+                "uint32" | "char32" => Whole::UInt32,
+                "uint64" => Whole::UInt64,
+                _ => Whole::Int,
+            }),
+            "float" => Value::Float,
+            "bool" => Value::Bool,
+            "String" => Value::Text(Text::String),
+            "StringName" => Value::Text(Text::Name),
+            "NodePath" => Value::Text(Text::Path),
+            "Vector2" => Value::Vector(2),
+            "Vector3" => Value::Vector(3),
+            "Vector4" => Value::Vector(4),
+            // This can be anything.
+            OBJECT => Value::Other(OBJECT),
+            _ => self.named(name).map_or(Value::Other(name), Value::Object),
+        }
+    }
+}
+
+impl Usual {
+    fn read(value: Value, text: &'static str) -> Usual {
+        let found = match value {
+            Value::Whole(_) | Value::Enum(_) => text.parse().ok().map(Usual::Whole),
+            Value::Float => text.parse().ok().map(Usual::Float),
+            Value::Bool => text.parse().ok().map(Usual::Bool),
+            // Such as `"a"`, `&"a"` or `NodePath("a")`. None of them has a quote in it.
+            Value::Text(_) => text.split('"').nth(1).map(Usual::Text),
+            Value::Vector(_) => {
+                let inside = text.split(['(', ')']).nth(1).unwrap_or_default();
+                let mut all = [0.0; 4];
+                let parts = inside.split(',').map(|part| part.trim().parse());
+                let read = all.iter_mut().zip(parts).try_for_each(|(to, part)| {
+                    *to = part?;
+                    Ok::<_, std::num::ParseFloatError>(())
+                });
+                read.ok().map(|()| Usual::Vector(all))
+            }
+            Value::Object(_) => (text == "null").then_some(Usual::Nothing),
+            Value::Other(_) => None,
+        };
+        found.unwrap_or(Usual::Other)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn named(name: &str) -> ClassId {
+        Classes::all().named(name).expect("Godot has this class")
+    }
+
+    #[test]
+    fn the_list_is_read_as_godot_has_written_it() {
+        let all = Classes::all();
+        assert_eq!(all.version, "4.8");
+        assert_eq!(all.names().count(), 1069);
+        let functions = || (0..all.count()).flat_map(|id| all.functions(id));
+        assert_eq!(functions().count(), 17205);
+        assert!(functions().all(|func| !func.name.is_empty() && func.hash != 0));
+        // Everything that is left out of a call has a value, unless the type is missing.
+        let params = functions().flat_map(|func| &func.params);
+        for param in params.filter(|param| param.usual == Some(Usual::Other)) {
+            assert!(matches!(param.value, Value::Other(_)), "{param:?}");
+        }
+        let object = named(OBJECT);
+        assert!((0..all.count()).all(|id| all.is_a(id, object)));
+    }
+
+    #[test]
+    fn classes_have_the_functions_of_those_they_belong_to() {
+        let all = Classes::all();
+        let (body, node) = (named("CharacterBody3D"), named(NODE));
+        assert!(all.is_a(body, node) && all.is_node(body) && !all.is_a(node, body));
+        assert!(!all.get(body).is_counted && all.get(named("InputEvent")).is_counted);
+        assert!(all.get(body).can_be_made && !all.get(named("InputEvent")).can_be_made);
+        assert!(all.get(named("Input")).is_single && !all.get(body).is_single);
+        assert!(all.get(named("EditorPlugin")).is_for_editor);
+
+        let (from, func) = all.function(body, "set_position").expect("it can be moved");
+        assert_eq!(all.get(from).name, "Node3D");
+        assert_eq!((func.hash, func.gives), (3460891852, None));
+        assert_eq!(func.params[0].name, "position");
+        assert_eq!(func.params[0].value, Value::Vector(3));
+        assert!(all.function(node, "set_position").is_none());
+
+        let (_, func) = all
+            .function(named("Input"), "get_vector")
+            .expect("it is there");
+        assert_eq!(func.params.len(), 5);
+        assert_eq!(func.params[0].value, Value::Text(Text::Name));
+        assert_eq!(func.params[0].usual, None);
+        assert_eq!(func.params[4].usual, Some(Usual::Float(-1.0)));
+        let (_, func) = all
+            .function(body, "_process")
+            .expect("scripts can write it");
+        assert!(func.is_virtual && !func.is_static && !func.is_open);
+        let (_, func) = all.function(body, "get_node").expect("it is there");
+        assert_eq!(
+            (func.gives, func.gives_always),
+            (Some(Value::Object(node)), false)
+        );
+        let (_, func) = all.function(body, "add_child").expect("it is there");
+        assert!(func.params[0].is_needed);
+        assert_eq!(func.params[2].value, Value::Enum("Node.InternalMode"));
+        assert_eq!(func.params[2].usual, Some(Usual::Whole(0)));
+        let tree = all
+            .function(named("SceneTree"), "create_tween")
+            .expect("it is there");
+        assert!(tree.1.gives_always && all.get(named("Tween")).is_counted);
+    }
+
+    #[test]
+    fn what_a_call_leaves_out_is_read_by_its_type() {
+        let read = |value, text| Usual::read(value, text);
+        let text = Value::Text(Text::Name);
+        assert_eq!(read(Value::Whole(Whole::Int), "-1"), Usual::Whole(-1));
+        assert_eq!(read(Value::Bool, "true"), Usual::Bool(true));
+        assert_eq!(read(text, "&\"Master\""), Usual::Text("Master"));
+        assert_eq!(read(text, "NodePath(\"\")"), Usual::Text(""));
+        let up = Usual::Vector([0.0, 1.0, 0.0, 0.0]);
+        assert_eq!(read(Value::Vector(3), "Vector3(0, 1, 0)"), up);
+        assert_eq!(read(Value::Object(0), "null"), Usual::Nothing);
+        assert_eq!(
+            read(Value::Other("Color"), "Color(1, 1, 1, 1)"),
+            Usual::Other
+        );
+    }
+}

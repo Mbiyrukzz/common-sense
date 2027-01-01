@@ -133,6 +133,10 @@ fn steps(stmt: &StmtKind, step: &mut impl FnMut(Step)) {
                 (value.first..value.first + value.count).for_each(|slot| step(New(slot)));
             }
         }
+        StmtKind::Godot(asked) => {
+            asked.looks_at().for_each(|slot| step(Look(slot)));
+            asked.results.clone().for_each(|slot| step(New(slot)));
+        }
         StmtKind::Call {
             func,
             args,
@@ -203,7 +207,7 @@ fn is_plain(ty: Ty, collections: &[Contents]) -> bool {
     match ty {
         Ty::Collection(idx) => !matches!(
             collections[idx.idx()].kind,
-            Kind::Task | Kind::Channel | Kind::Link
+            Kind::Task | Kind::Channel | Kind::Link | Kind::Object
         ),
         _ => ty.is_object(),
     }
@@ -213,17 +217,18 @@ fn is_plain(ty: Ty, collections: &[Contents]) -> bool {
 pub struct Lent(HashMap<FuncId, Vec<bool>>);
 
 impl Lent {
-    /// `show` is the function that the library calls to print, if there is one.
+    /// `first` are the functions with which the program begins, and `show` is the one that the library calls to print, if there
+    /// is one.
     pub fn of(
         bodies: &[Body],
         collections: &[Contents],
         used: &[FuncId],
-        main: FuncId,
+        first: &[FuncId],
         show: Option<FuncId>,
     ) -> Self {
-        // These are not only called by the program, but also by what starts a task, by C and by the
+        // These are not only called by the program, but also by Godot, by what starts a task, by C and by the
         // library. None of them has a place to keep the object in.
-        let mut others: HashSet<FuncId> = show.into_iter().chain([main]).collect();
+        let mut others: HashSet<FuncId> = show.into_iter().chain(first.iter().copied()).collect();
         // A collection that a parameter hands on to another one, which has to be lent too.
         let mut passed: Vec<((FuncId, usize), (FuncId, usize))> = Vec::new();
         let mut lent = HashMap::new();

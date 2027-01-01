@@ -33,7 +33,7 @@ cargo build --release
 
 | Command | Does |
 |---|---|
-| `cns new <folder>` | Makes a project |
+| `cns new <folder>` | Makes a project. With `--godot`, it is a game for [Godot](docs/language.md#games-with-godot) |
 | `cns run [file] [-- args]` | Runs a `.cns` source or `.csbc` bytecode file. What comes after `--` is for the program |
 | `cns test [file] [name]` | Runs the [tests](docs/language.md#tests), each one with many orders of its tasks |
 | `cns check [file]` | Reports errors without running. With `--database <url>`, also in queries for PostgreSQL and MySQL |
@@ -45,7 +45,7 @@ cargo build --release
 | `cns run --native [file] [-- args]` | Makes such a program in less time, and starts it. Only these can [call C](docs/language.md#calls-to-c) |
 | `cns disasm [file]` | Shows the bytecode |
 | `cns lsp` | Tells an editor about mistakes while typing; the editor starts it |
-| `cns effects [file]` | Shows which packages use files, the network, databases, environment variables, arguments or C, how, and whether they may |
+| `cns effects [file]` | Shows which packages use files, the network, databases, environment variables, arguments, C or Godot, how, and whether they may |
 
 `cns help` lists the options of `run`, such as limits. `--seeds 1000` runs a program with tasks in many
 orders to find mistakes, and `--seed` repeats one of these runs exactly. With `--faults`, some requests
@@ -81,6 +81,7 @@ For VS Code, there is an [extension](editors/vscode/README.md) with colours, mis
 | `cns-ir` | Control-flow graph (MIR), ownership check, and from there to bytecode or to C |
 | `cns-bytecode` | Bytecode format, verifier, disassembler |
 | `cns-vm` | Interpreter; depends only on `cns-bytecode` |
+| `cns-godot` | The classes of Godot with their functions, as a list |
 | `cns-runtime` | What native programs need besides the C that is made from them |
 | `cns-library` | Builds `cns-runtime` as a library, for `cns` itself and for other systems |
 | `cns-cli` | The `cns` command |
@@ -120,6 +121,10 @@ request frees all that the request had, also if memory runs out anywhere in it. 
 run a second time with native programs. `tests/arm/run.sh` does all of this for ARM, in an emulator. `tests/systems/run.sh` makes
 programs with `--for`, and runs them on a Linux from 2018, with the C library of Android, and as pages in Node. The programs in `tests/speed` are for measuring.
 
+`tests/godot/run.sh` starts games in the real [Godot](https://godotengine.org), without a window, and loads it first if it is not there (67 MB).
+What each game prints is compared with a file next to it, with errors in all places where a script can have one. The memory is watched too,
+and the editor gets new versions of a library while it is open. Without Godot, `cargo test` leaves these tests out.
+
 `tests/postgres/run.sh` starts a server with PostgreSQL and runs the tests that need one, and `tests/mysql/run.sh` does this with MySQL.
 Without them, `cargo test` leaves these tests out. Both also run the tests of simulated runs with a server: random programs give
 the same twice for each seed, also with `--faults` and on a busy computer, and nothing is left behind there.
@@ -133,7 +138,7 @@ The extension for VS Code has two tests in `editors/vscode`, after `npm ci`: `np
 and `node test/vscode/run.js ../../target/debug/cns` lets a real VS Code find and lose mistakes, format and run a test.
 
 GitHub runs all of this for each push, as `.github/workflows/tests.yml` says: on Linux with processors by Intel or AMD and by ARM, and with
-both servers. It also runs the pages, and the programs for Android in an emulator. Whoever starts it by hand, under "Actions", also gets a try on macOS.
+both servers. It also runs the pages, the programs for Android in an emulator, and the games in Godot. Whoever starts it by hand, under "Actions", also gets a try on macOS.
 
 ## Release
 

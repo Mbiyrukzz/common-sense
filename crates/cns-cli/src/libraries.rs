@@ -17,7 +17,7 @@ use cns_library::System;
 use cns_syntax::{Diagnostic, Sources, is_c_file};
 
 use crate::made_for;
-use crate::native::Compiler;
+use crate::native::{Compiler, Form};
 use crate::page::Script;
 
 /// The libraries in JavaScript that come with `cns`.
@@ -356,7 +356,7 @@ fn find_for(
     } else {
         &OF_C[..4]
     };
-    if name == "SDL3" && compiler.is_app {
+    if name == "SDL3" && compiler.form == Form::App {
         return Ok(Found::InApp);
     }
     let is_of_c = of_c.contains(&name.as_str());

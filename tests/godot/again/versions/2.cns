@@ -1,0 +1,15 @@
+import godot
+
+// It has one more field, and the speed is another one.
+struct Player: godot.Script {
+    node: godot.Node3D
+    title: String
+    speed: Float
+    size: Vector3
+
+    fn new(node: godot.Node3D) -> Player {
+        return Player { node: node, title: "second", speed: 2.5, size: Vector3.new(1.0, 2.0, 3.0) }
+    }
+
+    fn ready(self) { print("never in the editor") }
+}

@@ -37,9 +37,17 @@ const HIDDEN_MODULES: &[(&str, &str)] = &[
     ("vectors", include_str!("../std/vectors.cns")),
 ];
 
-/// Whether a source with this name is a part of the standard library.
+/// The path of the module for Godot. Only programs for that have it, and so do the packages that they use.
+pub const GODOT: &str = "godot";
+
+/// Whether a source with this name is a part of the standard library, or the module for Godot.
 pub fn is_std(source: &str) -> bool {
-    source.starts_with("<std/")
+    source.starts_with("<std/") || source == "<godot>"
+}
+
+/// The same for the path of a module.
+pub fn is_std_path(path: &str) -> bool {
+    path.starts_with("std/") || path == GODOT
 }
 
 /// What to do with the tests of a program. Those of other packages are always left out.
@@ -54,10 +62,27 @@ pub enum Tests {
     Wanted,
 }
 
+/// What a program is made for.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Purpose {
+    pub tests: Tests,
+    /// Whether Godot starts it, and not its `main`.
+    pub is_for_godot: bool,
+}
+
+impl From<Tests> for Purpose {
+    fn from(tests: Tests) -> Self {
+        Purpose {
+            tests,
+            is_for_godot: false,
+        }
+    }
+}
+
 /// A whole program as written.
 #[derive(Debug, Default)]
 pub struct Program {
-    pub tests: Tests,
+    pub purpose: Purpose,
     /// The first one is where the program starts.
     pub modules: Vec<Module>,
     pub sources: Sources,
@@ -128,12 +153,12 @@ pub fn load(
     packages: &[Package],
     find: &mut Find,
 ) -> (Program, Vec<Diagnostic>) {
-    load_with(Tests::LeftOut, path, text, others, packages, find)
+    load_with(Purpose::default(), path, text, others, packages, find)
 }
 
-/// The same with the tests of the first package.
+/// The same for a certain purpose. Tests are those of the first package.
 pub fn load_with(
-    tests: Tests,
+    purpose: Purpose,
     path: &str,
     (name, text): Text,
     others: Vec<(String, Text)>,
@@ -141,7 +166,7 @@ pub fn load_with(
     find: &mut Find,
 ) -> (Program, Vec<Diagnostic>) {
     let program = Program {
-        tests,
+        purpose,
         ..Program::default()
     };
     let mut loader = Loader {
@@ -220,7 +245,7 @@ impl Loader<'_> {
         let before = self.diags.len();
         let mut tokens = lexer::lex(&source.text, start, &mut self.diags);
         let mut file = parser::parse(&tokens, package == STD, &mut self.diags);
-        if package != 0 || self.program.tests == Tests::LeftOut {
+        if package != 0 || self.program.purpose.tests == Tests::LeftOut {
             // Whatever only they need is not a part of the program either.
             for test in file.tests.drain(..).rev() {
                 tokens.drain(test.tokens);
@@ -241,6 +266,7 @@ impl Loader<'_> {
         self.program.modules.push(Module {
             path: match package {
                 0 => path.to_string(),
+                STD if path == GODOT => path.to_string(),
                 STD => format!("std/{path}"),
                 _ if path == ENTRY => self.packages[package].name.clone(),
                 _ => format!("{}/{path}", self.packages[package].name),
@@ -312,10 +338,27 @@ impl Loader<'_> {
         index
     }
 
+    fn import_godot(&mut self, import: &Import) -> Option<usize> {
+        if let Some(&known) = self.known.get(&(STD, GODOT.to_string())) {
+            return known;
+        }
+        // Many functions of Godot work with them.
+        self.needs_vectors = true;
+        let text = include_str!("../std/godot.cns");
+        let index = self.add((STD, GODOT), format!("<{GODOT}>"), text.to_string());
+        if index.is_none() {
+            self.diags.push(too_large(import.span));
+        }
+        index
+    }
+
     fn import(&mut self, from: usize, import: &Import, find: &mut Find) -> Option<usize> {
         let path = import.path.as_str();
         if path == "std" || path.starts_with("std/") {
             return self.import_std(import);
+        }
+        if path == GODOT && self.program.purpose.is_for_godot {
+            return self.import_godot(import);
         }
         let wanted = self.wanted(self.program.modules[from].package, path);
         let key = (wanted.package, wanted.path.to_string());

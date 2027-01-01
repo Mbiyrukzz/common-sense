@@ -54,7 +54,8 @@ fn collection(contents: Contents) -> Collection {
         },
         Kind::Task => Collection::Task(value),
         Kind::Channel => Collection::Channel(value),
-        Kind::Link => Collection::Link,
+        // Godot is only in native programs, so the VM never has more than an empty one.
+        Kind::Link | Kind::Object => Collection::Link,
     }
 }
 
@@ -322,7 +323,7 @@ impl Emitter<'_> {
         for stmt in &block.stmts {
             let instr = match &stmt.kind {
                 // The program is stopped before that.
-                StmtKind::CallC(_) => continue,
+                StmtKind::CallC(_) | StmtKind::Godot(_) => continue,
                 StmtKind::Assign(dst, value) => self.rvalue(self.reg(*dst), value),
                 StmtKind::Print(src) => Instr::Print {
                     src: self.reg(*src),

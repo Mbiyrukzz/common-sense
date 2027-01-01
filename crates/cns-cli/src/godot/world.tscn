@@ -1,0 +1,79 @@
+[gd_scene load_steps=12 format=3]
+
+[sub_resource type="ProceduralSkyMaterial" id="colors"]
+
+[sub_resource type="Sky" id="sky"]
+sky_material = SubResource("colors")
+
+[sub_resource type="Environment" id="around"]
+background_mode = 2
+sky = SubResource("sky")
+tonemap_mode = 2
+
+[sub_resource type="StandardMaterial3D" id="grass"]
+albedo_color = Color(0.36, 0.5, 0.3, 1)
+
+[sub_resource type="BoxShape3D" id="meadow_shape"]
+size = Vector3(40, 1, 40)
+
+[sub_resource type="BoxMesh" id="meadow_mesh"]
+material = SubResource("grass")
+size = Vector3(40, 1, 40)
+
+[sub_resource type="BoxShape3D" id="stone_shape"]
+size = Vector3(2, 1.5, 2)
+
+[sub_resource type="BoxMesh" id="stone_mesh"]
+size = Vector3(2, 1.5, 2)
+
+[sub_resource type="CapsuleShape3D" id="player_shape"]
+
+[sub_resource type="CapsuleMesh" id="player_mesh"]
+
+[node name="World" type="Node3D"]
+
+[node name="Around" type="WorldEnvironment" parent="."]
+environment = SubResource("around")
+
+[node name="Sun" type="DirectionalLight3D" parent="."]
+transform = Transform3D(0.866025, -0.321394, 0.383022, 0, 0.766044, 0.642788, -0.5, -0.55667, 0.663414, 0, 10, 0)
+shadow_enabled = true
+
+[node name="Meadow" type="StaticBody3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.5, 0)
+
+[node name="Shape" type="CollisionShape3D" parent="Meadow"]
+shape = SubResource("meadow_shape")
+
+[node name="Mesh" type="MeshInstance3D" parent="Meadow"]
+mesh = SubResource("meadow_mesh")
+
+[node name="Stone" type="StaticBody3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4, 0.75, -6)
+
+[node name="Shape" type="CollisionShape3D" parent="Stone"]
+shape = SubResource("stone_shape")
+
+[node name="Mesh" type="MeshInstance3D" parent="Stone"]
+mesh = SubResource("stone_mesh")
+
+[node name="OtherStone" type="StaticBody3D" parent="."]
+transform = Transform3D(0.866025, 0, 0.5, 0, 1, 0, -0.5, 0, 0.866025, 5, 0.75, -3)
+
+[node name="Shape" type="CollisionShape3D" parent="OtherStone"]
+shape = SubResource("stone_shape")
+
+[node name="Mesh" type="MeshInstance3D" parent="OtherStone"]
+mesh = SubResource("stone_mesh")
+
+[node name="Player" type="Player" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 0)
+
+[node name="Shape" type="CollisionShape3D" parent="Player"]
+shape = SubResource("player_shape")
+
+[node name="Mesh" type="MeshInstance3D" parent="Player"]
+mesh = SubResource("player_mesh")
+
+[node name="Camera" type="Camera3D" parent="Player"]
+transform = Transform3D(1, 0, 0, 0, 0.939693, 0.34202, 0, -0.34202, 0.939693, 0, 3, 6)

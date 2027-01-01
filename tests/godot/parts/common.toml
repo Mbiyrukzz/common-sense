@@ -1,0 +1,7 @@
+[package]
+name = "parts"
+
+[dependencies]
+lamps = { path = "../lamps", allow = ["raw"] }
+
+[godot]

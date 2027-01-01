@@ -1,0 +1,50 @@
+import godot
+import lamps
+import rules
+
+// A game with a package, with C, and with rules that Godot has nothing to do with.
+
+extern "sum.c" {
+    fn sum(count: Int32, is_wanted: fn(Int32) -> Bool) -> Int
+}
+
+extern "m" {
+    fn ldexp(x: Float, exponent: Int32) -> Float
+}
+
+struct Player: godot.Script {
+    node: godot.Node3D
+    private steps: Int
+
+    fn new(node: godot.Node3D) -> Player { return Player { node: node, steps: 0 } }
+
+    fn ready(self) {
+        print("${unsafe { sum(10, is_even) }} ${unsafe { ldexp(1.5, 3) }}")
+        if let Some(dark) = godot.Node3D.from(self.node.get_node("../Dark")) {
+            lamps.light(dark, false)
+            print("${dark.is_visible()} ${lamps.is_on(0.1, 1)}")
+        }
+    }
+
+    fn process(mut self, seconds: Float) {
+        self.steps += 1
+        if self.steps % 10 == 0 { print("${rules.points(self.steps)} points") }
+    }
+}
+
+fn is_even(n: Int32) -> Bool { return n % 2 == 0 }
+
+// C cannot be left in the middle, so an error there ends the whole game.
+struct Breaks: godot.Script {
+    node: godot.Node
+    private pictures: Int
+
+    fn new(node: godot.Node) -> Breaks { return Breaks { node: node, pictures: 0 } }
+
+    fn process(mut self, seconds: Float) {
+        self.pictures += 1
+        if self.pictures == 25 { print(unsafe { sum(10, is_small) }) }
+    }
+}
+
+fn is_small(n: Int32) -> Bool { return [true, true, false][to_int(n)] }

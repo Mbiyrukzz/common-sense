@@ -1,0 +1,14 @@
+// Loads a library for Godot on the system for which it is, in the same way as Godot. `native_godot.rs` makes both.
+
+extern "godot.c" {
+    fn load(path: String) -> String
+}
+
+// On an older Linux, this library has the functions that load others.
+extern "dl" {
+    fn dlclose(library: UInt64) -> Int32
+}
+
+fn main() {
+    for path in Env.args() { print(unsafe { load(path) }) }
+}

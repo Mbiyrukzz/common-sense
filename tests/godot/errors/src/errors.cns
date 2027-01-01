@@ -1,0 +1,153 @@
+import godot
+
+// A script for each place where something can go wrong. It gets no more calls then, and all others go on.
+
+struct New: godot.Script {
+    node: godot.Node
+
+    fn new(node: godot.Node) -> New {
+        let names = ["a", "b${node.get_child_count()}"]
+        print("New: ${names[5]}")
+        return New { node: node }
+    }
+
+    fn ready(self) { print("never") }
+}
+
+struct EnterTree: godot.Script {
+    node: godot.Node
+
+    fn new(node: godot.Node) -> EnterTree { return EnterTree { node: node } }
+
+    fn enter_tree(self) { print(1 / self.node.get_child_count()) }
+
+    fn ready(self) { print("never") }
+}
+
+struct Ready: godot.Script {
+    node: godot.Node
+
+    fn new(node: godot.Node) -> Ready { return Ready { node: node } }
+
+    fn ready(mut self) { print(1 % self.node.get_child_count()) }
+
+    fn process(self, seconds: Float) { print("never") }
+}
+
+// What it has is still there in the error, and gone after it.
+struct Process: godot.Script {
+    node: godot.Node
+    numbers: List<Int>
+
+    fn new(node: godot.Node) -> Process { return Process { node: node, numbers: [1, 2, 3] } }
+
+    fn process(mut self, seconds: Float) {
+        print("Process: before")
+        self.numbers.push(4)
+        print(element(self.numbers, 9))
+        print("never")
+    }
+
+    fn exit_tree(self) { print("never") }
+}
+
+fn element(all: List<Int>, position: Int) -> Int { return all[position] }
+
+struct PhysicsProcess: godot.Script {
+    node: godot.Node
+
+    fn new(node: godot.Node) -> PhysicsProcess { return PhysicsProcess { node: node } }
+
+    fn physics_process(self, seconds: Float) { print(to_int(seconds / 0.0)) }
+}
+
+struct Listens: godot.Script {
+    node: godot.Node
+
+    fn new(node: godot.Node) -> Listens { return Listens { node: node } }
+
+    fn ready(self) {
+        for i in 0..3 {
+            let event = godot.InputEventAction.new()
+            event.set_action("ui_accept")
+            event.set_pressed(i % 2 == 0)
+            godot.Input.parse_input_event(event)
+        }
+    }
+
+    fn input(self, event: godot.InputEvent) { assert(event.is_pressed() && event.is_echo()) }
+}
+
+// Godot gets nothing out of this, which is a size of 0 here.
+struct Gives: godot.Script {
+    node: godot.Control
+
+    fn new(node: godot.Control) -> Gives { return Gives { node: node } }
+
+    fn get_minimum_size(self) -> Vector2 { return [Vector2.new(1.0, 1.0)][self.node.get_child_count() + 1] }
+}
+
+struct ExitTree: godot.Script {
+    node: godot.Node
+
+    fn new(node: godot.Node) -> ExitTree { return ExitTree { node: node } }
+
+    fn exit_tree(self) { print("ExitTree: ${9223372036854775807 + self.node.get_child_count() + 1}") }
+}
+
+struct TooDeep: godot.Script {
+    node: godot.Node
+
+    fn new(node: godot.Node) -> TooDeep { return TooDeep { node: node } }
+
+    fn process(self, seconds: Float) { print(deeper(1)) }
+}
+
+fn deeper(n: Int) -> Int { return deeper(n + 1) + 1 }
+
+struct TooMuch: godot.Script {
+    node: godot.Node
+    private all: List<String>
+
+    fn new(node: godot.Node) -> TooMuch { return TooMuch { node: node, all: [] } }
+
+    fn process(mut self, seconds: Float) {
+        for i in 0..1_000_000 { self.all.push("${i}, ${self.node.get_name()} and some more, to fill the memory") }
+    }
+}
+
+// It keeps a node that goes away.
+struct Gone: godot.Script {
+    node: godot.Node
+    private other: Option<godot.Node3D>
+    private pictures: Int
+
+    fn new(node: godot.Node) -> Gone { return Gone { node: node, other: None, pictures: 0 } }
+
+    fn ready(mut self) {
+        let other = godot.Node3D.new()
+        other.set_name("Other")
+        self.node.add_child(other)
+        self.other = Some(other)
+        print("Gone: ${self.node.get_child_count()} child")
+    }
+
+    fn process(mut self, seconds: Float) {
+        self.pictures += 1
+        if let Some(other) = self.other {
+            if self.pictures == 2 { other.queue_free() }
+            print("Gone: ${other.get_name()} ${self.pictures}")
+        }
+    }
+}
+
+struct GoesOn: godot.Script {
+    node: godot.Node
+    private pictures: Int
+
+    fn new(node: godot.Node) -> GoesOn { return GoesOn { node: node, pictures: 0 } }
+
+    fn process(mut self, seconds: Float) { self.pictures += 1 }
+
+    fn exit_tree(self) { print("GoesOn: ${self.pictures > 10}") }
+}

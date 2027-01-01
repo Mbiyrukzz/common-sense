@@ -1,0 +1,17 @@
+version 1: title first 0, speed 9.5; a new one: first 0
+loaded: 0
+version 2: title second, speed 9.5, size (1.0, 2.0, 3.0); a new one: second
+loaded: 0
+SCRIPT ERROR: [R0008] Stopped: no element 1, as the only one is 0
+  in Player.new (src/player.cns:10:44)
+          at: Player.new (src/player.cns:10)
+          GDScript backtrace (most recent call first):
+              [0] look (res://addons/again/again.gd:36)
+              [1] _process (res://addons/again/again.gd:17)
+version 3: title , speed 9.5; a new one: 
+loaded: 0
+version 4: title fourth, speed 9.5; a new one: fourth
+loaded: 0
+version 5: title first 0, speed 9.5; a new one: first 0
+the editor is still open
+ended with Some(0)

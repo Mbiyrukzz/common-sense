@@ -1,0 +1,149 @@
+import godot
+
+// What goes to Godot and back: texts, vectors, and objects, also those that Godot counts.
+struct Things: godot.Script {
+    node: godot.Node3D
+    private paint: Option<godot.StandardMaterial3D>
+    private all: List<godot.Resource>
+    private pictures: Int
+
+    fn new(node: godot.Node3D) -> Things { return Things { node: node, paint: None, all: [], pictures: 0 } }
+
+    fn ready(mut self) {
+        texts()
+        self.names()
+        self.vectors()
+        self.counted()
+    }
+
+    fn process(mut self, seconds: Float) {
+        self.pictures += 1
+        if self.pictures == 3 {
+            self.paint = None
+            self.all = []
+        }
+        if self.pictures == 5 {
+            let box = godot.BoxMesh.new()
+            self.all.push(box)
+            print("${self.all[0].get_reference_count()} ${self.all[0] == box} ${self.all[0] != box}")
+            // Nothing is left after an error either.
+            print(self.all[3].get_reference_count())
+        }
+    }
+
+    // A NodePath is a String here too.
+    fn names(self) {
+        self.node.set_name("New name")
+        print("${self.node.get_name()} at ${self.node.get_path()}")
+        print("${self.node.has_node("Child")} ${self.node.has_node("Child/Inner")} ${self.node.has_node("none")}")
+        if let Some(inner) = self.node.get_node("Child/Inner") {
+            print("${inner.get_class()} ${is_3d(inner)} ${inner == self.node}")
+            if let Some(up) = inner.get_node("../..") { print("${up == self.node} ${is_3d(up)}") }
+        }
+    }
+
+    // Godot has 32 bits for each number.
+    fn vectors(self) {
+        self.node.set_position(Vector3.new(0.1, 1.0e10, -3.25))
+        print("${self.node.get_position()} ${self.node.to_global(Vector3.new(1.0, 1.0, 1.0))}")
+        self.node.set_position(Vector3.new(0.0, 0.0, 0.0))
+        self.node.look_at(Vector3.new(0.0, 0.0, 5.0), Vector3.new(0.0, 1.0, 0.0), true)
+        print(self.node.to_global(Vector3.new(0.0, 0.0, 1.0)).z > 0.9)
+        self.node.look_at(Vector3.new(0.0, 0.0, -5.0))
+        print(self.node.to_global(Vector3.new(0.0, 0.0, 1.0)).z > 0.9)
+    }
+
+    fn counted(mut self) {
+        let paint = godot.StandardMaterial3D.new()
+        paint.set_metallic(0.75)
+        print("${paint.get_metallic()}, ${paint.get_reference_count()}")
+        self.paint = Some(paint)
+        let same = self.paint
+        print("the field has it too: ${paint.get_reference_count()}")
+        let _ = same
+
+        let mesh = godot.BoxMesh.new()
+        mesh.set_material(paint)
+        print("the mesh as well: ${paint.get_reference_count()}")
+        if let Some(back) = mesh.get_material() {
+            print("${back == paint} ${back.get_class()} ${paint.get_reference_count()}")
+            if let Some(real) = godot.StandardMaterial3D.from(back) {
+                print("${real.get_metallic()}, ${paint.get_reference_count()}")
+            }
+            if let None = godot.ShaderMaterial.from(back) { print("no ShaderMaterial") }
+        }
+        mesh.set_material(None)
+        print("not any more: ${paint.get_reference_count()}")
+
+        for i in 0..10 {
+            let box = godot.BoxMesh.new()
+            box.set_size(Vector3.new(to_float(i), 1.0, 1.0))
+            self.all.push(box)
+        }
+        let _ = self.all.remove(3)
+        for i, thing in self.all {
+            if i % 4 != 0 { continue }
+            if let Some(box) = godot.BoxMesh.from(thing) { print("${i}: ${box.get_size()} ${box.get_reference_count()}") }
+        }
+        if let Some(shown) = godot.MeshInstance3D.from(self.node.get_node("Child")) {
+            shown.set_mesh(mesh)
+            print("a node has it: ${mesh.get_reference_count()}")
+        }
+    }
+}
+
+fn is_3d(node: godot.Node) -> Bool {
+    return match godot.Node3D.from(node) { Some(_) => true, None => false }
+}
+
+// Godot has three types for texts, and here all are a String.
+fn texts() {
+    var long = "x"
+    for i in 0..10 { long += long }
+    for text in ["", "plain", "ä € 😀", "two\nlines", long] {
+        let label = godot.Label.new()
+        label.set_text(text)
+        label.add_to_group(text + "group")
+        print("${label.get_text() == text} ${label.get_text().len()} ${label.is_in_group(text + "group")} ${label.is_in_group(text)}")
+        label.queue_free()
+    }
+}
+
+// Godot calls it in another thread, if somebody has said so in the scene.
+struct Elsewhere: godot.Script {
+    node: godot.Node
+
+    fn new(node: godot.Node) -> Elsewhere { return Elsewhere { node: node } }
+
+    fn process(self, seconds: Float) { print("never") }
+
+    fn exit_tree(self) { print("Elsewhere: still here") }
+}
+
+// What somebody presses is an object that Godot counts, and comes from outside.
+struct Listens: godot.Script {
+    node: godot.Node
+
+    fn new(node: godot.Node) -> Listens { return Listens { node: node } }
+
+    fn ready(self) {
+        let action = godot.InputEventAction.new()
+        action.set_action("ui_accept")
+        action.set_pressed(true)
+        godot.Input.parse_input_event(action)
+        let key = godot.InputEventKey.new()
+        key.set_pressed(true)
+        godot.Input.parse_input_event(key)
+    }
+
+    fn input(self, event: godot.InputEvent) {
+        print("${event.get_class()} ${event.is_pressed()}")
+        match godot.InputEventKey.from(event) {
+            Some(key) => print("a key: ${key.is_pressed()} ${key.is_echo()}")
+            None => print("no key")
+        }
+        if let Some(port) = self.node.get_viewport() { port.set_input_as_handled() }
+    }
+
+    fn unhandled_input(self, event: godot.InputEvent) { print("never") }
+}

@@ -1,0 +1,12 @@
+import godot
+
+// An error in `new` does not end the editor.
+struct Player: godot.Script {
+    node: godot.Node3D
+    title: String
+    speed: Float
+
+    fn new(node: godot.Node3D) -> Player {
+        return Player { node: node, title: ["third"][node.get_child_count() + 1], speed: 3.5 }
+    }
+}

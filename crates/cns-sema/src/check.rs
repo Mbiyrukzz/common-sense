@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use cns_syntax::ast::{self, BinOp, Ident, Path, UnOp};
 use cns_syntax::{
     Diagnostic, FROM_JSON, HIDDEN, Program as Source, START, STD, STD_JSON, STD_LISTS, STD_VECTORS,
-    Span, TO_JSON, Tests, VECTORS,
+    Span, TO_JSON, Tests, VECTORS, is_std_path,
 };
 
 use crate::channels::is_channel_method;
@@ -12,6 +12,7 @@ use crate::effects::{Effects, Use, What, Written};
 use crate::forms::{Does, Forms, wrong_form};
 use crate::functions::{CALL, PASS_ON, chooses};
 use crate::generics::{CHOICE, Request, Versions};
+use crate::godot;
 use crate::hir::*;
 use crate::methods::{TO_STRING, check_traits, declare_traits};
 use crate::names::closest;
@@ -275,9 +276,23 @@ pub fn check(program: &Source) -> Result<Program, Vec<Diagnostic>> {
         &mut diags,
     );
 
+    let scripts = godot::scripts(program, &mut types, &members, &signatures, &mut diags);
+
     let mut constants = Constants::new(program);
     for (m, module) in program.modules.iter().enumerate() {
         types.module = m;
+        let main = ids
+            .get(&(m, "main"))
+            .filter(|_| program.purpose.is_for_godot);
+        if let Some(&main) = main.filter(|_| m != 0 && module.package == 0) {
+            let message = "a program for Godot has no `main`";
+            let label = "nobody calls this";
+            diags.push(
+                Diagnostic::new("E0302", signatures[main].span, message, label).help(
+                    "Godot starts the game; what happens first goes into `ready` of a script",
+                ),
+            );
+        }
         for import in &module.file.imports {
             if let Some(&func) = ids.get(&(m, import.name.name.as_str())) {
                 diags.push(name_taken(&import.name, signatures[func].span));
@@ -304,7 +319,7 @@ pub fn check(program: &Source) -> Result<Program, Vec<Diagnostic>> {
     let tests: Vec<Test> = tests.collect();
     let main = ids.get(&(0, "main")).copied();
     match main {
-        None if program.tests == Tests::Wanted && !tests.is_empty() => {}
+        None if program.purpose.tests == Tests::Wanted && !tests.is_empty() => {}
         None => diags.push(
             Diagnostic::new(
                 "E0302",
@@ -403,8 +418,8 @@ pub fn check(program: &Source) -> Result<Program, Vec<Diagnostic>> {
             None => item.func.name.name.clone(),
         };
         let module = &program.modules[item.module];
-        let in_std = module.path.strip_prefix("std/");
-        let in_std = in_std.filter(|_| module.package == STD);
+        let in_std = Some(module.path.trim_start_matches("std/"));
+        let in_std = in_std.filter(|_| module.package == STD && is_std_path(&module.path));
         written.push(Written {
             name: name.clone(),
             module: item.module,
@@ -425,6 +440,9 @@ pub fn check(program: &Source) -> Result<Program, Vec<Diagnostic>> {
             true => funcs.push(checked),
             false => generic.push(checked),
         }
+    }
+    if diags.is_empty() {
+        godot::check_forgotten(&scripts, &members, &signatures, &uses, &mut diags);
     }
     // Now that generic functions are known to be right for any type, they are
     // checked again for each combination of types they are used with. That may
@@ -538,6 +556,8 @@ pub fn check(program: &Source) -> Result<Program, Vec<Diagnostic>> {
             generic,
             main,
             tests,
+            is_for_godot: program.purpose.is_for_godot,
+            scripts,
             effects,
         }),
         _ => {
@@ -782,6 +802,8 @@ impl<'a> Checker<'a, '_> {
             private(name, self.types.path(index), "const", constant.name.span)
         } else if let Some(diag) = self.types.private_type(index, name) {
             diag
+        } else if let Some(diag) = self.types.refused_class(index, module, name) {
+            diag
         } else {
             let (what, help) = match ty {
                 Some(Type::Enum(_)) => (
@@ -789,6 +811,7 @@ impl<'a> Checker<'a, '_> {
                     Some(format!("name one of its variants: `{full}.Variant`")),
                 ),
                 Some(Type::Trait(_)) => ("is a trait", None),
+                Some(Type::Object(class)) => ("is a class of Godot", self.types.making(class)),
                 Some(_) => (
                     "is a struct",
                     Some(format!("to make one, write `{full} {{ ... }}`")),
@@ -1163,6 +1186,7 @@ impl<'a> Checker<'a, '_> {
             ExprKind::Native(func, _) => {
                 !func.effects().is_empty() || func.can_wait() || checked.ty == Type::Unit
             }
+            ExprKind::Godot(Asked::Call(..), _) => checked.ty == Type::Unit,
             // Some devices do something when they are read.
             ExprKind::Raw(op, _) => op.reaches().is_some() && op != RawOp::Allocate,
             _ => false,
@@ -1175,8 +1199,11 @@ impl<'a> Checker<'a, '_> {
                     "this value is never used",
                     "computed and thrown away",
                 )
-                .help(match checked.ty {
-                    Type::Func(_) => CALL,
+                .help(match (checked.ty, &checked.kind) {
+                    (Type::Func(_), _) => CALL,
+                    (_, ExprKind::Godot(Asked::Call(..), _)) => {
+                        "if the program does not need it, write `let _ = ...`"
+                    }
                     _ => "store it with `let`, or `return` it",
                 }),
             );
@@ -1417,7 +1444,10 @@ impl<'a> Checker<'a, '_> {
             ));
             checked.ty = Type::Error;
         }
-        checked
+        match want {
+            Some(want) => self.types.raised(checked, want),
+            None => checked,
+        }
     }
 
     pub fn expr(&mut self, expr: &ast::Expr, want: Option<Type>) -> Expr {
@@ -1632,6 +1662,7 @@ impl<'a> Checker<'a, '_> {
         if left.ty == Type::Error || right.ty == Type::Error {
             return error(span);
         }
+        let (left, right) = self.types.side_by_side(left, right);
         let ty = left.ty;
         match time_arithmetic(op, ty, right.ty) {
             Some((Some(func), ty)) => {
@@ -1647,6 +1678,11 @@ impl<'a> Checker<'a, '_> {
         if let Some((name, size, ty)) = vectors::operator(op, ty, right.ty, self.types) {
             return self.call_vectors(name, size, ty, vec![left, right], span);
         }
+        let (left, right) = match op {
+            Eq | Ne if ty == right.ty => (self.compared(left), self.compared(right)),
+            _ => (left, right),
+        };
+        let ty = left.ty;
         if op.is_bits() {
             let mut sides = [&left, &right].into_iter();
             if let Some(side) = sides.find(|side| side.ty.whole().is_none()) {
@@ -2032,6 +2068,18 @@ impl<'a> Checker<'a, '_> {
             self.diags.push(diag.help(CALL));
             return error(expr.span);
         }
+        if let Type::Object(class) = expr.ty {
+            let message = format!("{} has no text form", self.types.name(expr.ty));
+            let diag = Diagnostic::new("E0322", expr.span, message, "cannot be shown");
+            let name = ["get_name", "get_class"].into_iter();
+            let mut name =
+                name.filter(|name| cns_godot::Classes::all().function(class, name).is_some());
+            self.diags.push(match name.next() {
+                Some(name) => diag.help(format!("show something about it, such as `.{name}()`")),
+                None => diag,
+            });
+            return error(expr.span);
+        }
         if let Type::Task(_) = expr.ty {
             let message = format!("{} has no text form", self.types.name(expr.ty));
             self.diags.push(
@@ -2092,6 +2140,10 @@ impl<'a> Checker<'a, '_> {
                     diag = diag.help(format!("this is a method: write `.{call}`"));
                 } else if self.types.is_json(base.ty) {
                     let help = format!("`.get(\"{}\")` gives an Option with that field", name.name);
+                    diag = diag.help(help);
+                } else if let Type::Object(class) = base.ty
+                    && let Some(help) = godot::field_help(class, &name.name)
+                {
                     diag = diag.help(help);
                 }
                 if self.task_result(base.ty).is_some() {

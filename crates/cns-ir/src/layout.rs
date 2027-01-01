@@ -3,10 +3,14 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use cns_bytecode::{CollectionIdx, Number, Ty, Whole};
+use cns_godot::Classes;
 use cns_sema::hir::{Compound, Expr, OnlyOne, Place, PointerId, Program, Step, Type};
 
 use crate::arrays::number;
 use crate::mir::Table;
+
+/// The class of all objects that Godot counts.
+const COUNTED: &str = "RefCounted";
 
 /// Where structs and enums keep their values. Everything inside a value is
 /// spread out over a run of slots; in a function, a slot is a local.
@@ -20,12 +24,13 @@ use crate::mir::Table;
 /// - A Task is one slot as well. Its result is somewhere else until it is done.
 /// - So is a Channel. The values in it are laid out like elements.
 /// - A Link is one slot, and has nothing in it.
+/// - An object of Godot is an Int, or one slot like a Link if Godot counts who uses it.
 pub struct Layouts<'p> {
     compound: Compound<'p>,
     structs: Vec<Option<StructLayout>>,
     enums: Vec<Option<EnumLayout>>,
-    /// The slot types of all lists, then of all arrays, maps, tasks and channels, and then those of
-    /// the two kinds of Link if the program needs them.
+    /// The slot types of all lists, then of all arrays, maps, tasks and channels, and then that of the objects that Godot counts
+    /// and those of the two kinds of Link, if the program needs them.
     slots: Vec<Ty>,
     /// The collections by their numbers in bytecode. Those that contain a type
     /// parameter are at the end, and do not get into the bytecode.
@@ -65,6 +70,8 @@ pub enum Kind<'a> {
     Task,
     Channel,
     Link,
+    /// Something that Godot counts.
+    Object,
 }
 
 /// How an Array has a part of its elements in memory.
@@ -106,8 +113,13 @@ impl<'p> Layouts<'p> {
         let has_links = fields.any(|field| field.ty == Type::Link);
         let links = [(Type::Link, false), (Type::OwnLink, false)].into_iter();
         let links = links.filter(|_| has_links);
+        // All of them are kept in the same way, so the class does not matter.
+        let objects = Classes::all()
+            .named(COUNTED)
+            .filter(|_| program.is_for_godot);
+        let objects = objects.map(|class| (Type::Object(class), false));
         let all = lists.chain(arrays).chain(maps);
-        let all = all.chain(tasks).chain(channels).chain(links);
+        let all = all.chain(tasks).chain(channels).chain(objects).chain(links);
         let all: Vec<(Type, bool)> = all.collect();
         let (mut order, mut slots) = (Vec::new(), vec![Ty::Int; all.len()]);
         let mut closed = 0;
@@ -306,10 +318,11 @@ impl<'p> Layouts<'p> {
             Type::Array(id) => &self.slots[self.lists.len() + id..][..1],
             Type::Map(id) => &self.slots[self.before_maps() + id..][..1],
             Type::Task(id) => &self.slots[self.before_maps() + self.maps.len() + id..][..1],
-            Type::Channel(id) => {
-                let before = self.before_maps() + self.maps.len() + self.tasks.len();
-                &self.slots[before + id..][..1]
+            Type::Channel(id) => &self.slots[self.before_channels() + id..][..1],
+            Type::Object(class) if Classes::all().get(class).is_counted => {
+                &self.slots[self.before_channels() + self.channels.len()..][..1]
             }
+            Type::Object(_) => &[Ty::Int],
             Type::Link => &self.slots[self.slots.len() - 2..][..1],
             Type::OwnLink => &self.slots[self.slots.len() - 1..],
             // Only in generic functions, which are not run. All that counts is
@@ -325,12 +338,17 @@ impl<'p> Layouts<'p> {
         self.lists.len() + self.arrays.len()
     }
 
+    fn before_channels(&self) -> usize {
+        self.before_maps() + self.maps.len() + self.tasks.len()
+    }
+
     /// The types of collection, in the order of their numbers in bytecode.
     pub fn collections(&self) -> Vec<Contents<'_>> {
         let used = self.order[..self.closed].iter();
         used.map(|&ty| {
             let (kind, item) = match ty {
                 Type::Link | Type::OwnLink => (Kind::Link, Type::Unit),
+                Type::Object(_) => (Kind::Object, Type::Unit),
                 Type::List(id) => (Kind::List, self.lists[id]),
                 Type::Array(id) => {
                     let (item, size) = self.arrays[id];

@@ -1231,7 +1231,7 @@ and `cns effects` then cover every file in `src`, including those that nothing i
 
 Without a project, `cns run main.cns` finds modules next to `main.cns`.
 
-With `[app]`, a program with a window is an [app](#apps).
+With `[app]`, a program with a window is an [app](#apps). With `[godot]`, it is a [game with Godot](#games-with-godot).
 
 ### Packages
 
@@ -1278,7 +1278,7 @@ contains everything it needs.
 
 An effect is something a function has to do with the world outside of the program. There are five: `fs` is using
 [files](#files), `net` is using the network, with [HTTP](#http), `sql` is using a [database](#databases), `env` is reading
-[environment variables](#environment-variables) or [arguments](#arguments), and `raw` is [calling C](#calls-to-c) or using [raw memory](#raw-memory), which can do anything. `print`, `Input.line`, the clock and `sleep` are no effects. The compiler works out which
+[environment variables](#environment-variables) or [arguments](#arguments), and `raw` is [calling C](#calls-to-c) or [Godot](#calling-godot), or using [raw memory](#raw-memory), which can do anything. `print`, `Input.line`, the clock and `sleep` are no effects. The compiler works out which
 functions have which effects, and nothing in the source says so.
 
 `cns effects` shows the effects of the project and of each package it uses, directly or not:
@@ -2870,7 +2870,7 @@ These stop the program and show the active calls:
 | R0024 | `?` in a [test](#tests), if there is an error or None |
 | R0025 | An [exit code](#programs) that is not from 0 to 255 |
 | R0026 | Moving [bits](#bits) by less than 0, or by more than there are |
-| R0027 | A [call to C](#calls-to-c) in the VM or in a simulated run |
+| R0027 | A [call to C](#calls-to-c) or to [Godot](#calling-godot) in the VM or in a simulated run |
 | R0028 | C gave a pointer to nothing, where the declaration says that something is there |
 | R0029 | A String with a zero in it, which C would take for its end |
 | R0030 | Waiting in a [function that C has called](#functions-that-c-calls) |
@@ -2884,6 +2884,9 @@ These stop the program and show the active calls:
 | R0038 | `bare.wait_for` for a line from which no [interrupt](#interrupts-and-ports) comes. They have the numbers 1 to 15, without 2 |
 | R0039 | A second `bare.simulate` while the first one is still there |
 | R0040 | A call of [JavaScript](#libraries-in-javascript) in a browser that has failed, or a number that one side cannot get from the other |
+| R0041 | A call to an object of [Godot](#calling-godot) that somebody has removed |
+
+R0042 stops nothing. Godot shows it if somebody uses a script in a way that does [not work](#what-a-script-cannot-do).
 
 The limits on nested calls, on memory and on the budget count for all tasks together.
 
@@ -3278,6 +3281,132 @@ ares-package --no-minify blocks-web
 ares-install --device tv org.example.blocks_0.1.0_all.ipk
 ares-launch --device tv org.example.blocks
 ```
+
+## Games with Godot
+
+[Godot](https://godotengine.org) is an engine for games in 3D and 2D. It draws, and it has physics, sound, animations and an editor in which one builds the world with the mouse. It is free, also for games that are sold.
+What the things in this world do is written in scripts, and these can be in cns-lang:
+
+```
+$ cns new --godot island
+$ cd island
+$ cns run --native
+```
+
+This is a small game: somebody walks over a meadow with W, A, S and D, the arrow keys or a gamepad.
+
+- **It needs Godot 4.8 or a newer one,** which is [one file](https://godotengine.org/download). If it does not start with `godot`, the variable `GODOT` names it, as in `GODOT=~/Downloads/Godot_v4.8-stable_linux.x86_64`. That can also be a command, such as
+  `flatpak run org.godotengine.Godot`.
+- **It needs a C compiler,** as every [native program](#native-programs).
+- **`[godot]` in [`common.toml`](#commontoml) makes it a project for Godot.** Such a program has no `main`, as Godot starts the game. If there is a game already, put a `common.toml` and the folder `src` next to its `project.godot`. What is written in Godot's own language can stay.
+
+### Scripts
+
+The world of a game is a tree of nodes: a lamp, a stone, a player. A struct with the trait `godot.Script` is a new kind of node:
+
+```
+import godot
+
+struct Player: godot.Script {
+    node: godot.CharacterBody3D
+    speed: Float
+    private fall: Float
+
+    fn new(node: godot.CharacterBody3D) -> Player {
+        return Player { node: node, speed: 5.0, fall: 0.0 }
+    }
+
+    fn physics_process(mut self, seconds: Float) {
+        let way = godot.Input.get_vector("left", "right", "forward", "back")
+        self.fall = if self.node.is_on_floor() { 0.0 } else { self.fall - 9.8 * seconds }
+        self.node.set_velocity(Vector3.new(way.x * self.speed, self.fall, way.y * self.speed))
+        let _ = self.node.move_and_slide()
+    }
+}
+```
+
+Godot's editor has it in its list of nodes, next to all others. The example is in `world.tscn` of a new project.
+
+- **`new` says what the node is.** Here, it is a CharacterBody3D, which can walk and bumps into things. Godot calls `new` when it makes the node. This is not in the world yet then, and has nothing below it. For what needs that, there is `ready`.
+- **Godot calls functions by their names.** These are the ones in its [documentation](https://docs.godotengine.org/en/4.8/classes/class_node.html), without the `_` in front of them: `ready`, `process`, `physics_process`, `input`, `enter_tree`, `exit_tree` and many others. The types have to be right, and the
+  parameters can have any names. An error shows how a function should be. It is also an error if a name is only nearly right, and nobody else calls the function.
+- **Fields that are not `private` are in the editor.** There, each player can have another `speed`. `new` says what it usually is. This works for numbers, Bool, String, vectors, and enums without values. Fields with other types are only for the program. Scripts in Godot's own language can
+  read and change a field too, as in `$Player.speed = 8`. A number that does not fit is an error, and then nothing changes.
+- **Each script needs a name of its own,** even if it is in another file or package, as Godot has all of them in one place. Godot has names too, such as `Tree`, which is a list in a window. In the same way, no field can be called `position` if the node has a place.
+
+### Calling Godot
+
+All functions of Godot have the names and parameters from its documentation:
+
+```
+fn ready(self) {
+    let lamp = godot.OmniLight3D.new()
+    lamp.set_position(Vector3.new(0.0, 3.0, 0.0))
+    self.node.add_child(lamp)
+
+    if let Some(camera) = godot.Camera3D.from(self.node.get_node("Camera")) {
+        camera.look_at(lamp.get_global_position())
+    }
+}
+```
+
+| | |
+|---|---|
+| `godot.Node3D` | a class of Godot, which is a type here |
+| `node.rotate_y(0.1)` | calls a function |
+| `node.get_position()` and `node.set_position(place)` | what is `node.position` in Godot's own language. Mostly, the names start with `get_` or `is_`, and `set_` |
+| `godot.OmniLight3D.new()` | makes an object |
+| `godot.Camera3D.from(node)` | gives the object as a Camera3D. This is an Option, as it may be something else |
+| `godot.Input.is_action_pressed("jump")` | classes with only one object have their functions on the name |
+
+- **An object can be used as everything that it is.** A CharacterBody3D is also a Node3D, so it goes wherever one of these is wanted.
+- **What can be missing is an Option,** for example what `get_node` gives. This works for an object that goes to Godot, too: `None` is none, and an object needs no `Some`.
+- **What usually has the same value can be left out,** such as the last two parameters of `look_at`.
+- **A node is there until somebody removes it,** mostly with `queue_free()`. No variable keeps it. A call to one that is gone stops with R0041. Most of what is no node, such as a picture or a sound, is there as long as somebody has it.
+- **`a == b` is true if both are the same object.**
+- **Vectors have 32 bits for each number in Godot,** and 64 here. So some numbers are a little different when they come back: 0.1 becomes 0.10000000149011612.
+- **Many functions are still missing.** Numbers, Bool, String, vectors and objects can go to Godot and back. With these, about 9,800 of the 15,200 functions for programs can be called. The others, for example those with an enum, a colour or an array, are the error E0369.
+
+### Errors in a game
+
+An error ends the call, and not the game. Godot shows it, also in the editor under "Debugger":
+
+```
+SCRIPT ERROR: [R0008] Stopped: no element 3, as they go from 0 to 2
+  in Player.next (src/player.cns:24:16)
+  in Player.process (src/player.cns:18:9)
+          at: Player.next (src/player.cns:24)
+```
+
+This node gets no more calls then, and everything else goes on. If Godot wanted a value, it gets an empty one. It is the same for an error in `new`, for too many nested calls, and if the scripts need more memory than they may: 1 GiB together, or what `--memory` says. Only an error in
+[a function that C calls](#functions-that-c-calls) ends the whole game.
+
+### What a script cannot do
+
+- **Wait.** The picture stands still until each script has ended. So `sleep`, HTTP, databases, `Input.line` and [tasks](#tasks) are the error E0603, with the way there. For what should happen later, add up the seconds that `process` gets.
+- **Run in several threads.** All scripts are in the one in which Godot starts. If somebody lets Godot use others for a node, its script is not called, and the error is R0042.
+- **Change its fields in the middle of a change.** If a function with `mut self` takes its own node out of the world, Godot calls `exit_tree` of the same script at once. That call waits until the first one has ended. If Godot needs a value at once, it gets an empty one, and the error is R0042.
+  Functions with `self` only read, so they can be inside of each other.
+- **Run in the VM.** There is no Godot in `cns test`, so a call to it stops a test with R0027. Put the rules of a game into files without `import godot`. Then tests can try them.
+
+### The library
+
+Godot loads the scripts as a library:
+
+```
+$ cns build --native
+wrote cns/libisland.linux-x86_64.so
+wrote cns/island.gdextension
+```
+
+It finds both files by itself. `cns run --native` does the same, and then starts the game. What comes after `--` is for Godot, as in `cns run --native -- --fullscreen`.
+
+- **The editor can stay open.** When its window comes to the front again, it loads the new library. New fields are there then, and what somebody has set in the world stays.
+- **`--for` makes one for [another system](#for-other-systems),** such as `--for android-arm64`. Each has its own file, so all of them can be there. Godot's editor then makes the finished game for that system, which nobody has tried yet with scripts by `cns`. There is none for browsers.
+- **Godot has to prepare pictures and models** before a game can load them. Its editor does that, and so does `cns run --native` the first time. For new ones, open the editor or start `godot --headless --import`.
+- **Neither `cns/` nor `.godot/` belongs into Git.** A new project has a `.gitignore` for that.
+
+[Packages](#packages) can call Godot and have scripts too. They need `allow = ["raw"]`, as Godot can do anything. With `[godot]` in its own `common.toml`, a package can be checked and tested alone.
 
 ## Calls to C
 

@@ -327,7 +327,7 @@ typedef struct cns_kind {
     void (*mark)(cns_list *);
     /* Whether there are other Lists or Maps in it. */
     bool nests;
-    enum { CNS_LIST, CNS_MAP, CNS_TASK, CNS_CHANNEL, CNS_LINK } form;
+    enum { CNS_LIST, CNS_MAP, CNS_TASK, CNS_CHANNEL, CNS_LINK, CNS_IN_GODOT } form;
 } cns_kind;
 
 /* Frees one that nothing refers to any more. */
@@ -568,13 +568,18 @@ cns_map *cns_own_map_far(cns_map *map);
         }                                                                  \
     } while (0)
 
-/* What a program has of a database or a transaction, which is closed with it. */
+/* What a program has of a database or a transaction, which is closed with it. An object that Godot counts is the same, and
+   `id` is where it is. */
 typedef struct {
     cns_list head;
     /* Without it, this does not lead anywhere. */
     bool is_open;
     uint64_t id;
 } cns_link;
+
+cns_link *cns_new_link(const cns_kind *kind, bool is_open, uint64_t id);
+/* What closes them. Those programs that have databases set the first one, and programs for Godot the other one. */
+extern void (*cns_close_link)(uint64_t id), (*cns_close_object)(uint64_t id);
 
 /* Tasks. Each has a stack of its own, and they take turns, or run in several threads.
 

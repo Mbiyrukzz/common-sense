@@ -5,6 +5,7 @@ use std::collections::HashSet;
 use std::rc::Rc;
 
 pub use cns_bytecode::{Native, Whole, whole};
+pub use cns_godot::ClassId;
 use cns_syntax::Span;
 pub use cns_syntax::ast::{BinOp, Decimal, Mode, UnOp};
 
@@ -67,6 +68,9 @@ pub enum Type {
     Link,
     /// The same for a transaction. It has one owner.
     OwnLink,
+    /// An object of Godot, which has this class or one that belongs to it. In an expression, that is an `Int`: the
+    /// number that Godot has given it. If Godot counts who uses such objects, it is like a `Link`.
+    Object(ClassId),
     /// A type that a generic function or type leaves open.
     Param(ParamId),
     /// Only for what a type parameter asks for. No value has this type.
@@ -154,7 +158,46 @@ pub struct Program {
     pub main: FuncId,
     /// In the order in which they are written. Empty if they were left out.
     pub tests: Vec<Test>,
+    /// Whether Godot runs it. Then `main` is an empty function that nobody has written.
+    pub is_for_godot: bool,
+    /// What Godot makes and calls.
+    pub scripts: Vec<Script>,
     pub effects: Effects,
+}
+
+/// A struct that is a kind of node in Godot.
+#[derive(Debug)]
+pub struct Script {
+    /// What it is called in Godot.
+    pub name: String,
+    pub ty: StructId,
+    /// Where it is declared.
+    pub span: Span,
+    /// The class that Godot makes an object of.
+    pub class: ClassId,
+    /// The fields that somebody can change in the editor, by their positions.
+    pub fields: Vec<(usize, InEditor)>,
+    /// The function that gets this object, and gives the struct.
+    pub new: FuncId,
+    /// What Godot calls: a function of its own, and the one here. That gets the struct first.
+    pub calls: Vec<(&'static cns_godot::Function, FuncId)>,
+    /// The functions in `new` and `calls`, by their positions in `Effects::funcs`.
+    pub written: Vec<usize>,
+}
+
+/// What Godot's editor has for a field.
+#[derive(Clone, Debug)]
+pub enum InEditor {
+    Whole(Whole),
+    Float,
+    /// The same with 32 bits.
+    Float32,
+    Bool,
+    Text,
+    /// With this many numbers.
+    Vector(usize),
+    /// A variant of an enum without values, by these names.
+    Choice(Vec<String>),
 }
 
 #[derive(Debug)]
@@ -741,10 +784,47 @@ pub enum ExprKind {
     Native(Native, Vec<Expr>),
     /// Does something with raw memory.
     Raw(RawOp, Vec<Expr>),
+    /// Asks Godot for something.
+    Godot(Asked, Vec<Expr>),
+    /// The same object of Godot, as one of a class that its own belongs to. Also works on an Option of one.
+    Up(Box<Expr>),
     /// Joins the text form of each part. Covers `"${...}"`, `to_string` and
     /// `+` on strings.
     Format(Vec<Expr>),
 }
+
+/// What Godot does.
+#[derive(Clone, Copy, Debug)]
+pub enum Asked {
+    /// It calls this function of a class. If that is for an object, this comes before the other arguments. An object that can be
+    /// missing is an Option, and so is one that it gives.
+    Call(ClassId, &'static cns_godot::Function),
+    /// It makes an object.
+    New(ClassId),
+    /// It says whether an object is there, and has this class. Gives an Option of the same one.
+    From(ClassId),
+}
+
+impl Asked {
+    /// As a program would write it, such as `Node3D.rotate_y`.
+    pub fn name(self) -> String {
+        let (class, func) = match self {
+            Asked::Call(class, func) => (class, func.name),
+            Asked::New(class) => (class, "new"),
+            Asked::From(class) => (class, "from"),
+        };
+        format!("{}.{func}", cns_godot::Classes::all().get(class).name)
+    }
+}
+
+/// No class has two functions with the same name.
+impl PartialEq for Asked {
+    fn eq(&self, other: &Asked) -> bool {
+        self.name() == other.name()
+    }
+}
+
+impl Eq for Asked {}
 
 #[derive(Clone, Debug)]
 pub struct Element {
@@ -1053,7 +1133,8 @@ impl Expr {
             | ExprKind::Print(inner)
             | ExprKind::ToInt(inner)
             | ExprKind::ToFloat(inner)
-            | ExprKind::Low(inner) => inner.walk(visit),
+            | ExprKind::Low(inner)
+            | ExprKind::Up(inner) => inner.walk(visit),
             ExprKind::Fixed(inner) => inner.walk(visit),
             ExprKind::Struct(fields) => fields.iter().for_each(|(_, value)| value.walk(visit)),
             ExprKind::Variant(_, values)
@@ -1061,6 +1142,7 @@ impl Expr {
             | ExprKind::Spawn(_, values)
             | ExprKind::Native(_, values)
             | ExprKind::Raw(_, values)
+            | ExprKind::Godot(_, values)
             | ExprKind::Format(values) => values.iter().for_each(|value| value.walk(visit)),
             ExprKind::Map(entries) => {
                 for (key, value) in entries {
@@ -1180,7 +1262,8 @@ impl Expr {
             | ExprKind::Assert(inner)
             | ExprKind::ToInt(inner)
             | ExprKind::ToFloat(inner)
-            | ExprKind::Low(inner) => inner.actions(visit),
+            | ExprKind::Low(inner)
+            | ExprKind::Up(inner) => inner.actions(visit),
             ExprKind::Binary(_, a, b)
             | ExprKind::Wrapping(_, a, b)
             | ExprKind::FromBytes(a, b)
@@ -1197,6 +1280,7 @@ impl Expr {
             ExprKind::Variant(_, values)
             | ExprKind::Native(_, values)
             | ExprKind::Raw(_, values)
+            | ExprKind::Godot(_, values)
             | ExprKind::Spawn(_, values) => values.iter().for_each(|value| value.actions(visit)),
             ExprKind::Match(found) => {
                 visit(Action::Uses(&found.place));

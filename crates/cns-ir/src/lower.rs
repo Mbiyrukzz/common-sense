@@ -15,11 +15,13 @@ use crate::mir::*;
 // The lexer has made sure that literals fit.
 const _: () = assert!(hir::Decimal::DIGITS == Decimal::DIGITS);
 
-pub fn lower(program: &hir::Program, layouts: &Layouts, func: &hir::Func) -> Body {
+/// `is_native` says who it is for. Only native programs can ask Godot for anything.
+pub fn lower(program: &hir::Program, layouts: &Layouts, func: &hir::Func, is_native: bool) -> Body {
     let mut lower = Lower {
         program,
         layouts,
         func,
+        is_native,
         first_slots: Vec::new(),
         returned: Vec::new(),
         locals: Vec::new(),
@@ -118,6 +120,7 @@ pub struct Lower<'a> {
     pub program: &'a hir::Program,
     pub layouts: &'a Layouts<'a>,
     func: &'a hir::Func,
+    pub is_native: bool,
     /// Where each variable of the function starts.
     first_slots: Vec<LocalId>,
     /// The slots of `mut` parameters, which every return hands back.
@@ -608,6 +611,7 @@ impl Lower<'_> {
                 self.try_operand(value, Failed::Stop(why), expr.span)
             }
             ExprKind::Failure => self.failure.expect("only in what `?` says"),
+            ExprKind::Up(inner) => self.operand(inner),
             _ => {
                 let temp = self.temp(expr.ty);
                 self.expr_into(expr, temp.first);
@@ -1042,6 +1046,7 @@ impl Lower<'_> {
             | ExprKind::Map(_) => true,
             ExprKind::Element(_) => self.layouts.slots(value.ty).len() > 1,
             ExprKind::Method { on, .. } => on.changes() || *on == Method::Get,
+            ExprKind::Up(inner) => self.in_steps(inner),
             // An element is put back after the call has given its result.
             ExprKind::Call(_, args) => args.iter().any(|arg| match arg {
                 Arg::Mut(target) => !steps(target).is_empty(),
@@ -1102,6 +1107,7 @@ impl Lower<'_> {
                 Rvalue::Table(table)
             }
             ExprKind::Fixed(inner) => return self.expr_into(inner, dst),
+            ExprKind::Up(inner) => return self.expr_into(inner, dst),
             ExprKind::List(items) if matches!(expr.ty, Type::Array(_)) => {
                 return self.array(items, dst, span);
             }
@@ -1120,6 +1126,10 @@ impl Lower<'_> {
             }
             ExprKind::Raw(op, args) => {
                 self.raw(*op, args, expr.ty, dst, span);
+                return self.reuse_temps(outer_temps, span);
+            }
+            ExprKind::Godot(asked, args) => {
+                self.godot(*asked, args, expr.ty, dst, span);
                 return self.reuse_temps(outer_temps, span);
             }
             ExprKind::SwapBytes(value) => {
@@ -1308,7 +1318,9 @@ pub fn words(number: &hir::Decimal) -> [i64; 2] {
 pub fn in_place(expr: &Expr) -> Option<&Place> {
     match &expr.kind {
         ExprKind::Place(place) | ExprKind::Move(place) => Some(place),
-        ExprKind::Field(inner, _) | ExprKind::Try(inner, _) => in_place(inner),
+        ExprKind::Field(inner, _) | ExprKind::Try(inner, _) | ExprKind::Up(inner) => {
+            in_place(inner)
+        }
         ExprKind::TryInTest { value, .. } => in_place(value),
         _ => None,
     }

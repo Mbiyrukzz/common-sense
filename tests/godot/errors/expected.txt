@@ -1,0 +1,50 @@
+SCRIPT ERROR: [R0008] Stopped: no element 5, as they go from 0 to 1
+  in New.new (src/errors.cns:10:23)
+          at: New.new (src/errors.cns:10)
+SCRIPT ERROR: [R0002] Stopped: division by zero
+  in EnterTree.enter_tree (src/errors.cns:22:33)
+          at: EnterTree.enter_tree (src/errors.cns:22)
+SCRIPT ERROR: [R0008] Stopped: no element 1, as the only one is 0
+  in Gives.get_minimum_size (src/errors.cns:87:51)
+          at: Gives.get_minimum_size (src/errors.cns:87)
+SCRIPT ERROR: [R0002] Stopped: division by zero
+  in Ready.ready (src/errors.cns:32:32)
+          at: Ready.ready (src/errors.cns:32)
+Gone: 1 child
+SCRIPT ERROR: [R0021] Stopped: `event.is_pressed() && event.is_echo()` is false
+  in Listens.input (src/errors.cns:78:47)
+          at: Listens.input (src/errors.cns:78)
+SCRIPT ERROR: [R0004] Stopped: this number does not fit in an Int
+  in PhysicsProcess.physics_process (src/errors.cns:61:54)
+          at: PhysicsProcess.physics_process (src/errors.cns:61)
+Process: before
+SCRIPT ERROR: [R0008] Stopped: no element 9, as they go from 0 to 3
+  in element (src/errors.cns:54:59)
+  in Process.process (src/errors.cns:47:15)
+          at: element (src/errors.cns:54)
+SCRIPT ERROR: [R0003] Stopped: too many nested calls
+  in deeper (src/errors.cns:106:35)
+  in deeper (src/errors.cns:106:35)
+  in deeper (src/errors.cns:106:35)
+  in deeper (src/errors.cns:106:35)
+  in deeper (src/errors.cns:106:35)
+  ... and more calls ...
+  in deeper (src/errors.cns:106:35)
+  in deeper (src/errors.cns:106:35)
+  in deeper (src/errors.cns:106:35)
+  in deeper (src/errors.cns:106:35)
+  in TooDeep.process (src/errors.cns:103:46)
+          at: deeper (src/errors.cns:106)
+SCRIPT ERROR: [R0010] Stopped: the program needs more memory than it may use
+  in TooMuch.process (src/errors.cns:115:47)
+          at: TooMuch.process (src/errors.cns:115)
+Gone: Other 1
+Gone: Other 2
+SCRIPT ERROR: [R0041] Stopped: this Node3D is gone, as somebody has freed it
+  in Gone.process (src/errors.cns:139:28)
+          at: Gone.process (src/errors.cns:139)
+GoesOn: true
+SCRIPT ERROR: [R0001] Stopped: the result does not fit in an Int
+  in ExitTree.exit_tree (src/errors.cns:95:45)
+          at: ExitTree.exit_tree (src/errors.cns:95)
+ended with Some(0)

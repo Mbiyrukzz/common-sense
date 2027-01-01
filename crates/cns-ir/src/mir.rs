@@ -6,6 +6,7 @@ use cns_sema::hir::{BinOp, FuncId, LocalId, OnlyOne, UnOp};
 use cns_syntax::Span;
 
 use crate::externals::InC;
+use crate::godot::ToGodot;
 
 pub type BlockId = usize;
 
@@ -78,6 +79,8 @@ pub enum StmtKind {
     Print(LocalId),
     /// Calls a function in C. This is only for native programs. The parameters stay where they are.
     CallC(Rc<InC>),
+    /// Asks Godot for something. This is also only for native programs, and everything stays where it is.
+    Godot(Rc<ToGodot>),
     /// `results` receives what the function hands back, in order.
     Call {
         func: FuncId,
@@ -192,6 +195,7 @@ impl StmtKind {
             | StmtKind::Wait { results, .. }
             | StmtKind::Receive { results, .. } => results.contains(&local),
             StmtKind::CallC(call) => call.writes(local),
+            StmtKind::Godot(asked) => asked.results.contains(&local),
             _ => false,
         }
     }

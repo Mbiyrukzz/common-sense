@@ -1,0 +1,64 @@
+Usual: 2.5 0.1 4 200 true ä0 angry
+    (1.0, 2.0, 3.0) (0.5, 0.25) (1.0, 2.0, 3.0, 4.0) 1
+Fast: 99.5 0.3 6 7 false of the scene asleep
+    (-1.0, -2.0, -3.0) (9.0, 8.0) (4.0, 3.0, 2.0, 1.0) 1
+speed: type 3, hint 0 "", usually 2.5
+light: type 3, hint 0 "", usually 0.10000000149012
+legs: type 2, hint 0 "", usually 4
+small: type 2, hint 1 "0,255", usually 200
+shy: type 1, hint 0 "", usually true
+title: type 4, hint 0 "", usually ä0
+home: type 9, hint 0 "", usually (1.0, 2.0, 3.0)
+flat: type 5, hint 0 "", usually (0.5, 0.25)
+four: type 12, hint 0 "", usually (1.0, 2.0, 3.0, 4.0)
+mood: type 2, hint 2 "Calm,Angry,Asleep", usually 1
+SCRIPT ERROR: [R0042] Not changed: this number does not fit into the field
+          at: Animal.small (src/fields.cns:6)
+          GDScript backtrace (most recent call first):
+              [0] _process (res://look.gd:27)
+SCRIPT ERROR: [R0042] Not changed: this number does not fit into the field
+          at: Counter.step (src/fields.cns:59)
+          GDScript backtrace (most recent call first):
+              [0] _process (res://look.gd:28)
+SCRIPT ERROR: [R0042] Not changed: this number does not fit into the field
+          at: Animal.mood (src/fields.cns:6)
+          GDScript backtrace (most recent call first):
+              [0] _process (res://look.gd:29)
+SCRIPT ERROR: [R0042] Not changed: this value has another type than the field
+          at: Animal.speed (src/fields.cns:6)
+          GDScript backtrace (most recent call first):
+              [0] _process (res://look.gd:32)
+SCRIPT ERROR: [R0042] Not changed: this value has another type than the field
+          at: Animal.title (src/fields.cns:6)
+          GDScript backtrace (most recent call first):
+              [0] _process (res://look.gd:33)
+SCRIPT ERROR: [R0042] Not changed: this value has another type than the field
+          at: Animal.home (src/fields.cns:6)
+          GDScript backtrace (most recent call first):
+              [0] _process (res://look.gd:34)
+SCRIPT ERROR: [R0042] Not changed: this value has another type than the field
+          at: Animal.shy (src/fields.cns:6)
+          GDScript backtrace (most recent call first):
+              [0] _process (res://look.gd:35)
+Usual: 7.25 0.5 -3 255 false from outside calm
+    (4.0, 5.0, 6.0) (7.0, 8.0) (9.0, 10.0, 11.0, 12.0) 1
+Fast: 7.0 0.3 7 7 false a name asleep
+    (-1.0, -2.0, -3.0) (9.0, 8.0) (4.0, 3.0, 2.0, 1.0) 1
+by itself -2 2
+counted to -4
+private: false false
+SCRIPT ERROR: [R0042] Not made: all scripts are in the thread in which Godot has started, and this is another one
+          at: Animal (src/fields.cns:6)
+          GDScript backtrace (most recent call first):
+              [0] elsewhere (res://look.gd:49)
+made in another thread: Animal 0.0
+SCRIPT ERROR: [R0042] Not read: all scripts are in the thread in which Godot has started, and this is another one
+          at: Animal.speed (src/fields.cns:6)
+          GDScript backtrace (most recent call first):
+              [0] elsewhere (res://look.gd:53)
+read in another thread: 0.0
+SCRIPT ERROR: [R0042] Not changed: all scripts are in the thread in which Godot has started, and this is another one
+          at: Animal.speed (src/fields.cns:6)
+          GDScript backtrace (most recent call first):
+              [0] elsewhere (res://look.gd:54)
+ended with Some(0)

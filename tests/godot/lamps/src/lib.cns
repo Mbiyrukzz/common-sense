@@ -1,0 +1,34 @@
+import godot
+
+// A lamp that blinks.
+pub struct Lamp: godot.Script {
+    node: godot.OmniLight3D
+    times: Int                 // in a second
+    private seconds: Float
+    private was_on: Bool
+
+    pub fn new(node: godot.OmniLight3D) -> Lamp {
+        return Lamp { node: node, times: 4, seconds: 0.0, was_on: true }
+    }
+
+    fn process(mut self, seconds: Float) {
+        self.seconds += seconds
+        light(self.node, is_on(self.seconds, self.times))
+        if self.node.is_visible() != self.was_on {
+            self.was_on = !self.was_on
+            print("${self.node.get_name()}: ${self.was_on}")
+        }
+    }
+
+    fn exit_tree(self) { print("${self.node.get_name()}: ${[self.times][self.times]}") }
+}
+
+pub fn is_on(seconds: Float, times: Int) -> Bool { return to_int(seconds * to_float(times) * 2.0) % 2 == 0 }
+
+pub fn light(lamp: godot.Node3D, is_on: Bool) { lamp.set_visible(is_on) }
+
+test "it is on half of the time" {
+    var on = 0
+    for i in 0..100 { if is_on(to_float(i) / 100.0, 5) { on += 1 } }
+    assert(on == 50)
+}

@@ -13,6 +13,7 @@ mod externals;
 mod forms;
 mod functions;
 mod generics;
+mod godot;
 pub mod hir;
 mod methods;
 pub mod names;

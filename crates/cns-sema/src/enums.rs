@@ -8,6 +8,9 @@ use crate::hir::*;
 use crate::names::closest;
 use crate::types::Found;
 
+/// What to do if the value in an Option or a Result is wanted, and not the whole.
+pub const GET_IT_OUT: &str = "get the value out with `match` or `?`";
+
 impl Checker<'_, '_> {
     pub fn enum_kind(&self, ty: Type) -> Option<EnumKind> {
         match ty {
@@ -46,8 +49,9 @@ impl Checker<'_, '_> {
             }
         }
         let builtin = self.enum_kind(expr.ty)? != EnumKind::Declared;
-        (builtin && self.payload(expr.ty, 0) == Some(want))
-            .then(|| "get the value out with `match` or `?`".to_string())
+        let inner = self.payload(expr.ty, 0)?;
+        (builtin && (inner == want || self.types.is_above(inner, want)))
+            .then(|| GET_IT_OUT.to_string())
     }
 
     pub fn variant_index(&mut self, id: EnumId, name: &Ident) -> Option<usize> {

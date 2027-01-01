@@ -320,6 +320,8 @@ natives! {
 
     /// Stops the program, as the function with this name is in C. Only native programs can call it.
     0x90 InC(Str) -> ()
+    /// The same for a function of Godot.
+    0x9d InGodot(Str) -> ()
 
     // Raw memory. An address is the place of a byte, and never 0.
 
@@ -438,7 +440,7 @@ impl fmt::Display for Effect {
 }
 
 impl Native {
-    /// None for what reaches only whoever runs the program, such as the clock, and for `InC`, which does nothing.
+    /// None for what reaches only whoever runs the program, such as the clock, and for `InC` and `InGodot`, which do nothing.
     pub fn effects(self) -> &'static [Effect] {
         use Native::*;
         match self {

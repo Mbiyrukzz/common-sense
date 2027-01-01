@@ -26,6 +26,7 @@ use cns_sema::hir::{BinOp, FuncId, InC, LocalId, UnOp};
 use cns_syntax::{Diagnostic, HIDDEN, Sources, Span, is_c_file, is_std};
 
 use crate::codegen::{Lines, reachable, redirect, skip_empty};
+use crate::godot::Script;
 use crate::layout::{Contents, Kind, Stored};
 use crate::mir::*;
 
@@ -81,6 +82,7 @@ macro_rules! line {
 
 // After the macro, as it needs that.
 mod externals;
+mod godot;
 mod views;
 
 pub use externals::is_in_javascript;
@@ -124,6 +126,31 @@ pub struct CProgram {
     pub uses_computer: bool,
     /// Whether it uses the network, also for a database on a server.
     pub uses_network: bool,
+    /// Whether it is a library, which Godot loads.
+    pub is_for_godot: bool,
+}
+
+/// Where a program begins.
+pub enum Start {
+    Main(FuncId),
+    /// Godot makes and calls these.
+    Scripts(Vec<Script>),
+}
+
+impl Start {
+    /// The functions that nobody in the program has to call.
+    fn functions(&self) -> Vec<FuncId> {
+        match self {
+            Start::Main(main) => vec![*main],
+            Start::Scripts(scripts) => {
+                let all = scripts.iter().flat_map(|script| {
+                    let calls = script.calls.iter().map(|called| called.func);
+                    calls.chain([script.new])
+                });
+                all.collect()
+            }
+        }
+    }
 }
 
 /// What a native program may use.
@@ -144,16 +171,29 @@ pub struct NativeLimits {
 pub fn generate(
     bodies: &[Body],
     collections: &[Contents],
-    main: FuncId,
+    start: &Start,
     sources: &Sources,
     limits: NativeLimits,
 ) -> Result<CProgram, Vec<Diagnostic>> {
-    let used = used(bodies, main, sources, limits.has_stacks)?;
+    let first = start.functions();
+    let used = used(bodies, &first, sources, limits.has_stacks)?;
     let uses = Uses::of(bodies, &used);
-    let all = All::new(bodies, collections, main, sources, &used, limits);
+    let is_for_godot = matches!(start, Start::Scripts(_));
+    let all = All::new(
+        bodies,
+        collections,
+        &first,
+        is_for_godot,
+        sources,
+        &used,
+        limits,
+    );
     let mut files = vec![CFile {
         name: START.to_string(),
-        code: start(&all, main, limits, &uses),
+        code: match start {
+            Start::Main(main) => start_main(&all, *main, limits, &uses),
+            Start::Scripts(scripts) => godot::start(&all, scripts, limits),
+        },
         is_own: false,
     }];
     for (&source, functions) in &all.functions {
@@ -174,6 +214,7 @@ pub fn generate(
             .outside
             .iter()
             .any(|name| ["network", "servers"].contains(name)),
+        is_for_godot,
     })
 }
 
@@ -213,15 +254,17 @@ fn libraries(bodies: &[Body], used: &[FuncId], sources: &Sources) -> Vec<Library
     all
 }
 
-/// The files that are in every program, or only in those without a system. All but the first are in `cns-runtime`.
+/// The files that are in every program, or only in those without a system or those for Godot. All but the first are in `cns-runtime`.
 const START: &str = "cns_start";
-const COMMON: [&str; 3] = ["cns", "cns_tasks", "cns_bare"];
+const COMMON: [&str; 4] = ["cns", "cns_tasks", "cns_bare", "cns_godot"];
 
 /// Whether `cns_tasks.c` knows how to change from one task to another on this processor.
 const HAS_TASKS: bool = cfg!(any(target_arch = "x86_64", target_arch = "aarch64"));
 
 const HEAD: &str = "/* Made by cns. */\n\n";
 const INCLUDE: &str = "#include \"cns.h\"\n";
+/// The same for a program for Godot.
+const INCLUDE_GODOT: &str = "#include \"cns_godot.h\"\n";
 /// Before that, for a program in which nothing is ever marked, see `All::marks`.
 const ONE_TASK: &str = "#define CNS_ONE_TASK\n";
 /// And for one that starts no tasks, see `cns_here` in `cns.h`.
@@ -280,7 +323,7 @@ impl Uses {
 }
 
 /// The C that starts a program, and has what is different for each of them.
-fn start(all: &All, func: FuncId, limits: NativeLimits, uses: &Uses) -> String {
+fn start_main(all: &All, func: FuncId, limits: NativeLimits, uses: &Uses) -> String {
     let main = &all.names[&func];
     let (param, me) = match all.has_tasks {
         true => ("cns_here *", "cns_mine()"),
@@ -435,6 +478,7 @@ struct All<'a> {
     /// Without one, the program shows where it is if the processor finds an error, as with a wrong address.
     has_system: bool,
     has_stacks: bool,
+    is_for_godot: bool,
     /// The functions that can return early, as their task was stopped or has to wait. All that call one of them are here too.
     returns: HashSet<FuncId>,
     /// Those that can get to C or raw memory. As tasks, they stay in the first thread.
@@ -444,10 +488,12 @@ struct All<'a> {
 }
 
 impl<'a> All<'a> {
+    /// `first` are those with which it begins.
     fn new(
         bodies: &'a [Body],
         collections: &'a [Contents<'a>],
-        main: FuncId,
+        first: &[FuncId],
+        is_for_godot: bool,
         sources: &'a Sources,
         used: &[FuncId],
         limits: NativeLimits,
@@ -481,13 +527,13 @@ impl<'a> All<'a> {
 
         // Each file that calls them gets a copy. Otherwise, the C compiler could not put them into
         // the place of the call.
-        let small = used.iter().filter(|&&func| func != main);
+        let small = used.iter().filter(|func| !first.contains(func));
         let small: BTreeSet<FuncId> = small
             .copied()
             .filter(|&func| is_small(&bodies[func]))
             .collect();
         let mut functions: BTreeMap<usize, Vec<FuncId>> = BTreeMap::new();
-        let mut shared = BTreeSet::from([main]);
+        let mut shared: BTreeSet<FuncId> = first.iter().copied().collect();
         for &func in used.iter().filter(|func| !small.contains(func)) {
             functions.entry(source(func)).or_default().push(func);
             let mut called = calls(&bodies[func], show);
@@ -511,13 +557,14 @@ impl<'a> All<'a> {
             false => leading_to(bodies, &used, show, |stmt| can_wait(&stmt.kind)),
         };
         All {
-            lent: Lent::of(bodies, collections, &used, main, show),
+            lent: Lent::of(bodies, collections, &used, first, show),
             bodies,
             collections,
             sources,
             has_tasks,
             has_system: limits.has_system,
             has_stacks: limits.has_stacks,
+            is_for_godot,
             returns,
             stays: leading_to(bodies, &used, show, is_near_c),
             lines: sources.files().iter().map(Lines::new).collect(),
@@ -639,10 +686,10 @@ fn takes_steps_in(body: &Body) -> bool {
     statements(body).any(takes_steps) || has_loop(body)
 }
 
-/// Whether this gets to C or raw memory.
+/// Whether this gets to C, Godot or raw memory.
 fn is_near_c(stmt: &Stmt) -> bool {
     match &stmt.kind {
-        StmtKind::CallC(_) => true,
+        StmtKind::CallC(_) | StmtKind::Godot(_) => true,
         StmtKind::Native { func, .. } => func.effects().contains(&Effect::Raw),
         _ => false,
     }
@@ -729,11 +776,11 @@ fn new_name(name: &str, taken: &mut HashSet<String>) -> String {
     new
 }
 
-/// The functions that `main` leads to, or an error if one of them needs tasks and there are none on
+/// The functions that the first ones lead to, or an error if one of them needs tasks and there are none on
 /// this processor.
 fn used(
     bodies: &[Body],
-    main: FuncId,
+    first: &[FuncId],
     sources: &Sources,
     has_stacks: bool,
 ) -> Result<Vec<FuncId>, Vec<Diagnostic>> {
@@ -741,9 +788,9 @@ fn used(
     let show = show(bodies, sources);
     let in_std = |span: Span| is_std(&sources.files()[sources.index(span)].name);
     let mut seen = vec![false; bodies.len()];
-    seen[main] = true;
+    first.iter().for_each(|&func| seen[func] = true);
     // Each with the place where the program called the standard library, if it did.
-    let mut work = vec![(main, None)];
+    let mut work: Vec<(FuncId, Option<Span>)> = first.iter().map(|&func| (func, None)).collect();
     let mut order = Vec::new();
     let mut missing: Option<Span> = None;
     while let Some((func, called)) = work.pop() {
@@ -854,6 +901,8 @@ struct File<'a> {
     natives: BTreeMap<String, String>,
     /// The functions that call what it starts as tasks, by their names.
     starts: BTreeMap<String, String>,
+    /// What it asks Godot for, by the C that says what that is. Each has a number.
+    asked: HashMap<String, usize>,
 }
 
 impl<'a> File<'a> {
@@ -866,6 +915,7 @@ impl<'a> File<'a> {
             constants: String::new(),
             natives: BTreeMap::new(),
             starts: BTreeMap::new(),
+            asked: HashMap::new(),
         }
     }
 
@@ -886,14 +936,35 @@ impl<'a> File<'a> {
                 self.collect(ty);
             }
         }
-        for &func in &known {
-            let body = &bodies[func];
+        self.collect_from(&known);
+        let code: Vec<String> = functions.iter().map(|&func| self.function(func)).collect();
+
+        let mut out = self.head(&known);
+        for start in self.starts.values() {
+            out.push('\n');
+            out += start;
+        }
+        // Last, as the lines after them would count as those of the source.
+        for function in code {
+            out.push('\n');
+            out += &function;
+        }
+        out
+    }
+
+    /// The same as `collect` for what these functions get and give.
+    fn collect_from(&mut self, functions: &[FuncId]) {
+        for &func in functions {
+            let body = &self.all.bodies[func];
             for &ty in body.locals[..body.params].iter().chain(&body.results) {
                 self.collect(ty);
             }
         }
-        let code: Vec<String> = functions.iter().map(|&func| self.function(func)).collect();
+    }
 
+    /// What comes before the functions of a file. `known` are all that it has or calls.
+    fn head(&self, known: &[FuncId]) -> String {
+        let bodies = self.all.bodies;
         let mut out = String::from(HEAD);
         if !self.all.marks() {
             out += ONE_TASK;
@@ -901,9 +972,12 @@ impl<'a> File<'a> {
         if !self.all.has_tasks {
             out += NO_TASKS;
         }
-        out += INCLUDE;
+        out += match self.all.is_for_godot {
+            true => INCLUDE_GODOT,
+            false => INCLUDE,
+        };
         self.lists(&mut out);
-        for &func in &known {
+        for &func in known {
             let types = &bodies[func].results;
             if types.len() > 1 {
                 line!(out, "typedef struct {{");
@@ -919,17 +993,8 @@ impl<'a> File<'a> {
         }
         out += &self.constants;
         out.push('\n');
-        for &func in &known {
+        for &func in known {
             line!(out, "{};", self.signature(func));
-        }
-        for start in self.starts.values() {
-            out.push('\n');
-            out += start;
-        }
-        // Last, as the lines after them would count as those of the source.
-        for function in code {
-            out.push('\n');
-            out += &function;
         }
         out
     }
@@ -1046,7 +1111,9 @@ impl<'a> File<'a> {
                 Kind::Map(_) => line!(out, "    union {{ cns_list head; cns_map map; }};"),
                 Kind::Task => line!(out, "    union {{ cns_list head; cns_handle handle; }};"),
                 Kind::Channel => line!(out, "    union {{ cns_list head; cns_channel channel; }};"),
-                Kind::Link => line!(out, "    union {{ cns_list head; cns_link link; }};"),
+                Kind::Link | Kind::Object => {
+                    line!(out, "    union {{ cns_list head; cns_link link; }};");
+                }
                 Kind::List | Kind::Array(..) => line!(out, "    cns_list head;"),
             }
             if !matches!(kind, Kind::Channel) {
@@ -1116,6 +1183,7 @@ impl<'a> File<'a> {
             let form = match kind {
                 Kind::List | Kind::Array(..) => "LIST",
                 Kind::Link => "LINK",
+                Kind::Object => "IN_GODOT",
                 Kind::Map(_) => "MAP",
                 Kind::Task => "TASK",
                 Kind::Channel => "CHANNEL",
@@ -1243,6 +1311,7 @@ impl<'a> File<'a> {
             line: 0,
             calls: false,
             values: 0,
+            others: 0,
             stops: false,
             points: 0,
             sent: Vec::new(),
@@ -1291,6 +1360,8 @@ struct Emitter<'a, 'p> {
     calls: bool,
     /// How many values it needs memory for, besides those in locals.
     values: usize,
+    /// How many bytes have to be left for Godot.
+    others: usize,
     /// Whether it can end early because the task was stopped.
     stops: bool,
     /// At how many points it can go on after its task had to wait.
@@ -1703,6 +1774,7 @@ impl Emitter<'_, '_> {
                 results,
             } => self.native(*func, args, results, span),
             StmtKind::CallC(call) => self.call_c(call, span),
+            StmtKind::Godot(asked) => self.godot(asked, span),
             StmtKind::OpenScope { limit: None } => line!(self.out, "    cns_open_scope(cns_me);"),
             StmtKind::OpenScope { limit: Some(limit) } => {
                 self.at(span);
@@ -2695,7 +2767,7 @@ impl Emitter<'_, '_> {
             line!(out, "    {}result;", file.result(func));
         }
         // The limit leaves enough for functions of a normal size.
-        let size = 8 * (body.locals.len() + self.values);
+        let size = 8 * (body.locals.len() + self.values) + self.others;
         if self.calls || size > LARGE {
             line!(out, "    cns_needs_stack({size});");
         }

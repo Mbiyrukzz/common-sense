@@ -22,6 +22,13 @@ line=$(printf '%80s' '' | tr ' ' '=')
     done
 } > "$folder/licences/zig.txt"
 
+{
+    echo "The list of Godot's classes in \`cns\` is from Godot, and a library for Godot declares a part of its interface. This is"
+    echo "its licence."
+    printf '\n%s\nGodot\n%s\n\n' "$line" "$line"
+    sed -n '/^# Copyright/,/^[^#]/s/^# \{0,1\}//p' crates/cns-godot/classes.txt
+} > "$folder/licences/godot.txt"
+
 # Nobody has to know who has made this.
 if tar --version | grep -q GNU; then owner="--owner=root:0 --group=root:0"; else owner="--uid 0 --gid 0 --uname root --gname root"; fi
 COPYFILE_DISABLE=1 tar -c $owner -C "$(dirname "$folder")" "$(basename "$folder")" | gzip -9 > "$folder.tar.gz"

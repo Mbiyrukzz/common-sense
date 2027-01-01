@@ -12,3 +12,4 @@ workspace = true
 cns-syntax.workspace = true
 cns-sema.workspace = true
 cns-bytecode.workspace = true
+cns-godot.workspace = true

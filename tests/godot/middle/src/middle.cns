@@ -1,0 +1,99 @@
+import godot
+
+// Godot calls a script while one of its functions still runs, as this takes its own node out of the tree and back.
+
+// Its functions change fields, so each waits until the one before has ended.
+struct Waits: godot.Script {
+    node: godot.Node
+    private done: List<String>
+    private pictures: Int
+
+    fn new(node: godot.Node) -> Waits { return Waits { node: node, done: ["new ${node.get_child_count()}"], pictures: 0 } }
+
+    fn enter_tree(mut self) { self.add("enter") }
+
+    fn exit_tree(mut self) { self.add("exit") }
+
+    fn process(mut self, seconds: Float) {
+        self.pictures += 1
+        if self.pictures != 2 { return }
+        if let Some(parent) = self.node.get_parent() {
+            self.add("before")
+            parent.remove_child(self.node)
+            self.add("between")
+            parent.add_child(self.node)
+            self.add("after")
+        }
+    }
+
+    fn add(mut self, what: String) {
+        self.done.push("${what} ${self.pictures}")
+        print("Waits: ${self.done.join(", ")}")
+    }
+}
+
+// Those that only read need not wait, and can also remove the node.
+struct Reads: godot.Script {
+    node: godot.Node
+    private names: List<String>
+    private pictures: Int
+
+    fn new(node: godot.Node) -> Reads { return Reads { node: node, names: ["new ${node.get_child_count()}"], pictures: 0 } }
+
+    fn physics_process(mut self, seconds: Float) { self.pictures += 1 }
+
+    fn exit_tree(self) { print("Reads: exit, ${self.names.join(" ")}") }
+
+    fn process(self, seconds: Float) {
+        if self.pictures != 2 { return }
+        if let Some(parent) = self.node.get_parent() {
+            parent.remove_child(self.node)
+            print("Reads: goes on, ${self.names.join(" ")}")
+            self.node.queue_free()
+        }
+    }
+}
+
+// An error in one that waited is as bad as in any other, but the one before it has done its work.
+struct Fails: godot.Script {
+    node: godot.Node
+    private names: List<String>
+    private pictures: Int
+
+    fn new(node: godot.Node) -> Fails { return Fails { node: node, names: ["new ${node.get_child_count()}"], pictures: 0 } }
+
+    fn exit_tree(mut self) { print(self.names[3]) }
+
+    fn enter_tree(self) { if self.pictures > 0 { print("never") } }
+
+    fn process(mut self, seconds: Float) {
+        self.pictures += 1
+        if self.pictures == 4 { print("never") }
+        if self.pictures != 3 { return }
+        if let Some(parent) = self.node.get_parent() {
+            parent.remove_child(self.node)
+            parent.add_child(self.node)
+            print("Fails: goes on")
+        }
+    }
+}
+
+// Godot needs an answer at once, and cannot wait.
+struct Gives: godot.Script {
+    node: godot.Control
+    private width: Float
+
+    fn new(node: godot.Control) -> Gives { return Gives { node: node, width: 10.0 } }
+
+    fn get_minimum_size(self) -> Vector2 { return Vector2.new(self.width, 20.5) }
+
+    fn process(mut self, seconds: Float) {
+        self.width += 1.0
+        for i in 0..2 {
+            self.node.update_minimum_size()
+            print("Gives: ${self.node.get_combined_minimum_size()} in the middle")
+        }
+        self.node.update_minimum_size()
+        self.node.set_process(false)
+    }
+}

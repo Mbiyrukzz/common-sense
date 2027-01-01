@@ -1,0 +1,15 @@
+import godot
+
+struct Player: godot.Script {
+    node: godot.Node3D
+    title: String
+    speed: Float
+
+    fn new(node: godot.Node3D) -> Player {
+        return Player { node: node, title: "first ${node.get_child_count()}", speed: 1.5 }
+    }
+
+    fn ready(self) { print("never in the editor") }
+
+    fn process(mut self, seconds: Float) { print("never in the editor") }
+}
