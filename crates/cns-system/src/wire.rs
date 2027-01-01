@@ -17,9 +17,10 @@ use crate::tls;
 const LOOK: Duration = Duration::from_millis(50);
 
 /// The system asks the server whether it is still there if there was nothing for this long, then
-/// each time after `ASK_AGAIN`, and gives up after `TRIES`. A query can take much longer.
+/// each time after `ASK_AGAIN`, and gives up after `TRIES`. A query can take much longer. Windows always tries 10 times.
 const ASK: Duration = Duration::from_secs(15);
 const ASK_AGAIN: Duration = Duration::from_secs(5);
+#[cfg(not(windows))]
 const TRIES: u32 = 3;
 
 /// How many bytes to read at once.

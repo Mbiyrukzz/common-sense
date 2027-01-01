@@ -16,8 +16,8 @@ pub struct System {
     pub name: &'static str,
     /// What Rust calls it.
     pub rust: &'static str,
-    /// What Zig calls it. At the end is the version that every program needs at least: of the C library for Linux, of macOS, and the
-    /// number that Android has for its own.
+    /// What Zig calls it. It also says the version that every program needs at least: of the C library for Linux, of macOS, of Windows,
+    /// and the number that Android has for its own.
     pub zig: &'static str,
 }
 
@@ -30,8 +30,8 @@ pub const WEB: System = System {
 };
 
 /// All that `--for` knows. Version 2.28 of the C library is from August 2018, and macOS 11 is the first one for processors
-/// by Apple, from November 2020. Android calls its version 10 number 29, which is from September 2019.
-pub const SYSTEMS: [System; 5] = [
+/// by Apple, from November 2020. Android calls its version 10 number 29, which is from September 2019. Windows 10 is from July 2015.
+pub const SYSTEMS: [System; 6] = [
     System {
         name: "linux-x86_64",
         rust: "x86_64-unknown-linux-gnu",
@@ -51,6 +51,12 @@ pub const SYSTEMS: [System; 5] = [
         name: "android-arm64",
         rust: "aarch64-linux-android",
         zig: "aarch64-linux-android.29",
+    },
+    System {
+        name: "windows-x86_64",
+        // This one ends calls after an error with the library by LLVM, as Zig does. The one without `llvm` needs that of GCC.
+        rust: "x86_64-pc-windows-gnullvm",
+        zig: "x86_64-windows.win10-gnu",
     },
     WEB,
 ];
@@ -79,6 +85,10 @@ impl System {
 
     pub fn is_android(&self) -> bool {
         self.name.starts_with("android-")
+    }
+
+    pub fn is_windows(&self) -> bool {
+        self.name.starts_with("windows-")
     }
 
     /// Whether programs and libraries are files as on Linux. Android has the same kernel, but a C library of its own.
@@ -129,7 +139,13 @@ pub fn android_for_zig(folder: &Path) -> String {
 }
 
 /// The packages with the library in them.
-const PACKAGES: [&str; 4] = ["cns-runtime", "cns-system", "cns-vm", "cns-bytecode"];
+const PACKAGES: [&str; 5] = [
+    "cns-runtime",
+    "cns-system",
+    "cns-windows",
+    "cns-vm",
+    "cns-bytecode",
+];
 
 /// Where everything is that the library is made from, and the C that belongs to it: files, and folders with more of them.
 /// `root` is the folder of the workspace.

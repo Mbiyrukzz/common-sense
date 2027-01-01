@@ -136,12 +136,14 @@ middle of C.
 
 ### Windows
 
-All C that `cns` writes compiles for Windows as it is. Two parts of what is the same for all programs have to be written:
+All C that `cns` writes compiles for Windows as it is, except for one line about a signal. What is the same for all programs has three parts that are only for Windows:
 
 **The stacks of tasks.** Windows notes for each thread where its stack is, and looks there when it needs more memory and when an error ends calls. So whoever changes from one task to another has to change these notes too. Then Windows gives a
 task memory as its stack grows, and many tasks need as little as elsewhere.
 
-**What comes from outside:** Ctrl-C and a console that is closed end a service in order, as on Linux.
+**What comes from outside:** Ctrl-C and a console that is closed end a service in order, as on Linux. For that, Windows calls a function in a new thread of the program. If the console is closed, it ends the program as soon as this function returns, so the function waits for the program.
+
+**Waiting.** Windows only looks 64 times a second whose time has come, which saves power. So as long as a task waits for less than 100 ms, the program asks for 1,000 times.
 
 Rust's own library knows the rest, such as names of files and arguments, which have another form there. `/` between folders works.
 
@@ -215,7 +217,9 @@ Each is finished with its tests and a part in the language reference before the 
 4. **The game as an app.** *Done,* but nobody has tried it on a TV with Android yet. *Test:* Google's tools accept it, and find in it what `common.toml` says: `tests/systems/app.sh` asks them, here and on GitHub. Other tests read the file themselves, check its signature, and look at what happens if SDL or
    the key is missing or damaged. On the phone, a task draws the four pictures of the game, and they are the same as on Linux, byte for byte. C is always on the stack that Java knows, also if a task calls it. Files, the network and 100,000 calls inside of each other work there, and an error is in the log with its line.
    If a setting of the phone changes, the app goes on. At first, that ended it without a word, as Android starts an app again that does not say it can go on. The app has 3.6 MB, and starts in less than a second.
-5. **Programs for Windows,** without a window. *Test:* all test programs do the same as in the VM, in [Wine](https://www.winehq.org). An error in a request ends only that one, and tasks can be stopped at any moment. GitHub starts some of them on a real Windows, if somebody runs the workflow by hand.
+5. **Programs for Windows,** without a window. *Done,* but nobody has started one on a real Windows yet. *Test:* all test programs do the same as in the VM, in [Wine](https://www.winehq.org). So do random ones, also on several cores and if a task is stopped at any of its turns, and the tests of the server, of the client with TLS and of SQLite.
+   An error in a request ends only that one. Ctrl-C and a closed console end a service in order, and a library in C comes next to the program. `tests/systems/run.sh windows-x86_64` does all of this, and so does GitHub for each push. That has found one mistake: no file could be opened as a database, as Windows only puts something on the
+   disk for somebody who may also write into the file. GitHub starts three of the programs on a real Windows, if somebody runs the workflow `release.yml` by hand.
 6. **The game on Windows.** *Test:* it draws the same pictures, in Wine and on GitHub. Somebody plays it.
 7. **`cns` itself on Windows.** The goal of 0.6 does not need this. But most people have Windows, and could then try the language without anything else. *Test:* the tests of `cns` pass on GitHub's computers with Windows.
 

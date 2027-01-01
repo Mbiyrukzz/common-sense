@@ -16,6 +16,7 @@ cns-bytecode = { path = "crates/cns-bytecode" }
 cns-godot = { path = "crates/cns-godot" }
 cns-vm = { path = "crates/cns-vm" }
 cns-system = { path = "crates/cns-system" }
+cns-windows = { path = "crates/cns-windows" }
 cns-library = { path = "crates/cns-library" }
 aws-lc-rs = { version = "1.20.0", default-features = false, features = ["aws-lc-sys"] }
 # Without its usual features, as these use what only some processors have.

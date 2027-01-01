@@ -3089,6 +3089,7 @@ Without `--for`, a program is for this computer. It may not start on another one
 | `linux-arm64` | Linux with an ARM processor and a system of 64 bits, such as a Raspberry Pi from version 3 on |
 | `macos-arm64` | macOS from version 11 on, with a processor by Apple, which new Macs have since the end of 2020 |
 | `android-arm64` | [Android](#on-android) from version 10 on, with a system of 64 bits. It can also be [an app](#apps-on-android) |
+| `windows-x86_64` | [Windows](#on-windows) from version 10 on, with a processor by Intel or AMD |
 | `web` | [browsers](#in-a-browser), as a page |
 
 Those for Linux need version 2.28 of the C library glibc or a newer one, which every usual Linux since the end of 2018 has. `ldd --version` shows it. Alpine has another C library, so they do
@@ -3097,7 +3098,7 @@ not start there. Use `--for` for all programs that you pass on, also if they are
 If somebody loads a program for macOS with a browser, they have to allow it under "Privacy & Security" in the settings before it starts. This is so for every program whose author Apple does not know.
 
 - **It needs [Zig](https://ziglang.org/download),** whose `zig cc` is a C compiler for all of these systems. `cns` was tried with version 0.17.1. It is found if `zig` starts it. The first program for each
-  system takes about half a minute longer, as Zig prepares the C library then.
+  system takes about half a minute longer, as Zig prepares the C library then. For Windows, it can be two minutes.
 - **It needs a file for the system,** such as `systems/linux-arm64.a.gz` next to `cns`, and for Android also the folder `systems/android`. Those for all systems are in one more archive, `cns-...-systems.tar.gz`, which is where `cns` comes from. It has to be from exactly the same version. If the file is missing,
   the error has the command that unpacks the archive. If you have built `cns` yourself, `release/system.sh linux-arm64` makes the file, and `python3 release/android.py` loads the folder.
 - If `CC` names another compiler, `cns` takes that, such as `CC=aarch64-linux-gnu-gcc`. It is an error if that makes programs for something else. Which Linux they need is up to this compiler.
@@ -3115,7 +3116,7 @@ $ cns build --native --for linux-arm64 --libraries sdl/arm64 game.cns
 - If a library is missing, or is for something else, an error names it and says what it is for. `"c"`, `"m"` and [C files](#calls-to-c) of the project need no folder.
 - **For `web`, the folder has files [in JavaScript](#libraries-in-javascript),** such as `SDL3.js`. That one comes with `cns`, so a game mostly needs no folder there.
 - **The library also has to be there where the program runs:** installed, or in a folder that the variable `LD_LIBRARY_PATH` names. It can need a newer Linux than the program does. Only one such as `libSDL3.a` becomes
-  a part of the program. On macOS, the library says itself where programs look for it. For one by Homebrew, that is a folder in `/opt/homebrew`.
+  a part of the program. On macOS, the library says itself where programs look for it. For one by Homebrew, that is a folder in `/opt/homebrew`. For Windows, `cns` puts it [next to the program](#on-windows).
 
 ### On Android
 
@@ -3138,6 +3139,33 @@ Tasks, files, databases and HTTP do the same there as on Linux. Only this is dif
 - **For HTTPS, it trusts what the phone trusts,** except for certificates that somebody has added in the settings.
 - **The libraries `"c"`, `"m"`, `"dl"` and `"log"` need no folder.** The last one is only on Android: its `__android_log_write` writes into the log, which `adb logcat` shows. Some phones only keep errors, which have level 6.
 - `CC` can name the compiler in Google's [NDK](https://developer.android.com/ndk/downloads), such as `CC=aarch64-linux-android29-clang`. Then `cns` needs neither Zig nor the folder. Nobody has tried this with the real one yet.
+
+### On Windows
+
+```
+$ cns build --native --for windows-x86_64 hello.cns
+wrote hello.exe
+```
+
+This is a program for the console. It only needs what every Windows has, so this one file is all that somebody else has to get. If it comes out of a browser, Windows warns about it, as it does not know who has made it. "More info" and then "Run anyway" start it.
+
+Tasks, files, databases and HTTP do the same there as on Linux. Only this is different:
+
+- **A library goes with the program,** as Windows looks for it in the same folder. `cns` copies it from the folder that `--libraries` names, and also those from there that it needs itself:
+
+```
+$ cns build --native --for windows-x86_64 --libraries sdl/x64 game.cns
+wrote game.exe
+wrote SDL3.dll
+```
+
+- The file of a library `"png16"` can be called `png16.dll`, `libpng16.dll` or `libpng16-16.dll`. Some have quite another name there, such as `zlib1.dll` for `"z"`. Then give a copy of it the name `z.dll`. Next to the program, it is called `zlib1.dll` again, as the library says its name itself.
+- **Some libraries of Windows need no folder:** `"c"` and `"m"`, and `"kernel32"`, `"user32"`, `"gdi32"`, `"advapi32"`, `"shell32"`, `"ole32"`, `"oleaut32"`, `"comdlg32"`, `"comctl32"`, `"ws2_32"`, `"winmm"`, `"opengl32"`, `"d3d11"` and `"dxgi"`.
+- **A `long` in C has 32 bits there,** and not 64. So it is an Int32, and an `unsigned long` a UInt32. Addresses and `size_t` have 64 bits, as elsewhere.
+- **Names of files do not tell capital letters from small ones,** and neither do those of variables for `Env.get`. Both `/` and `\` can be between folders. A name cannot have any of `<>:"|?*` in it, and not be `con`, `nul` or a few others.
+- **Ctrl-C and closing the console both end a service in order.** If the console is closed, Windows only waits for a few seconds.
+- If an error has the words of the system in it, those are by Windows, in the language of whoever uses it.
+- It always needs Zig, so `CC` cannot name another compiler.
 
 ### In a browser
 

@@ -7,7 +7,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::fs::{self, File, Metadata};
+use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
@@ -399,7 +399,9 @@ impl Syncer {
         if !shared.is_kept {
             return Ok(None);
         }
-        let log = File::open(with_end(&shared.path, "-wal"))?;
+        // Nothing is written into it here. But Windows only lets somebody sync a file who could do that.
+        let log = with_end(&shared.path, "-wal");
+        let log = OpenOptions::new().write(true).open(log)?;
         log.sync_data()?;
         sync_folder(&shared.path)?;
         let shared = Arc::clone(shared);
@@ -534,17 +536,20 @@ impl Drop for FileStore {
 }
 
 /// Which file it is, whatever its name is.
-type FileId = (u64, u64);
+type FileId = (u64, u128);
 
 #[cfg(unix)]
-fn file_id(about: &Metadata) -> Option<FileId> {
+fn file_id(path: &Path) -> Option<FileId> {
     use std::os::unix::fs::MetadataExt;
-    Some((about.dev(), about.ino()))
+    let about = fs::metadata(path).ok()?;
+    Some((about.dev(), about.ino().into()))
 }
 
-#[cfg(not(unix))]
-fn file_id(_: &Metadata) -> Option<FileId> {
-    None
+#[cfg(windows)]
+fn file_id(path: &Path) -> Option<FileId> {
+    // Opening anything else could take forever. Closing a file does not change who has locked it there.
+    let is_file = fs::metadata(path).is_ok_and(|about| about.is_file());
+    is_file.then(|| cns_windows::file_id(&File::open(path).ok()?))?
 }
 
 /// The files that the program has open as a database.
@@ -598,7 +603,7 @@ impl Place {
         };
         Some(Place {
             path: path.canonicalize().ok().or_else(full)?,
-            file: fs::metadata(path).ok().and_then(|about| file_id(&about)),
+            file: file_id(path),
         })
     }
 
@@ -735,7 +740,7 @@ impl RealDatabases {
     }
 
     fn store(&self, path: PathBuf, own: Option<OwnFiles>) -> Result<Rc<FileStore>, SqlError> {
-        let file = fs::metadata(&path).ok().and_then(|about| file_id(&about));
+        let file = file_id(&path);
         let shared = Arc::new(Shared::new(path, own.is_none(), self.teller.clone()));
         let for_thread = Arc::clone(&shared);
         let thread = start("database", move || Changer::run(&for_thread));

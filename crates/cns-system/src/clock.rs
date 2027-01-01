@@ -26,6 +26,13 @@ pub fn unix_time() -> i64 {
     }
 }
 
+/// Calls something that waits, but at most for this time. Some systems would otherwise let it wait for much longer.
+pub fn on_time<T>(time: Duration, wait: impl FnOnce(Duration) -> T) -> T {
+    #[cfg(windows)]
+    let _on_time = cns_windows::OnTime::for_wait(time);
+    wait(time)
+}
+
 impl Clock for RealClock {
     fn now(&self) -> i64 {
         unix_time()

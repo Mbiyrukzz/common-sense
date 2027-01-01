@@ -1,16 +1,17 @@
 #!/bin/sh
 # Makes programs with `--for`, and runs them on a Linux from 2018: `tests/systems/run.sh linux-arm64`, or `linux-x86_64`. For
-# `web`, Node takes the place of a browser, and `android-arm64` has the C library of Android, but no phone. Without a name, one
-# comes after the other. These are the tests of native programs, except for those that need programs from the C compiler of this
-# computer, or what a browser does not have.
+# `web`, Node takes the place of a browser, `android-arm64` has the C library of Android, but no phone, and for `windows-x86_64`,
+# Wine takes the place of Windows. Without a name, one comes after the other. These are the tests of native programs, except for
+# those that need programs from the C compiler of this computer, or what a browser does not have.
 #
-# This needs Zig as `zig` or as what `ZIG` names, and Rust for these systems, see `release/system.sh`. All but `web` need podman.
-# The first time, it loads Ubuntu 18.10 for both processors, which is 52 MB, and 61 MB for Android. Programs for ARM run in an
-# emulator, also the first time from `tests/arm/Containerfile`. It takes about 4 minutes for each, 8 for Android, and 2 more for
-# each library if the source has changed.
+# This needs Zig as `zig` or as what `ZIG` names, and Rust for these systems, see `release/system.sh`. Those for Linux and Android
+# need podman. The first time, it loads Ubuntu 18.10 for both processors, which is 52 MB, and 61 MB for Android. Programs for ARM
+# run in an emulator, also the first time from `tests/arm/Containerfile`. Wine has to be there as `wine`, or as what `WINE` names.
+# With Debian and Ubuntu, `WINE=/usr/lib/wine/wine64` is the one from the package `wine64`. It takes about 4 minutes for each, 8 for
+# Android, 15 for Windows, and 2 more for each library if the source has changed.
 set -eu
 cd "$(dirname "$0")/../.."
-[ $# -gt 0 ] || set -- web linux-x86_64 linux-arm64 android-arm64
+[ $# -gt 0 ] || set -- web linux-x86_64 linux-arm64 android-arm64 windows-x86_64
 
 zig=$(command -v "${ZIG:-zig}") || { echo "this needs Zig, see release/system.sh"; exit 1; }
 zig=$(realpath "$zig")
@@ -31,18 +32,20 @@ get_emulator() {
     mv "$emulator.part" "$emulator"
 }
 
-# All test programs, and those that only need a system. The rest is for `--skip`.
+# All test programs, and those that only need a system. The rest is for `--skip`, and so is what is in `without`.
 run_tests() {
     cargo test --quiet -p cns-cli --no-fail-fast --test native --test native_tasks --test native_threads --test native_godot -- \
         every_program random_programs_do_the_same the_clock_is variables_and_arguments a_program_has_as_much_memory \
         as_many_tasks a_task_can_call_deep real_time_passes a_program_uses_the_cores a_library_can_be_loaded "$@" ||
         failed="$failed $system"
-    cargo test --quiet -p cns-cli --no-fail-fast --test native_server --test native_client --test native_real_databases ||
-        failed="$failed $system"
+    # shellcheck disable=SC2086 # These are several.
+    cargo test --quiet -p cns-cli --no-fail-fast --test native_server --test native_client --test native_real_databases -- \
+        $without || failed="$failed $system"
 }
 
 failed=
 for system; do
+    without=
     if [ "$system" = web ]; then
         # The programs here have more calls inside of each other than fit into the 1 MB that Node has for them.
         CNS_START="node --stack-size=7600 $PWD/tests/systems/page.mjs"
@@ -64,6 +67,57 @@ for system; do
         export CNS_START CNS_FOR="$system"
         tests/systems/app.sh || failed="$failed $system"
         run_tests --skip a_program_uses_the_cores
+        continue
+    fi
+
+    if [ "$system" = windows-x86_64 ]; then
+        wine=${WINE:-wine}
+        # It must not ask for more downloads, nor write into the menus of this computer, nor say what it is missing.
+        : "${WINEDLLOVERRIDES:=mscoree,mshtml=;winemenubuilder.exe=d}" "${WINEDEBUG:=-all}"
+        export WINEDLLOVERRIDES WINEDEBUG CNS_START="$wine" CNS_FOR="$system"
+        try="$PWD/target/try-$system"
+        rm -rf "$try"
+        mkdir -p "$try/libraries"
+        "$wine" wineboot --init
+        # As long as one program runs, the others start faster. This one waits for a line.
+        mkfifo "$try/line"
+        "$wine" cmd /c "set /p line=" < "$try/line" > /dev/null &
+        exec 3> "$try/line"
+
+        # First, some programs as others would start them, as below. The last one calls a library, whose file has another name than
+        # elsewhere. `cns` puts it next to the program, with that name.
+        for program in examples/library.cns tests/systems/network.cns tests/systems/tasks.cns; do
+            name="$try/$(basename "$program" .cns)"
+            target/debug/cns build --native --for "$system" "$program" -o "$name.exe"
+            target/debug/cns run "$program" > "$name.wanted" 2> /dev/null
+        done
+        # What `long` is in C has 32 bits there.
+        sed -e 's/UInt64/UInt32/g' -e 's/to_uint64/to_uint32/' tests/systems/zlib.cns > "$try/zlib.cns"
+        cp "${WINDOWS_LIBRARIES:-/usr/x86_64-w64-mingw32/lib}/zlib1.dll" "$try/libraries/z.dll"
+        target/debug/cns build --native --for "$system" --libraries "$try/libraries" "$try/zlib.cns" -o "$try/zlib.exe"
+        [ -f "$try/zlib1.dll" ]
+        printf '%s\n' "zlib 1" "sum 3421780262" "compressed: 0, to less than a tenth: true" "back: 0, the same: true" \
+            > "$try/zlib.wanted"
+        for program in library network tasks zlib; do
+            (cd "$try" && "$wine" "$program.exe" > "$program.got" 2> "$program.said")
+            # Each computer can have another version of that.
+            sed -i 's/^zlib 1\.[0-9.]*$/zlib 1/' "$try/$program.got"
+            cmp "$try/$program.wanted" "$try/$program.got"
+        done
+        echo "$system: four programs do the same in Wine"
+
+        "$zig" cc -target x86_64-windows-gnu -O1 -s tests/systems/close.c -o "$try/close.exe"
+        target/debug/cns build --native --for "$system" tests/systems/service.cns -o "$try/service.exe"
+        printf '%s\n' "nobody waits any more" "the program has ended with 0" > "$try/close.wanted"
+        (cd "$try" && "$wine" close.exe service.exe | tr -d '\r' > close.got)
+        cmp "$try/close.wanted" "$try/close.got"
+        echo "$system: a service ends in order if somebody closes its console"
+
+        # There, no program can have too many files. If Linux says so, Wine does not know what to say.
+        without="--skip there_can_be_few_files --skip lookups_can_lack_files --skip idle_connections_make_room"
+        without="$without --skip files_can_be_free_again"
+        run_tests random_tasks_do at_every_turn cancelled can_be_stopped random_programs_do_what
+        exec 3>&-
         continue
     fi
 
@@ -95,15 +149,15 @@ for system; do
     fi
     export CNS_START CNS_FOR="$system"
 
-    # First, three programs in the whole system, as others would start them. One has files and a database, one uses the network,
-    # and the last one calls a library that is there.
+    # First, some programs in the whole system, as others would start them. One has files and a database, one uses the network, one
+    # stops tasks, and the last one calls a library that is there.
     try="$PWD/target/ubuntu-18.10/try-$system"
     rm -rf "$try"
     mkdir "$try"
-    for program in examples/library.cns tests/systems/network.cns; do
+    for program in examples/library.cns tests/systems/network.cns tests/systems/tasks.cns; do
         name="$try/$(basename "$program" .cns)"
         target/debug/cns build --native --for "$system" "$program" -o "$name"
-        target/debug/cns run "$program" > "$name.wanted"
+        target/debug/cns run "$program" > "$name.wanted" 2> /dev/null
     done
     target/debug/cns build --native --for "$system" --libraries "$old/lib/$gnu" tests/systems/zlib.cns -o "$try/zlib"
     printf '%s\n' "zlib 1.2.11" "sum 3421780262" "compressed: 0, to less than a tenth: true" "back: 0, the same: true" \
@@ -113,13 +167,13 @@ for system; do
     # Every usual system has certificates, but not this image. So it gets those of this computer.
     trusted=/etc/ssl/certs/ca-certificates.crt
     [ -f "$trusted" ] || trusted=/etc/pki/tls/certs/ca-bundle.crt
-    for program in library network zlib; do
+    for program in library network tasks zlib; do
         podman run --rm --network=none --security-opt label=disable --arch "$arch" -v "$try:/try" \
             -v "$trusted:/etc/ssl/certs/ca-certificates.crt:ro" ${emulate:+-v "$emulator:/emulator:ro"} \
-            -w /tmp "$image" $emulate "/try/$program" > "$try/$program.got"
+            -w /tmp "$image" $emulate "/try/$program" > "$try/$program.got" 2> "$try/$program.said"
         cmp "$try/$program.wanted" "$try/$program.got"
     done
-    echo "$system: three programs do the same on Ubuntu 18.10"
+    echo "$system: four programs do the same on Ubuntu 18.10"
 
     # The emulator has a thread of its own, which the test that counts them cannot tell from those of the program.
     run_tests ${emulate:+--skip a_program_uses_the_cores}

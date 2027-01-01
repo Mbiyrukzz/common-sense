@@ -23,7 +23,7 @@ This makes the same program as before, but for Linux with an ARM processor. The 
 | `linux-arm64` | Linux with an ARM processor: servers with ARM, the Raspberry Pi from version 3 on with a system of 64 bits |
 | `macos-arm64` | Macs since the end of 2020, once somebody has [tried it](#not-known-yet) |
 
-Since then, `web` and `android-arm64` have joined them, see [Windows, Android and TVs](windows-android-tv.md).
+Since then, `web`, `android-arm64` and `windows-x86_64` have joined them, see [Windows, Android and TVs](windows-android-tv.md).
 
 - **Programs for Linux start on every one since 2018:** they need version 2.28 of the C library, or a newer one. That goes for `--for linux-x86_64` on Linux too. So this is how to build what is passed on to others.
 - **Without `--for`, all stays as it is.** The program is for this computer, and the C compiler of the system makes it.
@@ -136,7 +136,7 @@ These include the start of the program and what it prints, and the computer had 
 
 ## What comes after this
 
-- **Windows:** Zig can build for it. But our library does not work there yet, as it changes between tasks, reserves memory and finds out about errors in ways that only Linux and macOS have.
+- **Windows:** Zig can build for it. But it changes between tasks, reserves memory and tells programs to stop in ways of its own, so our library has a part only for that now.
 - **Android:** its headers and libraries only come from Google, in a package of its own. The few that a program needs are now with `cns`. So is SDL for the window, and `cns` makes the app itself.
 - **Browsers and TVs:** WebAssembly cannot change from one task to another by itself, so that needs another way.
 

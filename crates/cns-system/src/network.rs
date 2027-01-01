@@ -13,7 +13,6 @@ use std::time::{Duration, Instant};
 
 use cns_vm::{Clock, Event, Listen, Network, NoNetwork, Outgoing, Response, SendError};
 use mio::{Interest, Poll, Registry, Token, Waker};
-use socket2::SockRef;
 
 use crate::client::{self, Sending, Start};
 use crate::events::ToProgram;
@@ -75,7 +74,7 @@ impl Inbox {
             Some(time) => {
                 let left = time.saturating_sub(clock.elapsed()).max(0);
                 let left = Duration::from_micros(left as u64);
-                self.events.recv_timeout(left).ok()
+                crate::on_time(left, |left| self.events.recv_timeout(left)).ok()
             }
         };
         self.ahead.borrow_mut().extend(next);
@@ -307,6 +306,43 @@ pub fn was_short() -> bool {
     last.is_some_and(|last| last.elapsed() < SHORTAGE_TIME)
 }
 
+/// Opens a port such that `MAX_WAITING` connections can wait there. Otherwise, there would be 128. If many clients come at once, that
+/// is too few, and some would only try again after a second.
+#[cfg(not(windows))]
+fn listen_at(at: (&str, u16)) -> io::Result<TcpListener> {
+    let listener = TcpListener::bind(at)?;
+    socket2::SockRef::from(&listener).listen(MAX_WAITING)?;
+    Ok(listener)
+}
+
+/// The same for Windows, which only takes the first number that somebody gives, and does not wait for clients that find no room. A
+/// number below 0 stands for that many, and otherwise the system would choose.
+#[cfg(windows)]
+fn listen_at(at: (&str, u16)) -> io::Result<TcpListener> {
+    use socket2::{Domain, Socket, Type};
+    use std::net::{SocketAddr, ToSocketAddrs};
+
+    // Windows would take `[::1]x`, and not look at the rest.
+    if at.0.contains(['[', ']']) {
+        return Err(ErrorKind::InvalidInput.into());
+    }
+    let open = |at: SocketAddr| {
+        let socket = Socket::new(Domain::for_address(at), Type::STREAM, None)?;
+        socket.bind(&at.into())?;
+        socket.listen(-MAX_WAITING)?;
+        Ok(socket.into())
+    };
+    // A name can have several addresses, and the first one that works is enough.
+    let mut result = Err(ErrorKind::AddrNotAvailable.into());
+    for at in at.to_socket_addrs()? {
+        result = open(at);
+        if result.is_ok() {
+            break;
+        }
+    }
+    result
+}
+
 impl RealNetwork {
     /// For a program that runs its tasks in as many threads as this. Half as many for the network can keep them busy, and more would
     /// only take time from them.
@@ -343,11 +379,8 @@ impl RealNetwork {
     }
 
     fn open(&self, server: u64, at: &Listen) -> io::Result<()> {
-        let listener = TcpListener::bind((plain_host(&at.host), at.port))?;
+        let listener = listen_at((plain_host(&at.host), at.port))?;
         listener.set_nonblocking(true)?;
-        // Without this, there would be 128. If many clients come at once, that is too few,
-        // and some would only try again after a second.
-        SockRef::from(&listener).listen(MAX_WAITING)?;
         let mut listener = mio::net::TcpListener::from_std(listener);
         let servers = self.servers()?;
         let token = server::listener_token(server);

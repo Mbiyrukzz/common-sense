@@ -1,0 +1,2 @@
+# Lines end the same way on Windows. Tests compare what is in these files, and a shell there can only read scripts like this.
+* text=auto eol=lf

@@ -25,11 +25,15 @@ pub fn is_web() -> bool {
     std::env::var("CNS_FOR").is_ok_and(|system| system == "web")
 }
 
-/// The library for pages, which `cns` takes from the folder next to it.
+/// Whether these are programs for Windows. Wine starts them here.
+pub fn is_windows() -> bool {
+    std::env::var("CNS_FOR").is_ok_and(|system| system.starts_with("windows-"))
+}
+
+/// The library for this system, which `cns` takes from the folder next to it.
 pub fn library() -> Vec<u8> {
-    let file = std::fs::File::open(
-        Path::new(env!("CARGO_BIN_EXE_cns")).with_file_name("systems/web.a.gz"),
-    );
+    let name = format!("systems/{}.a.gz", std::env::var("CNS_FOR").unwrap());
+    let file = std::fs::File::open(Path::new(env!("CARGO_BIN_EXE_cns")).with_file_name(name));
     let mut library = Vec::new();
     let unpacked = GzDecoder::new(file.unwrap()).read_to_end(&mut library);
     unpacked.unwrap();

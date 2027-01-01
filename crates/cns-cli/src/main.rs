@@ -2,6 +2,7 @@
 
 mod apk;
 mod app;
+mod dll;
 mod effects;
 mod formatting;
 mod godot;
@@ -390,6 +391,7 @@ fn command(args: &[String]) -> Result<(), Failure> {
             let system = system.map(systems::named).transpose()?;
             let is_web = system.is_some_and(System::is_web);
             let is_android = system.is_some_and(System::is_android);
+            let is_windows = system.is_some_and(System::is_windows);
             let folder = folder.map(Folder::open).transpose()?;
             let writes_c = options.value("--c").is_some();
             let target = options.program(native || writes_c)?;
@@ -417,6 +419,7 @@ fn command(args: &[String]) -> Result<(), Failure> {
                     folder.push("-web");
                     folder.into()
                 }
+                None if is_windows => whole.with_added_extension("exe"),
                 None if native => whole.clone(),
                 None => whole.with_added_extension("csbc"),
             };
@@ -454,8 +457,7 @@ fn command(args: &[String]) -> Result<(), Failure> {
                     let name = whole.file_name().unwrap_or_default().to_string_lossy();
                     native::build_page(program, &sources, app.as_ref(), &name, folder, &out)
                 } else {
-                    let built = native::build(program, &sources, system, folder, &out);
-                    built.map(|()| vec![out])
+                    native::build(program, &sources, system, folder, &out)
                 };
                 for path in built.map_err(|trouble| no_program(trouble, &sources))? {
                     println!("wrote {}", path.display());

@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use cns_system::events::{Bell, ToProgram};
 use cns_system::network::OnlyEvents;
+use cns_system::on_time;
 use cns_vm::schedule::{MAIN, NOBODY, TURN};
 
 use crate::clock::{seed, threads, with_clock};
@@ -199,7 +200,10 @@ pub extern "C-unwind" fn cns_rest_until(until: i64, listens: bool) -> bool {
     };
     match left() {
         i64::MAX => std::thread::park(),
-        micros @ 1.. => std::thread::park_timeout(Duration::from_micros(micros.unsigned_abs())),
+        micros @ 1.. => {
+            let time = Duration::from_micros(micros.unsigned_abs());
+            on_time(time, std::thread::park_timeout);
+        }
         _ => {}
     }
     if let Some(bell) = bell {

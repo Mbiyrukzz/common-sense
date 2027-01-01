@@ -26,7 +26,12 @@ char *cns_take_stacks(size_t size);
 void cns_give_back_pages(char *at, size_t size);
 /* Whether there is memory at this address. */
 bool cns_has_page(uint64_t address);
-#elif !defined(CNS_RETURNS)
+#elif defined(CNS_RETURNS)
+/* There are neither threads nor stacks. */
+#elif defined(_WIN32)
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#else
 #ifndef _DEFAULT_SOURCE
 #define _DEFAULT_SOURCE
 #endif
@@ -184,6 +189,16 @@ static void cns_take_mutex(void) {
 
 static void cns_give_back_mutex(void) {
     __atomic_store_n(&cns_mutex, 0, __ATOMIC_RELEASE);
+}
+#elif defined(_WIN32)
+static SRWLOCK cns_mutex = SRWLOCK_INIT;
+
+static void cns_take_mutex(void) {
+    AcquireSRWLockExclusive(&cns_mutex);
+}
+
+static void cns_give_back_mutex(void) {
+    ReleaseSRWLockExclusive(&cns_mutex);
 }
 #else
 #ifdef PTHREAD_ADAPTIVE_MUTEX_INITIALIZER_NP
@@ -348,8 +363,14 @@ enum {
     /* The largest that a system for ARM has. Most have smaller ones, and Macs 16 KB. */
     CNS_PAGE = 64 << 10,
 #endif
+#ifdef _WIN32
+    /* What the system may need while a task still runs on a stack that gives memory back. Other programs can have put something
+       in front of its functions, to look for viruses. */
+    CNS_LOOK = 12 << 10
+#else
     /* How much shows whether a stack was used below what is kept. */
     CNS_LOOK = 4 << 10
+#endif
 };
 
 static char *cns_warm[CNS_WARM + 1];
@@ -366,8 +387,11 @@ static char *cns_find_stack(void) {
     if (cns_cold_count) return cns_cold[--cns_cold_count];
     if (!cns_new_count) {
         size_t size = CNS_STACKS * cns_stack_size;
-#ifdef CNS_BARE
+#if defined(CNS_BARE)
         cns_new_stacks = cns_take_stacks(size);
+#elif defined(_WIN32)
+        cns_new_stacks = VirtualAlloc(0, size, MEM_RESERVE, PAGE_READWRITE);
+        if (!cns_new_stacks) cns_too_many_tasks();
 #else
         int flags = MAP_PRIVATE | MAP_ANONYMOUS;
 #ifdef MAP_NORESERVE
@@ -385,9 +409,61 @@ static char *cns_find_stack(void) {
     return cns_new_stacks + (size_t)--cns_new_count * cns_stack_size;
 }
 
-static char *cns_take_stack(void) {
+/* Notes that nobody uses the memory of this one any more, and that it can be given to somebody else. */
+static void cns_keep_cold(char *stack) {
+    if (cns_cold_count == cns_cold_room) {
+        size_t room = cns_cold_room ? 2 * cns_cold_room : CNS_STACKS;
+        char **larger = realloc(cns_cold, room * sizeof(char *));
+        /* Then its addresses are lost, but nothing else. */
+        if (!larger) return;
+        cns_cold = larger;
+        cns_cold_room = room;
+    }
+    cns_cold[cns_cold_count++] = stack;
+}
+
+#ifdef _WIN32
+/* Windows gives a stack memory as it grows. It marks the page after the last one that has some, and notes for each thread where its
+   stack is and how far down that has memory. Whoever gets to the marked page has it from then on, and the next one is marked. If an
+   error ends calls, only those between these notes count. So they have to be right for each stack, see `cns_switch`. */
+
+/* How much memory a stack has at first, if somebody else writes this much to its top. What its first call needs has to fit in too. */
+static size_t cns_opened(size_t used) {
+    size_t size = (used + 2 * CNS_PAGE - 1) & ~(size_t)(CNS_PAGE - 1);
+    return size < CNS_KEPT ? CNS_KEPT : size;
+}
+
+static void cns_open_stack(char *stack, size_t size) {
+    char *start = stack + cns_stack_size - size;
+    if (VirtualAlloc(start, size, MEM_COMMIT, PAGE_READWRITE) &&
+        VirtualAlloc(start - CNS_PAGE, CNS_PAGE, MEM_COMMIT, PAGE_READWRITE | PAGE_GUARD))
+        return;
+    VirtualFree(stack, cns_stack_size, MEM_DECOMMIT);
+    cns_keep_cold(stack);
+    cns_too_many_tasks();
+}
+
+/* How far down the stack of this thread has memory, as Windows notes it. */
+static char *cns_noted(void) {
+    char *limit;
+    __asm__ volatile("movq %%gs:0x10, %0" : "=r"(limit));
+    return limit;
+}
+
+static void cns_note(char *limit) {
+    __asm__ volatile("movq %0, %%gs:0x10" : : "r"(limit) : "memory");
+}
+#endif
+
+/* Gives a stack to somebody who first writes this much to its top, from another one. */
+static char *cns_take_stack(size_t used) {
+#ifdef _WIN32
+    bool is_open = cns_warm_count && cns_opened(used) == CNS_KEPT;
+#endif
     char *stack = cns_find_stack();
-#ifdef CNS_WATCH
+#if defined(_WIN32)
+    if (!is_open) cns_open_stack(stack, cns_opened(used));
+#elif defined(CNS_WATCH)
     /* Whoever needs more than it should does not get to the next one. */
     mprotect(stack, CNS_PAGE, PROT_NONE);
     mprotect(stack + CNS_PAGE, cns_stack_size - CNS_PAGE, PROT_READ | PROT_WRITE);
@@ -395,21 +471,31 @@ static char *cns_take_stack(void) {
     return stack;
 }
 
-/* Whether a task needed more than what is kept. Calls that go further down leave something in what comes
+/* Whether the current task needed more than what is kept. Calls that go further down leave something in what comes
    after that, such as where to return to. Before, there were only zeros. */
 static bool cns_was_deep(const char *stack) {
+#ifdef _WIN32
+    return cns_noted() < stack + cns_stack_size - CNS_KEPT;
+#else
     const char *below = stack + cns_stack_size - CNS_KEPT - CNS_LOOK;
 #ifdef CNS_BARE
     /* Looking there would need memory. */
     if (!cns_has_page((uintptr_t)below)) return false;
 #endif
     return *below || memcmp(below, below + 1, CNS_LOOK - 1);
+#endif
 }
 
 /* Gives the memory of the first bytes of a stack back to the system. After that, there are zeros. */
 static void cns_give_back_memory(char *stack, size_t size) {
 #if defined(CNS_BARE)
     cns_give_back_pages(stack, size);
+#elif defined(_WIN32)
+    /* If some of it is kept, the page before that has memory, as the stack was deeper. Now it is marked again. */
+    size_t marked = size == cns_stack_size ? 0 : CNS_PAGE;
+    DWORD before;
+    VirtualFree(stack, size - marked, MEM_DECOMMIT);
+    if (marked) VirtualProtect(stack + size - marked, marked, PAGE_READWRITE | PAGE_GUARD, &before);
 #elif defined(__linux__)
     madvise(stack, size, MADV_DONTNEED);
 #else
@@ -425,6 +511,9 @@ static bool cns_tidy(char *stack) {
         size_t size = cns_stack_size - CNS_KEPT;
         if ((char *)__builtin_frame_address(0) < stack + size + CNS_LOOK) return false;
         cns_give_back_memory(stack, size);
+#ifdef _WIN32
+        cns_note(stack + size);
+#endif
     }
     return true;
 }
@@ -435,20 +524,12 @@ static void cns_give_back_stack(char *stack, bool is_tidy) {
         cns_warm[cns_warm_count++] = stack;
         return;
     }
-    if (cns_cold_count == cns_cold_room) {
-        size_t room = cns_cold_room ? 2 * cns_cold_room : CNS_STACKS;
-        char **larger = realloc(cns_cold, room * sizeof(char *));
-        /* Then its memory is lost, but nothing else. */
-        if (!larger) return;
-        cns_cold = larger;
-        cns_cold_room = room;
-    }
     cns_give_back_memory(stack, cns_stack_size);
-#ifdef CNS_WATCH
+#if defined(CNS_WATCH) && !defined(_WIN32)
     /* Nor does anybody who still thinks that the task is there. */
     mprotect(stack, cns_stack_size, PROT_NONE);
 #endif
-    cns_cold[cns_cold_count++] = stack;
+    cns_keep_cold(stack);
 }
 
 /* Writes where the stack is to `from`, and goes on with the one at `to`. For the C compiler this is a
@@ -467,7 +548,88 @@ void cns_switch(void **from, void *to);
 #define CNS_FUNCTION(name) ".globl " CNS_NAME(name) "\n" CNS_NAME(name) ":\n"
 #endif
 
-#ifdef __x86_64__
+#if defined(_WIN32)
+
+/* Functions have to leave more registers as they are there. And what Windows notes for a thread belongs to the stack: where it
+   starts, how far down it has memory, where it ends, and how much of it has to be left for a report if there is no more. A new stack is not
+   aligned in the same way as one that somebody has left, which `movups` allows. */
+__asm__(".text\n" CNS_FUNCTION("cns_switch")
+        "    pushq %rbp\n"
+        "    pushq %rbx\n"
+        "    pushq %rdi\n"
+        "    pushq %rsi\n"
+        "    pushq %r12\n"
+        "    pushq %r13\n"
+        "    pushq %r14\n"
+        "    pushq %r15\n"
+        "    subq $168, %rsp\n"
+        "    movups %xmm6, (%rsp)\n"
+        "    movups %xmm7, 16(%rsp)\n"
+        "    movups %xmm8, 32(%rsp)\n"
+        "    movups %xmm9, 48(%rsp)\n"
+        "    movups %xmm10, 64(%rsp)\n"
+        "    movups %xmm11, 80(%rsp)\n"
+        "    movups %xmm12, 96(%rsp)\n"
+        "    movups %xmm13, 112(%rsp)\n"
+        "    movups %xmm14, 128(%rsp)\n"
+        "    movups %xmm15, 144(%rsp)\n"
+        "    pushq %gs:0x08\n"
+        "    pushq %gs:0x10\n"
+        "    pushq %gs:0x1478\n"
+        "    movl %gs:0x1748, %eax\n"
+        "    pushq %rax\n"
+        "    movq %rsp, (%rcx)\n"
+        "    movq %rdx, %rsp\n"
+        "    popq %rax\n"
+        "    movl %eax, %gs:0x1748\n"
+        "    popq %gs:0x1478\n"
+        "    popq %gs:0x10\n"
+        "    popq %gs:0x08\n"
+        "    movups (%rsp), %xmm6\n"
+        "    movups 16(%rsp), %xmm7\n"
+        "    movups 32(%rsp), %xmm8\n"
+        "    movups 48(%rsp), %xmm9\n"
+        "    movups 64(%rsp), %xmm10\n"
+        "    movups 80(%rsp), %xmm11\n"
+        "    movups 96(%rsp), %xmm12\n"
+        "    movups 112(%rsp), %xmm13\n"
+        "    movups 128(%rsp), %xmm14\n"
+        "    movups 144(%rsp), %xmm15\n"
+        "    addq $168, %rsp\n"
+        "    popq %r15\n"
+        "    popq %r14\n"
+        "    popq %r13\n"
+        "    popq %r12\n"
+        "    popq %rsi\n"
+        "    popq %rdi\n"
+        "    popq %rbx\n"
+        "    popq %rbp\n"
+        "    ret\n");
+
+/* How far down the stack had memory when somebody changed to another one. */
+static char *cns_last_noted(const cns_task *task) {
+    return ((char **)task->stack)[2];
+}
+
+/* Prepares a stack such that `cns_switch` to it calls `start`, below what was written to its top. */
+static void *cns_prepare_stack(char *stack, size_t used, void (*start)(void)) {
+    char *top = stack + cns_stack_size;
+    void **next = (void **)(top - used);
+    /* A function may write here. */
+    next -= 4;
+    /* Where a call would leave the address to return to. */
+    *--next = 0;
+    *--next = (void *)start;
+    /* The registers, which start with 0. */
+    for (int i = 0; i < 8 + 168 / 8; i++) *--next = 0;
+    *--next = top;
+    *--next = top - cns_opened(used);
+    *--next = stack;
+    *--next = 0;
+    return next;
+}
+
+#elif defined(__x86_64__)
 
 __asm__(".text\n" CNS_FUNCTION("cns_switch")
         "    pushq %rbp\n"
@@ -486,14 +648,14 @@ __asm__(".text\n" CNS_FUNCTION("cns_switch")
         "    popq %rbp\n"
         "    ret\n");
 
-/* Prepares a stack such that `cns_switch` to it calls `start`. */
-static void *cns_prepare_stack(char *top, void (*start)(void)) {
-    void **stack = (void **)((uintptr_t)top & ~(uintptr_t)15);
+/* Prepares a stack such that `cns_switch` to it calls `start`, below what was written to its top. */
+static void *cns_prepare_stack(char *stack, size_t used, void (*start)(void)) {
+    void **next = (void **)(stack + cns_stack_size - used);
     /* Where a call would leave the address to return to. */
-    *--stack = 0;
-    *--stack = (void *)start;
-    for (int i = 0; i < 6; i++) *--stack = 0;
-    return stack;
+    *--next = 0;
+    *--next = (void *)start;
+    for (int i = 0; i < 6; i++) *--next = 0;
+    return next;
 }
 
 #else
@@ -535,18 +697,18 @@ __asm__(".text\n"
 
 void cns_begin(void);
 
-/* Prepares a stack such that `cns_switch` to it calls `start`. */
-static void *cns_prepare_stack(char *top, void (*start)(void)) {
-    void **stack = (void **)((uintptr_t)top & ~(uintptr_t)15) - 20;
-    for (int i = 0; i < 20; i++) stack[i] = 0;
-    stack[0] = (void *)start;
-    stack[11] = (void *)cns_begin;
-    return stack;
+/* Prepares a stack such that `cns_switch` to it calls `start`, below what was written to its top. */
+static void *cns_prepare_stack(char *stack, size_t used, void (*start)(void)) {
+    void **next = (void **)(stack + cns_stack_size - used) - 20;
+    for (int i = 0; i < 20; i++) next[i] = 0;
+    next[0] = (void *)start;
+    next[11] = (void *)cns_begin;
+    return next;
 }
 
 #endif
 
-#ifndef CNS_BARE
+#if !defined(CNS_BARE) && !defined(_WIN32)
 /* Calls this on the stack that begins at `top`, and then goes on with the current one. */
 void cns_call_on(void (*call)(void *), void *values, char *top);
 
@@ -617,7 +779,12 @@ static void cns_free_task(cns_task *task) {
 #ifdef __SANITIZE_THREAD__
     __tsan_destroy_fiber(task->fiber);
 #endif
-    cns_give_back_stack(cns_stack_of(task), task->is_tidy);
+    char *stack = cns_stack_of(task);
+#ifdef _WIN32
+    /* What comes after that can need more once again. Whoever gets this stack next has to know where the marked page is. */
+    task->is_tidy = cns_last_noted(task) == stack + cns_stack_size - CNS_KEPT;
+#endif
+    cns_give_back_stack(stack, task->is_tidy);
 }
 
 /* To be called on each stack that somebody has changed to. */
@@ -976,9 +1143,9 @@ static void cns_use_threads(int count) {
     cns_share_tasks();
     cns_know_thread(0);
     cns_task *idle = &cns_workers->idle;
-    char *stack = cns_take_stack();
+    char *stack = cns_take_stack(0);
     idle->here.limit = stack + cns_reserve;
-    idle->stack = cns_prepare_stack(stack + cns_stack_size, cns_idle);
+    idle->stack = cns_prepare_stack(stack, 0, cns_idle);
 #ifdef __SANITIZE_THREAD__
     idle->fiber = __tsan_create_fiber(0);
 #endif
@@ -1233,17 +1400,18 @@ cns_task *cns_spawn(cns_here *here, const cns_kind *kind, size_t args, void (*ru
     *handle = (cns_handle){.head = {.refs = CNS_TWO, .room = 1, .kind = kind}, .task = task};
     task->handle = handle;
 #else
-    char *stack = cns_take_stack();
+    /* The task itself is at the top of its stack, and what it gets comes next. */
+    size_t used = (sizeof(cns_task) + args + 15) & ~(size_t)15;
+    char *stack = cns_take_stack(used);
     cns_unlock();
     cns_handle *handle = cns_allocate(size);
     cns_task *task = (cns_task *)(stack + cns_stack_size) - 1;
     /* One reference is for the task. */
     *handle = (cns_handle){.head = {.refs = CNS_TWO, .room = 1, .kind = kind}, .task = task};
-    char *start = (char *)((uintptr_t)((char *)task - args) & ~(uintptr_t)15);
     *task = (cns_task){.here = {.limit = stack + cns_reserve},
-                       .stack = cns_prepare_stack(start, cns_run_task),
+                       .stack = cns_prepare_stack(stack, used, cns_run_task),
                        .run = run,
-                       .args = start,
+                       .args = stack + cns_stack_size - used,
                        .handle = handle,
                        .origin = *me->here.top};
 #endif

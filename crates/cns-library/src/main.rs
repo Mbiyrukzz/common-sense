@@ -1,5 +1,7 @@
 //! Makes the library for other systems, with Zig as the C compiler. This is behind `release/system.sh`.
 
+mod archive;
+
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -54,6 +56,11 @@ fn link(target: &Path) -> io::Result<()> {
     }
     Ok(())
 }
+
+/// Parts of a file for Windows that must not stay. The first one has wishes for the linker: it would show some functions of the
+/// package for TLS to other programs, and so keep them in every program. The second one numbers the names, which are others
+/// afterwards. The rest is the same program in the form of LLVM, which Rust has for itself.
+const NOT_FOR_WINDOWS: [&str; 4] = [".drectve", ".llvm_addrsig", ".llvmbc", ".llvmcmd"];
 
 /// What all of it is made with.
 struct Tools {
@@ -131,6 +138,10 @@ impl Tools {
         command.arg("--locked");
         command.env(format!("CC_{name}"), cc);
         command.env(format!("AR_{name}"), ar);
+        if system.is_windows() {
+            // The package for TLS has a part in a language that Zig does not know, and brings the same already compiled.
+            command.env("AWS_LC_SYS_PREBUILT_NASM", "1");
+        }
         // These would be for all systems.
         for other in ["CC", "AR", "CFLAGS", "RUSTFLAGS"] {
             command.env_remove(other);
@@ -143,10 +154,10 @@ impl Tools {
         // It stays a library, and is not put into one object file like the one in `cns`. The linker that comes with Rust would
         // lose the table for ending the calls of a task, or keep it in a form that other linkers do not understand.
         let small = build.join(system.name).with_added_extension("a");
-        let mut strip = Command::new(&self.strip);
-        strip.env("LD_LIBRARY_PATH", self.rust.join("lib"));
-        strip.arg("--strip-debug").arg(library).arg(&small);
-        run(strip)?;
+        match system.is_windows() {
+            true => self.strip_for_windows(&library, &small)?,
+            false => self.strip(&library, &[], &small)?,
+        }
 
         let mut content = fs::read(&small).map_err(cannot)?;
         content.extend(system.end(&made_from).bytes());
@@ -157,6 +168,42 @@ impl Tools {
         fs::rename(&part, &path).map_err(cannot)?;
         fs::remove_file(small).map_err(cannot)?;
         Ok(path)
+    }
+
+    /// Leaves out the names of lines and variables, and these parts of all files.
+    fn strip(&self, library: &Path, parts: &[&str], small: &Path) -> Result<(), String> {
+        let mut strip = Command::new(&self.strip);
+        strip.env("LD_LIBRARY_PATH", self.rust.join("lib"));
+        strip.arg("--strip-debug");
+        strip.args(parts.iter().map(|part| format!("--remove-section={part}")));
+        strip.arg(library).arg(small);
+        run(strip)
+    }
+
+    /// A library for Windows also has thousands of short files in it that only name something in a DLL. The program for `strip`
+    /// does not know these, so they are put aside meanwhile.
+    fn strip_for_windows(&self, library: &Path, small: &Path) -> Result<(), String> {
+        let cannot = |error: io::Error| format!("{}: {error}", library.display());
+        let all = fs::read(library).map_err(cannot)?;
+        let parts = archive::take_apart(&all).ok_or("the library is damaged")?;
+        let [compiled, names, stripped] =
+            ["compiled", "names", "stripped"].map(|part| library.with_extension(part));
+        fs::write(&compiled, parts.compiled).map_err(cannot)?;
+        fs::write(&names, parts.names).map_err(cannot)?;
+        self.strip(&compiled, &NOT_FOR_WINDOWS, &stripped)?;
+        // Otherwise, it would add all of it to what is there.
+        if small.exists() {
+            fs::remove_file(small).map_err(cannot)?;
+        }
+        let mut put_together = Command::new(&self.zig);
+        // `L` puts what is in these libraries into the new one, and not the libraries themselves.
+        put_together.args(["ar", "qcLs"]);
+        put_together.arg(small).args([&stripped, &names]);
+        run(put_together)?;
+        for part in [compiled, names, stripped] {
+            fs::remove_file(part).map_err(cannot)?;
+        }
+        Ok(())
     }
 
     /// The C compiler and `ar`, as the packages with C in them call these. They always name the system as Rust does, which

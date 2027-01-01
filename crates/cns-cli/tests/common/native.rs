@@ -136,6 +136,18 @@ const WEB: &[&str] = &[
     LOOKS[1],
 ];
 
+/// For Windows.
+const WINDOWS: &[&str] = &[
+    "zig",
+    "cc",
+    "-target",
+    "x86_64-windows.win10-gnu",
+    "-mcpu=baseline",
+    "-fexceptions",
+    LOOKS[0],
+    LOOKS[1],
+];
+
 impl Watched {
     fn new(name: &str, compiler: &'static [&'static str], link: &'static [&'static str]) -> Self {
         let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../cns-runtime/src");
@@ -154,14 +166,21 @@ impl Watched {
         }
     }
 
-    fn for_web() -> Self {
-        // As `native.rs` in `cns-cli` does it.
-        let link = &["-mexec-model=reactor", "-Wl,-z,stack-size=4194304"];
-        let mut watched = Watched::new("web", WEB, link);
-        let library = watched.common[0].with_file_name("cns_runtime.a");
+    /// With the library for another system. What the linker gets is as in `native.rs` in `cns-cli`.
+    fn for_system(mut self) -> Self {
+        let library = self.common[0].with_file_name("cns_runtime.a");
         std::fs::write(&library, systems::library()).unwrap();
-        watched.common.push(library);
-        watched
+        self.common.push(library);
+        self
+    }
+
+    fn for_web() -> Self {
+        let link = &["-mexec-model=reactor", "-Wl,-z,stack-size=4194304"];
+        Watched::new("web", WEB, link).for_system()
+    }
+
+    fn for_windows() -> Self {
+        Watched::new("windows", WINDOWS, &["-s", "-lunwind"]).for_system()
     }
 
     /// Makes one from the C in a folder.
@@ -210,10 +229,16 @@ pub fn build_watched_library(folder: &Path, out: &Path) -> Result<(), String> {
     FOR_GODOT.build(folder, out)
 }
 
-/// Makes a program that watches itself from the C in a folder.
+/// Makes a program that watches itself from the C in a folder. With `CNS_FOR`, it can be one for Windows.
 pub fn build_watched(folder: &Path, out: &Path) -> Result<(), String> {
     static USUAL: LazyLock<Watched> = LazyLock::new(|| Watched::new("common", HERE, &[]));
-    USUAL.build(folder, out)
+    static FOR_WINDOWS: LazyLock<Watched> = LazyLock::new(Watched::for_windows);
+    if !systems::is_windows() {
+        return USUAL.build(folder, out);
+    }
+    FOR_WINDOWS.build(folder, out)?;
+    systems::made(out);
+    Ok(())
 }
 
 /// The same, but its tasks have no stacks. The folder has the C of this program, which this changes. With `CNS_FOR=web`, it is one
@@ -474,8 +499,8 @@ pub fn check(program: &Path, folder: &Path, options: &[&str]) -> Result<Checked,
         None => Checked::Other,
     };
     let is_web = systems::is_web();
-    if systems::are_wanted() && !is_web {
-        // What follows is about programs that the C compiler of this computer makes.
+    if systems::are_wanted() && !is_web && !systems::is_windows() {
+        // What follows is about programs that the C compiler of this computer makes. These others do the same.
         return Ok(so_far);
     }
 

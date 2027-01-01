@@ -504,6 +504,8 @@ impl Drop for TemporaryFolder {
 /// Makes a folder that only this user can look into.
 fn make_folder(all: &Path) -> io::Result<(PathBuf, File)> {
     remove_old(all);
+    // On Windows, the folder for temporary files already belongs to this user alone.
+    #[cfg_attr(windows, allow(unused_mut))]
     let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);

@@ -40,7 +40,7 @@ cargo build --release
 | `cns fmt [file]` | Writes the code in [the usual form](docs/language.md#formatting) |
 | `cns build [file] [-o out]` | Compiles to bytecode |
 | `cns build --native [file] [-o out]` | Makes a program that needs no `cns`, is [much faster](docs/language.md#native-programs) and runs its tasks on [all cores](docs/language.md#several-cores) |
-| `cns build --native --for linux-arm64 [file]` | Makes it for [another system](docs/language.md#for-other-systems), and for every Linux since 2018 |
+| `cns build --native --for linux-arm64 [file]` | Makes it for [another system](docs/language.md#for-other-systems), such as `windows-x86_64`, and for every Linux since 2018 |
 | `cns build --native --for web [file]` | Makes a page that runs it [in a browser](docs/language.md#in-a-browser) |
 | `cns run --native [file] [-- args]` | Makes such a program in less time, and starts it. Only these can [call C](docs/language.md#calls-to-c) |
 | `cns disasm [file]` | Shows the bytecode |
@@ -83,10 +83,11 @@ For VS Code, there is an [extension](editors/vscode/README.md) with colours, mis
 | `cns-vm` | Interpreter; depends only on `cns-bytecode` |
 | `cns-godot` | The classes of Godot with their functions, as a list |
 | `cns-runtime` | What native programs need besides the C that is made from them |
+| `cns-windows` | The few functions that only Windows has |
 | `cns-library` | Builds `cns-runtime` as a library, for `cns` itself and for other systems |
 | `cns-cli` | The `cns` command |
 
-Only `cns-runtime` contains `unsafe` code, as Rust and C cannot call each other without it. The workspace
+Only `cns-runtime` and `cns-windows` contain `unsafe` code, as Rust and C cannot call each other without it. The workspace
 forbids it everywhere else. Building needs a C compiler, for the library that `https` uses, for SQLite, and to
 put `cns-runtime` into `cns`.
 
@@ -119,7 +120,7 @@ in the same order. On several, `native_threads` runs random programs that have o
 more programs, with `native_tasks` more of those with tasks, and with `native_outside` more with requests and databases. An error in a
 request frees all that the request had, also if memory runs out anywhere in it. All tests of the real server, the client and real databases
 run a second time with native programs. `tests/arm/run.sh` does all of this for ARM, in an emulator. `tests/systems/run.sh` makes
-programs with `--for`, and runs them on a Linux from 2018, with the C library of Android, and as pages in Node. The programs in `tests/speed` are for measuring.
+programs with `--for`, and runs them on a Linux from 2018, with the C library of Android, in [Wine](https://www.winehq.org), and as pages in Node. The programs in `tests/speed` are for measuring.
 
 `tests/godot/run.sh` starts games in the real [Godot](https://godotengine.org), without a window, and loads it first if it is not there (67 MB).
 What each game prints is compared with a file next to it, with errors in all places where a script can have one. The memory is watched too,
@@ -138,7 +139,8 @@ The extension for VS Code has two tests in `editors/vscode`, after `npm ci`: `np
 and `node test/vscode/run.js ../../target/debug/cns` lets a real VS Code find and lose mistakes, format and run a test.
 
 GitHub runs all of this for each push, as `.github/workflows/tests.yml` says: on Linux with processors by Intel or AMD and by ARM, and with
-both servers. It also runs the pages, the programs for Android in an emulator, and the games in Godot. Whoever starts it by hand, under "Actions", also gets a try on macOS.
+both servers. It also runs the pages, the programs for Android in an emulator, those for Windows in Wine, and the games in Godot. Whoever starts it by hand, under "Actions", also gets a try on macOS, and `release.yml`
+starts some programs on a real Windows then.
 
 ## Release
 

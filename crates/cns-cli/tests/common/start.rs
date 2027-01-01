@@ -22,6 +22,11 @@ fn are_native() -> bool {
     env!("CARGO_CRATE_NAME").starts_with("native_")
 }
 
+/// Whether what `cns` gives is a program for Windows.
+pub fn is_for_windows() -> bool {
+    are_native() && systems::is_windows()
+}
+
 /// `cns` with these arguments, in a folder. In tests for native programs, `run` gives such a program
 /// instead, made from the same source with the same options. Only the VM has simulated runs and a
 /// budget.

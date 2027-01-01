@@ -1,0 +1,23 @@
+[package]
+name = "cns-windows"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# Besides `cns-runtime`, the only place with `unsafe`, as all functions of Windows need it. All of it needs a comment that says
+# why it is right.
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"
+
+[target.'cfg(windows)'.dependencies]
+# The network and others need it anyway.
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_Media",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Console",
+    "Win32_System_Threading",
+] }

@@ -137,7 +137,7 @@ A change to the game shows in less than a second.
 1. [Several cores](cores.md). As tasks share nothing that changes, they can run at the same time without new rules for programs. The design says
    what that costs, and has the steps. *Done.*
 2. [Building for another system](other-systems.md) than one's own. *Done* for Linux. Programs for macOS can be made, but nobody has started one yet.
-3. [Windows and Android](windows-android-tv.md). Android TV comes with that. Programs [for Android](language.md#on-android) can be made, and [apps](language.md#apps-on-android) with a window.
+3. [Windows and Android](windows-android-tv.md). Android TV comes with that. Programs [for Android](language.md#on-android) can be made, and [apps](language.md#apps-on-android) with a window. Programs [for Windows](language.md#on-windows) can be made too, still without a window.
 4. [TVs that only run web apps](windows-android-tv.md#web), by way of WebAssembly. Samsung supports it since 2020. For LG, it has to be tried out. The game already runs [in a browser](language.md#windows-in-a-browser), also with fingers, and there are files for both [kinds of TV](language.md#apps-on-a-tv). But nobody has tried it on one yet.
 
 *Done when* the game of 0.5 runs on Windows, a phone and a TV, from the same source.

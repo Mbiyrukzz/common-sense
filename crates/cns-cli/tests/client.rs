@@ -21,6 +21,7 @@ mod certificates;
 #[allow(dead_code)]
 #[path = "common/requests.rs"]
 mod requests;
+#[allow(dead_code)]
 #[path = "common/start.rs"]
 mod start;
 

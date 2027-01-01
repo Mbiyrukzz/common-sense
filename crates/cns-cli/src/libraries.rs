@@ -16,6 +16,7 @@ use cns_ir::{Library, is_in_javascript};
 use cns_library::System;
 use cns_syntax::{Diagnostic, Sources, is_c_file};
 
+use crate::dll::Dll;
 use crate::made_for;
 use crate::native::{Compiler, Form};
 use crate::page::Script;
@@ -34,6 +35,8 @@ pub struct Libraries {
     pub others: Vec<PathBuf>,
     /// Those for a browser, which are a part of its page.
     pub scripts: Vec<Script>,
+    /// Those for Windows, which looks for them next to the program, and the names that it looks for.
+    pub beside: Vec<(String, PathBuf)>,
 }
 
 impl Libraries {
@@ -44,6 +47,58 @@ impl Libraries {
             let link = folder.join(path.file_name().unwrap_or_default());
             let linked = path.canonicalize().and_then(|path| symlink(path, link));
             linked.map_err(|error| format!("cannot use {}: {error}", path.display()))?;
+        }
+        Ok(())
+    }
+
+    /// Copies those that have to be next to the program to where it is, and gives the paths of the copies.
+    pub fn put_next_to(&self, program: &Path) -> Result<Vec<PathBuf>, String> {
+        let mut paths = Vec::new();
+        for (name, from) in &self.beside {
+            let to = program.with_file_name(name);
+            let is_there = match (from.canonicalize(), to.canonicalize()) {
+                (Ok(from), Ok(to)) => from == to,
+                _ => false,
+            };
+            if is_there {
+                continue;
+            }
+            let copied = fs::copy(from, &to);
+            copied.map_err(|error| {
+                format!(
+                    "cannot copy {} to {}: {error}",
+                    from.display(),
+                    to.display()
+                )
+            })?;
+            paths.push(to);
+        }
+        Ok(paths)
+    }
+
+    /// Notes that a library has to be next to the program, and so do those that it needs itself, as far as they are in the same
+    /// folder. Windows has the others, or whoever starts the program has to know about them.
+    fn add_beside(&mut self, path: &Path, folder: &Folder) -> Result<(), String> {
+        let mut waiting = vec![path.to_path_buf()];
+        while let Some(path) = waiting.pop() {
+            let cannot = |error| format!("cannot read {}: {error}", path.display());
+            let file = fs::read(&path).map_err(cannot)?;
+            // A static library becomes a part of the program.
+            let Some(dll) = Dll::read(&file) else {
+                continue;
+            };
+            let own = path.file_name().unwrap_or_default().to_string_lossy();
+            let name = dll.name().unwrap_or(&own).to_string();
+            let is_same = |known: &str| known.eq_ignore_ascii_case(&name);
+            if self.beside.iter().any(|(known, _)| is_same(known)) {
+                continue;
+            }
+            for needed in dll.needs() {
+                let mut files = folder.files.iter();
+                let file = files.find(|file| file.eq_ignore_ascii_case(needed));
+                waiting.extend(file.map(|file| folder.path.join(file)));
+            }
+            self.beside.push((name, path));
         }
         Ok(())
     }
@@ -81,9 +136,10 @@ impl Folder {
                 Ok(Some(found)) if found == wanted => return Ok(Some(path)),
                 Ok(Some(found)) => {
                     let says = format!("`{shown}` is for {found}, and not for {wanted}");
-                    let help = match system.is_android() {
-                        true => OTHER_FOR_ANDROID.to_string(),
-                        false => format!(
+                    let help = match system {
+                        system if system.is_android() => OTHER_FOR_ANDROID.to_string(),
+                        system if system.is_windows() => OTHER_FOR_WINDOWS.to_string(),
+                        _ => format!(
                             "take it from a computer with {wanted}, where it has the same name"
                         ),
                     };
@@ -114,21 +170,34 @@ impl Folder {
 
     /// The files that can be this library, by their names. First comes the one without a version, then the newest version.
     fn files_for(&self, library: &str, system: &System) -> Vec<&String> {
-        let start = format!("lib{library}");
+        let is_windows = system.is_windows();
+        // There, capital letters are the same as small ones.
+        let same = |name: &str| match is_windows {
+            true => name.to_ascii_lowercase(),
+            false => name.to_string(),
+        };
+        let library = same(library);
         let place = |file: &String| {
-            let rest = file.strip_prefix(&start)?;
-            if rest == ".a" {
+            let file = same(file);
+            let named = file
+                .strip_prefix("lib")
+                .and_then(|rest| rest.strip_prefix(&library));
+            if named == Some(".a") {
                 return Some((2, Reverse(Vec::new())));
             }
-            // As in `libz.so.1` and `libz.1.dylib`.
-            let version = match system.is_like_linux() {
-                true => rest.strip_prefix(".so")?,
-                false => rest.strip_suffix(".dylib")?,
+            // As in `libz.so.1`, `libz.1.dylib`, and `z.dll` or `libz-1.dll`.
+            let (version, point) = if system.is_like_linux() {
+                (named?.strip_prefix(".so")?, '.')
+            } else if is_windows {
+                let named = named.or_else(|| file.strip_prefix(&library));
+                (named?.strip_suffix(".dll")?, '-')
+            } else {
+                (named?.strip_suffix(".dylib")?, '.')
             };
             if version.is_empty() {
                 return Some((0, Reverse(Vec::new())));
             }
-            let numbers = version.strip_prefix('.')?.split('.');
+            let numbers = version.strip_prefix(point)?.split('.');
             let numbers = numbers.map(|part| part.parse::<u32>().ok());
             Some((1, Reverse(numbers.collect::<Option<_>>()?)))
         };
@@ -147,6 +216,9 @@ const ONLY_IN_APPS: &str =
 
 /// Whoever has a library for Android has it for several processors.
 const OTHER_FOR_ANDROID: &str = "whoever makes this library may have one for Android too, in a folder with the name `arm64-v8a`";
+
+/// The same for Windows, which brings none.
+const OTHER_FOR_WINDOWS: &str = "whoever makes this library may have one for Windows too, mostly in a folder with the name `x64`";
 
 /// Where a link leads, also if nothing is there. It can lead to another link.
 fn end_of_link(path: &Path) -> PathBuf {
@@ -206,9 +278,14 @@ pub fn find(
             match find_for(system, library, compiler, folder) {
                 Ok(Found::InApp) => {}
                 Ok(Found::Arg(arg)) => found.args.push(arg),
-                // One for macOS says its own name.
+                // One for macOS or Windows says its own name.
                 Ok(Found::File(path)) if !system.is_like_linux() => {
                     found.args.push(path.display().to_string());
+                    if let (true, Some(folder)) = (system.is_windows(), folder)
+                        && let Err(why) = found.add_beside(&path, folder)
+                    {
+                        missing.push(Diagnostic::new("E0702", library.span, why, "needed here"));
+                    }
                 }
                 Ok(Found::File(path)) => {
                     let file = path.file_name().unwrap_or_default().to_string_lossy();
@@ -238,6 +315,9 @@ pub fn find(
 }
 
 fn file_name(library: &str, compiler: &Compiler) -> String {
+    if compiler.is_for_windows() {
+        return format!("{library}.dll");
+    }
     let end = if compiler.is_like_linux() {
         "so"
     } else {
@@ -341,6 +421,13 @@ const OF_C: [&str; 6] = ["c", "m", "dl", "pthread", "rt", "util"];
 /// The same for Android, where the last one writes into the log of the phone. They come with `cns`.
 const OF_ANDROID: [&str; 4] = ["c", "m", "dl", "log"];
 
+/// The same for Windows. After the C library, these are what most programs there use of the system. Every Windows has them, and Zig
+/// knows which functions are in there.
+const OF_WINDOWS: [&str; 16] = [
+    "c", "m", "kernel32", "user32", "gdi32", "advapi32", "shell32", "ole32", "oleaut32",
+    "comdlg32", "comctl32", "ws2_32", "winmm", "opengl32", "d3d11", "dxgi",
+];
+
 /// Looks for a library for another system. Nothing that is on this computer belongs to that.
 fn find_for(
     system: &System,
@@ -353,6 +440,8 @@ fn find_for(
         &OF_C[..]
     } else if system.is_android() {
         &OF_ANDROID
+    } else if system.is_windows() {
+        &OF_WINDOWS
     } else {
         &OF_C[..4]
     };
@@ -383,14 +472,19 @@ fn find_for(
         Some(folder) => {
             let folder = folder.path.display();
             let message = format!("there is no library `{name}` in {folder}");
-            let example = match system.is_like_linux() {
-                true => format!("lib{name}.so.1"),
-                false => format!("lib{name}.1.dylib"),
+            let example = match system {
+                system if system.is_like_linux() => format!("lib{name}.so.1"),
+                system if system.is_windows() => format!("lib{name}-1.dll"),
+                _ => format!("lib{name}.1.dylib"),
             };
-            mistake(message, neither(name, compiler)).help(match system.is_android() {
-                true if name == "SDL3" => ONLY_IN_APPS.to_string(),
-                true => OTHER_FOR_ANDROID.to_string(),
-                false => format!(
+            mistake(message, neither(name, compiler)).help(match system {
+                system if system.is_android() && name == "SDL3" => ONLY_IN_APPS.to_string(),
+                system if system.is_android() => OTHER_FOR_ANDROID.to_string(),
+                system if system.is_windows() => format!(
+                    "its name can also have a version in it, as in `{example}`; if it has another one there, a copy can be called \
+                     `{name}.dll`"
+                ),
+                _ => format!(
                     "its name can also have a version in it, as in `{example}`, and it has to be for {wanted}"
                 ),
             })
@@ -408,6 +502,9 @@ fn find_for(
                 None if system.is_android() && name == "SDL3" => ONLY_IN_APPS.to_string(),
                 None if system.is_android() => {
                     format!("{OTHER_FOR_ANDROID}; name that, as in `--libraries sdl/arm64-v8a`")
+                }
+                None if system.is_windows() => {
+                    format!("{OTHER_FOR_WINDOWS}; name that, as in `--libraries sdl/x64`")
                 }
                 None => format!(
                     "take it from a computer with {wanted}, and name the folder that has it, as in \
@@ -515,7 +612,98 @@ pub fn not_linked(said: &str, all: &[Library]) -> Vec<Diagnostic> {
 
 #[cfg(test)]
 mod tests {
+    use cns_system::databases::TemporaryFolder;
+
     use super::*;
+    use crate::dll::library;
+
+    /// A folder with these files in it.
+    fn folder(temporary: &TemporaryFolder, files: &[(&str, &[u8])]) -> Folder {
+        let path = temporary.new_path().unwrap();
+        fs::create_dir(&path).unwrap();
+        for (name, content) in files {
+            fs::write(path.join(name), content).unwrap();
+        }
+        Folder::open(path.to_str().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn libraries_for_windows_have_other_names() {
+        let temporary = TemporaryFolder::new(false);
+        let names = [
+            "Number-2.dll",
+            "libnumber-10.dll",
+            "libnumber.a",
+            "libnumber.dll",
+            "libnumber.so",
+            "number-old.dll",
+            "number.DLL",
+            "number.lib",
+            "number2.dll",
+        ];
+        let folder = folder(&temporary, &names.map(|name| (name, &b""[..])));
+        let windows = System::named("windows-x86_64").unwrap();
+        let found = folder.files_for("number", windows);
+        // The first two are the same, so their names decide.
+        let wanted = [
+            "libnumber.dll",
+            "number.DLL",
+            "libnumber-10.dll",
+            "Number-2.dll",
+            "libnumber.a",
+        ];
+        assert_eq!(found, wanted);
+        assert_eq!(folder.files_for("number2", windows), ["number2.dll"]);
+    }
+
+    /// The program looks for them by their own names, and nobody would look for what one of them needs somewhere else.
+    #[test]
+    fn those_for_windows_are_put_next_to_the_program() {
+        let temporary = TemporaryFolder::new(false);
+        let dll = |name, needs: &[&str]| library(0x8664, name, needs);
+        let from = folder(
+            &temporary,
+            &[
+                (
+                    "a.dll",
+                    &dll("liba-1.dll", &["KERNEL32.dll", "b.dll", "missing.dll"]),
+                ),
+                ("B.DLL", &dll("b.dll", &["liba-1.dll", "c.dll"])),
+                ("c.dll", &dll("../c.dll", &["b.dll"])),
+                ("libs.a", b"!<arch>\n"),
+                ("other.dll", &dll("other.dll", &[])),
+            ],
+        );
+        let mut all = Libraries::default();
+        for name in ["a.dll", "libs.a", "c.dll"] {
+            all.add_beside(&from.path.join(name), &from).unwrap();
+        }
+        let program = folder(&temporary, &[("c.dll", b"from before")])
+            .path
+            .join("a.exe");
+        let mut paths = all.put_next_to(&program).unwrap();
+        paths.sort();
+        let wanted = ["b.dll", "c.dll", "liba-1.dll"].map(|name| program.with_file_name(name));
+        assert_eq!(paths, wanted);
+        for (from_name, to_name) in [
+            ("a.dll", "liba-1.dll"),
+            ("B.DLL", "b.dll"),
+            ("c.dll", "c.dll"),
+        ] {
+            let read = |path: PathBuf| fs::read(path).unwrap();
+            assert_eq!(
+                read(from.path.join(from_name)),
+                read(program.with_file_name(to_name))
+            );
+        }
+        // If they are there already, nothing has to be done.
+        let mut here = Libraries::default();
+        here.add_beside(&from.path.join("other.dll"), &from)
+            .unwrap();
+        let copied = here.put_next_to(&from.path.join("a.exe")).unwrap();
+        assert_eq!(copied, Vec::<PathBuf>::new());
+        assert!(!fs::read(from.path.join("other.dll")).unwrap().is_empty());
+    }
 
     #[test]
     fn takes_the_newest_library_for_this_processor() {

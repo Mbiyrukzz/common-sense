@@ -15,8 +15,8 @@ cp "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html" "$folder/lic
 line=$(printf '%80s' '' | tr ' ' '=')
 {
     echo "What Zig compiles has small parts of Zig in it. A page for browsers also has parts of a C library,"
-    echo "which is wasi-libc with musl. These are their licences."
-    for file in LICENSE lib/libc/wasi/LICENSE lib/libc/wasi/LICENSE-MIT lib/libc/musl/COPYRIGHT; do
+    echo "which is wasi-libc with musl, and a program for Windows has parts of MinGW-w64. These are their licences."
+    for file in LICENSE lib/libc/wasi/LICENSE lib/libc/wasi/LICENSE-MIT lib/libc/musl/COPYRIGHT lib/libc/mingw/COPYING; do
         printf '\n%s\n%s\n%s\n\n' "$line" "$file" "$line"
         cat "$zig/$file"
     done

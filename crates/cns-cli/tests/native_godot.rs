@@ -308,14 +308,27 @@ fn godot_first_looks_at_the_files_of_a_game() {
 fn a_library_can_be_loaded_where_it_belongs() {
     let folder = projects("loaded");
     let library = build(&folder.join("parts"), &[]);
-    let source = Path::new(PROJECTS).join("../systems/godot.cns");
+    let source = folder.join("godot.cns");
+    for name in ["godot.cns", "godot.c"] {
+        let from = Path::new(PROJECTS).join("../systems").join(name);
+        fs::copy(from, folder.join(name)).unwrap();
+    }
+    if native::systems::is_windows() {
+        // Every program there has these functions.
+        let text = fs::read_to_string(&source).unwrap();
+        let (start, rest) = text.split_once("extern \"dl\"").unwrap();
+        let (_, rest) = rest.split_once("}\n").unwrap();
+        fs::write(&source, format!("{start}{rest}")).unwrap();
+    }
     let program = folder.join("program");
     let args = ["build", "--native", source.to_str().unwrap(), "-o"];
     let output = cns_in(&folder, &[&args[..], &[program.to_str().unwrap()]].concat());
     assert!(output.status.success(), "{}", text(&output.stderr));
     let output = Command::new(program).arg(library).output().unwrap();
+    // C ends a line there as Windows does.
+    let error = text(&output.stderr).replace("\r\n", "\n");
     assert_eq!(
-        (text(&output.stdout).as_str(), text(&output.stderr).as_str()),
+        (text(&output.stdout).as_str(), error.as_str()),
         (
             "it was loaded, and looks for Godot\n",
             "error: this version of Godot has no `object_get_instance_id`, which the program needs\n"

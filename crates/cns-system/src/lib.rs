@@ -34,7 +34,7 @@ mod words;
 use std::io::{self, Write};
 
 pub use base64::{from_base64, to_base64};
-pub use clock::{RealClock, unix_time};
+pub use clock::{RealClock, on_time, unix_time};
 pub use input::RealInput;
 
 /// The value of an environment variable. If it is not valid text, no String can have it, and this is as
@@ -50,6 +50,15 @@ pub fn variable(name: &str) -> Option<String> {
 pub fn arguments() -> Vec<String> {
     let args = std::env::args_os().skip(1);
     args.map(|arg| arg.to_string_lossy().into_owned()).collect()
+}
+
+/// How many cores this program may use.
+pub fn cores() -> usize {
+    #[cfg(windows)]
+    if let Some(cores) = cns_windows::cores() {
+        return cores;
+    }
+    std::thread::available_parallelism().map_or(1, usize::from)
 }
 
 /// Writes a line to stderr. If nobody reads that, this is no reason to stop.

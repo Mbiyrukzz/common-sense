@@ -19,3 +19,6 @@ socket2.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 signal-hook = { version = "0.3.18", default-features = false }
+
+[target.'cfg(windows)'.dependencies]
+cns-windows.workspace = true

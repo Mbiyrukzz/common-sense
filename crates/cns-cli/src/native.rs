@@ -124,6 +124,13 @@ const LINK_FOR_WEB: &[&str] = &[
 /// The module that has the functions of the page, see `page.rs` in `cns-runtime`.
 const MODULE: &str = "cns";
 
+/// How to put a program for Windows together. Without the last one, Zig would write a file of its own with what a debugger wants to
+/// know, which nobody has asked for. Our library says itself what it needs of Windows.
+const LINK_FOR_WINDOWS: &[&str] = &["-Wl,--gc-sections", "-s"];
+
+/// When a file for Windows was made is a part of it. With the same time for all, the same program always gives the same file.
+const TIME_IN_FILES: (&str, &str) = ("SOURCE_DATE_EPOCH", "0");
+
 /// What our library needs of macOS besides the C library, to find out whom the system trusts. Zig does not bring these, as they
 /// are by Apple. The linker only has to know which functions are in them.
 const FRAMEWORKS: [(&str, &str); 2] = [
@@ -210,14 +217,15 @@ fn write_all(folder: &Path, program: &CProgram, runtime: &[u8]) -> Result<Vec<Pa
     Ok(paths)
 }
 
-/// Compiles the C into a program at `out`, for this system or another one. The libraries for that can be in a folder.
+/// Compiles the C into a program at `out`, for this system or another one. The libraries for that can be in a folder. Gives the paths
+/// of all files.
 pub fn build(
     program: CProgram,
     sources: &Sources,
     system: Option<&'static System>,
     others: Option<&Folder>,
     out: &Path,
-) -> Result<(), Trouble> {
+) -> Result<Vec<PathBuf>, Trouble> {
     if out.is_dir() {
         let message = format!("{} is a folder; name another file with -o", out.display());
         return Err(Trouble::Other(message));
@@ -225,7 +233,10 @@ pub fn build(
     let compiler = Compiler::new(program.limits.has_system, system)?;
     let cache = Cache::open(&compiler);
     let builder = Builder::new(program, sources, compiler, others, Speed::Program)?;
-    builder.build(cache.as_ref(), out)
+    builder.build(cache.as_ref(), out)?;
+    let mut paths = vec![out.to_path_buf()];
+    paths.extend(builder.libraries.put_next_to(out)?);
+    Ok(paths)
 }
 
 /// Compiles the C into a library for Godot. If it is the same as the one that is there, that stays: an editor that is open would load
@@ -241,6 +252,7 @@ pub fn build_library(
     compiler.form = Form::Godot;
     let cache = Cache::open(&compiler);
     let builder = Builder::new(program, sources, compiler, others, Speed::Program)?;
+    builder.libraries.put_next_to(out)?;
     // Godot may have loaded the one from before, so nobody may write into that. An open editor does not look into a folder like this.
     let folder = out.with_file_name(format!(".new-{}", std::process::id()));
     let new = folder.join(out.file_name().unwrap_or_default());
@@ -789,9 +801,14 @@ impl Compiler {
             compiler.args.push(every);
         }
         if let Some(system) = system {
-            if system.is_web() && !compiler.is_zig() {
+            let only_with_zig = match system {
+                system if system.is_web() => Some("a browser"),
+                system if system.is_windows() => Some("Windows"),
+                _ => None,
+            };
+            if let (Some(what), false) = (only_with_zig, compiler.is_zig()) {
                 return Err(format!(
-                    "a program for a browser needs Zig, and `CC` names `{}`; leave out `CC`",
+                    "a program for {what} needs Zig, and `CC` names `{}`; leave out `CC`",
                     compiler.program
                 ));
             }
@@ -870,6 +887,10 @@ impl Compiler {
         self.system.is_some_and(System::is_web)
     }
 
+    pub fn is_for_windows(&self) -> bool {
+        self.system.is_some_and(System::is_windows)
+    }
+
     /// The options for the C of the program, or for that of somebody else.
     fn options(&self, own: bool) -> Vec<&'static str> {
         let options = if own { OPTIONS } else { OPTIONS_FOR_OTHERS };
@@ -878,6 +899,8 @@ impl Compiler {
         if self.is_for_web() {
             // An error always ends all of such a program, and there is no debugger that could read its lines.
             options.retain(|option| !["-fexceptions", "-g1"].contains(option));
+        } else if self.is_for_windows() {
+            options.retain(|option| *option != "-g1");
         }
         if self.form == Form::Godot {
             options.extend(OPTIONS_FOR_GODOT);
@@ -982,6 +1005,15 @@ impl Compiler {
             if self.form == Form::App {
                 command.arg(systems::sdl()?.join(systems::SDL)).arg("-llog");
             }
+        } else if self.is_for_windows() {
+            command.args(LINK_FOR_WINDOWS);
+            if self.form == Form::Godot {
+                command.arg("-shared");
+            }
+            let (name, time) = TIME_IN_FILES;
+            if env::var_os(name).is_none() {
+                command.env(name, time);
+            }
         } else {
             if self.form == Form::Godot {
                 // Without a name, it would get its path on this computer.
@@ -1050,7 +1082,7 @@ impl Compiler {
                     true => "programs for a browser",
                     false => "programs for another system",
                 };
-                let other = match system.is_web() {
+                let other = match system.is_web() || system.is_windows() {
                     true => String::new(),
                     false => format!(
                         ". If you have another compiler for {}, name it in the variable CC",

@@ -305,7 +305,8 @@ fn main() {
 }
 
 /// While one task waits for a line, the others go on. Each line goes to one of those that wait, in
-/// their order, and one that is cancelled takes none away.
+/// their order, and one that is cancelled takes none away. With several cores, the next task could
+/// ask or print first, so there is some time between them.
 #[test]
 fn tasks_that_wait_for_lines() {
     let tool = Tool::new(
@@ -328,7 +329,10 @@ fn tick() {
 fn main() {
     scope {
         let first = spawn read("first")
-        for name in ["second", "third", "fourth"] { spawn read(name) }
+        for name in ["second", "third", "fourth"] {
+            spawn read(name)
+            sleep(Duration.milliseconds(50))
+        }
         spawn tick()
         sleep(Duration.milliseconds(100))
         first.cancel()
@@ -339,7 +343,14 @@ fn main() {
 }
 "#,
     );
-    let typed = [Pause(400), Text(b"a\nb\nc\nd\n")];
+    let typed = [
+        Pause(800),
+        Text(b"a\n"),
+        Pause(50),
+        Text(b"b\n"),
+        Pause(50),
+        Text(b"c\nd\n"),
+    ];
     let wanted = "tick 0\ntick 1\ntick 2\ncancelled\nsecond: a\nthird: b\nfourth: c\nlast\n";
     assert_eq!(tool.run(&[], &typed), ended(0, wanted, ""));
 }

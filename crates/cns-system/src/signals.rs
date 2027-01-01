@@ -1,10 +1,10 @@
-//! Ctrl-C, and the signal that asks a program to stop.
+//! Ctrl-C, and what else asks a program to stop: a signal on Unix, and on Windows somebody who closes its console.
 //!
-//! Only Unix has a way to wait for these and the network at the same time. Elsewhere, they
-//! end the program at once.
+//! Unix has a way to wait for these and the network at the same time. Windows calls a function instead.
 
 pub use system::{Signals, end_program};
 
+/// What it was, as the system counts.
 pub type Number = i32;
 
 #[cfg(unix)]
@@ -30,8 +30,12 @@ mod system {
     impl Signals {
         pub const COUNT: usize = 2;
 
-        /// Uses the tokens from `first` on.
-        pub fn new(registry: &Registry, first: usize) -> io::Result<Signals> {
+        /// Uses the tokens from `first` on. So nobody has to be told.
+        pub fn new(
+            registry: &Registry,
+            first: usize,
+            _tell: impl Fn(Number) + Send + 'static,
+        ) -> io::Result<Signals> {
             let stream = |at: usize| {
                 let (read, write) = UnixStream::pair()?;
                 read.set_nonblocking(true)?;
@@ -63,7 +67,7 @@ mod system {
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
 mod system {
     use std::io;
 
@@ -71,12 +75,19 @@ mod system {
 
     use super::Number;
 
+    /// Nothing arrives by a token.
     pub struct Signals;
 
     impl Signals {
         pub const COUNT: usize = 0;
 
-        pub fn new(_: &Registry, _: usize) -> io::Result<Signals> {
+        /// From now on, calls `tell` each time. That is in another thread.
+        pub fn new(
+            _: &Registry,
+            _: usize,
+            tell: impl Fn(Number) + Send + 'static,
+        ) -> io::Result<Signals> {
+            cns_windows::when_asked_to_end(move |how| tell(how as Number))?;
             Ok(Signals)
         }
 
@@ -85,5 +96,8 @@ mod system {
         }
     }
 
-    pub fn end_program(_: Number) {}
+    /// Does what Windows does if nobody listens.
+    pub fn end_program(_: Number) {
+        std::process::exit(cns_windows::ENDED_FROM_OUTSIDE);
+    }
 }

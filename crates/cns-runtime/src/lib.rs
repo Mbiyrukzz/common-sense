@@ -48,7 +48,7 @@ use std::hash::{BuildHasher, RandomState};
 use std::io;
 use std::mem::ManuallyDrop;
 use std::panic::resume_unwind;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", windows)))]
 use std::process::exit;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{LazyLock, OnceLock};
@@ -295,6 +295,17 @@ fn report(kind: &TrapKind, lines: Vec<String>) {
     }
     say(&report);
     bare::show(&report);
+}
+
+/// Ends the program in the way of C, so that is also written which C has not written yet. On other systems, the function of Rust
+/// does that too.
+#[cfg(windows)]
+fn exit(code: c_int) -> ! {
+    unsafe extern "C" {
+        #[link_name = "exit"]
+        safe fn exit_as_in_c(code: c_int) -> !;
+    }
+    exit_as_in_c(code)
 }
 
 /// Ends the program. The responses that it has already given still go out.

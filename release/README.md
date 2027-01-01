@@ -62,6 +62,7 @@ cns build --native --for linux-arm64
 | `linux-arm64` | the same with an ARM processor with 64 bits, such as a Raspberry Pi |
 | `macos-arm64` | macOS from version 11 on, with a processor by Apple |
 | `android-arm64` | Android from version 10 on. With `[app]` in `common.toml`, this makes an [app](https://github.com/Mbiyrukzz/common-sense/blob/HEAD/docs/language.md#apps-on-android) that one can install, and otherwise a program for `adb` |
+| `windows-x86_64` | Windows from version 10 on, with a processor by Intel or AMD. This makes a program for the console |
 | `web` | browsers since 2018, also on a phone. This makes a page, which nobody has to install. It can have a [window](https://github.com/Mbiyrukzz/common-sense/blob/HEAD/docs/language.md#windows-in-a-browser) with a game |
 
 This needs [Zig](https://ziglang.org/download) 0.17.1 as the C compiler, and one more archive in the same folder as `cns`:

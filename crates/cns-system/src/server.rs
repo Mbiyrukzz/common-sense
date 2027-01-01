@@ -50,6 +50,8 @@ pub enum Order {
     HasRoom,
     /// Somebody wants the program to stop.
     Stop,
+    /// The same for the first thread, if this does not come by a token.
+    Signal(signals::Number),
 }
 
 /// When an idle connection has taken too long, and its token.
@@ -315,7 +317,11 @@ impl Thread {
         events: ToProgram,
     ) -> io::Result<Thread> {
         let signals = match number {
-            0 => Some(Signals::new(poll.registry(), SIGNALS)?),
+            0 => {
+                let caller = together.callers[0].clone();
+                let tell = move |signal| caller.order(Order::Signal(signal));
+                Some(Signals::new(poll.registry(), SIGNALS, tell)?)
+            }
             _ => None,
         };
         Ok(Thread {
@@ -450,6 +456,7 @@ impl Thread {
                 }
                 Order::HasRoom => self.retry = None,
                 Order::Stop => self.stop(),
+                Order::Signal(signal) => self.signal(signal),
             }
         }
     }

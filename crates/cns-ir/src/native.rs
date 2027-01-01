@@ -418,7 +418,10 @@ fn start_main(all: &All, func: FuncId, limits: NativeLimits, uses: &Uses) -> Str
     };
     line!(out, "int main({params}) {{");
     if has_system {
+        // Otherwise, it would end the program to write to somebody who is gone. Windows has nothing like that.
+        line!(out, "#ifdef SIGPIPE");
         line!(out, "    signal(SIGPIPE, SIG_IGN);");
+        line!(out, "#endif");
         line!(out, "    cns_know_arguments(count, args);");
     }
     line!(out, "#ifdef CNS_WATCH");

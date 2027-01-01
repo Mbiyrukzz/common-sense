@@ -36,12 +36,16 @@ pub extern "C-unwind" fn cns_simulate_input() {
 /// What comes after the name of the program, if `main` has said it.
 static ARGUMENTS: OnceLock<Vec<String>> = OnceLock::new();
 
-/// Takes what `main` was given. Rust finds that by itself on some systems, but not on Android.
+/// Takes what `main` was given. Rust finds that by itself on some systems, but not on Android. On Windows, it has to do that, as `main`
+/// gets everything in an older form there, without most letters.
 ///
 /// # Safety
 /// There have to be this many texts, each with a zero at its end.
 #[unsafe(no_mangle)]
 pub unsafe extern "C-unwind" fn cns_know_arguments(count: c_int, args: *const *const c_char) {
+    if cfg!(windows) {
+        return;
+    }
     let all = 1..usize::try_from(count).unwrap_or(0);
     // SAFETY: the caller promises this.
     let all = all.map(|i| unsafe { CStr::from_ptr(args.add(i).read()) });

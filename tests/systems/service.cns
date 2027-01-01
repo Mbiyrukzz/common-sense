@@ -1,0 +1,13 @@
+// A service that only ends when somebody asks it to, see `close.c`.
+import std/http
+
+struct Greeter: http.Service {
+    text: String
+
+    fn answer(self, request: http.Request) -> http.Response { return http.text(200, self.text) }
+}
+
+fn main() {
+    let _ = http.serve(18_082, Greeter { text: "hello" })
+    print("nobody waits any more")
+}

@@ -110,17 +110,21 @@ jobs:
 
   # Starts programs for other systems, which were made on Linux with a processor by Intel or AMD, from what is in its archive.
   programs:
-    name: Programs for ${{ matrix.system }}
+    name: Programs for ${{ matrix.system.name }}
     needs: build
     # Also if the build for macOS has failed, which nobody has tried yet.
     if: ${{ !cancelled() }}
-    runs-on: ${{ matrix.system == 'macos-arm64' && 'macos-15' || 'ubuntu-22.04-arm' }}
+    runs-on: ${{ matrix.system.computer }}
     timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
-        # As above.
-        system: ${{ fromJSON(github.ref_type == 'tag' && '["linux-arm64"]' || '["linux-arm64", "macos-arm64"]') }}
+        # As above. A tag needs all of these to pass.
+        system: >-
+          ${{ fromJSON(github.ref_type == 'tag' &&
+          '[{"name": "linux-arm64", "computer": "ubuntu-22.04-arm"}]' ||
+          '[{"name": "linux-arm64", "computer": "ubuntu-22.04-arm"}, {"name": "macos-arm64", "computer": "macos-15"},
+            {"name": "windows-x86_64", "computer": "windows-2025"}]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -130,7 +134,7 @@ jobs:
           name: programs
           path: programs
       - name: Start them
-        run: release/try.sh programs ${{ matrix.system }}
+        run: release/try.sh programs ${{ matrix.system.name }}
 
   extension:
     name: Extension for VS Code

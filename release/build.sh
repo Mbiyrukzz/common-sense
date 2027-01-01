@@ -69,14 +69,18 @@ unpack=$(echo "$told" | sed -n 's/.*`\(tar [^`]*\)`.*/\1/p')
 # Its key is only for this.
 (cd examples/blocks && XDG_CONFIG_HOME="$try" "$cns" build --native --for android-arm64 -o "$try/blocks.apk")
 
-# The same for each other system: one program with a database in it, and one that uses the network.
-for program in examples/library.cns tests/systems/network.cns; do
+# The same for each other system: one program with a database in it, one that uses the network, and one that stops tasks.
+for program in examples/library.cns tests/systems/network.cns tests/systems/tasks.cns; do
     program_name=$(basename "$program" .cns)
-    "$cns" run "$program" > "$programs/$program_name.txt"
+    "$cns" run "$program" > "$programs/$program_name.txt" 2> /dev/null
     for other in $(sed -n 's/^ *name: "\(.*\)",$/\1/p' crates/cns-library/src/lib.rs); do
-        [ "$other" != web ] || continue
+        case "$other" in
+            web) continue ;;
+            windows-*) end=.exe ;;
+            *) end= ;;
+        esac
         mkdir -p "$programs/$other"
-        "$cns" build --native --for "$other" "$program" -o "$programs/$other/$program_name"
+        "$cns" build --native --for "$other" "$program" -o "$programs/$other/$program_name$end"
     done
 done
 sh release/try.sh "$programs" "$system"

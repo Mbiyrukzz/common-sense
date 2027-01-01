@@ -6,6 +6,8 @@
 
 #[allow(dead_code)]
 mod common;
+#[path = "common/dll.rs"]
+mod dll;
 
 use std::io::Write;
 use std::os::unix::fs::{PermissionsExt, symlink};
@@ -139,12 +141,13 @@ echo "$*" >> LOG
 case "$*" in
     *--version*) : > a.o ;;
     *-android.*) grep -q '^crt_dir=/.*/cns/systems/android/lib$' "$ZIG_LIBC" || exit 1 ;;
+    *-windows.*) [ "$SOURCE_DATE_EPOCH" = 0 ] || case "$*" in *" -c "*) ;; *) exit 1 ;; esac ;;
 esac
 shift
 for arg; do
     shift
     case $arg in
-        -mcpu=*|-lunwind|-target|*-linux-gnu.*|*-macos.*|*-linux-android.*) ;;
+        -mcpu=*|-lunwind|-target|*-linux-gnu.*|*-macos.*|*-linux-android.*|*-windows.*) ;;
         -dynamic|*/systems/android/lib*) ;;
         -Wl,-dead_strip*|-F*|-framework|CoreFoundation|Security) ;;
         *) set -- "$@" "$arg" ;;
@@ -244,9 +247,13 @@ fn zig_makes_programs_for_each_system() {
     let other = unpacked.dir.join("a.o");
     std::fs::write(&other, "of somebody").unwrap();
     for system in computers() {
+        let name = match system.is_windows() {
+            true => "hello.exe",
+            false => "hello",
+        };
         let args = ["build", "--native", "--for", system.name, "hello.cns"];
-        assert_eq!(unpacked.cns(&args, None), wrote("hello"));
-        assert_eq!(unpacked.run("hello"), "hello\n");
+        assert_eq!(unpacked.cns(&args, None), wrote(name));
+        assert_eq!(unpacked.run(name), "hello\n");
         let said = unpacked.said();
         let start = format!("cc -mcpu=baseline -target {} ", system.zig);
         assert!(said.iter().all(|line| line.starts_with(&start)), "{said:?}");
@@ -258,6 +265,8 @@ fn zig_makes_programs_for_each_system() {
                 " -Wl,-z,max-page-size=16384 ",
                 "/lib/libunwind.a ",
             ],
+            // Without `-s`, there would be another file with what a debugger wants to know.
+            "windows-x86_64" => &[" -Wl,--gc-sections ", " -s ", " -lunwind"],
             _ => &[" -Wl,--gc-sections ", " -lunwind"],
         };
         for option in options {
@@ -265,7 +274,7 @@ fn zig_makes_programs_for_each_system() {
         }
         // Nothing that was compiled for one system is taken for another.
         assert_eq!(compiled(&said), 4, "{said:?}");
-        assert_eq!(unpacked.cns(&args, None), wrote("hello"));
+        assert_eq!(unpacked.cns(&args, None), wrote(name));
         assert_eq!(compiled(&unpacked.said()), 0);
     }
     assert_eq!(std::fs::read_to_string(other).unwrap(), "of somebody");
@@ -514,6 +523,84 @@ fn libraries_for_macos_have_other_names() {
         says,
         "Help: take it from a computer with macos-arm64",
     );
+}
+
+/// Windows looks for a library next to the program, by the name that is in there. The files can have others, and capital letters.
+#[test]
+fn libraries_for_windows_go_with_the_program() {
+    let unpacked = Unpacked::new("windows");
+    unpacked.put_all();
+    // Nothing here could link these.
+    unpacked.put_writer("echo");
+    let libs = unpacked.dir.join("libs");
+    std::fs::create_dir(&libs).unwrap();
+    std::fs::create_dir(unpacked.dir.join("out")).unwrap();
+    let put = |file: &str, processor: u16, name: &str, needs: &[&str]| {
+        std::fs::write(libs.join(file), dll::library(processor, name, needs)).unwrap();
+    };
+    let without = ["--for", "windows-x86_64", "number.cns"];
+    let says = "it is not known where the library `number` for windows-x86_64 is";
+    let help = "Help: whoever makes this library may have one for Windows too, mostly in a folder with the name `x64`";
+    let where_to = format!("{help}; name that, as in `--libraries sdl/x64`");
+    unpacked.rejects(&without, says, &where_to);
+
+    let args = [&without[..], &["--libraries", "libs"]].concat();
+    std::fs::write(libs.join("libnumber.so"), "").unwrap();
+    let names = "Help: its name can also have a version in it, as in `libnumber-1.dll`; if it has another one there, a copy can be \
+                 called `number.dll`";
+    unpacked.rejects(&args, "there is no library `number` in libs", names);
+    let (intel, arm) = (0x8664, 0xaa64);
+    put("libnumber-10.dll", arm, "libnumber-10.dll", &[]);
+    let says = "`libs/libnumber-10.dll` is for Windows with a processor for ARM, and not for windows-x86_64";
+    unpacked.rejects(&args, says, help);
+
+    put(
+        "Number.dll",
+        intel,
+        "number-7.dll",
+        &["KERNEL32.dll", "deep.dll", "missing.dll"],
+    );
+    put("DEEP.dll", intel, "deep.dll", &["number-7.dll"]);
+    let builds = |out: &str| {
+        let args = [&["build", "--native"], &args[..], &["-o", out]].concat();
+        let (code, said, err) = unpacked.cns(&args, None);
+        assert_eq!((code, err.as_str()), (0, ""));
+        let link = unpacked.said().pop().unwrap();
+        assert!(link.contains(" libs/Number.dll "), "{link}");
+        said
+    };
+    let all = "wrote out/a.exe\nwrote out/number-7.dll\nwrote out/deep.dll\n";
+    for _ in 0..2 {
+        assert_eq!(builds("out/a.exe"), all);
+    }
+    for (file, name) in [("Number.dll", "number-7.dll"), ("DEEP.dll", "deep.dll")] {
+        let read = |path: PathBuf| std::fs::read(path).unwrap();
+        assert_eq!(
+            read(libs.join(file)),
+            read(unpacked.dir.join("out").join(name))
+        );
+    }
+    // A program next to the libraries needs no copy of what has its own name there.
+    std::fs::rename(libs.join("DEEP.dll"), libs.join("deep.dll")).unwrap();
+    assert_eq!(
+        builds("libs/a.exe"),
+        "wrote libs/a.exe\nwrote libs/number-7.dll\n"
+    );
+
+    // Every Windows has these, and no other system.
+    let calls = "extern \"kernel32\" {\n    fn GetTickCount() -> UInt32\n}\n\nfn main() { print(\"${unsafe { GetTickCount() }}\") }\n";
+    std::fs::write(unpacked.dir.join("ticks.cns"), calls).unwrap();
+    let args = ["build", "--native", "--for", "windows-x86_64", "ticks.cns"];
+    assert_eq!(unpacked.cns(&args, None), wrote("ticks.exe"));
+    assert!(unpacked.said().pop().unwrap().contains(" -lkernel32 "));
+    let says = "it is not known where the library `kernel32` for linux-arm64 is";
+    let help = "Help: take it from a computer with linux-arm64";
+    unpacked.rejects(&["--for", "linux-arm64", "ticks.cns"], says, help);
+
+    // No other compiler was tried.
+    let hello = ["--native", "--for", "windows-x86_64", "hello.cns"];
+    let says = "a program for Windows needs Zig, and `CC` names `cc`; leave out `CC`\n";
+    unpacked.fails(&hello, Some("cc"), says);
 }
 
 /// The start of a library for Linux or Android, and the note that only Android has.
@@ -814,7 +901,7 @@ fn what_can_be_missing_or_wrong() {
     let hello = ["--native", "--for", other.name, "hello.cns"];
 
     let args = ["--native", "--for", "linux-riscv64", "hello.cns"];
-    let says = "programs cannot be made for `linux-riscv64`, only for one of these: linux-x86_64, linux-arm64, macos-arm64, android-arm64, web";
+    let says = "programs cannot be made for `linux-riscv64`, only for one of these: linux-x86_64, linux-arm64, macos-arm64, android-arm64, windows-x86_64, web";
     unpacked.fails(&args, None, says);
     let args = ["--for", other.name, "hello.cns"];
     unpacked.fails(&args, None, "--for is for --native");

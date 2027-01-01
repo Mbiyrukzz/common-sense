@@ -59,6 +59,14 @@ struct Ended {
     err: String,
 }
 
+/// What asks a program to stop, besides Ctrl-C. On Windows, this is the same.
+fn asks_to_stop() -> &'static str {
+    match start::is_for_windows() {
+        true => "-INT",
+        false => "-TERM",
+    }
+}
+
 impl Server {
     /// Starts a program in which `PORT` stands for a port, and waits until it listens.
     fn start(name: &str, source: &str) -> Server {
@@ -103,6 +111,10 @@ impl Server {
 
     fn signal(&self, name: &str) {
         let id = self.child.id().to_string();
+        let name = match name {
+            "-TERM" => asks_to_stop(),
+            other => other,
+        };
         let status = Command::new("kill").args([name, &id]).status();
         assert!(status.unwrap().success());
     }
@@ -961,27 +973,39 @@ fn most_connections() -> usize {
     let text = String::from_utf8(output.stdout).unwrap();
     // Some are for files, and for the other tests.
     let most = text.trim().parse().unwrap_or(usize::MAX);
-    most.saturating_sub(300).min(10_000)
+    // In Wine, each request takes longer with every connection that is open.
+    let enough = if start::is_for_windows() {
+        1_000
+    } else {
+        10_000
+    };
+    most.saturating_sub(300).min(enough)
 }
 
 #[test]
 fn ten_thousand_connections() {
     let most = most_connections();
     let server = Server::start("many", &shop(30_000));
-    let mut idle: Vec<TcpStream> = (0..most - 50).map(|_| server.connect()).collect();
-    // Some have been used before, and some are in the middle of a request.
-    for (i, stream) in idle.iter_mut().enumerate() {
-        match i % 10 {
-            0 => stream
-                .write_all(b"GET /fast HTTP/1.1\r\nhost: a\r\n\r\n")
-                .unwrap(),
-            1 => stream.write_all(b"GET /fast HTTP/1.1\r\nhost: ").unwrap(),
-            _ => {}
+    let idle: Vec<TcpStream> = (0..most - 50).map(|_| server.connect()).collect();
+    let (whole, start, end) = (
+        "GET /fast HTTP/1.1\r\nhost: a\r\n\r\n",
+        "GET /fast HTTP/1.1\r\nhost: ",
+        "a\r\n\r\n",
+    );
+    let send = |first: usize, text: &str| {
+        let streams = idle.iter().skip(first).step_by(10);
+        streams.for_each(|mut stream| stream.write_all(text.as_bytes()).unwrap());
+    };
+    let check = |step: usize| {
+        for stream in idle.iter().step_by(step) {
+            let answer = Answers::new(stream).next(false).unwrap();
+            assert_eq!((answer.status, answer.body.as_str()), (200, "fast"));
         }
-    }
-    for stream in idle.iter().step_by(10) {
-        assert_eq!(Answers::new(stream).next(false).unwrap().body, "fast");
-    }
+    };
+    // Some have been used before, and some are in the middle of a request.
+    send(0, whole);
+    check(10);
+    send(1, start);
     let start = Instant::now();
     for _ in 0..300 {
         assert_eq!(get(&server, "/fast").body, "fast");
@@ -991,17 +1015,12 @@ fn ten_thousand_connections() {
         "{:?}",
         start.elapsed()
     );
-    for (i, mut stream) in idle.iter().enumerate() {
-        let rest = if i % 10 == 1 {
-            "a\r\n\r\n"
-        } else {
-            "GET /fast HTTP/1.1\r\nhost: a\r\n\r\n"
-        };
-        stream.write_all(rest.as_bytes()).unwrap();
-    }
-    for stream in &idle {
-        assert_eq!(Answers::new(stream).next(false).unwrap().body, "fast");
-    }
+    // These come first, as a server only waits 10 seconds for a whole request.
+    send(1, end);
+    (0..10)
+        .filter(|first| *first != 1)
+        .for_each(|first| send(first, whole));
+    check(1);
     if most == 10_000 {
         // Whoever was idle for the longest time has to go if there are too many.
         let more: Vec<TcpStream> = (0..100).map(|_| server.connect()).collect();
@@ -1130,6 +1149,7 @@ fn a_signal_right_after_the_start_is_noticed() {
     let command = r#"exec 3>&1
         { "$0" "$@" 2>&1 >&3 & echo $!; wait $!; echo "ended $?"; } |
         { read id; read line; kill -TERM $id; cat; }"#;
+    let command = &command.replace("-TERM", asks_to_stop());
     let try_often = |thread: usize| {
         let port = free_port().to_string();
         let source = shop(30_000).replace("PORT", &port);
@@ -1201,7 +1221,12 @@ fn a_second_signal_ends_the_program_at_once() {
         assert!(line.starts_with("Finishing"), "{line}");
         let start = Instant::now();
         server.signal(name);
-        assert_eq!(server.end().status.signal(), Some(number));
+        let status = server.end().status;
+        match start::is_for_windows() {
+            // The last byte of what Windows has for that. No more arrives here.
+            true => assert_eq!(status.code(), Some(0x3a)),
+            false => assert_eq!(status.signal(), Some(number)),
+        }
         assert!(start.elapsed() < Duration::from_secs(1));
     }
 }
@@ -1254,15 +1279,19 @@ fn order(port: u16, id: &str, item: &str, count: i64) -> std::io::Result<u16> {
     let body = format!(r#"{{"id": "{id}", "item": "{item}", "count": {count}}}"#);
     let length = body.len();
     let mut stream = TcpStream::connect(("127.0.0.1", port))?;
-    // Nothing here takes that long, unless it hangs.
-    stream.set_read_timeout(Some(Duration::from_secs(20)))?;
+    // Nothing here takes that long, unless it hangs. If a program is killed while a connection arrives, Wine keeps that open.
+    let is_wine = start::is_for_windows();
+    let most = if is_wine { 1 } else { 20 };
+    stream.set_read_timeout(Some(Duration::from_secs(most)))?;
     write!(
         stream,
         "POST /orders HTTP/1.1\r\nhost: a\r\nconnection: close\r\ncontent-length: {length}\r\n\r\n{body}"
     )?;
     let mut answer = String::new();
     match stream.read_to_string(&mut answer) {
-        Err(error) if error.kind() == ErrorKind::WouldBlock => panic!("no answer for {id}"),
+        Err(error) if error.kind() == ErrorKind::WouldBlock && !is_wine => {
+            panic!("no answer for {id}")
+        }
         result => result?,
     };
     let status = answer.strip_prefix("HTTP/1.1 ").and_then(|it| it.get(..3));

@@ -29,9 +29,10 @@ fn here() -> String {
 
 /// The library of a project for this system, such as `cns/libisland.linux-x86_64.so`.
 fn library(name: &str, system: &str) -> String {
-    let end = match system.starts_with("macos-") {
-        true => "dylib",
-        false => "so",
+    let end = match system.split('-').next() {
+        Some("macos") => "dylib",
+        Some("windows") => "dll",
+        _ => "so",
     };
     format!("{FOLDER}/lib{name}.{system}.{end}")
 }

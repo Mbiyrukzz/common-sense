@@ -154,6 +154,7 @@ version = "0.1.1"
 dependencies = [
  "aws-lc-rs",
  "cns-vm",
+ "cns-windows",
  "mio",
  "rusqlite",
  "rustls",
@@ -168,6 +169,13 @@ version = "0.1.1"
 dependencies = [
  "cns-bytecode",
  "libm",
+]
+
+[[package]]
+name = "cns-windows"
+version = "0.1.1"
+dependencies = [
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

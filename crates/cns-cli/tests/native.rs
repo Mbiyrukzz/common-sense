@@ -18,7 +18,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use cns_bytecode::{Kind, Native};
-use native::{CACHE, Checked, build_watched, check, cns, in_parallel, scratch, text};
+use native::{CACHE, Checked, build_watched, check, cns, in_parallel, scratch, systems, text};
 use programs::random_program;
 
 /// All test programs and examples, by the file they start with. With `CNS_ONLY`, those whose path contains
@@ -681,7 +681,8 @@ fn the_clock_is_that_of_the_computer() {
     assert_eq!(same, "true");
 }
 
-/// Programs get environment variables as they are, whatever is in them.
+/// Programs get environment variables as they are, whatever is in them. On Windows, one has room for 32,767 letters, and nobody can
+/// give a program something that is no text.
 #[test]
 fn variables_and_arguments_arrive_as_they_were() {
     let dir = scratch("variables");
@@ -700,9 +701,12 @@ fn main() {
     let built = cns(&["build", "--native", program, "-o", native]);
     assert!(built.status.success(), "{}", text(&built.stderr));
     let value = "postgres://me:p=ss w\u{f6}rd\n@localhost/\u{1f389}";
-    let long = "x".repeat(100_000);
-    let (size, all) = (value.chars().count(), format!("A_LONG_ONE 100000 {long}"));
-    let args = "<a b>\n<>\n<--seed>\n<\u{1f389}>\n<a\u{fffd}>\n<*>\n";
+    let is_windows = systems::is_windows();
+    let most = if is_windows { 32_000 } else { 100_000 };
+    let long = "x".repeat(most);
+    let (size, all) = (value.chars().count(), format!("A_LONG_ONE {most} {long}"));
+    let no_text = if is_windows { "" } else { "<a\u{fffd}>\n" };
+    let args = format!("<a b>\n<>\n<--seed>\n<\u{1f389}>\n<*>\n{no_text}");
     let wanted = format!(
         "A_TEXT {size} {value}\nAN_EMPTY_ONE 0 \n{all}\nNO_TEXT none\nNOT_THERE none\n{args}"
     );
@@ -711,11 +715,13 @@ fn main() {
     let mut simulated = Command::new(env!("CARGO_BIN_EXE_cns"));
     simulated.args(["run", "--seed", "1", program, "--"]);
     for mut command in [in_vm, simulated, Command::new(native)] {
-        command.args(["a b", "", "--seed", "\u{1f389}"]);
-        command.arg(std::ffi::OsStr::from_bytes(b"a\xff")).arg("*");
+        command.args(["a b", "", "--seed", "\u{1f389}", "*"]);
         command.env("A_TEXT", value).env("AN_EMPTY_ONE", "");
         command.env("A_LONG_ONE", &long).env_remove("NOT_THERE");
-        command.env("NO_TEXT", std::ffi::OsStr::from_bytes(b"a\xff"));
+        if !is_windows {
+            let no_text = std::ffi::OsStr::from_bytes(b"a\xff");
+            command.arg(no_text).env("NO_TEXT", no_text);
+        }
         let output = command.output().unwrap();
         assert_eq!(text(&output.stdout), wanted, "{command:?}");
     }

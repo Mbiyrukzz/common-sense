@@ -69,7 +69,8 @@ a rejected module instead of undefined behaviour.
 
 **`unsafe` only where C and Rust meet.** For a long time there was none at all, and measurements were to be the only
 reason to change that. [Native programs](native.md#what-i-measured) are that reason: they calculate 12 to 28 times as fast, and
-cannot call the library in Rust without it. It is allowed in `cns-runtime` alone.
+cannot call the library in Rust without it. It is allowed in `cns-runtime`, and in `cns-windows` for functions that only Windows
+has. Those are so few that nobody could measure them, but there is no other way to hear of Ctrl-C there.
 
 **Enums move only if something inside does.** A status or an `Option<Int>` would be
 tedious to use if every read took it away.

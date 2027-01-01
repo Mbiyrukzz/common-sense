@@ -1,5 +1,7 @@
 //! Finds out for which system a library is. Its name does not say so: `libSDL3.so.0` has the same one everywhere.
 
+use crate::dll;
+
 /// What a file for Linux starts with, and also one for Android.
 const START: &[u8] = b"\x7fELF";
 
@@ -43,6 +45,18 @@ fn parts(file: &[u8]) -> Vec<&[u8]> {
     (0..count).map_while(part).collect()
 }
 
+/// What is compiled for Windows starts with the number of the processor. Two bytes can also be the start of something else, but
+/// nothing else is in such an archive. If there only is a name of a DLL, its number comes after these.
+const START_OF_NAME: [u8; 4] = [0, 0, 0xff, 0xff];
+
+fn system_of_compiled(file: &[u8]) -> Option<&'static str> {
+    let processor = match file.strip_prefix(&START_OF_NAME) {
+        Some(rest) => number(rest, 2, 2)?,
+        None => number(file, 0, 2)?,
+    };
+    (processor == dll::INTEL).then_some("windows-x86_64")
+}
+
 fn system_of_part(file: &[u8]) -> Option<&'static str> {
     match file.strip_prefix(ARCHIVE) {
         Some(files) => system_of_archive(files),
@@ -61,7 +75,9 @@ fn system_of_archive(mut rest: &[u8]) -> Option<&'static str> {
         let name = about
             .strip_prefix(b"#1/")
             .map_or(Some(0), |rest| number(&rest[..13]));
-        if let Some(system) = system_of_one(file.get(name?..)?) {
+        let file_itself = file.get(name?..)?;
+        if let Some(system) = system_of_one(file_itself).or_else(|| system_of_compiled(file_itself))
+        {
             return Some(system);
         }
         // Each starts at an even place.
@@ -72,6 +88,13 @@ fn system_of_archive(mut rest: &[u8]) -> Option<&'static str> {
 fn system_of_one(file: &[u8]) -> Option<&'static str> {
     if file.starts_with(START_OF_APPLE) {
         return system_of_apple(file);
+    }
+    if file.starts_with(dll::START) {
+        return Some(match dll::processor(file)? {
+            dll::INTEL => "windows-x86_64",
+            0xaa64 => "Windows with a processor for ARM",
+            _ => "a system of 32 bits",
+        });
     }
     if !file.starts_with(START) {
         return None;
@@ -165,7 +188,7 @@ fn needs(file: &[u8]) -> Option<Vec<&[u8]>> {
 }
 
 /// A number of several bytes, of which the smallest comes first.
-fn number(file: &[u8], at: usize, bytes: usize) -> Option<usize> {
+pub fn number(file: &[u8], at: usize, bytes: usize) -> Option<usize> {
     let bytes = file.get(at..at.checked_add(bytes)?)?.iter().rev();
     Some(bytes.fold(0, |all, byte| all << 8 | usize::from(*byte)))
 }
@@ -360,6 +383,39 @@ mod tests {
         // Its archives have the names in the files.
         let named = [b"a_long_name.o\0\0\0\0\0\0\0", &mac[..]].concat();
         assert_eq!(what(&archive(&[("#1/20", &named)])), Some("macos-arm64"));
+    }
+
+    #[test]
+    fn one_for_windows_says_its_processor() {
+        use crate::dll::library;
+        let intel = library(0x8664, "a.dll", &["b.dll"]);
+        assert_eq!(what(&intel), Some("windows-x86_64"));
+        let arm = Some("Windows with a processor for ARM");
+        assert_eq!(what(&library(0xaa64, "a.dll", &[])), arm);
+        assert_eq!(
+            what(&library(0x14c, "a.dll", &[])),
+            Some("a system of 32 bits")
+        );
+        assert_eq!(what(b"MZ, as in the name of somebody"), None);
+
+        // What is compiled has no such start, and a list of names in front of it. There can also only be the name of a DLL.
+        let compiled = [&[0x64, 0x86, 3, 0][..], &[0; 40]].concat();
+        let named = [
+            &START_OF_NAME,
+            &[0, 0, 0x64, 0x86][..],
+            b"\0\0\0\0puts\0a.dll\0",
+        ]
+        .concat();
+        for file in [compiled, named] {
+            let library = archive(&[
+                ("/", b"\0\0\0\x01\0\0\0\x64"),
+                ("//", b"a_long_name.o/\n"),
+                ("a.o/", &file),
+            ]);
+            assert_eq!(what(&library), Some("windows-x86_64"));
+        }
+        let other = archive(&[("a.o/", &[0x4c, 0x01, 3, 0])]);
+        assert_eq!(what(&other), None);
     }
 
     /// Whatever is wrong with a file, there is an answer.

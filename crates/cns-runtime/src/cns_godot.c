@@ -7,8 +7,16 @@
 #define _GNU_SOURCE
 #include "cns_godot.h"
 
-#include <pthread.h>
 #include <unistd.h>
+#ifdef _WIN32
+/* The header that has this also has types with the names from below. */
+__declspec(dllimport) void GetCurrentThreadStackLimits(uintptr_t *end, uintptr_t *start);
+/* Without this, others could call everything that is in the library. */
+#define SHOWN __declspec(dllexport)
+#else
+#include <pthread.h>
+#define SHOWN __attribute__((visibility("default")))
+#endif
 
 /* The types of Godot that are used here, by their numbers. */
 enum { BOOL = 1, INT = 2, FLOAT = 3, STRING = 4, VECTOR2 = 5, VECTOR3 = 9, VECTOR4 = 12, STRING_NAME = 21, NODE_PATH = 22 };
@@ -688,8 +696,12 @@ static _Noreturn void leave(int code) {
 
 /* How far down the stack of this thread can grow. */
 static char *end_of_stack(void) {
-#ifdef __APPLE__
+#if defined(__APPLE__)
     return (char *)pthread_get_stackaddr_np(pthread_self()) - pthread_get_stacksize_np(pthread_self());
+#elif defined(_WIN32)
+    uintptr_t end, start;
+    GetCurrentThreadStackLimits(&end, &start);
+    return (char *)end;
 #else
     pthread_attr_t attributes;
     void *end = 0;
@@ -741,7 +753,7 @@ static void close_level(void *data, int level) {
 }
 
 /* The only function that Godot sees in the library. It gives all others that Godot has. */
-__attribute__((visibility("default"))) uint8_t cns_godot(void *(*get)(const char *name), void *mine, start *first);
+SHOWN uint8_t cns_godot(void *(*get)(const char *name), void *mine, start *first);
 
 uint8_t cns_godot(void *(*get)(const char *name), void *mine, start *first) {
     library = mine;

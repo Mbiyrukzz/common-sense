@@ -135,6 +135,11 @@ pub fn arguments() -> Vec<String> {
         .collect()
 }
 
+/// Everything in a page runs in one thread.
+pub fn cores() -> usize {
+    1
+}
+
 pub fn exit(code: i32) -> ! {
     page_end(code)
 }

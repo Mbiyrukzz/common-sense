@@ -1,0 +1,74 @@
+// What a system has to get right about tasks: they are stopped anywhere, calls go deep in many of them at once, and a request that
+// fails ends only itself. What this prints is always the same, but what happens before that is not.
+import std/http
+
+// Each call has some memory of its own. A task gets it while the calls go deeper, and gives it back later.
+fn deep(n: Int) -> Int {
+    if n == 0 { return 0 }
+    let own: Array<Int, 32> = Array.filled(n)
+    return deep(n - 1) + own[n % 32] - n + 1
+}
+
+fn works(rounds: Int) -> Int {
+    var sum = 0
+    for i in 0..rounds {
+        sum += deep(i % 7 * 150)
+        sleep(Duration.microseconds(i % 3))
+    }
+    return sum
+}
+
+// Whether the task was done in time, which it never is.
+fn is_done(time: Duration) -> Bool {
+    scope {
+        let task = spawn works(1_000_000_000)
+        return match task.wait_at_most(time) { Some(_) => true, None => false }
+    }
+}
+
+struct Divider: http.Service {
+    by: Int
+
+    fn answer(self, request: http.Request) -> http.Response {
+        let number = match request.url.split("/")[1].parse_int() { Some(number) => number, None => 1 }
+        return http.text(200, "${deep(1_000) / number / self.by}")
+    }
+}
+
+fn ask(number: Int) -> String {
+    return match http.get("http://127.0.0.1:18081/${number}") {
+        Ok(response) => "${response.status} ${response.body}"
+        Err(error) => "${error}"
+    }
+}
+
+fn main() {
+    scope {
+        var all: List<Task<Int>> = []
+        for i in 0..200 { all.push(spawn works(20 + i % 5)) }
+        var sum = 0
+        for done in all.wait_all() { sum += done }
+        print("all of them: ${sum}")
+    }
+
+    var done = 0
+    for i in 0..300 { if is_done(Duration.microseconds(i * 20)) { done += 1 } }
+    print("${done} of 300 were done")
+
+    scope {
+        let server = spawn http.serve(18_081, Divider { by: 5 })
+        // It may not be there at once.
+        for _ in 0..200 {
+            if let Ok(_) = http.get("http://127.0.0.1:18081/") { break }
+            sleep(Duration.milliseconds(10))
+        }
+        var all: List<Task<String>> = []
+        for i in 0..40 { all.push(spawn ask(i % 4)) }
+        let answers = all.wait_all()
+        for answer in answers.slice(0, 4) { print(answer) }
+        var failed = 0
+        for answer in answers { if answer == answers[0] { failed += 1 } }
+        print("${failed} of ${answers.len()} have failed")
+        server.cancel()
+    }
+}
