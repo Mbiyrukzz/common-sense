@@ -483,7 +483,8 @@ impl Builder {
         let mut linked = self.link(&objects, &folder, out);
         if linked.is_err() && cache.is_some() {
             // Something may have damaged what was kept, such as a power cut. So this makes all of it
-            // again.
+            // again. The library is the one from before `hide`.
+            write_all(&folder, &self.program, &self.runtime)?;
             if !self.program.limits.has_system {
                 self.hide(&folder, None)?;
             }

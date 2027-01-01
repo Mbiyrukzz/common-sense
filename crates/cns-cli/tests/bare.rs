@@ -533,6 +533,18 @@ fn what_can_go_wrong_when_starting() {
             out.contains("[E0702] Error: there are no libraries without a system"),
             "{out}"
         );
+
+        // The linker tries this twice, and still has to say what is missing.
+        let main = "extern \"lost.c\" { fn look() }\n\nfn main() { unsafe { look() } }\n";
+        let lost = "void nowhere(void);\nvoid look(void) { nowhere(); }\n";
+        std::fs::write(dir.join("src/main.cns"), main).unwrap();
+        std::fs::write(dir.join("src/lost.c"), lost).unwrap();
+        let (code, out) = cns(&dir, &["build", "--native"]);
+        assert_eq!(code, 2);
+        assert!(
+            out.contains("nowhere") && !out.contains("multiple definition"),
+            "{out}"
+        );
     }
 
     std::fs::write(dir.join("src/main.cns"), "fn main() { print(1) }").unwrap();
