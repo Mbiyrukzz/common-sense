@@ -34,7 +34,7 @@ get_emulator() {
 # All test programs, and those that only need a system. The rest is for `--skip`.
 run_tests() {
     cargo test --quiet -p cns-cli --no-fail-fast --test native --test native_tasks --test native_threads -- \
-        every_program random_programs_do_the_same the_clock_is variables_arrive a_program_has_as_much_memory \
+        every_program random_programs_do_the_same the_clock_is variables_and_arguments a_program_has_as_much_memory \
         as_many_tasks a_task_can_call_deep real_time_passes a_program_uses_the_cores "$@" || failed="$failed $system"
     cargo test --quiet -p cns-cli --no-fail-fast --test native_server --test native_client --test native_real_databases ||
         failed="$failed $system"
@@ -48,7 +48,7 @@ for system; do
         export CNS_START CNS_FOR=web
         cargo test --quiet -p cns-cli --no-fail-fast --test native --test native_tasks --test pages -- \
             every_program random_programs_do_the_same the_clock_is a_program_has_as_much_memory \
-            as_many_tasks a_task_can_call_deep real_time_passes without cancelled page arguments too_many newer \
+            as_many_tasks a_task_can_call_deep real_time_passes without cancelled page arguments_come too_many newer \
             javascript ||
             failed="$failed $system"
         continue

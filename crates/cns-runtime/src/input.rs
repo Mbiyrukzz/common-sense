@@ -1,6 +1,9 @@
 //! What a program gets from whoever runs it: environment variables, arguments, and what somebody types. As in `http.rs`, the
 //! function for that says whether the current task has to wait.
 
+use std::ffi::{CStr, c_char, c_int};
+use std::sync::OnceLock;
+
 use cns_vm::text::{MakeList, MakeText};
 
 use crate::clock::is_simulated;
@@ -30,6 +33,23 @@ pub extern "C-unwind" fn cns_simulate_input() {
     }
 }
 
+/// What comes after the name of the program, if `main` has said it.
+static ARGUMENTS: OnceLock<Vec<String>> = OnceLock::new();
+
+/// Takes what `main` was given. Rust finds that by itself on some systems, but not on Android.
+///
+/// # Safety
+/// There have to be this many texts, each with a zero at its end.
+#[unsafe(no_mangle)]
+pub unsafe extern "C-unwind" fn cns_know_arguments(count: c_int, args: *const *const c_char) {
+    let all = 1..usize::try_from(count).unwrap_or(0);
+    // SAFETY: the caller promises this.
+    let all = all.map(|i| unsafe { CStr::from_ptr(args.add(i).read()) });
+    // As in `cns_system::arguments`, the others keep their places if one is no valid text.
+    let all = all.map(|arg| arg.to_string_lossy().into_owned()).collect();
+    let _ = ARGUMENTS.set(all);
+}
+
 for_c! {
     fn cns_get_variable(name: Str, is_none: &mut i64, value: &mut *mut Text) {
         let found = system::variable(name.str());
@@ -38,7 +58,9 @@ for_c! {
     }
 
     fn cns_arguments(lists: *const ListKind,) -> *mut List {
-        or_stop(NewList(lists).list(system::arguments().iter()))
+        let all = ARGUMENTS.get().cloned();
+        let all = all.unwrap_or_else(system::arguments);
+        or_stop(NewList(lists).list(all.iter()))
     }
 
     fn cns_read_line(is_none: &mut i64, line: &mut *mut Text) -> bool {

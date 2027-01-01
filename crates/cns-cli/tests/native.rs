@@ -683,7 +683,7 @@ fn the_clock_is_that_of_the_computer() {
 
 /// Programs get environment variables as they are, whatever is in them.
 #[test]
-fn variables_arrive_as_they_were() {
+fn variables_and_arguments_arrive_as_they_were() {
     let dir = scratch("variables");
     let program = dir.join("env.cns");
     let source = r#"
@@ -691,6 +691,7 @@ fn main() {
     for name in ["A_TEXT", "AN_EMPTY_ONE", "A_LONG_ONE", "NO_TEXT", "NOT_THERE"] {
         match Env.get(name) { Some(value) => print("${name} ${value.len()} ${value}"), None => print("${name} none") }
     }
+    for arg in Env.args() { print("<${arg}>") }
 }
 "#;
     std::fs::write(&program, source).unwrap();
@@ -701,13 +702,17 @@ fn main() {
     let value = "postgres://me:p=ss w\u{f6}rd\n@localhost/\u{1f389}";
     let long = "x".repeat(100_000);
     let (size, all) = (value.chars().count(), format!("A_LONG_ONE 100000 {long}"));
-    let wanted =
-        format!("A_TEXT {size} {value}\nAN_EMPTY_ONE 0 \n{all}\nNO_TEXT none\nNOT_THERE none\n");
+    let args = "<a b>\n<>\n<--seed>\n<\u{1f389}>\n<a\u{fffd}>\n<*>\n";
+    let wanted = format!(
+        "A_TEXT {size} {value}\nAN_EMPTY_ONE 0 \n{all}\nNO_TEXT none\nNOT_THERE none\n{args}"
+    );
     let mut in_vm = Command::new(env!("CARGO_BIN_EXE_cns"));
-    in_vm.args(["run", program]);
+    in_vm.args(["run", program, "--"]);
     let mut simulated = Command::new(env!("CARGO_BIN_EXE_cns"));
-    simulated.args(["run", "--seed", "1", program]);
+    simulated.args(["run", "--seed", "1", program, "--"]);
     for mut command in [in_vm, simulated, Command::new(native)] {
+        command.args(["a b", "", "--seed", "\u{1f389}"]);
+        command.arg(std::ffi::OsStr::from_bytes(b"a\xff")).arg("*");
         command.env("A_TEXT", value).env("AN_EMPTY_ONE", "");
         command.env("A_LONG_ONE", &long).env_remove("NOT_THERE");
         command.env("NO_TEXT", std::ffi::OsStr::from_bytes(b"a\xff"));

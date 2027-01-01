@@ -369,9 +369,14 @@ fn start(all: &All, func: FuncId, limits: NativeLimits, uses: &Uses) -> String {
     }
     line!(out, "    cns_finish();");
     line!(out, "}}\n");
-    line!(out, "int main(void) {{");
+    let params = match has_system {
+        true => "int count, char **args",
+        false => "void",
+    };
+    line!(out, "int main({params}) {{");
     if has_system {
         line!(out, "    signal(SIGPIPE, SIG_IGN);");
+        line!(out, "    cns_know_arguments(count, args);");
     }
     line!(out, "#ifdef CNS_WATCH");
     line!(out, "    cns_simulate();");

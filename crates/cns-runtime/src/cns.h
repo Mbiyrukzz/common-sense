@@ -130,6 +130,8 @@ typedef struct {
 } cns_part;
 
 int cns_start(void (*program)(void));
+/* Before that, what `main` was given. */
+void cns_know_arguments(int count, char *const *args);
 /* The same for one in a browser, before its first call and after its last one. */
 void cns_open_page(void);
 _Noreturn void cns_close_page(void);

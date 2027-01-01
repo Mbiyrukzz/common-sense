@@ -14,7 +14,7 @@
 #include <unistd.h>
 
 /* That of the program. */
-int main(void);
+int main(int count, char **args);
 
 /* These are in SDL. They give 0 if something went wrong. */
 const char *SDL_GetAndroidInternalStoragePath(void);
@@ -108,7 +108,7 @@ __attribute__((visibility("default"))) int SDL_main(int count, char **args) {
     if (!folder || chdir(folder)) __android_log_write(ANDROID_LOG_WARN, CNS_APP, "there is no folder for files");
     const char *temporary = SDL_GetAndroidCachePath();
     if (temporary) setenv("TMPDIR", temporary, 1);
-    int code = main();
+    int code = main(0, 0);
     cns_close_outputs();
     /* Android would keep this process, and SDL would find itself in it if somebody starts the app again. */
     _exit(code);
