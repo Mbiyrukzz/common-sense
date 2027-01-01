@@ -1,6 +1,6 @@
 # 3D games and native UI
 
-*Status: approved on 2026-12-31. Nothing of it is built yet. The [steps](#steps) say what comes when.*
+*Status: approved on 2026-12-31. A trial with Godot [works](#what-i-tried), and nothing of it is in `cns` yet. The [steps](#steps) say what comes when.*
 
 A program can open a window today, and draw boxes and letters in it. That is enough for `examples/blocks`. This document is about two things that need much more:
 
@@ -244,13 +244,17 @@ The first three are useful for all programs, and also work in the VM.
 
 ### How Godot and cns get together
 
-**The library.** Godot's interface is made of [functions in C](https://docs.godotengine.org/en/4.8/engine_details/engine_api/gdextension/what_is_gdextension.html). It loads a library, and calls one function in it, which says what else is there. A program for Android is such a library already since [apps](windows-android-tv.md#android) exist, so `cns` knows how to make one.
+**The library.** Godot's interface is made of [functions in C](https://docs.godotengine.org/en/4.8/engine_details/engine_api/gdextension/what_is_gdextension.html). It loads a library, and calls one function in it, which says what else is there. A program for Android is such a library already since [apps](windows-android-tv.md#android) exist, so `cns` knows how to make one. Godot only loads what is in a list of its own, which its editor writes. `cns` writes it too, so the game also starts if nobody has opened the editor yet.
 
 **Its functions.** Godot 4.8 has 1,069 classes with 17,205 functions, and a list of them with all types, which programs can read. `cns` comes with this list, packed into about half a MB, and only turns into C what a program uses. A new version of Godot needs a new list, and no other work.
 
-**Objects.** For cns, a node is a number that Godot gives to one object, and to no other after it. Before each call, `cns` asks Godot whether there is still something with this number. That is what makes calls safe. How much time it takes has to be measured.
+**Objects.** For cns, a node is a number that Godot gives to one object, and to no other after it. Before each call, `cns` asks Godot whether there is still something with this number. That is what makes calls safe, and it takes [7 ns](#what-i-tried).
 
 **Tasks.** Those that a script starts never call Godot, so they run on the other cores, as in every [native program](cores.md). In each picture, Godot calls us once, and what has arrived by then goes to its script. So a script always runs from the beginning to the end, and nobody else is in the middle of anything.
+
+**A call in the middle of another one.** When a script hides its node, Godot can tell the same script at once that it is hidden now, while the first function still runs. Then both would change the same fields. So the second call waits until the first one has ended. Godot can also call scripts from other threads, if somebody turns that on. That is an error, as all scripts run in one.
+
+**A node that removes itself** goes away at the end of the picture, which is `queue_free` in Godot. With `free`, it would be gone while its own function still runs.
 
 **The editor.** Godot loads the library there too, for the names and fields. In the editor, only `new` runs, and no other function of a script.
 
@@ -276,7 +280,21 @@ A program without `std/ui` has none of this in it.
 
 **Vectors.** 1.6 million multiplications of matrices took 1.43 s with an Array for the numbers, 0.46 s with a field for each, and 0.22 s in C. So vectors get fields.
 
-**Not tried yet:** Godot has never loaded a library by `cns`. That is the first step, before anything else is built on it.
+**Godot loads a library by `cns`.** I put one together by hand, with `cns` for the scripts and 400 lines of C around them. A cube turns in Godot 4.8, and its editor knows the new kinds of nodes. Their fields are not in there yet. An error in a script is in Godot's list with the file and the line, and everything else goes on. I tried a wrong List position, functions that call each other without an end, a node that is gone, an error in `new`, and a call from another thread. After each of them, all memory came back.
+
+**The question whether a node is still there takes 7 ns,** so it is in each call. On the same laptop, without a window:
+
+| One call | Without the question | With it |
+|---|---|---|
+| a function in C that does nothing | 2 ns | |
+| `is_processing`, which only looks something up | 6 ns | 12 ns |
+| `rotate_y`, which turns a node | 35 ns | 44 ns |
+| `rotate_y` for 10,000 nodes in turn | 89 ns | 105 ns |
+| `rotate_y` in Godot's own language | | 58 ns, of which the loop takes 20 |
+
+The other way, a call from Godot to a script takes 18 ns more because an error in it must not go any further.
+
+**A new version of the library loads while the editor is open.** I changed it three times, and each time, the new one made all nodes in the editor again. This only works if nothing of the old one is left. At first it stayed, as the runtime had asked the system to free some memory at the end of the thread, and that thread belongs to Godot.
 
 ## Choices
 
@@ -300,7 +318,7 @@ Each is finished with its tests and a part in the language reference before the 
 
 **3D:**
 
-1. **A trial.** Godot loads a library by `cns`, put together by hand. A cube turns, and a wrong List position does not end the editor. *Measured:* one call to Godot, with and without the question whether the object is there. This needs Godot, a download of 63 MB. If this fails, the plan has to change.
+1. **A trial.** *Done.* Godot loads a library by `cns`, put together by hand. A cube turns, and a wrong List position does not end the editor. *Measured:* one call to Godot, [with and without the question](#what-i-tried) whether the object is there.
 2. **Vectors and more for Float,** in the VM and natively. *Test:* random calculations give the same in both, and on each system.
 3. **`[godot]`:** scripts, fields in the editor, errors, `cns run --native`, `cns new --godot`. *Test:* Godot without a window runs a small game, here and on GitHub. An error in each place leaves it running.
 4. **All functions of Godot,** out of its list. *Test:* each one compiles. Those with special types are called, and give the same as in Godot's own language. Calls to objects that are gone are errors.
@@ -326,8 +344,6 @@ Each is finished with its tests and a part in the language reference before the 
 
 ## Not known yet
 
-- How long a call to Godot takes from cns-lang, and whether asking for the object each time is too slow. If so, `cns` could ask once for each picture.
-- Whether Godot can load a new version of a library while the editor is open. It can for C++. Otherwise, the editor has to start again after each change of the scripts, or only the game does.
 - Whether scripts can use other additions such as Terrain3D with checked types, as these are not in Godot's list.
 - How large a program gets with `std/ui`, and how fast it starts.
 - How the island runs on a phone for 100 dollars.
