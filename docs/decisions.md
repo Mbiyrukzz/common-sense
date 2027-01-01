@@ -741,6 +741,20 @@ are lost when one listener ends. Another program could also take the same port w
 **A thread for the network gets 64 connections before the next one gets any,** and there are half as many as cores. One thread is faster with few connections than several, as it does more each time that it wakes. My first version had one for each core, with 16 connections. A service that calculates
 a lot answered 8% fewer requests with that, as these threads took the cores from its tasks without having much to do. A thread could also only get help once it is busy. But then connections would have to move from one to another, and the simple rule does nearly as well.
 
+**What a Float can do comes from our own library, and not from the system.** Each system has a `sin` of its own, and some differ in the last digit. Then the same game would go another way on a phone than on a PC, and a
+test that passes here could fail there. So `sin`, `exp` and the others are the same code everywhere, also in the VM and for constants. Natively, `sin` and `atan2` take as long as those of Linux, `exp` twice as long,
+and `pow` four times, 73 ns instead of 20.
+
+**`sin` and the others are methods, as in `x.sin()`.** So no program loses a name such as `min` or `floor`, and `cns` can list all that a Float can do. Who writes `sin(x)` or `Math.sin(x)` is told how it is written here.
+
+**Vectors are structs in a hidden part of the standard library.** The compiler only knows their names, and which function an operator stands for. So the VM, native programs, JSON and the check for ownership had nothing to
+learn. Natively, they take as long as the same calculation with a variable for each number, and as long as in C. A program that does not use them has nothing of them.
+
+**A program can have a `Vector3` of its own.** Many have one already, and nobody should have to rename it after an update. It counts in its own file, and messages call the built-in one `vectors.Vector3` there.
+
+**`a * b` with two vectors multiplies each number with the one at the same place,** as all other operators do, and as Godot and graphics cards have it. The products that one finds in books are `dot` and `cross`. In a `*`,
+nobody could see which one is meant.
+
 ## Next, in order
 
 The [roadmap](roadmap.md) has the goals and the order. The first step for [native programs](native.md) showed that they

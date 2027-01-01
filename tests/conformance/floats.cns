@@ -1,0 +1,67 @@
+// What a Float can do besides its operators. The library of one system gives other last digits than that of another one,
+// so these numbers show whether it is always the same one.
+
+fn show(values: List<Float>) {
+    var text = ""
+    for value in values { text = "${text} ${value}" }
+    print(text.trim())
+}
+
+// The digits of many results in one number. `scale` is how large they can be.
+fn mixed(all: Int, value: Float, scale: Float) -> Int {
+    return all.wrapping_mul(31).wrapping_add(to_int(value / scale * 9007199254740992.0))
+}
+
+fn main() {
+    show([(-2.5).abs(), 2.5.abs(), (-0.0).abs()])                                                                         // expect: 2.5 2.5 0.0
+    show([2.0.sqrt(), 9.0.sqrt(), 0.0.sqrt(), (-1.0).sqrt()])                                                             // expect: 1.4142135623730951 3.0 0.0 NaN
+    show([2.5.floor(), (-2.5).floor(), 2.5.ceil(), (-2.5).ceil(), 2.5.round(), (-2.5).round(), 3.5.round(), 2.4.round()]) // expect: 2.0 -3.0 3.0 -2.0 3.0 -3.0 4.0 2.0
+    // The nearest number below a half must not become 1.
+    show([0.49999999999999994.round(), 4503599627370497.5.round(), (-0.2).round()]) // expect: 0.0 4503599627370498.0 -0.0
+    show([1.0.min(2.0), 1.0.max(2.0), (-1.0).min(-2.0), 7.5.max(0.0).min(1.0)])     // expect: 1.0 2.0 -2.0 1.0
+    // -0.0 is the smaller zero, whichever comes first.
+    show([0.0.min(-0.0), (-0.0).min(0.0), 0.0.max(-0.0), (-0.0).max(0.0)]) // expect: -0.0 -0.0 0.0 0.0
+    let nan = 0.0 / 0.0
+    show([nan.min(1.0), 1.0.min(nan), nan.max(1.0), 1.0.max(nan), nan.abs(), nan.round()]) // expect: NaN NaN NaN NaN NaN NaN
+
+    let pi = Float.PI
+    print(pi)                                                                                                // expect: 3.141592653589793
+    show([0.0.sin(), (pi / 2.0).sin(), (pi / 6.0).sin(), 1.0.sin(), (-1.0).sin()])                           // expect: 0.0 1.0 0.49999999999999994 0.8414709848078965 -0.8414709848078965
+    show([0.0.cos(), pi.cos(), 1.0.cos(), 100000.0.cos(), 1e22.cos()])                                       // expect: 1.0 -1.0 0.5403023058681398 -0.9993608074382124 0.523214785395139
+    show([1.0.tan(), (pi / 4.0).tan(), 1.0.asin(), 1.0.acos(), 0.5.asin(), 0.5.acos(), 2.0.asin()])          // expect: 1.5574077246549023 0.9999999999999999 1.5707963267948966 0.0 0.5235987755982989 1.0471975511965979 NaN
+    show([1.0.atan(), 1.0.atan2(1.0), 1.0.atan2(-1.0), (-1.0).atan2(-1.0), 0.0.atan2(-1.0), 0.0.atan2(1.0)]) // expect: 0.7853981633974483 0.7853981633974483 2.356194490192345 -2.356194490192345 3.141592653589793 0.0
+    show([0.0.exp(), 1.0.exp(), (-1.0).exp(), 710.0.exp(), 1.0.ln(), 10.0.ln(), 0.0.ln(), (-1.0).ln()])      // expect: 1.0 2.7182818284590455 0.36787944117144233 inf 0.0 2.302585092994046 -inf NaN
+    show([2.0.pow(10.0), 2.0.pow(0.5), 2.0.pow(-1.0), (-2.0).pow(3.0), (-2.0).pow(0.5), 0.0.pow(0.0)])       // expect: 1024.0 1.4142135623730951 0.5 -8.0 NaN 1.0
+
+    // As part of something larger.
+    let angle = to_float(30) * Float.PI / 180.0
+    print(to_int((angle.sin() * 1000.0).round())) // expect: 500
+    print((3.0 * 3.0 + 4.0 * 4.0).sqrt())         // expect: 5.0
+    show([TURN, DIAGONAL, LOWEST])                // expect: 6.283185307179586 1.4142135623730951 -2.0
+
+    var all = 0
+    var state = 1
+    for i in 0..20_000 {
+        state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+        let x = to_float(state % 1_000_000_007) / 1e7
+        let small = x / 101.0
+        all = mixed(all, x.sin(), 1.0)
+        all = mixed(all, x.cos(), 1.0)
+        all = mixed(all, small.tan(), 1.0e4)
+        all = mixed(all, small.asin(), 2.0)
+        all = mixed(all, small.acos(), 4.0)
+        all = mixed(all, x.atan(), 2.0)
+        all = mixed(all, x.atan2(small), 4.0)
+        all = mixed(all, small.exp(), 4.0)
+        all = mixed(all, x.abs().ln(), 16.0)
+        all = mixed(all, x.abs().pow(small), 128.0)
+        all = mixed(all, x.abs().sqrt(), 16.0)
+        all = mixed(all, x.round() + x.floor() * 3.0 + x.ceil() * 5.0, 1024.0)
+    }
+    print(all) // expect: -7119426532283263194
+}
+
+// The compiler calculates these with the same functions.
+const TURN = 2.0 * Float.PI
+const DIAGONAL = 2.0.sqrt()
+const LOWEST = (-1.5).min(1.0).floor()

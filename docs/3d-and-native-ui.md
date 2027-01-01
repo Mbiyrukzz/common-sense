@@ -1,6 +1,6 @@
 # 3D games and native UI
 
-*Status: approved on 2026-12-31. A trial with Godot [works](#what-i-tried), and nothing of it is in `cns` yet. The [steps](#steps) say what comes when.*
+*Status: approved on 2026-12-31. A trial with Godot [works](#what-i-tried), and [vectors](language.md#vectors) are there. The rest is not in `cns` yet. The [steps](#steps) say what comes when.*
 
 A program can open a window today, and draw boxes and letters in it. That is enough for `examples/blocks`. This document is about two things that need much more:
 
@@ -235,8 +235,8 @@ It comes last. It needs the same vectors as Godot, and it is better to know firs
 
 | | Why |
 |---|---|
-| **`Vector2`, `Vector3` and `Vector4`**, with `+`, `-` and `*` | `a + b * 2.0` instead of three lines. They have 64 bits for each number |
-| **More for Float**: `sqrt`, `sin`, `cos`, `atan2` and so on | A game needs them in each picture. They come out of our own library, so they give the same on each system, and in tests |
+| **`Vector2`, `Vector3` and `Vector4`**, with `+`, `-`, `*` and `/` | `a + b * 2.0` instead of three lines. They have 64 bits for each number. *Done* |
+| **More for Float**: `sqrt`, `sin`, `cos`, `atan2` and so on | A game needs them in each picture. They come out of our own library, so they give the same on each system, and in tests. *Done* |
 | **A variant as a function**, such as `Message.Typed` | Today, one has to write a function around it |
 | **Types from outside with a parent** | A CharacterBody3D is also a Node3D. This is only for types of Godot, and not for structs |
 
@@ -319,7 +319,7 @@ Each is finished with its tests and a part in the language reference before the 
 **3D:**
 
 1. **A trial.** *Done.* Godot loads a library by `cns`, put together by hand. A cube turns, and a wrong List position does not end the editor. *Measured:* one call to Godot, [with and without the question](#what-i-tried) whether the object is there.
-2. **Vectors and more for Float,** in the VM and natively. *Test:* random calculations give the same in both, and on each system.
+2. **[Vectors](language.md#vectors) and [more for Float](language.md#calculating-with-float),** in the VM and natively. *Done.* *Test:* random calculations give the same in both, in constants, and on each system.
 3. **`[godot]`:** scripts, fields in the editor, errors, `cns run --native`, `cns new --godot`. *Test:* Godot without a window runs a small game, here and on GitHub. An error in each place leaves it running.
 4. **All functions of Godot,** out of its list. *Test:* each one compiles. Those with special types are called, and give the same as in Godot's own language. Calls to objects that are gone are errors.
 5. **Tasks.** *Test:* the random programs with tasks do the same inside of Godot as outside. Closing the game at any moment leaves nothing behind.

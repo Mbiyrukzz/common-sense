@@ -1,0 +1,10 @@
+// Another file can have a type with this name too. It is `moving.Vector3` there, and here only `Vector3`.
+pub struct Vector3: Plain { left: Int }
+
+pub fn own() -> Vector3 { return Vector3 { left: 3 } }
+
+// This file has no Vector4 of its own, so here it is the one that is built in.
+pub fn four() -> String {
+    let four = Vector4.new(1.0, 2.0, 3.0, 4.0)
+    return "${four * 1.5} ${four.dot(four)}"
+}

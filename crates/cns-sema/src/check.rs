@@ -2,8 +2,8 @@ use std::collections::{HashMap, HashSet};
 
 use cns_syntax::ast::{self, BinOp, Ident, Path, UnOp};
 use cns_syntax::{
-    Diagnostic, FROM_JSON, HIDDEN, Program as Source, START, STD, STD_JSON, STD_LISTS, Span,
-    TO_JSON, Tests,
+    Diagnostic, FROM_JSON, HIDDEN, Program as Source, START, STD, STD_JSON, STD_LISTS, STD_VECTORS,
+    Span, TO_JSON, Tests, VECTORS,
 };
 
 use crate::channels::is_channel_method;
@@ -15,10 +15,11 @@ use crate::generics::{CHOICE, Request, Versions};
 use crate::hir::*;
 use crate::methods::{TO_STRING, check_traits, declare_traits};
 use crate::names::closest;
-use crate::natives::{in_std, method_call, time_arithmetic, time_help};
+use crate::natives::{float_help, in_std, method_call, time_arithmetic, time_help};
 use crate::numbers::{conversion, is_open, number_help, sides_help};
 use crate::raw::in_raw;
-use crate::types::{Found, Types, name_taken, private, twice};
+use crate::types::{Found, Types, name_taken, other_name, private, twice};
+use crate::vectors;
 
 const BUILTINS: &[&str] = &[
     "print",
@@ -412,7 +413,7 @@ pub fn check(program: &Source) -> Result<Program, Vec<Diagnostic>> {
                 // Programs only know these two.
                 STD_JSON if name.ends_with("_to") => TO_JSON.to_string(),
                 STD_JSON => FROM_JSON.to_string(),
-                STD_LISTS => name.clone(),
+                STD_LISTS | STD_VECTORS => name.clone(),
                 _ => format!("{std}.{name}"),
             }),
         });
@@ -744,8 +745,13 @@ impl<'a> Checker<'a, '_> {
         self.signature_in(module, name)
     }
 
+    /// The position of a function that is in no type.
+    pub fn function_index(&self, module: usize, name: &str) -> Option<usize> {
+        self.ids.get(&(module, name)).copied()
+    }
+
     pub fn signature_in(&self, module: usize, name: &str) -> Option<(usize, &'a Signature)> {
-        let index = *self.ids.get(&(module, name))?;
+        let index = self.function_index(module, name)?;
         let signatures = self.signatures;
         Some((index, &signatures[index]))
     }
@@ -1370,11 +1376,18 @@ impl<'a> Checker<'a, '_> {
                     "to make a struct, write `{0} {{ ... }}`, or `({0} {{ ... }})` in a condition",
                     name.name
                 ));
+            } else if let Some(help) = other_name(&name.name) {
+                diag = diag.help(help);
+            } else if ["Math", "math"].contains(&name.name.as_str()) {
+                diag = diag.help(
+                    "a Float has its functions as methods, as in `x.sqrt()`, and there is `Float.PI`",
+                );
             } else {
                 let names = self.scopes.iter().flat_map(|s| s.keys());
                 let names = names.map(String::as_str);
                 let names = names.chain(self.types.declared_names());
                 let names = names.chain(self.constants.names(self.types.module, false));
+                let names = names.chain(VECTORS.iter().map(|&(known, _)| known));
                 if let Some(similar) = closest(&name.name, names) {
                     diag = diag.help(format!("did you mean `{similar}`?"));
                 }
@@ -1454,6 +1467,11 @@ impl<'a> Checker<'a, '_> {
                     let diag = Diagnostic::new("E0313", operand.span, message, label);
                     self.diags.push(diag.help(help));
                     return error(span);
+                }
+                if *op == UnOp::Neg
+                    && let Some(size) = self.types.vector(operand.ty)
+                {
+                    return self.call_vectors("neg", size, operand.ty, vec![operand], span);
                 }
                 let valid = match op {
                     UnOp::BitNot => true,
@@ -1626,6 +1644,9 @@ impl<'a> Checker<'a, '_> {
             }
             None => {}
         }
+        if let Some((name, size, ty)) = vectors::operator(op, ty, right.ty, self.types) {
+            return self.call_vectors(name, size, ty, vec![left, right], span);
+        }
         if op.is_bits() {
             let mut sides = [&left, &right].into_iter();
             if let Some(side) = sides.find(|side| side.ty.whole().is_none()) {
@@ -1690,6 +1711,8 @@ impl<'a> Checker<'a, '_> {
                 }
             } else if let Some(help) = time_help(op, ty, right.ty) {
                 Some(help.to_string())
+            } else if let Some(help) = vectors::help(op, &left, &right, self.types) {
+                Some(help)
             } else if op == Add && [ty, right.ty].map(Some).contains(&self.types.query()) {
                 Some("a query can only be joined to another `sql\"...\"`, in which `${...}` stands for a value".to_string())
             } else if let (Type::Bytes, Type::String) | (Type::String, Type::Bytes) = (ty, right.ty)
@@ -2336,8 +2359,15 @@ impl<'a> Checker<'a, '_> {
             .filter(|name| !name.starts_with(HIDDEN))
             .chain(BUILTINS)
             .chain(BUILTIN_VARIANTS);
+        let method = values.first().and_then(|value| {
+            let call = method_call(value.ty, &name.name, self.types);
+            let call = call.map(|call| format!("write `value.{call}`"));
+            call.or_else(|| float_help(value.ty, &name.name, self.types))
+        });
         if self.constants.find(self.types.module, &name.name).is_some() {
             diag = diag.help("this is a constant; leave out the parentheses");
+        } else if let Some(help) = method {
+            diag = diag.help(help);
         } else if let Some(similar) = closest(&name.name, names.copied()) {
             diag = diag.help(format!("did you mean `{similar}`?"));
         }

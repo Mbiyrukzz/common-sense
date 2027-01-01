@@ -4,7 +4,10 @@
 use std::collections::{HashMap, HashSet};
 
 use cns_syntax::ast::{self, Ident, Path, TypeExpr};
-use cns_syntax::{Diagnostic, HIDDEN, Program, SQL, STD_BARE, STD_LISTS, STD_RAW, STD_SQL, Span};
+use cns_syntax::{
+    Diagnostic, HIDDEN, Program, SQL, STD_BARE, STD_LISTS, STD_RAW, STD_SQL, STD_VECTORS, Span,
+    VECTORS,
+};
 
 use crate::hir::{
     Array, Channel, Compound, Constraint, Enum, EnumId, EnumKind, Field, FuncType, List, Map, Mode,
@@ -41,7 +44,7 @@ const PRIMITIVES: [(&str, Type); 17] = [
 ];
 
 /// What some other languages call a number, and what it is here.
-const OTHER_NAMES: [(&str, &str); 5] = [
+const OTHER_NAMES: [(&str, &str); 8] = [
     ("Int64", "an `Int` has 64 bits"),
     ("Float64", "a `Float` has 64 bits"),
     ("Double", "a `Float` has 64 bits"),
@@ -50,6 +53,9 @@ const OTHER_NAMES: [(&str, &str); 5] = [
         "`UInt64` has all 64 bits, and most programs use `Int`",
     ),
     ("Byte", "this is a `UInt8`"),
+    ("Vec2", "this is a `Vector2`"),
+    ("Vec3", "this is a `Vector3`"),
+    ("Vec4", "this is a `Vector4`"),
 ];
 
 /// The built-in enums. Unlike the types above they are made from others, so they are
@@ -168,6 +174,8 @@ pub struct Types<'a> {
     column: Option<Type>,
     /// The trait that a declared type has if it says that it is `Sortable`. This is in `std/lists`.
     ordered: Option<Type>,
+    /// The module `std/vectors`, if the program needs it.
+    pub vectors: Option<usize>,
     /// The module for raw memory, if the program has it.
     pub raw: Option<usize>,
     /// The one for programs without a system.
@@ -363,6 +371,7 @@ impl<'a> Types<'a> {
             row,
             column,
             ordered,
+            vectors: program.std_module(STD_VECTORS),
             raw: program.std_module(STD_RAW),
             bare: program.std_module(STD_BARE),
             scope: HashMap::new(),
@@ -941,7 +950,7 @@ impl<'a> Types<'a> {
     }
 
     /// The struct, enum or trait with this name in the current module, or in the one for
-    /// databases if the name is for that.
+    /// databases if the name is for that. Every module also knows the vectors.
     pub fn declared(&self, name: &str) -> Option<Type> {
         let hidden = name.strip_prefix(HIDDEN);
         let hidden = hidden.and_then(|name| name.strip_prefix("sql."));
@@ -950,7 +959,22 @@ impl<'a> Types<'a> {
             None if name == SQL => (self.sql?, name),
             None => (self.module, name),
         };
-        self.ids.get(&(module, name)).copied()
+        let found = self.ids.get(&(module, name)).copied();
+        found.or_else(|| self.vector_type(name))
+    }
+
+    /// The type with this name in `std/vectors`.
+    pub fn vector_type(&self, name: &str) -> Option<Type> {
+        let mut all = VECTORS.iter();
+        let (name, _) = all.find(|(vector, _)| *vector == name)?;
+        self.ids.get(&(self.vectors?, *name)).copied()
+    }
+
+    /// How many Floats this type has, if it is one of those in `std/vectors`.
+    pub fn vector(&self, ty: Type) -> Option<usize> {
+        let mut all = VECTORS.iter();
+        let (_, size) = all.find(|(name, _)| self.vector_type(name) == Some(ty))?;
+        Some(*size)
     }
 
     /// The type of `sql"..."`, if the program has one.
@@ -1221,14 +1245,15 @@ impl<'a> Types<'a> {
                 let names = PRIMITIVES.iter().map(|&(known, _)| known);
                 let names = names.chain(GENERICS.iter().map(|&(known, ..)| known));
                 let names = names.chain([JSON, FILE_ERROR, SQL]);
-                let other = OTHER_NAMES.iter().find(|(other, _)| *other == name);
+                let names = names.chain(VECTORS.iter().map(|&(known, _)| known));
+                let other = other_name(name);
                 let help = match closest(name, names.chain(self.declared_names())) {
-                    _ if let Some((_, help)) = other => help.to_string(),
+                    _ if let Some(help) = other => help.to_string(),
                     Some(similar) => format!("did you mean `{similar}`?"),
                     None => "define it with `struct` or `enum`; the built-in types are \
                              Int, Float, Decimal, Bool, String, Bytes, Date, Time, \
-                             Duration, Json, Sql, FileError, Option, Result, List, Array, Map, Task and \
-                             Channel"
+                             Duration, Vector2, Vector3, Vector4, Json, Sql, FileError, Option, Result, \
+                             List, Array, Map, Task and Channel"
                         .to_string(),
                 };
                 diags.push(
@@ -2234,7 +2259,8 @@ impl<'a> Types<'a> {
         if Some(declared) == self.ordered {
             return "Sortable".to_string();
         }
-        if home.module == self.module || Some(declared) == self.query() {
+        // That also goes for vectors, unless this file has a type of its own with the same name.
+        if home.module == self.module || self.declared(name) == Some(declared) {
             return name.clone();
         }
         let imports = self.imports[self.module].iter();
@@ -2418,6 +2444,12 @@ pub fn is_builtin(name: &str) -> bool {
     PRIMITIVES.iter().any(|(known, _)| *known == name)
         || GENERICS.iter().any(|(known, ..)| *known == name)
         || [JSON, FILE_ERROR, FILE, ENV, INPUT, SELF, SQL].contains(&name)
+}
+
+/// What a type with this name in other languages is here.
+pub fn other_name(name: &str) -> Option<&'static str> {
+    let found = OTHER_NAMES.iter().find(|(other, _)| *other == name);
+    found.map(|(_, help)| *help)
 }
 
 pub fn builtin_name(name: &Ident) -> Diagnostic {

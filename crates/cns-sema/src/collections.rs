@@ -8,6 +8,7 @@ use cns_syntax::{Diagnostic, Span};
 use crate::check::{Checker, error};
 use crate::hir::*;
 use crate::names::closest;
+use crate::natives::float_help;
 use crate::types::twice;
 
 /// Those without a `Method` are functions in `std/lists`.
@@ -272,6 +273,8 @@ impl Checker<'_, '_> {
                     self.value(&arg.expr, None);
                 }
                 if base.ty != Type::Error {
+                    let help = float_help(base.ty, &name.name, self.types);
+                    let other = || format!("write a function: `{}(value)`", name.name);
                     self.diags.push(
                         Diagnostic::new(
                             "E0206",
@@ -279,7 +282,7 @@ impl Checker<'_, '_> {
                             format!("{} has no methods", self.types.name(base.ty)),
                             "called like a method",
                         )
-                        .help(format!("write a function: `{}(value)`", name.name)),
+                        .help(help.unwrap_or_else(other)),
                     );
                 }
                 return error(span);
@@ -483,10 +486,12 @@ impl Checker<'_, '_> {
             self.value(&arg.expr, None);
         }
         let names = || methods.iter().map(|&(known, _)| known);
-        let help = match closest(&name.name, names()) {
-            Some(similar) => format!("did you mean `{similar}`?"),
-            None => format!("its methods: {}", names().collect::<Vec<_>>().join(", ")),
-        };
+        let help = float_help(ty, &name.name, self.types).unwrap_or_else(|| {
+            match closest(&name.name, names()) {
+                Some(similar) => format!("did you mean `{similar}`?"),
+                None => format!("its methods: {}", names().collect::<Vec<_>>().join(", ")),
+            }
+        });
         self.diags.push(
             Diagnostic::new(
                 "E0316",

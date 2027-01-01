@@ -1,0 +1,119 @@
+import moving
+
+struct Body { name: String, at: Vector3, speed: Vector3 }
+
+// A type of its own hides the one that is built in.
+struct Vector4 { first: Int }
+
+const UP = Vector3 { y: 1.0, z: 0.0, x: 0.0 }
+const WIND = Vector3.new(0.5, 0.0, -1.0) * 2.0 - UP / 2.0
+const FLAT = 2.0 * -Vector2.new(1.5, 1.0 + 1.0) * Vector2.new(1.0, 2.0) / Vector2.new(1.0, 4.0)
+
+fn push(body: mut Body, by: Vector3) { body.speed += by }
+
+fn largest(all: List<Vector2>) -> Vector2 {
+    var best = Vector2.new(0.0, 0.0)
+    for one in all { if one.length() > best.length() { best = one } }
+    return best
+}
+
+fn main() {
+    let a = Vector3.new(1.0, 2.0, 3.0)
+    let b = Vector3 { x: 0.5, y: -1.0, z: 4.0 }
+    print(a + b)                                                                                   // expect: (1.5, 1.0, 7.0)
+    print(a - b)                                                                                   // expect: (0.5, 3.0, -1.0)
+    print("${a * b} ${a / b}")                                                                     // expect: (0.5, -2.0, 12.0) (2.0, -2.0, 0.75)
+    print("${a * 2.0} ${2.0 * a} ${a / 2.0}")                                                      // expect: (2.0, 4.0, 6.0) (2.0, 4.0, 6.0) (0.5, 1.0, 1.5)
+    print(-a)                                                                                      // expect: (-1.0, -2.0, -3.0)
+    print(a + b * 2.0 - UP)                                                                        // expect: (2.0, -1.0, 11.0)
+    print("${a == b} ${a == Vector3.new(1.0, 2.0, 3.0)} ${a != b}")                                // expect: false true true
+    print("${a.x} ${a.dot(b)} ${a.cross(b)}")                                                      // expect: 1.0 10.5 (11.0, -2.5, -2.0)
+    print("${Vector3.new(2.0, 3.0, 6.0).length()} ${Vector3.new(2.0, 3.0, 6.0).length_squared()}") // expect: 7.0 49.0
+    print("${Vector3.new(0.0, 3.0, 4.0).normalized()} ${Vector3.new(0.0, 0.0, 0.0).normalized()}") // expect: (0.0, 0.6, 0.8) (0.0, 0.0, 0.0)
+    print("${a.distance_to(a + UP * 5.0)} ${a.lerp(b, 0.5)}")                                      // expect: 5.0 (0.75, 0.5, 3.5)
+    let turned = Vector3.new(1.0, 0.0, 0.0).rotated(UP, Float.PI / 2.0)
+    print("${(turned.x).abs() < 1e-15} ${turned.y} ${turned.z}") // expect: true 0.0 -1.0
+
+    let flat = Vector2.new(3.0, 4.0)
+    print("${flat.length()} ${flat + flat} ${flat.cross(Vector2.new(1.0, 1.0))} ${flat * flat}")            // expect: 5.0 (6.0, 8.0) -1.0 (9.0, 16.0)
+    print("${Vector2.new(0.0, 2.0).angle() == Float.PI / 2.0} ${largest([flat, flat / 2.0, -flat * 3.0])}") // expect: true (-9.0, -12.0)
+    let right = Vector2.new(1.0, 0.0).rotated(Float.PI)
+    print("${right.x} ${right.y.abs() < 1e-15} ${flat.lerp(-flat, 0.5)}") // expect: -1.0 true (0.0, 0.0)
+    // With `0.7 + (0.1 - 0.7)`, this would end at 0.09999999999999998.
+    print(Vector2.new(0.1, 0.7).lerp(Vector2.new(0.7, 0.1), 1.0)) // expect: (0.7, 0.1)
+    let quarter = Float.PI / 2.0
+    print("${Vector2.new(2.0, 0.0).angle_to(Vector2.new(0.0, -3.0)) == -quarter} ${a.angle_to(a)}") // expect: true 0.0
+    print("${Vector3.new(2.0, 0.0, 0.0).angle_to(UP) == quarter} ${UP.angle_to(-UP) == Float.PI}")  // expect: true true
+    print("${WIND} ${WIND.y} ${FLAT}")                                                              // expect: (1.0, -0.5, -2.0) -0.5 (-3.0, -2.0)
+    print(Vector4 { first: 7 }.first)                                                               // expect: 7
+    print(moving.four())                                                                            // expect: (1.5, 3.0, 4.5, 6.0) 30.0
+    print("${moving.own().left} ${moving.Vector3 { left: 4 }.left}")                                // expect: 3 4
+
+    // In places, and in everything else that holds values.
+    var body = Body { name: "ball", at: a, speed: UP }
+    body.at += body.speed * 0.5
+    body.at.x -= 1.0
+    push(mut body, -UP * 3.0)
+    print("${body.at} ${body.speed}")       // expect: (0.0, 2.5, 3.0) (0.0, -2.0, 0.0)
+    var all = [body, Body { name: "box", at: b, speed: a }]
+    for i in 0..all.len() {
+        all[i].at += all[i].speed * 2.0
+        all[i].speed *= 0.5
+        all[i].speed /= 0.25
+    }
+    print("${all[0].at} ${all[1].at} ${all[1].speed}") // expect: (0.0, -1.5, 3.0) (2.5, 3.0, 10.0) (2.0, 4.0, 6.0)
+    var places: Array<Vector3, 3> = Array.filled(UP)
+    places[1] = places[0] + places[2]
+    places[2] -= a
+    print("${places[1]} ${places[2]}")      // expect: (0.0, 2.0, 0.0) (-1.0, -1.0, -3.0)
+    var named: Map<String, Vector2> = ["here": flat]
+    named["here"] += Vector2.new(1.0, 1.0)
+    print(named["here"])                    // expect: (4.0, 5.0)
+
+    // In other types, in functions for any type, and in tasks.
+    print("${same(a, a)} ${same(a, b)} ${[a, -a].contains(-a)} ${[a].contains(a * 2.0)}") // expect: true false true false
+    print("${volume(Shape.Ball(a, 1.0))} ${volume(Shape.Box(a, a * 3.0))}")               // expect: 4.1887902047863905 48.0
+    var grid: Array<Array<Vector2, 2>, 2> = Array.filled(Array.filled(Vector2.new(0.0, 1.0)))
+    grid[1][0].x += 2.5
+    print("${grid[1][0]} ${grid[0][0]}")    // expect: (2.5, 1.0) (0.0, 1.0)
+    scope {
+        let task = spawn far(a, 2.0)
+        print(task.wait())                  // expect: (2.0, 4.0, 6.0)
+    }
+    print("${Vector3.SIZE} ${a.to_bytes().len()}") // expect: 24 24
+    match Vector3.from_bytes(a.to_bytes(), 0) {
+        Some(read) => print(read)           // expect: (1.0, 2.0, 3.0)
+        None => print("too short")
+    }
+
+    // They can be saved.
+    let text = to_string(to_json(Saved { at: b, all: [flat] }))
+    print(text)                             // expect: {"at":{"x":0.5,"y":-1.0,"z":4.0},"all":[{"x":3.0,"y":4.0}]}
+    match text.parse_json() {
+        Ok(json) => {
+            let saved: Result<Saved, String> = from_json(json)
+            match saved {
+                Ok(saved) => print(saved.at == b) // expect: true
+                Err(why) => print(why)
+            }
+        }
+        Err(why) => print(why)
+    }
+}
+
+struct Saved: ToJson + FromJson { at: Vector3, all: List<Vector2> }
+
+enum Shape { Ball(Vector3, Float), Box(Vector3, Vector3) }
+
+fn volume(shape: Shape) -> Float {
+    return match shape {
+        Ball(_, radius) => 4.0 / 3.0 * Float.PI * radius.pow(3.0)
+        Box(a, b) => size_of(b - a)
+    }
+}
+
+fn size_of(box: Vector3) -> Float { return box.x * box.y * box.z }
+
+fn same<T: Equal>(a: T, b: T) -> Bool { return a == b }
+
+fn far(at: Vector3, by: Float) -> Vector3 { return at * by }

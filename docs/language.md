@@ -34,7 +34,7 @@ fn main() -> Result<Int, FileError> {
 | Type | Values |
 |---|---|
 | `Int` | 64-bit signed integers |
-| `Float` | 64-bit IEEE 754 numbers |
+| `Float` | 64-bit IEEE 754 numbers, see [Calculating with Float](#calculating-with-float) |
 | `UInt8`, `Float32` and others | numbers with fewer bits, see [Small numbers](#small-numbers) |
 | `Decimal` | exact decimal numbers, see [Decimals](#decimals) |
 | `Date` `Time` `Duration` | see [Dates and times](#dates-and-times) |
@@ -44,9 +44,69 @@ fn main() -> Result<Int, FileError> {
 | `FileError` | why a file cannot be used, see [Files](#files) |
 | `String` | Immutable UTF-8 text, see [Strings](#strings) |
 | `Bytes` | what is in a file, whatever it is, see [Bytes](#bytes) |
+| `Vector2` `Vector3` `Vector4` | two, three or four Floats, see [Vectors](#vectors) |
 
 Types are never converted implicitly. Use `to_float`, `to_int` (drops the
 fraction), `to_decimal` and `to_string`.
+
+## Calculating with Float
+
+| Method | Gives |
+|---|---|
+| `abs()` | the number without its sign |
+| `min(other)` `max(other)` | the smaller and the larger one of both. `x.max(0.0).min(1.0)` is never below 0 or above 1 |
+| `floor()` `ceil()` `round()` | a whole number, which is still a Float: the next one below, the next one above, and the nearest. In the middle, `round` goes away from 0: `2.5.round()` is `3.0` |
+| `sqrt()` | the square root |
+| `pow(y)` | the number to the power of `y` |
+| `exp()` `ln()` | e to the power of the number, and the natural logarithm |
+| `sin()` `cos()` `tan()` | sine, cosine and tangent of an angle |
+| `asin()` `acos()` `atan()` | the angle with this sine, cosine or tangent |
+| `y.atan2(x)` | the angle of the point at x and y, in the whole circle |
+
+Angles are in radians, and `Float.PI` is half a circle. So 90 degrees are `90.0 * Float.PI / 180.0`.
+
+- **They give the same everywhere,** in every digit: with `cns run`, in tests, in [constants](#constants), and as a native program on each system. What other languages use for this differs from system to system.
+- Down to `sqrt`, all are as exact as a Float can be. Of the others, the last of about 16 digits can be one too high or too low.
+- Where there is no result, it is NaN, as for `(-1.0).sqrt()`. `min` and `max` also give NaN if one of both is.
+- Other numbers become a Float first: `to_float(n).sqrt()`.
+
+## Vectors
+
+A position, a direction or a speed has two or three numbers that belong together. `Vector2`, `Vector3` and `Vector4` are two, three and four Floats with the names `x`, `y`, `z` and `w`. They need no import:
+
+```
+let wind = Vector3 { x: 0.5, y: 0.0, z: 0.0 }
+var at = Vector3.new(1.0, 2.0, 3.0) + wind * 2.0
+at.y += 1.0
+at -= wind
+print(at)                                // (1.5, 3.0, 3.0)
+print(at.distance_to(wind) < 5.0)        // true
+```
+
+| Operators | Calculate |
+|---|---|
+| `a + b` `a - b` `a * b` `a / b` | each number with the one at the same place. Both have to be of the same type |
+| `a * 2.0` `2.0 * a` `a / 2.0` | each number with this Float |
+| `-a` | the opposite direction |
+| `a == b` `a != b` | whether all numbers are the same |
+
+| Function | Gives |
+|---|---|
+| `Vector3.new(x, y, z)` | the same as `Vector3 { x: x, y: y, z: z }` |
+| `length()` `length_squared()` | how long it is, and the square of that. The second one is faster, and enough to find the shortest one |
+| `distance_to(other)` | how far it is from one position to another |
+| `normalized()` | the same direction with the length 1. If all numbers are 0, it stays as it is |
+| `dot(other)` | above 0 if both point to the same side, 0 at a right angle, and below 0 otherwise |
+| `cross(other)` | for two of the type Vector3, one at a right angle to both. For a Vector2, a Float: above 0 if `other` is to the left, as seen with y up |
+| `lerp(to, weight)` | what is between both: with `0.0` the first one, with `1.0` the second one |
+| `rotated(axis, angle)` | for a Vector3, turned around an axis with the length 1. For a Vector2, `rotated(angle)` |
+| `angle_to(other)` | the angle between both directions. For a Vector2, it is below 0 if `other` is to the right, as seen with y up |
+| `angle()` | only for a Vector2: its angle, from x to y |
+
+- They are structs that are [`Plain`](#plain-structs). So they are copied, and can be in all others that are. As they have Floats in them, they cannot be the key of a Map.
+- Their text form is `(1.0, 2.0, 3.0)`. In [JSON](#json-from-structs-and-back) they are `{"x":1.0,"y":2.0,"z":3.0}`, and they have a [`Layout`](#layout).
+- A file can have a type of its own with the same name. Then the name means that one there.
+- No other struct has `+` and the like. If each type could say what it does, nobody would know what `a + b` is without looking it up.
 
 ## Decimals
 
@@ -1401,7 +1461,8 @@ Others can use it with `pub`: `game.LONGEST_WAIT`.
 
 | It can be | It can be made of |
 |---|---|
-| numbers, Bool, String | literals, `"${...}"`, and all operators |
+| numbers, Bool, String | literals, `Float.PI`, `"${...}"`, all operators, and [what a Float can do](#calculating-with-float) |
+| [vectors](#vectors) | `Vector3.new(0.0, 1.0, 0.0)`, and their operators |
 | Duration, Date | `Duration.minutes(2)` and the others like it, `Date.new(2028, 2, 29)` |
 | [functions](#functions-as-values) | their names |
 | a [Pointer](#raw-memory) | `raw.at(0xb8000)` |
@@ -1540,9 +1601,9 @@ From tightest to loosest:
 | Operators | On |
 |---|---|
 | `value.field` `value[key]` `value?` | structs; List, Map and Bytes; Option and Result |
-| `-x` `!x` `~x` | numbers and Duration; Bool; [bits](#bits) of whole numbers |
-| `*` `/` `%` | two numbers of the same type; for Duration see [Dates and times](#dates-and-times) |
-| `+` `-` | the same; `+` also joins two Strings, two Bytes, or two Sql |
+| `-x` `!x` `~x` | numbers, [vectors](#vectors) and Duration; Bool; [bits](#bits) of whole numbers |
+| `*` `/` `%` | two numbers of the same type; `*` and `/` also two [vectors](#vectors), or a vector and a Float; for Duration see [Dates and times](#dates-and-times) |
+| `+` `-` | two numbers or vectors of the same type, and for dates and times; `+` also joins two Strings, two Bytes, or two Sql |
 | `<<` `>>` `&` `^` <code>&#124;</code> | [bits](#bits) of whole numbers, always with parentheses next to other operators |
 | `<` `<=` `>` `>=` | two numbers, Strings, Dates, Times or Durations of the same type |
 | `==` `!=` | two values of one type, except enums with values, lists, maps, and structs that are not [`Plain`](#plain-structs) |
@@ -3239,7 +3300,7 @@ fn width(window: Pointer<Window>) -> Int32 {
 ```
 
 `extern` names a library, here `libSDL3.so`, or a C file of the project. `extern "sound.c"` starts looking where the file of the source is. `cns` needs no headers and no package for
-developers, only the library itself. `"c"` and `"m"` are always there: they have what belongs to C, such as `getpid` and `sin`. With `pub`, other files can use a function or a type
+developers, only the library itself. `"c"` and `"m"` are always there: they have what belongs to C, such as `getpid` and `cbrt`. With `pub`, other files can use a function or a type
 too.
 
 **C believes what stands here.** If a type is wrong, C reads or changes memory that it should not, and nobody notices at once. So each call is in `unsafe { ... }`. It says: somebody has compared this with the

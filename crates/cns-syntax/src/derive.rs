@@ -50,6 +50,16 @@ pub fn needs_lists(tokens: &[Token]) -> bool {
     tokens.iter().any(|token| token.any(&needs))
 }
 
+/// The types in `std/vectors`, and how many Floats each of them has. A program can have a type of its own with the same name.
+pub const VECTORS: [(&str, usize); 3] = [("Vector2", 2), ("Vector3", 3), ("Vector4", 4)];
+
+/// The same for `std/vectors`.
+pub fn needs_vectors(tokens: &[Token]) -> bool {
+    let known = |name: &str| VECTORS.iter().any(|(vector, _)| *vector == name);
+    let needs = |tok: &Tok| matches!(tok, Tok::Ident(name) if known(name));
+    tokens.iter().any(|token| token.any(&needs))
+}
+
 /// The same for `std/sql`, if nothing imports that.
 pub fn needs_sql(tokens: &[Token]) -> bool {
     let needs = |tok: &Tok| match tok {

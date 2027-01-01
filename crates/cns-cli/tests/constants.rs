@@ -20,9 +20,10 @@ enum Ty {
     Date,
     Place,
     Level,
+    Vector,
 }
 
-const TYPES: [Ty; 9] = [
+const TYPES: [Ty; 10] = [
     Ty::Int,
     Ty::Float,
     Ty::Decimal,
@@ -32,6 +33,7 @@ const TYPES: [Ty; 9] = [
     Ty::Date,
     Ty::Place,
     Ty::Level,
+    Ty::Vector,
 ];
 
 impl Ty {
@@ -46,6 +48,7 @@ impl Ty {
             Ty::Date => "Date",
             Ty::Place => "Place",
             Ty::Level => "Level",
+            Ty::Vector => "Vector3",
         }
     }
 }
@@ -91,10 +94,23 @@ impl Writer {
                 3 => format!("({}).x", self.value(Ty::Place, depth)),
                 _ => self.pair(ty, &["+", "-", "*", "/", "%"], depth),
             },
-            Ty::Float => match self.random.below(8) {
+            Ty::Float => match self.random.below(12) {
                 0 => format!("-{}", self.inner(ty, depth)),
                 1 => format!("to_float({})", self.value(Ty::Int, depth)),
                 2 => format!("to_float({})", self.value(Ty::Decimal, depth)),
+                3 | 4 => {
+                    let all = [
+                        "abs", "sqrt", "floor", "ceil", "round", "exp", "ln", "sin", "cos", "tan",
+                        "asin", "acos", "atan",
+                    ];
+                    format!("{}.{}()", self.inner(ty, depth), self.random.pick(&all))
+                }
+                5 => {
+                    let (a, b) = (self.inner(ty, depth), self.inner(ty, depth));
+                    let name = self.random.pick(&["min", "max", "pow", "atan2"]);
+                    format!("{a}.{name}{b}")
+                }
+                6 => format!("{}.z", self.inner(Ty::Vector, depth)),
                 _ => self.pair(ty, &["+", "-", "*", "/", "%"], depth),
             },
             Ty::Decimal => match self.random.below(8) {
@@ -125,7 +141,7 @@ impl Writer {
             Ty::Text => match self.random.below(3) {
                 0 => self.pair(ty, &["+"], depth),
                 _ => {
-                    // The text form of the last two is a function of the program.
+                    // The text form of the last three is a function, which a constant cannot call.
                     let of = self.random.pick(&TYPES[..7]);
                     let value = self.value(of, depth);
                     match self.random.percent(50) {
@@ -153,6 +169,29 @@ impl Writer {
                 }
             }
             Ty::Level => self.simple(ty),
+            Ty::Vector => match self.random.below(6) {
+                0 => {
+                    let values = [(); 3].map(|()| self.value(Ty::Float, depth));
+                    format!("Vector3.new({})", values.join(", "))
+                }
+                1 => format!("-{}", self.inner(ty, depth)),
+                2 => format!(
+                    "{} * {}",
+                    self.inner(ty, depth),
+                    self.inner(Ty::Float, depth)
+                ),
+                3 => format!(
+                    "{} * {}",
+                    self.inner(Ty::Float, depth),
+                    self.inner(ty, depth)
+                ),
+                4 => format!(
+                    "{} / {}",
+                    self.inner(ty, depth),
+                    self.inner(Ty::Float, depth)
+                ),
+                _ => self.pair(ty, &["+", "-", "*", "/"], depth),
+            },
         }
     }
 
@@ -213,6 +252,11 @@ impl Writer {
                 "Place { is_far: false, x: 2 }",
             ],
             Ty::Level => &["Level.Easy", "Level.Hard"],
+            Ty::Vector => &[
+                "Vector3 { x: 1.0, y: -0.5, z: 0.1 }",
+                "Vector3 { z: 0.0, x: 3.0, y: 1.0e300 }",
+                "Vector3.new(0.0, 2.0, 5.0e-324)",
+            ],
         };
         self.random.pick(all).to_string()
     }

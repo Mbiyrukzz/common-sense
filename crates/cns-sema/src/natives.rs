@@ -1,6 +1,8 @@
 //! What the built-in types that are plain values can do: their methods, the
 //! functions that are called on the type, and arithmetic with times.
 
+use std::f64::consts::PI;
+
 use cns_syntax::ast::{self, Ident};
 use cns_syntax::{Diagnostic, PROGRAM, STD_BARE, Span};
 
@@ -185,6 +187,26 @@ const BYTES: &[Known] = &[
     method("slice", Native::SliceBytes, &[Int, Int], Value(Bytes)),
     method("to_text", Native::BytesToString, &[], Maybe(Text)),
     method("to_list", Native::BytesToList, &[], Many(BYTE)),
+];
+
+const FLOAT: &[Known] = &[
+    method("abs", Native::FloatAbs, &[], Value(Float)),
+    method("min", Native::FloatMin, &[Float], Value(Float)),
+    method("max", Native::FloatMax, &[Float], Value(Float)),
+    method("floor", Native::FloatFloor, &[], Value(Float)),
+    method("ceil", Native::FloatCeil, &[], Value(Float)),
+    method("round", Native::FloatRound, &[], Value(Float)),
+    method("sqrt", Native::FloatSqrt, &[], Value(Float)),
+    method("pow", Native::FloatPow, &[Float], Value(Float)),
+    method("exp", Native::FloatExp, &[], Value(Float)),
+    method("ln", Native::FloatLn, &[], Value(Float)),
+    method("sin", Native::FloatSin, &[], Value(Float)),
+    method("cos", Native::FloatCos, &[], Value(Float)),
+    method("tan", Native::FloatTan, &[], Value(Float)),
+    method("asin", Native::FloatAsin, &[], Value(Float)),
+    method("acos", Native::FloatAcos, &[], Value(Float)),
+    method("atan", Native::FloatAtan, &[], Value(Float)),
+    method("atan2", Native::FloatAtan2, &[Float], Value(Float)),
 ];
 
 const DECIMAL: &[Known] = &[
@@ -374,6 +396,7 @@ fn methods(ty: Type, types: &Types) -> Option<&'static [Known]> {
         _ if types.is_json(ty) => Some(JSON),
         Type::String => Some(TEXT),
         Type::Bytes => Some(BYTES),
+        Type::Float => Some(FLOAT),
         Type::Decimal => Some(DECIMAL),
         Type::Date => Some(DATE),
         Type::Time => Some(TIME),
@@ -389,6 +412,13 @@ pub fn method_call(ty: Type, name: &str, types: &Types) -> Option<String> {
     let mut methods = methods(ty, types).unwrap_or(&[]).iter();
     let (_, usage) = methods.find(|(known, _)| *known == name)?;
     Some(usage.call(name))
+}
+
+/// What to do if this number has no such method, but a Float does.
+pub fn float_help(ty: Type, name: &str, types: &Types) -> Option<String> {
+    let is_other = ty.whole().is_some() || ty == Type::Float32;
+    let call = method_call(Float, name, types).filter(|_| is_other)?;
+    Some(format!("a Float has this method: `to_float(value).{call}`"))
 }
 
 fn functions(ty: Type) -> &'static [Known] {
@@ -499,6 +529,10 @@ impl Checker<'_, '_> {
         {
             return low;
         }
+        if ty == Float && name.name == "PI" && args.is_none() {
+            let kind = ExprKind::Float(PI);
+            return Expr { kind, ty, span };
+        }
         let base = self.types.name(ty);
         let method = method_call(ty, &name.name, self.types);
         self.known_function(&base, functions(ty), method, name, args, span)
@@ -537,7 +571,11 @@ impl Checker<'_, '_> {
             Some(format!("did you mean `{similar}`?"))
         } else {
             let names = names().collect::<Vec<_>>().join(", ");
-            (!names.is_empty()).then(|| format!("its functions: {names}"))
+            match names.is_empty() {
+                true if base == "Float" => Some("there is only the number `Float.PI`".to_string()),
+                true => None,
+                false => Some(format!("its functions: {names}")),
+            }
         };
         let message = format!("`{base}` has no function `{}`", name.name);
         let mut diag = Diagnostic::new("E0316", name.span, message, "unknown function");

@@ -10,13 +10,13 @@ use cns_bytecode::Decimal;
 use cns_bytecode::whole::{Calc, CalcOp, Convert, ConvertOp, Wrong, round};
 use cns_syntax::ast::{self, Ident};
 use cns_syntax::{Diagnostic, Program, Span};
-use cns_vm::{append_float, append_float32, calendar, decimal};
+use cns_vm::{append_float, append_float32, calendar, decimal, floats};
 
 use crate::arrays::{fixed, fixed_element, fixed_size};
 use crate::check::Checker;
 use crate::hir::{
-    BinOp, Element, Expr, ExprKind, Method, Native, RawOp, Step, Type, UnOp, Whole, calculation,
-    wrapping,
+    Arg, BinOp, Element, Expr, ExprKind, FuncId, Method, Native, RawOp, Step, Type, UnOp, Whole,
+    calculation, wrapping,
 };
 use crate::types::{Types, builtin_name, is_builtin};
 
@@ -122,6 +122,9 @@ enum Failed {
 
 type Calculated<T> = Result<T, Failed>;
 
+/// The name of a function for vectors, as `Checker::vector_function` gives it.
+type Vectors<'a> = &'a dyn Fn(FuncId) -> Option<&'static str>;
+
 impl Checker<'_, '_> {
     /// Calculates all constants, whether somebody uses them or not.
     pub fn calculate_constants(&mut self) {
@@ -226,7 +229,7 @@ impl Checker<'_, '_> {
             self.types.check_shared(value.ty, name, self.diags);
         }
         let ty = value.ty;
-        match calculate(value) {
+        match calculate(value, &|func| self.vector_function(func)) {
             Ok(value) => Some(Expr { ty, ..value }),
             Err(Failed::Unknown(span)) => {
                 let message = "this cannot be in a constant";
@@ -268,7 +271,7 @@ fn placed(value: &Expr, span: Span) -> Expr {
 
 /// The whole number that this is, if the compiler can calculate it.
 pub fn whole_value(expr: &Expr) -> Option<i64> {
-    match calculate(expr.clone()).ok()?.kind {
+    match calculate(expr.clone(), &|_| None).ok()?.kind {
         ExprKind::Int(value) => Some(value),
         _ => None,
     }
@@ -286,8 +289,9 @@ fn field(of: Expr, index: usize) -> Option<Expr> {
 }
 
 /// Turns this into a value without anything left to do.
-fn calculate(expr: Expr) -> Calculated<Expr> {
+fn calculate(expr: Expr, vectors: Vectors) -> Calculated<Expr> {
     let Expr { kind, ty, span } = expr;
+    let calculate = |expr: Expr| calculate(expr, vectors);
     let all = |values: Vec<Expr>| values.into_iter().map(calculate).collect();
     let kind = match kind {
         ExprKind::Int(_)
@@ -449,6 +453,15 @@ fn calculate(expr: Expr) -> Calculated<Expr> {
         ExprKind::Native(func, args) => {
             let args: Calculated<Vec<Expr>> = all(args);
             native(func, &args?, span)?
+        }
+        ExprKind::Call(func, args) => {
+            let name = vectors(func).ok_or(Failed::Unknown(span))?;
+            let args = args.into_iter().map(|arg| match arg {
+                Arg::Value(value) => calculate(value),
+                Arg::Mut(_) => Err(Failed::Unknown(span)),
+            });
+            let args: Calculated<Vec<Expr>> = args.collect();
+            vector(name, &args?, span).ok_or(Failed::Unknown(span))?
         }
         _ => return Err(Failed::Unknown(span)),
     };
@@ -646,8 +659,56 @@ fn same(a: &Expr, b: &Expr) -> Option<bool> {
     }
 }
 
+/// What a function in `std/vectors` gives.
+fn vector(name: &str, args: &[Expr], span: Span) -> Option<ExprKind> {
+    let numbers = |arg: &Expr| match &arg.kind {
+        ExprKind::Float(value) => Some(vec![*value]),
+        ExprKind::Struct(fields) => {
+            let of = |(at, field): &(usize, Expr)| match field.kind {
+                ExprKind::Float(value) => Some((*at, value)),
+                _ => None,
+            };
+            let mut all = fields.iter().map(of).collect::<Option<Vec<_>>>()?;
+            all.sort_by_key(|(at, _)| *at);
+            Some(all.into_iter().map(|(_, value)| value).collect())
+        }
+        _ => None,
+    };
+    let args = args.iter().map(numbers).collect::<Option<Vec<_>>>()?;
+    let all: Vec<f64> = match (name, &args[..]) {
+        ("new", values) => values.concat(),
+        ("neg", [a]) => a.iter().map(|a| -a).collect(),
+        // If one of both is a Float, it is for all numbers of the other one.
+        (_, [a, b]) => {
+            let both = a.iter().cycle().zip(b.iter().cycle());
+            let results = both.take(a.len().max(b.len())).map(|(a, b)| match name {
+                "add" => a + b,
+                "sub" => a - b,
+                "div" | "part" => a / b,
+                _ => a * b,
+            });
+            results.collect()
+        }
+        _ => return None,
+    };
+    let fields = all.into_iter().map(|value| Expr {
+        kind: ExprKind::Float(value),
+        ty: Type::Float,
+        span,
+    });
+    Some(ExprKind::Struct(fields.enumerate().collect()))
+}
+
 /// The few built-in functions that make a value.
 fn native(func: Native, args: &[Expr], span: Span) -> Calculated<ExprKind> {
+    if func.calculates() {
+        let float = |arg: Option<&Expr>| match arg.map(|arg| &arg.kind) {
+            Some(ExprKind::Float(value)) => *value,
+            _ => 0.0,
+        };
+        let value = floats::calculate(func, float(args.first()), float(args.get(1)));
+        return Ok(ExprKind::Float(value));
+    }
     let ints: Vec<i64> = args
         .iter()
         .filter_map(|arg| match arg.kind {

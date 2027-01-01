@@ -13,6 +13,7 @@ mod bytes;
 mod calendar;
 mod clock;
 mod decimals;
+mod floats;
 mod input;
 mod json;
 mod objects;

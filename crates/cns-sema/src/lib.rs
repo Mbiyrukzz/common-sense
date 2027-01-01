@@ -22,6 +22,7 @@ pub mod queries;
 mod raw;
 mod tasks;
 mod types;
+mod vectors;
 mod ways;
 
 pub use check::check;

@@ -51,7 +51,7 @@ fn methods() {
     xs.push("a")                     // expect-error: E0310
     xs.push(mut 1)                   // expect-error: E0319
     [1].push(2)                      // expect-error: E0319
-    5.0.floor()                      // expect-error: E0206
+    true.floor()                     // expect-error: E0206
     let ys = [1]
     ys.push(2)                       // expect-error: E0306
     ys.pop()                         // expect-error: E0306

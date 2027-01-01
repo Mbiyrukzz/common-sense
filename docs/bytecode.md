@@ -1,4 +1,4 @@
-# CSBC and CSVM, version 23
+# CSBC and CSVM, version 24
 
 The instruction set is defined in one table in
 `crates/cns-bytecode/src/instr.rs`. This document covers what the table does not.

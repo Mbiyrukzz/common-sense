@@ -165,7 +165,11 @@ fn random_programs_do_the_same() {
     in_parallel(24, |i| {
         let source = match i % 2 {
             0 => programs::random_program(1000 + i as u64),
-            _ => tasks::Writer::program(Random(1000 + i as u64), true),
+            _ => {
+                // Here, the clock is a real one. So these do not wait, and do not say how long they took.
+                let source = tasks::Writer::program(Random(1000 + i as u64), false);
+                tasks::with_tasks(&source).replace("print(Time.now() - start)", "let _ = start")
+            }
         };
         let dir = project(&format!("random/{i}"), "64 MiB", &[("main.cns", &source)]);
         let budget = cns(&dir, &["run", "--budget", "1000000"]);
@@ -178,7 +182,7 @@ fn random_programs_do_the_same() {
     });
     let (same, stopped) = (same.into_inner(), stopped.into_inner());
     println!("{same} programs do the same, and {stopped} of these are stopped");
-    assert!(same >= 12, "only {same} programs compile");
+    assert!(same >= 18, "only {same} programs compile");
 }
 
 const MEMORY: &str = r#"

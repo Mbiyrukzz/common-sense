@@ -14,6 +14,8 @@ enum Ty {
     Decimal,
     Bool,
     Text,
+    /// With this many Floats.
+    Vector(usize),
     Struct(usize),
     Enum(usize),
     List(Box<Ty>),
@@ -51,6 +53,8 @@ struct Var {
 
 struct Writer {
     random: Random,
+    /// The size of all vectors in this program.
+    size: usize,
     structs: Vec<Vec<Ty>>,
     /// For each variant, what is in it.
     enums: Vec<Vec<Vec<Ty>>>,
@@ -75,8 +79,10 @@ pub fn random_program(seed: u64) -> String {
     for _ in 0..8 {
         random.next();
     }
+    let size = 2 + random.below(3);
     let mut writer = Writer {
         random,
+        size,
         structs: Vec::new(),
         enums: Vec::new(),
         ordered: Vec::new(),
@@ -204,6 +210,7 @@ impl Writer {
         match pick {
             1 if self.random.percent(40) => Ty::Decimal,
             0 | 1 => Ty::Int,
+            2 if self.random.percent(40) => Ty::Vector(self.size),
             2 => Ty::Float,
             3 => Ty::Bool,
             4 => Ty::Text,
@@ -225,7 +232,7 @@ impl Writer {
 
     fn is_plain(&self, ty: &Ty) -> bool {
         match ty {
-            Ty::Int | Ty::Float | Ty::Decimal | Ty::Bool | Ty::Text => true,
+            Ty::Int | Ty::Float | Ty::Decimal | Ty::Bool | Ty::Text | Ty::Vector(_) => true,
             Ty::Struct(id) => self.plain.contains(id),
             _ => false,
         }
@@ -275,7 +282,7 @@ impl Writer {
     fn moves(&self, ty: &Ty) -> bool {
         match ty {
             Ty::Map(..) => true,
-            Ty::Int | Ty::Float | Ty::Decimal | Ty::Bool | Ty::Text => false,
+            Ty::Int | Ty::Float | Ty::Decimal | Ty::Bool | Ty::Text | Ty::Vector(_) => false,
             Ty::Struct(id) => !self.plain.contains(id),
             Ty::List(_) => true,
             Ty::Enum(id) => self.enums[*id].iter().flatten().any(|ty| self.moves(ty)),
@@ -446,6 +453,9 @@ impl Writer {
                 if let Some(place) = self.place(&ty, true) {
                     let sign = match ty {
                         Ty::Int | Ty::Float if self.random.percent(40) => "+=",
+                        Ty::Vector(_) if self.random.percent(60) => {
+                            self.random.pick(&["+=", "-=", "*="])
+                        }
                         Ty::Text if self.random.percent(40) => "+=",
                         _ => "=",
                     };
@@ -896,6 +906,7 @@ impl Writer {
             Ty::Decimal => self.decimal(less),
             Ty::Bool => self.bool(less),
             Ty::Text => self.text(less),
+            Ty::Vector(_) => self.vector(less),
             Ty::Struct(id) => {
                 let fields = self.structs[*id].clone();
                 let fields: Vec<String> = fields
@@ -1202,13 +1213,76 @@ impl Writer {
     }
 
     fn float(&mut self, depth: usize) -> String {
-        match self.random.below(8) {
+        match self.random.below(13) {
             0 => self.simple(&Ty::Float),
             1 => format!("to_float({})", self.value(&Ty::Int, depth)),
             2 => format!("-{}", self.operand(&Ty::Float, depth)),
+            3 | 4 => {
+                let all = [
+                    "abs", "floor", "ceil", "round", "sqrt", "exp", "ln", "sin", "cos", "tan",
+                    "asin", "acos", "atan",
+                ];
+                let method = self.random.pick(&all);
+                format!("{}.{method}()", self.operand(&Ty::Float, depth))
+            }
+            5 => {
+                let (a, b) = self.pair(&Ty::Float, depth);
+                let method = self.random.pick(&["min", "max", "pow", "atan2"]);
+                format!("{a}.{method}{b}")
+            }
+            6 | 7 => {
+                let (a, b) = self.pair(&Ty::Vector(self.size), depth);
+                match self.random.below(6) {
+                    0 => format!("{a}.length()"),
+                    1 => format!("{a}.distance_to{b}"),
+                    2 => format!("{a}.dot{b}"),
+                    3 if self.size == 2 => format!("{a}.angle()"),
+                    3 | 4 if self.size < 4 => format!("{a}.angle_to{b}"),
+                    3 | 4 => format!("{a}.w"),
+                    _ => format!("{a}.x"),
+                }
+            }
             _ => {
                 let (a, b) = self.pair(&Ty::Float, depth);
                 let sign = self.random.pick(&["+", "-", "*", "/", "%"]);
+                format!("({a} {sign} {b})")
+            }
+        }
+    }
+
+    fn vector(&mut self, depth: usize) -> String {
+        let ty = Ty::Vector(self.size);
+        match self.random.below(12) {
+            0 => self.simple(&ty),
+            1 => {
+                let values: Vec<String> = (0..self.size)
+                    .map(|_| self.value(&Ty::Float, depth))
+                    .collect();
+                format!("Vector{}.new({})", self.size, values.join(", "))
+            }
+            2 => format!("-{}", self.operand(&ty, depth)),
+            3..6 => {
+                let (vector, by) = (self.operand(&ty, depth), self.operand(&Ty::Float, depth));
+                match self.random.below(3) {
+                    0 => format!("({by} * {vector})"),
+                    1 => format!("({vector} / {by})"),
+                    _ => format!("({vector} * {by})"),
+                }
+            }
+            6 => format!("{}.normalized()", self.operand(&ty, depth)),
+            7 => {
+                let (a, b) = self.pair(&ty, depth);
+                let by = self.operand(&Ty::Float, depth);
+                match self.size {
+                    2 => format!("{a}.rotated{by}"),
+                    3 if self.random.percent(50) => format!("{a}.cross{b}"),
+                    3 => format!("{a}.rotated({b}, {by})"),
+                    _ => format!("{a}.lerp({b}, {by})"),
+                }
+            }
+            _ => {
+                let (a, b) = self.pair(&ty, depth);
+                let sign = self.random.pick(&["+", "-", "*", "/"]);
                 format!("({a} {sign} {b})")
             }
         }
@@ -1330,9 +1404,13 @@ impl Writer {
             }
             _ => {
                 // A String inside of one could need quotes, so it is only of the others.
-                let ty = self
-                    .random
-                    .pick(&[Ty::Int, Ty::Float, Ty::Decimal, Ty::Bool]);
+                let ty = self.random.pick(&[
+                    Ty::Int,
+                    Ty::Float,
+                    Ty::Decimal,
+                    Ty::Bool,
+                    Ty::Vector(self.size),
+                ]);
                 let value = self.simple(&ty);
                 match self.place(&Ty::Text, false) {
                     Some(place) => format!("\"${{{place}}}-${{{value}}}\""),
@@ -1359,6 +1437,10 @@ impl Writer {
                 }
             }
             Ty::Bool => self.random.pick(&["true", "false"]).to_string(),
+            Ty::Vector(size) => {
+                let values: Vec<String> = (0..*size).map(|_| self.simple(&Ty::Float)).collect();
+                format!("Vector{size}.new({})", values.join(", "))
+            }
             // Many are made while the program runs, as those in the source are never freed.
             Ty::Text => {
                 let made = ["", "${1 + 1}", " and ${0.5}"][self.random.below(3)];
@@ -1399,6 +1481,7 @@ impl Writer {
     fn form(&self, ty: &Ty, value: &str) -> String {
         match ty {
             Ty::Int | Ty::Float | Ty::Decimal | Ty::Bool | Ty::Text => value.to_string(),
+            Ty::Vector(_) => format!("to_string({value})"),
             _ => format!("show_{}({value})", ident(ty)),
         }
     }
@@ -1492,7 +1575,10 @@ impl Writer {
                 }
                 _ => {}
             }
-            if matches!(ty, Ty::Int | Ty::Float | Ty::Decimal | Ty::Bool | Ty::Text) {
+            if matches!(
+                ty,
+                Ty::Int | Ty::Float | Ty::Decimal | Ty::Bool | Ty::Text | Ty::Vector(_)
+            ) {
                 self.line("    return \"\"");
             }
             self.line("}");
@@ -1503,6 +1589,7 @@ impl Writer {
 /// These types, and lists and options of them, nested this deep.
 fn all_types(wanted: &[Ty], keys: &[Ty], depth: usize) -> Vec<Ty> {
     let mut all = vec![Ty::Int, Ty::Float, Ty::Decimal, Ty::Bool, Ty::Text];
+    all.extend((2..=4).map(Ty::Vector));
     all.extend(wanted.iter().cloned());
     let mut last = all.clone();
     for _ in 0..depth {
@@ -1539,6 +1626,7 @@ fn show(ty: &Ty) -> String {
         Ty::Decimal => "Decimal".to_string(),
         Ty::Bool => "Bool".to_string(),
         Ty::Text => "String".to_string(),
+        Ty::Vector(size) => format!("Vector{size}"),
         Ty::Struct(id) => format!("S{id}"),
         Ty::Enum(id) => format!("E{id}"),
         Ty::List(item) => format!("List<{}>", show(item)),

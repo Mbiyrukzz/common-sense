@@ -1,0 +1,142 @@
+// Positions, directions, and other small groups of Floats. The compiler knows these three types, so a program needs no import for
+// them, and it cannot import this file. Their operators are the functions at the end.
+
+pub struct Vector2: Layout + ToJson + FromJson {
+    x: Float
+    y: Float
+
+    pub fn new(x: Float, y: Float) -> Vector2 { return Vector2 { x: x, y: y } }
+
+    pub fn dot(self, other: Vector2) -> Float { return self.x * other.x + self.y * other.y }
+    // How far `other` is to the left, if this one looks along x. It is the z of the same with three numbers.
+    pub fn cross(self, other: Vector2) -> Float { return self.x * other.y - self.y * other.x }
+
+    pub fn length_squared(self) -> Float { return self.dot(self) }
+    pub fn length(self) -> Float { return self.dot(self).sqrt() }
+    pub fn distance_to(self, other: Vector2) -> Float { return sub2(other, self).length() }
+    pub fn normalized(self) -> Vector2 {
+        let length = self.length()
+        return if length == 0.0 { self } else { part2(self, length) }
+    }
+
+    // At the end, it is exactly `to`. Otherwise the last digit could be another one.
+    pub fn lerp(self, to: Vector2, weight: Float) -> Vector2 {
+        return if weight == 1.0 { to } else { add2(self, scale2(sub2(to, self), weight)) }
+    }
+
+    pub fn angle(self) -> Float { return self.y.atan2(self.x) }
+    // With `acos`, this would be NaN if the cosine is rounded to more than 1.
+    pub fn angle_to(self, other: Vector2) -> Float { return self.cross(other).atan2(self.dot(other)) }
+    pub fn rotated(self, angle: Float) -> Vector2 {
+        let sin = angle.sin()
+        let cos = angle.cos()
+        return Vector2 { x: self.x * cos - self.y * sin, y: self.x * sin + self.y * cos }
+    }
+
+    pub fn to_string(self) -> String { return "(${self.x}, ${self.y})" }
+}
+
+pub struct Vector3: Layout + ToJson + FromJson {
+    x: Float
+    y: Float
+    z: Float
+
+    pub fn new(x: Float, y: Float, z: Float) -> Vector3 { return Vector3 { x: x, y: y, z: z } }
+
+    pub fn dot(self, other: Vector3) -> Float { return self.x * other.x + self.y * other.y + self.z * other.z }
+    pub fn cross(self, other: Vector3) -> Vector3 {
+        return Vector3 {
+            x: self.y * other.z - self.z * other.y,
+            y: self.z * other.x - self.x * other.z,
+            z: self.x * other.y - self.y * other.x,
+        }
+    }
+
+    pub fn length_squared(self) -> Float { return self.dot(self) }
+    pub fn length(self) -> Float { return self.dot(self).sqrt() }
+    pub fn distance_to(self, other: Vector3) -> Float { return sub3(other, self).length() }
+    pub fn normalized(self) -> Vector3 {
+        let length = self.length()
+        return if length == 0.0 { self } else { part3(self, length) }
+    }
+
+    pub fn lerp(self, to: Vector3, weight: Float) -> Vector3 {
+        return if weight == 1.0 { to } else { add3(self, scale3(sub3(to, self), weight)) }
+    }
+
+    pub fn angle_to(self, other: Vector3) -> Float { return self.cross(other).length().atan2(self.dot(other)) }
+
+    // Around an axis with the length 1, as a screw turns that moves along it.
+    pub fn rotated(self, axis: Vector3, angle: Float) -> Vector3 {
+        let sin = angle.sin()
+        let cos = angle.cos()
+        let along = scale3(axis, axis.dot(self) * (1.0 - cos))
+        return add3(add3(scale3(self, cos), scale3(axis.cross(self), sin)), along)
+    }
+
+    pub fn to_string(self) -> String { return "(${self.x}, ${self.y}, ${self.z})" }
+}
+
+pub struct Vector4: Layout + ToJson + FromJson {
+    x: Float
+    y: Float
+    z: Float
+    w: Float
+
+    pub fn new(x: Float, y: Float, z: Float, w: Float) -> Vector4 { return Vector4 { x: x, y: y, z: z, w: w } }
+
+    pub fn dot(self, other: Vector4) -> Float {
+        return self.x * other.x + self.y * other.y + self.z * other.z + self.w * other.w
+    }
+
+    pub fn length_squared(self) -> Float { return self.dot(self) }
+    pub fn length(self) -> Float { return self.dot(self).sqrt() }
+    pub fn distance_to(self, other: Vector4) -> Float { return sub4(other, self).length() }
+    pub fn normalized(self) -> Vector4 {
+        let length = self.length()
+        return if length == 0.0 { self } else { part4(self, length) }
+    }
+
+    pub fn lerp(self, to: Vector4, weight: Float) -> Vector4 {
+        return if weight == 1.0 { to } else { add4(self, scale4(sub4(to, self), weight)) }
+    }
+
+    pub fn to_string(self) -> String { return "(${self.x}, ${self.y}, ${self.z}, ${self.w})" }
+}
+
+// The operators calculate with each number on its own. `scale`, `times` and `part` are for a vector and a Float.
+
+fn add2(a: Vector2, b: Vector2) -> Vector2 { return Vector2 { x: a.x + b.x, y: a.y + b.y } }
+fn sub2(a: Vector2, b: Vector2) -> Vector2 { return Vector2 { x: a.x - b.x, y: a.y - b.y } }
+fn mul2(a: Vector2, b: Vector2) -> Vector2 { return Vector2 { x: a.x * b.x, y: a.y * b.y } }
+fn div2(a: Vector2, b: Vector2) -> Vector2 { return Vector2 { x: a.x / b.x, y: a.y / b.y } }
+fn scale2(a: Vector2, by: Float) -> Vector2 { return Vector2 { x: a.x * by, y: a.y * by } }
+fn times2(by: Float, a: Vector2) -> Vector2 { return Vector2 { x: by * a.x, y: by * a.y } }
+fn part2(a: Vector2, by: Float) -> Vector2 { return Vector2 { x: a.x / by, y: a.y / by } }
+fn neg2(a: Vector2) -> Vector2 { return Vector2 { x: -a.x, y: -a.y } }
+
+fn add3(a: Vector3, b: Vector3) -> Vector3 { return Vector3 { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z } }
+fn sub3(a: Vector3, b: Vector3) -> Vector3 { return Vector3 { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z } }
+fn mul3(a: Vector3, b: Vector3) -> Vector3 { return Vector3 { x: a.x * b.x, y: a.y * b.y, z: a.z * b.z } }
+fn div3(a: Vector3, b: Vector3) -> Vector3 { return Vector3 { x: a.x / b.x, y: a.y / b.y, z: a.z / b.z } }
+fn scale3(a: Vector3, by: Float) -> Vector3 { return Vector3 { x: a.x * by, y: a.y * by, z: a.z * by } }
+fn times3(by: Float, a: Vector3) -> Vector3 { return Vector3 { x: by * a.x, y: by * a.y, z: by * a.z } }
+fn part3(a: Vector3, by: Float) -> Vector3 { return Vector3 { x: a.x / by, y: a.y / by, z: a.z / by } }
+fn neg3(a: Vector3) -> Vector3 { return Vector3 { x: -a.x, y: -a.y, z: -a.z } }
+
+fn add4(a: Vector4, b: Vector4) -> Vector4 {
+    return Vector4 { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z, w: a.w + b.w }
+}
+fn sub4(a: Vector4, b: Vector4) -> Vector4 {
+    return Vector4 { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z, w: a.w - b.w }
+}
+fn mul4(a: Vector4, b: Vector4) -> Vector4 {
+    return Vector4 { x: a.x * b.x, y: a.y * b.y, z: a.z * b.z, w: a.w * b.w }
+}
+fn div4(a: Vector4, b: Vector4) -> Vector4 {
+    return Vector4 { x: a.x / b.x, y: a.y / b.y, z: a.z / b.z, w: a.w / b.w }
+}
+fn scale4(a: Vector4, by: Float) -> Vector4 { return Vector4 { x: a.x * by, y: a.y * by, z: a.z * by, w: a.w * by } }
+fn times4(by: Float, a: Vector4) -> Vector4 { return Vector4 { x: by * a.x, y: by * a.y, z: by * a.z, w: by * a.w } }
+fn part4(a: Vector4, by: Float) -> Vector4 { return Vector4 { x: a.x / by, y: a.y / by, z: a.z / by, w: a.w / by } }
+fn neg4(a: Vector4) -> Vector4 { return Vector4 { x: -a.x, y: -a.y, z: -a.z, w: -a.w } }

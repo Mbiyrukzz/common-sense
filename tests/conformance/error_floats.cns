@@ -1,0 +1,44 @@
+fn main() {
+    print(2.sqrt())                      // expect-error: E0206
+    print(to_uint8(2).sqrt())            // expect-error: E0316
+    print(to_float32(2.0).sqrt())        // expect-error: E0206
+    print(sqrt(2.0))                     // expect-error: E0311
+    print(min(2.0, 1.0))                 // expect-error: E0311
+    print(Math.sqrt(2.0))                // expect-error: E0311
+    print(2.0.sqrt(1.0))                 // expect-error: E0315
+    print(2.0.pow(3))                    // expect-error: E0310
+    print(Float.sqrt(2.0))               // expect-error: E0316
+    print(Float.PI())                    // expect-error: E0316
+    print(Int.PI)                        // expect-error: E0316
+    print(2.0.log())                     // expect-error: E0316
+
+    let a = Vector3.new(1.0, 2.0, 3.0)
+    let flat = Vector2.new(1.0, 2.0)
+    print(a + 1.0)                                  // expect-error: E0313
+    print(a + flat)                                 // expect-error: E0313
+    print(a * flat)                                 // expect-error: E0313
+    print(a / "2")                                  // expect-error: E0313
+    print(1.0 / a)                                  // expect-error: E0313
+    print(a * 2)                                    // expect-error: E0313
+    print(a % 2.0)                                  // expect-error: E0313
+    print(a < a)                                    // expect-error: E0313
+    print(a == flat)                                // expect-error: E0313
+    print(a == 1.0)                                 // expect-error: E0313
+    print(Vector3.from_bytes(a.to_bytes(), 0) == a) // expect-error: E0313
+    print("at " + a)                                // expect-error: E0313
+    print(!a)                                       // expect-error: E0313
+    print(Vector3.new(1.0, 2.0))                    // expect-error: E0315
+    print(Vector3.new(1, 2.0, 3.0))                 // expect-error: E0310
+    print(a.w)                                      // expect-error: E0316
+    print(a.len())                                  // expect-error: E0316
+    a.x = 2.0                                       // expect-error: E0306
+    let names: Map<Vector2, String> = [:]           // expect-error: E0333
+    print(Vector5.new(1.0))                         // expect-error: E0311
+    print(Vec3.new(1.0, 2.0, 3.0))                  // expect-error: E0311
+    let other: Vec2 = flat                          // expect-error: E0304
+    print(sum(a, a))                                // expect-error: E0334
+}
+
+fn sum<T: Number>(a: T, b: T) -> T { return a + b }
+
+const LONG = Vector3.new(3.0, 4.0, 0.0).length() // expect-error: E0360

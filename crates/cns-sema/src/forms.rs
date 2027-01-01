@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use cns_syntax::ast::{self, Ident, Mode};
 use cns_syntax::{
     Diagnostic, FROM_CELL, FROM_JSON, HIDDEN, Program as Source, ROWS, STD_JSON, STD_LISTS,
-    STD_SQL, Span, TO_JSON, TO_SQL,
+    STD_SQL, STD_VECTORS, Span, TO_JSON, TO_SQL,
 };
 
 use crate::check::{Checker, Signature, error};
@@ -101,6 +101,7 @@ pub struct Forms<'a, 'p> {
     sql: Option<usize>,
     /// The module `std/lists`.
     pub lists: Option<usize>,
+    vectors: Option<usize>,
     ids: &'a HashMap<(usize, &'p str), usize>,
     pub members: &'a HashMap<(Type, &'p str), usize>,
 }
@@ -115,6 +116,7 @@ impl<'a, 'p> Forms<'a, 'p> {
             json: program.std_module(STD_JSON),
             sql: program.std_module(STD_SQL),
             lists: program.std_module(STD_LISTS),
+            vectors: program.std_module(STD_VECTORS),
             ids,
             members,
         }
@@ -229,6 +231,7 @@ impl Checker<'_, '_> {
         let (module, name) = name.strip_prefix(HIDDEN)?.split_once('.')?;
         let module = match module {
             "json" => self.forms.json,
+            "vectors" => self.forms.vectors,
             _ => self.forms.sql,
         };
         Some((module?, name))

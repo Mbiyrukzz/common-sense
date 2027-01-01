@@ -14,6 +14,7 @@ pub mod decimal;
 pub mod devices;
 mod disk;
 mod faults;
+pub mod floats;
 mod heap;
 pub mod http;
 mod input;

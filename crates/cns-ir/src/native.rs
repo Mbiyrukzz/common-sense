@@ -2130,6 +2130,7 @@ impl Emitter<'_, '_> {
                 }
             }
             ByteCount | ByteAt | CheckAddress | MoveAddress => {}
+            _ if func.calculates() => {}
             _ => self.at(span),
         }
         // The table has all numbers before all objects.
@@ -2150,6 +2151,13 @@ impl Emitter<'_, '_> {
                      cns_stop({place}, cns_no_byte(v{at}, v{bytes}->size));"
                 );
                 return self.set(to, &format!("(uint8_t)v{bytes}->bytes[v{at}]"));
+            }
+            // Every processor has these two, and their results are exact.
+            (Native::FloatAbs, [x], &[to]) => {
+                return self.set(to, &format!("__builtin_fabs(v{x})"));
+            }
+            (Native::FloatSqrt, [x], &[to]) => {
+                return self.set(to, &format!("__builtin_sqrt(v{x})"));
             }
             _ => {}
         }

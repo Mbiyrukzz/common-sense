@@ -10,3 +10,4 @@ workspace = true
 
 [dependencies]
 cns-bytecode.workspace = true
+libm.workspace = true

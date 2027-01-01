@@ -17,6 +17,8 @@ cns-vm = { path = "crates/cns-vm" }
 cns-system = { path = "crates/cns-system" }
 cns-library = { path = "crates/cns-library" }
 aws-lc-rs = { version = "1.20.0", default-features = false, features = ["aws-lc-sys"] }
+# Without its usual features, as these use what only some processors have.
+libm = { version = "0.2.16", default-features = false }
 rusqlite = { version = "0.43.0", default-features = false, features = ["bundled", "column_decltype", "functions", "hooks", "limits"] }
 rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 serde_json = "1.0.157"

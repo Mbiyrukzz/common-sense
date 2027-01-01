@@ -30,9 +30,11 @@ pub const STD_RAW: &str = "std/raw";
 /// The paths of modules that no program can import. They are there if something needs them.
 pub const STD_JSON: &str = "std/json";
 pub const STD_LISTS: &str = "std/lists";
+pub const STD_VECTORS: &str = "std/vectors";
 const HIDDEN_MODULES: &[(&str, &str)] = &[
     ("json", include_str!("../std/json.cns")),
     ("lists", include_str!("../std/lists.cns")),
+    ("vectors", include_str!("../std/vectors.cns")),
 ];
 
 /// Whether a source with this name is a part of the standard library.
@@ -149,6 +151,7 @@ pub fn load_with(
         needs_sql: false,
         needs_json: false,
         needs_lists: false,
+        needs_vectors: false,
         diags: Vec::new(),
     };
     if loader.add((0, path), name, text).is_none() {
@@ -162,7 +165,8 @@ pub fn load_with(
         if next == loader.program.modules.len() {
             let Some((path, (name, text))) = others.next() else {
                 // Each one can be for those before it.
-                let has_all = (!loader.needs_sql || loader.add_std(STD_SQL))
+                let has_all = (!loader.needs_vectors || loader.add_std(STD_VECTORS))
+                    && (!loader.needs_sql || loader.add_std(STD_SQL))
                     && (!loader.needs_json || loader.add_std(STD_JSON))
                     && (!loader.needs_lists || loader.add_std(STD_LISTS));
                 if !has_all {
@@ -204,6 +208,8 @@ struct Loader<'a> {
     needs_json: bool,
     /// Whether one may use a method of Lists that is written in cns-lang.
     needs_lists: bool,
+    /// The same for `std/vectors`.
+    needs_vectors: bool,
     diags: Vec<Diagnostic>,
 }
 
@@ -223,6 +229,7 @@ impl Loader<'_> {
         self.needs_sql |= derive::needs_sql(&tokens);
         self.needs_json |= derive::needs_json(&tokens);
         self.needs_lists |= derive::needs_lists(&tokens);
+        self.needs_vectors |= derive::needs_vectors(&tokens);
         // After other mistakes, a part of the file can be missing.
         if self.diags.len() == before {
             derive::derive(&mut file, &mut self.diags);

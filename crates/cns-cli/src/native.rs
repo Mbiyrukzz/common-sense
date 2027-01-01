@@ -49,9 +49,9 @@ const PLACES: (&str, &str) = (
 );
 
 /// What the C compiler has to know. With `-g1`, a debugger shows the lines of the source. Without
-/// the last three, the compiler could assume that something never happens which does, or calculate
+/// the three before the last one, the compiler could assume that something never happens which does, or calculate
 /// with more digits than a Float has. `-fexceptions` lets an error end only the request that a task
-/// answers.
+/// answers. With the last one, the root of a Float is one instruction.
 const OPTIONS: &[&str] = &[
     "-std=gnu11",
     "-g1",
@@ -60,6 +60,7 @@ const OPTIONS: &[&str] = &[
     "-fwrapv",
     "-fno-strict-aliasing",
     "-ffp-contract=off",
+    "-fno-math-errno",
 ];
 
 /// The same for C that somebody else has written.

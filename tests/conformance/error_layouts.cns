@@ -59,6 +59,6 @@ fn main() {
     Header.SIZE = 3                                      // expect-error: E0306
     let d = Header.from_bytes("a".to_bytes(), 0)
     print(d.kind)           // expect-error: E0316
-    print(1.5.swap_bytes()) // expect-error: E0206
+    print(1.5.swap_bytes()) // expect-error: E0316
     print(1.swap_bytes(1))  // expect-error: E0315
 }

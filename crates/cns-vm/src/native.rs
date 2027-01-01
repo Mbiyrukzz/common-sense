@@ -19,7 +19,7 @@ use crate::pack::Form;
 use crate::text::{Counted, MakeList, MakeText};
 use crate::values::{self, Json};
 use crate::word::Word;
-use crate::{Clock, Disk, FileError, Host, Limits, TrapKind, append_float32, http, text};
+use crate::{Clock, Disk, FileError, Host, Limits, TrapKind, append_float32, floats, http, text};
 
 type Result<T> = std::result::Result<T, TrapKind>;
 
@@ -549,6 +549,22 @@ pub fn call(
             let digits = decimal::digits(regs.float(0))?;
             regs.give_decimal(Some(digits))
         }
+        Native::FloatMin | Native::FloatMax | Native::FloatPow | Native::FloatAtan2 => {
+            regs.give(floats::calculate(func, regs.float(0), regs.float(1)))
+        }
+        Native::FloatAbs
+        | Native::FloatSqrt
+        | Native::FloatFloor
+        | Native::FloatCeil
+        | Native::FloatRound
+        | Native::FloatExp
+        | Native::FloatLn
+        | Native::FloatSin
+        | Native::FloatCos
+        | Native::FloatTan
+        | Native::FloatAsin
+        | Native::FloatAcos
+        | Native::FloatAtan => regs.give(floats::calculate(func, regs.float(0), 0.0)),
         Native::PartOfList => regs.give(part_of_list(regs.int(0), regs.int(1), regs.int(2))?),
 
         Native::ReadFile => {

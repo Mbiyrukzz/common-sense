@@ -369,6 +369,29 @@ natives! {
     /// Says which function shows the text of `print`, by its number. The other one gives that as an Option.
     0xaa SetPrinter(Int) -> ()
     0xab GetPrinter() -> (Int, Int)
+
+    // Calculations with Floats, see `floats.rs` in the VM.
+    0xb0 FloatAbs(Float) -> (Float)
+    0xb1 FloatSqrt(Float) -> (Float)
+    0xb2 FloatFloor(Float) -> (Float)
+    0xb3 FloatCeil(Float) -> (Float)
+    /// The nearest whole number. In the middle, this is the one further away from 0.
+    0xb4 FloatRound(Float) -> (Float)
+    0xb5 FloatMin(Float, Float) -> (Float)
+    0xb6 FloatMax(Float, Float) -> (Float)
+    0xb7 FloatExp(Float) -> (Float)
+    0xb8 FloatLn(Float) -> (Float)
+    /// The first one to the power of the second one.
+    0xb9 FloatPow(Float, Float) -> (Float)
+    // All angles are in radians.
+    0xba FloatSin(Float) -> (Float)
+    0xbb FloatCos(Float) -> (Float)
+    0xbc FloatTan(Float) -> (Float)
+    0xbd FloatAsin(Float) -> (Float)
+    0xbe FloatAcos(Float) -> (Float)
+    0xbf FloatAtan(Float) -> (Float)
+    /// The angle of a point: its y, and its x.
+    0xc0 FloatAtan2(Float, Float) -> (Float)
 }
 
 /// What a program can do to the world outside of it.
@@ -451,6 +474,31 @@ impl Native {
         matches!(
             self,
             ReadPort | ReadPort16 | ReadPort32 | WritePort | WritePort16 | WritePort32
+        )
+    }
+
+    /// Whether this only calculates with Floats. Then it always has a result.
+    pub fn calculates(self) -> bool {
+        use Native::*;
+        matches!(
+            self,
+            FloatAbs
+                | FloatSqrt
+                | FloatFloor
+                | FloatCeil
+                | FloatRound
+                | FloatMin
+                | FloatMax
+                | FloatExp
+                | FloatLn
+                | FloatPow
+                | FloatSin
+                | FloatCos
+                | FloatTan
+                | FloatAsin
+                | FloatAcos
+                | FloatAtan
+                | FloatAtan2
         )
     }
 
