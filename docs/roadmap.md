@@ -38,7 +38,7 @@ Each has a way to tell whether it is reached.
 | Two tasks undo each other's changes to a file | yes |
 | Half of a change stays in the database | yes |
 | Two transactions overwrite each other | yes |
-| The program ends in the middle, and starts again with what is there | planned for [0.8](#08-real-programs-rely-on-it) |
+| The program ends in the middle, and starts again with what is there | planned for [0.9](#09-real-programs-rely-on-it) |
 | An interrupt comes at the wrong moment | yes, with a [device that is simulated](language.md#trying-a-driver) |
 
 ### What it is not for
@@ -155,12 +155,24 @@ Its first steps came before Windows in 0.6, as they showed that Godot can load w
 
 *Done when* somebody has walked across an island of 4 × 4 km on a PC and on a phone, and somebody uses an app with such a UI each day.
 
-### 0.8: real programs rely on it
+### 0.8: services that speak their own protocol
+
+Its [design](connections.md) says what each of these looks like, and has the steps.
+
+1. Errors that end only one task, for programs that have to go on.
+2. Connections over TCP, for services and for calling others, also in simulated runs and with `--faults`.
+3. TLS for both sides, from the start or in the middle of a connection.
+
+*Done when* `examples/post`, a small mail server, takes messages from Python's `smtplib` with TLS, and can be killed at any moment without losing one that it has accepted.
+
+### 0.9: real programs rely on it
 
 1. What running a service needs: logs with levels and times, and numbers for monitoring.
 2. The program ends at random moments in simulated runs, and starts again.
-3. Packages that can be downloaded, with fixed versions and their effects visible before.
-4. Whatever the people who tried 0.4 needed most.
+3. [A copy of a SQLite database](backups.md) while the program uses it, for backups. Today, a copy of the file alone can be [without the last changes](language.md#databases-in-real-runs).
+4. [Searching in texts with SQLite](text-search.md), by way of its FTS5. Today, making such a table is an error.
+5. Packages that can be downloaded, with fixed versions and their effects visible before.
+6. Whatever the people who tried 0.4 needed most.
 
 *Done when* a service of our own has run for 3 months, and there is a simulated run for each mistake that it had. The game can be
 downloaded, and people have played it for as long.
@@ -197,7 +209,10 @@ nothing is missing by then.
 **A game first, with a very small kernel next to it.** A game needs the fewest new parts, and people can see it. It shows whether calls to C and speed are good enough. The kernel shows
 whether the language can do without all that a system offers. If that came later, the library beneath the language might have to be built again.
 
-**No dates.** How long the first versions take depends on work. For 0.8 and 1.0, it depends on months of real use that nobody can
+**Connections after games and apps, and before real programs rely on it.** A mail server of our own is planned, and needs all of 0.8. What comes with 0.9, such as a program that ends at random moments, is best tried
+with such a service.
+
+**No dates.** How long the first versions take depends on work. For 0.9 and 1.0, it depends on months of real use that nobody can
 speed up.
 
 ## What it costs
@@ -217,5 +232,5 @@ These need a decision by the owner of the project.
 | Question | By | Suggestion |
 |---|---|---|
 | Who has a Mac, and which phone and TV do we test on? | 0.4, 0.6 | computers that can be rented for the Mac, real devices for the others |
-| Which service of our own runs on it first? | 0.8 | a small one that would not hurt if it stops |
+| Which service of our own runs on it first? | 0.9 | a small one that would not hurt if it stops |
 | Who does the security review, and who pays for it? | 1.0 | |
