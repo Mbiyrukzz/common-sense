@@ -173,6 +173,7 @@ needs a higher version in `Cargo.toml`.
 - [Goals and roadmap](docs/roadmap.md)
 - [Design decisions](docs/decisions.md)
 - [Design for tasks](docs/tasks.md)
+- [Design for tasks in a process of their own](docs/processes.md), which is not built yet
 - [Design for effects](docs/effects.md)
 - [Design for HTTP](docs/http.md)
 - [Design for JSON from structs](docs/json.md)
