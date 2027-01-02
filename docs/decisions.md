@@ -608,11 +608,16 @@ the methods of an open type. So a package that sorts or repeats something stays 
 Rust hard to learn. A name also says in the report of an error where it happened. The price is that some functions get a parameter more.
 
 **Small numbers are Ints and Floats while the program runs, and only the compiler knows more.** A UInt8 in a register or a List has 64 bits, as an Int has. So Lists, Maps and channels
-needed nothing new, and each calculation only has to look whether the result fits. The price is that a `List<UInt8>` takes 8 bytes for each. What has to be small is for `Bytes`
-and arrays. In the VM, a calculation takes about 5 ns more than with an Int, and natively there was no difference.
+needed nothing new, and each calculation only has to look whether the result fits. The price is that a `List<UInt8>` takes 8 bytes for each in the VM. Natively, a List has them as an Array does, see below. In the VM, a calculation takes about 5 ns more than with an Int, and natively there was no difference.
 
 **A Float32 is calculated with 64 bits and then rounded.** For `+`, `-`, `*` and `/`, this gives exactly what a processor gives with 32 bits, and a test compares it with Rust. Natively, it takes 3 ns
 more for each step than a Float. If a game ever needs that, C can calculate with its `float`, with the same results.
+
+**A List of small numbers is small in native programs, and not in the VM.** At first, only Arrays were, as their size says that somebody thinks about memory. But a picture or a font has no size that is known before. 30 million UInt8 took 237 MB and 0.19 s
+to add, and now 32 MB and 0.06 s. No program can tell the difference. In the VM, each element stays a word of 64 bits, which keeps it simple: it is for trying things out, and large data is for native programs.
+
+**`to_bits` gives the same for every NaN.** There are many of them, and Intel and ARM make another one for `0.0 / 0.0`. Otherwise, a program could do something else on another computer, or in the VM. Who puts something of their own into the bits of a NaN, as engines for
+JavaScript do, keeps that in a UInt64, and only makes a Float of it if it is one.
 
 **One place says how each type calculates.** `whole.rs` is used by the VM and by the compiler for constants, and C does the same with its own types. A test with random calculations of all types compares
 the three with Rust's own numbers. It found two mistakes, which the compiler reported twice.

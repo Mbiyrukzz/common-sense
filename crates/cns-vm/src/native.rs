@@ -426,6 +426,8 @@ pub fn call(
             regs.give_object(room.bytes(&[&bytes])?)
         }
         Native::FloatToBits => regs.give(regs.float(0).to_bits() as i64),
+        Native::FloatBits => regs.give(floats::bits(regs.float(0))),
+        Native::FloatFromBits => regs.give(f64::from_bits(regs.int(0) as u64)),
 
         Native::DecimalAdd => {
             let (a, b) = decimals(&regs);

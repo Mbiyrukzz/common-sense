@@ -65,7 +65,7 @@ and check is written out.
   its own, so the C compiler can keep it in a register.
 - **Functions.** Each version of a generic function is a C function. One that gives several values, such as a function with a `mut`
   parameter, returns a C struct.
-- **Lists.** The elements are in one piece, as C structs with exactly the types they need. A Bool takes 1 byte there and not 8 as in the VM.
+- **Lists.** The elements are in one piece, as C structs with exactly the types they need. A Bool or a UInt8 takes 1 byte there and not 8 as in the VM.
 - **Strings, lists and maps** [count references](cores.md#how-it-works), and are copied when they are changed while somebody else has them. Programs cannot
   tell, as in the VM. Whoever [only looks at one](cores.md#how-it-works) does not count.
 - **Checks.** Each operation that can fail is followed by its check, with the place in the source.

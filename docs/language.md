@@ -62,11 +62,13 @@ fraction), `to_decimal` and `to_string`.
 | `sin()` `cos()` `tan()` | sine, cosine and tangent of an angle |
 | `asin()` `acos()` `atan()` | the angle with this sine, cosine or tangent |
 | `y.atan2(x)` | the angle of the point at x and y, in the whole circle |
+| `to_bits()` | its 64 bits as a UInt64, as files and other programs have them. `Float.from_bits(n)` is the other way |
 
 Angles are in radians, and `Float.PI` is half a circle. So 90 degrees are `90.0 * Float.PI / 180.0`.
 
 - **They give the same everywhere,** in every digit: with `cns run`, in tests, in [constants](#constants), and as a native program on each system. What other languages use for this differs from system to system.
 - Down to `sqrt`, all are as exact as a Float can be. Of the others, the last of about 16 digits can be one too high or too low.
+- All NaN give the same `to_bits()`, which is `0x7ff8000000000000`, as processors differ in which one they make.
 - Where there is no result, it is NaN, as for `(-1.0).sqrt()`. `min` and `max` also give NaN if one of both is.
 - Other numbers become a Float first: `to_float(n).sqrt()`.
 
@@ -276,7 +278,7 @@ They come from [files](#files), arrive and leave with [requests](#requests-and-r
 - `bytes[i]` and `slice` stop the program if there are no such positions. More than 64 MiB do too.
 - They can be compared with `==`, and be the key of a Map or in a [`Plain` struct](#plain-structs). There is no `<`.
 - They have no text form, as nobody could read it, and none in JSON. The program decides how to write them there.
-- `to_list` and `to_bytes` of a List copy everything. In a List, each of them takes 8 bytes of memory.
+- `to_list` and `to_bytes` of a List copy everything.
 
 ## Structs
 
@@ -1640,7 +1642,7 @@ let more = red + 56          // stops the program
   fit, such as `let red: UInt8 = 256`, is an error of the compiler. Where nothing asks for a type, it is an Int or a Float.
 - A Float32 is rounded after each step. It shows only the digits that it has: `0.1 + 0.2` is `0.3` with this type.
 - Positions in a List, lengths and the numbers of `for i in 0..n` are always Ints.
-- In a List, a Map or a struct, each still takes 8 bytes of memory, like an Int. So they save nothing there.
+- **In a native program, a List of them only takes as much memory as they need:** 1 byte for each UInt8, and 4 for each Float32. So do those in the structs of a List. In a Map, in a variable and in the VM, each takes 8 bytes, like an Int.
 
 | | Gives |
 |---|---|

@@ -166,6 +166,13 @@ uint32_t cns_hash_text(const cns_text *text);
 void cns_sort_ints(int64_t *items, size_t count);
 void cns_sort_uints(uint64_t *items, size_t count);
 void cns_sort_floats(double *items, size_t count);
+void cns_sort_int8s(int8_t *items, size_t count);
+void cns_sort_int16s(int16_t *items, size_t count);
+void cns_sort_int32s(int32_t *items, size_t count);
+void cns_sort_uint8s(uint8_t *items, size_t count);
+void cns_sort_uint16s(uint16_t *items, size_t count);
+void cns_sort_uint32s(uint32_t *items, size_t count);
+void cns_sort_float32s(float *items, size_t count);
 void cns_sort_decimals(int64_t (*items)[2], size_t count);
 void cns_sort_texts(cns_text **items, size_t count);
 

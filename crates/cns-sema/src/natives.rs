@@ -103,6 +103,8 @@ use Gives::{Many, Maybe, MaybeJson, MaybeList, MaybeMap, Read, Tried, TriedMany,
 use Type::{Bool, Bytes, Date, Decimal, Duration, Float, Int, String as Text, Time, Unit};
 
 const BYTE: Type = Type::Small(Whole::UInt8);
+/// Those of a Float.
+const BITS: Type = Type::Small(Whole::UInt64);
 
 /// The methods of a type of whole numbers.
 macro_rules! around {
@@ -207,7 +209,15 @@ const FLOAT: &[Known] = &[
     method("acos", Native::FloatAcos, &[], Value(Float)),
     method("atan", Native::FloatAtan, &[], Value(Float)),
     method("atan2", Native::FloatAtan2, &[Float], Value(Float)),
+    method("to_bits", Native::FloatBits, &[], Value(BITS)),
 ];
+
+const ON_FLOAT: &[Known] = &[method(
+    "from_bits",
+    Native::FloatFromBits,
+    &[BITS],
+    Value(Float),
+)];
 
 const DECIMAL: &[Known] = &[
     method("round", Native::DecimalRound, &[Int], Value(Decimal)),
@@ -426,6 +436,7 @@ fn functions(ty: Type) -> &'static [Known] {
         Type::Date => ON_DATE,
         Type::Time => ON_TIME,
         Type::Duration => ON_DURATION,
+        Type::Float => ON_FLOAT,
         _ => &[],
     }
 }

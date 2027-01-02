@@ -611,8 +611,11 @@ impl Drop for Charge {
     }
 }
 
-// SAFETY: a List of whole numbers has 64 bits for each, of whatever type they are.
+// SAFETY: a List has 64 bits for each Int.
 unsafe impl Item for i64 {}
+
+// SAFETY: this is how a List has a UInt8.
+unsafe impl Item for u8 {}
 
 /// Makes Strings and Bytes. The C allocates all objects, and counts them.
 pub struct New;
@@ -633,19 +636,6 @@ impl New {
         // SAFETY: the bytes come right after it.
         write(unsafe { (&raw mut (*made).bytes).cast::<u8>() });
         made
-    }
-
-    /// Bytes for each of these numbers, of which only the lowest bits count.
-    pub fn of_numbers(self, numbers: &[i64]) -> Result<*mut Text, TrapKind> {
-        if numbers.len() > MAX_TEXT {
-            return Err(TrapKind::BytesTooLong);
-        }
-        Ok(self.room_for(numbers.len(), |bytes| {
-            for (i, &number) in numbers.iter().enumerate() {
-                // SAFETY: there is room for one for each.
-                unsafe { bytes.add(i).write(number as u8) };
-            }
-        }))
     }
 }
 

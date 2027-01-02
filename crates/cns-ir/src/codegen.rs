@@ -47,7 +47,7 @@ pub fn generate(
 fn collection(contents: Contents) -> Collection {
     let value = Files::sort(contents.parts.iter().copied());
     match contents.kind {
-        Kind::List | Kind::Array(..) => Collection::List(value),
+        Kind::List(_) | Kind::Array(..) => Collection::List(value),
         Kind::Map(key) => Collection::Map {
             key: Files::sort(key.iter().copied()),
             value,

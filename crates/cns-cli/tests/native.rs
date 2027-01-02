@@ -176,6 +176,8 @@ fn the_library_fits_the_table() {
         let given = |kind: Kind| match kind {
             Kind::Str => "Str",
             Kind::Bytes => "Blob",
+            // These are always UInt8, which take one byte each.
+            Kind::Ints if native == Native::ListToBytes => "Items<u8>",
             Kind::Ints => "Items<i64>",
             Kind::Strs => "Strs",
             Kind::JsonList => "Jsons",
@@ -782,6 +784,38 @@ fn main() {
         let output = cns(&["run", "--memory", "4", program.to_str().unwrap()]);
         assert_eq!(output.status.success(), fits);
     }
+}
+
+/// A List has them one behind the other, as C does. In the VM, each takes 8 bytes.
+#[test]
+fn small_numbers_are_small_in_a_list() {
+    let source = r#"
+enum Colour { Red, Green }
+struct Pixel { red: UInt8, green: UInt8, depth: Int16, colour: Colour, is_lit: Bool, size: Float32 }
+
+fn main() {
+    // 3 MB, and then 3.6 MB.
+    var bytes: List<UInt8> = []
+    for i in 0..3_000_000 { bytes.push(UInt8.low(i)) }
+    print(bytes[2_999_999])
+    bytes = []
+    var pixels: List<Pixel> = []
+    for i in 0..300_000 {
+        pixels.push(Pixel { red: 1, green: 2, depth: -3, colour: Colour.Green, is_lit: true, size: 0.5 })
+    }
+    print(pixels[299_999].depth)
+}
+"#;
+    let dir = scratch("small");
+    std::fs::write(dir.join("main.cns"), source).unwrap();
+    // While a List becomes larger, the old one can still be there.
+    let (code, _, errors) = build(&dir, &["--native", "--memory", "11", "main.cns"], None);
+    assert_eq!(code, 0, "{errors}");
+    let output = Command::new(dir.join("main")).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "191\n-3\n");
+    let program = dir.join("main.cns");
+    let output = cns(&["run", "--memory", "11", program.to_str().unwrap()]);
+    assert!(!output.status.success());
 }
 
 /// As in `./program | head -1`.

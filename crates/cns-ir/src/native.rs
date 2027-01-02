@@ -1107,7 +1107,7 @@ impl<'a> File<'a> {
             }
             for (i, ty) in parts.iter().enumerate() {
                 let stored = match kind {
-                    Kind::Array(_, stored) => stored[i],
+                    Kind::List(stored) | Kind::Array(_, stored) => stored[i],
                     _ => Stored::Slot,
                 };
                 match stored {
@@ -1125,7 +1125,7 @@ impl<'a> File<'a> {
                 Kind::Link | Kind::Object => {
                     line!(out, "    union {{ cns_list head; cns_link link; }};");
                 }
-                Kind::List | Kind::Array(..) => line!(out, "    cns_list head;"),
+                Kind::List(_) | Kind::Array(..) => line!(out, "    cns_list head;"),
             }
             if !matches!(kind, Kind::Channel) {
                 line!(out, "    E{id} items[];");
@@ -1138,7 +1138,7 @@ impl<'a> File<'a> {
             let texts: Vec<String> = texts.map(|(i, ty)| key_part(i, *ty)).collect();
             let has_objects = !objects.is_empty() || !texts.is_empty();
             // Nobody makes a copy of the others.
-            let is_copied = matches!(kind, Kind::List | Kind::Array(..) | Kind::Map(_));
+            let is_copied = matches!(kind, Kind::List(_) | Kind::Array(..) | Kind::Map(_));
             // What a task sends or gives is marked before it gets into one of the others.
             let is_marked = is_copied && self.all.marks();
             for verb in ["share", "drop", "mark"] {
@@ -1192,7 +1192,7 @@ impl<'a> File<'a> {
             let functions = functions.join(", ");
             let nests = objects.iter().any(|(_, ty)| !is_text(*ty));
             let form = match kind {
-                Kind::List | Kind::Array(..) => "LIST",
+                Kind::List(_) | Kind::Array(..) => "LIST",
                 Kind::Link => "LINK",
                 Kind::Object => "IN_GODOT",
                 Kind::Map(_) => "MAP",
@@ -1760,13 +1760,25 @@ impl Emitter<'_, '_> {
             }
             StmtKind::Sort { list, unsigned } => {
                 let (_, parts) = self.parts(*list);
-                let (form, items) = match parts[..] {
-                    [Ty::Int] if *unsigned => ("uints", "(uint64_t *)&"),
-                    [Ty::Int] => ("ints", "&"),
-                    [Ty::Float] => ("floats", "&"),
-                    [Ty::Str] => ("texts", "&"),
+                let id = self.list(*list).expect("only lists are sorted");
+                let stored = match &self.file.all.collections[id.idx()].kind {
+                    Kind::List(stored) => stored[0],
+                    _ => Stored::Slot,
+                };
+                let (form, items) = match (&parts[..], stored) {
+                    ([Ty::Int], Stored::Whole(Whole::Int8)) => ("int8s", "&"),
+                    ([Ty::Int], Stored::Whole(Whole::Int16)) => ("int16s", "&"),
+                    ([Ty::Int], Stored::Whole(Whole::Int32)) => ("int32s", "&"),
+                    ([Ty::Int], Stored::Whole(Whole::UInt8)) => ("uint8s", "&"),
+                    ([Ty::Int], Stored::Whole(Whole::UInt16)) => ("uint16s", "&"),
+                    ([Ty::Int], Stored::Whole(Whole::UInt32)) => ("uint32s", "&"),
+                    ([Ty::Int], _) if *unsigned => ("uints", "&"),
+                    ([Ty::Int], _) => ("ints", "&"),
+                    ([Ty::Float], Stored::Float32) => ("float32s", "&"),
+                    ([Ty::Float], _) => ("floats", "&"),
+                    ([Ty::Str], _) => ("texts", "&"),
                     // An element is exactly these two.
-                    [Ty::Int, Ty::Int] => ("decimals", "(void *)&"),
+                    ([Ty::Int, Ty::Int], _) => ("decimals", "(void *)&"),
                     _ => unreachable!("nothing else can be sorted"),
                 };
                 self.steps(&format!("cns_sorting(v{list}->head.size)"));
@@ -2207,7 +2219,7 @@ impl Emitter<'_, '_> {
             self.steps("1");
         }
         // These are in short loops. They cannot stop the program, or say themselves where they are.
-        use Native::{ByteAt, ByteCount, CheckAddress, MoveAddress};
+        use Native::{ByteAt, ByteCount, CheckAddress, FloatBits, FloatFromBits, MoveAddress};
         use Native::{LoadFloat, LoadWhole, StoreFloat, StoreWhole};
         match func {
             LoadWhole | LoadFloat | StoreWhole | StoreFloat => {
@@ -2217,7 +2229,7 @@ impl Emitter<'_, '_> {
                     line!(self.out, "    __asm__ volatile(\"\" : : : \"memory\");");
                 }
             }
-            ByteCount | ByteAt | CheckAddress | MoveAddress => {}
+            ByteCount | ByteAt | CheckAddress | MoveAddress | FloatBits | FloatFromBits => {}
             _ if func.calculates() => {}
             _ => self.at(span),
         }
@@ -2271,6 +2283,17 @@ impl Emitter<'_, '_> {
         }
         if let (Native::FloatToBits, [float], &[to]) = (func, &args[..], &results[..]) {
             return line!(self.out, "    memcpy(&v{to}, &v{float}, sizeof v{to});");
+        }
+        // All NaN have the same bits, as processors differ in which one they make.
+        if let (Native::FloatBits, [float], &[to]) = (func, &args[..], &results[..]) {
+            line!(self.out, "    memcpy(&v{to}, &v{float}, sizeof v{to});");
+            return line!(
+                self.out,
+                "    if (v{float} != v{float}) v{to} = INT64_C(0x7ff8000000000000);"
+            );
+        }
+        if let (Native::FloatFromBits, [bits], &[to]) = (func, &args[..], &results[..]) {
+            return line!(self.out, "    memcpy(&v{to}, &v{bits}, sizeof v{to});");
         }
         if let (Native::SetPrinter, [printer], Some(show)) = (func, &args[..], self.file.all.show) {
             let declaration = "void cns_set_printer(int64_t, void (*)(cns_text *));";

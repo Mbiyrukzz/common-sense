@@ -1,0 +1,38 @@
+// The bits of a Float, as files and other programs have them.
+
+const ONE = 1.0.to_bits()
+const HALF = Float.from_bits(4602678819172646912)
+
+// Something that is either a Float or a whole number, in 64 bits: a NaN has room for a number that nobody uses.
+const WHOLE: UInt64 = 0xfff8000000000000
+
+fn whole(n: UInt32) -> UInt64 { return WHOLE | to_uint64(n) }
+
+fn show(value: UInt64) -> String {
+    if (value & WHOLE) == WHOLE { return "whole ${UInt32.low(value)}" }
+    return "float ${Float.from_bits(value)}"
+}
+
+fn main() {
+    print("${ONE} ${HALF}")                                    // expect: 4607182418800017408 0.5
+    print("${0.0.to_bits()} ${(-0.0).to_bits()}")              // expect: 0 9223372036854775808
+    print((1.0 / 0.0).to_bits())                               // expect: 9218868437227405312
+    print("${Float.from_bits(1)} ${Float.from_bits(1) > 0.0}") // expect: 5e-324 true
+    for value in [0.0, -0.0, 0.1, -2.5, 1.7976931348623157e308, Float.PI] {
+        assert(Float.from_bits(value.to_bits()).to_bits() == value.to_bits())
+        assert(Float.from_bits(value.to_bits()) == value)
+    }
+
+    // There are many NaN, and processors differ in which one they make. So all of them give the same bits.
+    let zero = 0.0
+    print("${(zero / zero).to_bits()} ${(-1.0).sqrt().to_bits()} ${Float.from_bits(whole(7)).to_bits()}") // expect: 9221120237041090560 9221120237041090560 9221120237041090560
+    print(Float.from_bits(9218868437227405313))                                                           // expect: NaN
+
+    let values = [1.5.to_bits(), whole(0), whole(4294967295), (-1.0 / zero).to_bits(), (zero / zero).to_bits()]
+    for value in values { print(show(value)) }
+    // expect: float 1.5
+    // expect: whole 0
+    // expect: whole 4294967295
+    // expect: float -inf
+    // expect: float NaN
+}

@@ -5,6 +5,15 @@
 
 use cns_bytecode::Native;
 
+/// The bits of a Float. Processors differ in which NaN they make, so all of them count as the same one.
+#[inline]
+pub fn bits(value: f64) -> i64 {
+    match value.is_nan() {
+        true => 0x7ff8_0000_0000_0000,
+        false => value.to_bits() as i64,
+    }
+}
+
 /// What one of these functions gives. Most of them do not need `b`.
 #[inline]
 pub fn calculate(func: Native, a: f64, b: f64) -> f64 {

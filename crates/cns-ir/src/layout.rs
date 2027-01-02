@@ -65,8 +65,9 @@ pub struct Contents<'a> {
 }
 
 pub enum Kind<'a> {
-    List,
-    /// With this many elements, and how native programs keep each of the parts.
+    /// With how native programs keep each of the parts.
+    List(Vec<Stored>),
+    /// The same, with this many elements.
     Array(usize, Vec<Stored>),
     /// With the slots of a key.
     Map(&'a [Ty]),
@@ -77,7 +78,7 @@ pub enum Kind<'a> {
     Object,
 }
 
-/// How an Array has a part of its elements in memory.
+/// How a List or an Array has a part of its elements in memory.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stored {
     /// As in a local.
@@ -354,7 +355,11 @@ impl<'p> Layouts<'p> {
             let (kind, item) = match ty {
                 Type::Link | Type::OwnLink => (Kind::Link, Type::Unit),
                 Type::Object(_) => (Kind::Object, Type::Unit),
-                Type::List(id) => (Kind::List, self.lists[id]),
+                Type::List(id) => {
+                    let mut parts = Vec::new();
+                    self.store(self.lists[id], &mut parts);
+                    (Kind::List(parts), self.lists[id])
+                }
                 Type::Array(id) => {
                     let (item, size) = self.arrays[id];
                     let mut parts = Vec::new();

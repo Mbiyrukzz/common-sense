@@ -53,13 +53,14 @@ for_c! {
         // SAFETY: C hands over the kind of such a List.
         let mut list = unsafe { Own::new_list(kind) };
         for &byte in bytes.bytes() {
-            or_stop(list.add(|| Ok(i64::from(byte))));
+            or_stop(list.add(|| Ok(byte)));
         }
         list.give()
     }
 
-    fn cns_list_to_bytes(numbers: Items<i64>) -> *mut Text {
-        or_stop(New.of_numbers(numbers.slice()))
+    /// These are always UInt8, and a List has them one behind the other.
+    fn cns_list_to_bytes(bytes: Items<u8>) -> *mut Text {
+        or_stop(New.bytes(&[bytes.slice()]))
     }
 
     fn cns_pack_numbers(form: Str, numbers: Items<i64>) -> *mut Text {

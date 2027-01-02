@@ -711,6 +711,11 @@ fn native(func: Native, args: &[Expr], span: Span) -> Calculated<ExprKind> {
         let value = floats::calculate(func, float(args.first()), float(args.get(1)));
         return Ok(ExprKind::Float(value));
     }
+    if let (Native::FloatBits, Some(ExprKind::Float(value))) =
+        (func, args.first().map(|arg| &arg.kind))
+    {
+        return Ok(ExprKind::Int(floats::bits(*value)));
+    }
     let ints: Vec<i64> = args
         .iter()
         .filter_map(|arg| match arg.kind {
@@ -721,6 +726,7 @@ fn native(func: Native, args: &[Expr], span: Span) -> Calculated<ExprKind> {
     Ok(match (func, &ints[..]) {
         (Native::IntToDecimal, &[value]) => written(Decimal::from(value), span),
         (Native::UIntToDecimal, &[value]) => written(Decimal::from(value as u64), span),
+        (Native::FloatFromBits, &[bits]) => ExprKind::Float(f64::from_bits(bits as u64)),
         (Native::NewDate, &[year, month, day]) => {
             let date = calendar::new_date(year, month, day);
             ExprKind::Int(

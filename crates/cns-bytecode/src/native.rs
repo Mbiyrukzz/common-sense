@@ -394,6 +394,10 @@ natives! {
     0xbf FloatAtan(Float) -> (Float)
     /// The angle of a point: its y, and its x.
     0xc0 FloatAtan2(Float, Float) -> (Float)
+    /// Its 64 bits, which are the same for every NaN. `FloatToBits` keeps those of a NaN as they are, for Bytes.
+    0xc1 FloatBits(Float) -> (Int)
+    /// The Float with these bits.
+    0xc2 FloatFromBits(Int) -> (Float)
 }
 
 /// What a program can do to the world outside of it.

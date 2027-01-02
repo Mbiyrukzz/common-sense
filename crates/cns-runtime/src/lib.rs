@@ -644,6 +644,37 @@ pub unsafe extern "C-unwind" fn cns_sort_uints(list: *mut u64, count: usize) {
     unsafe { items(list, count) }.sort_unstable();
 }
 
+/// Small numbers take less memory in a List, so each type of them needs a function. `build.rs` of `cns-cli` looks for
+/// `fn` and the name.
+macro_rules! sort_small {
+    ($(fn $name:ident($ty:ty);)*) => { $(
+        /// # Safety
+        /// As for `items`.
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C-unwind" fn $name(list: *mut $ty, count: usize) {
+            // SAFETY: the caller promises this.
+            unsafe { items(list, count) }.sort_unstable();
+        }
+    )* };
+}
+
+sort_small! {
+    fn cns_sort_int8s(i8);
+    fn cns_sort_int16s(i16);
+    fn cns_sort_int32s(i32);
+    fn cns_sort_uint8s(u8);
+    fn cns_sort_uint16s(u16);
+    fn cns_sort_uint32s(u32);
+}
+
+/// # Safety
+/// As for `items`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C-unwind" fn cns_sort_float32s(list: *mut f32, count: usize) {
+    // SAFETY: the caller promises this.
+    unsafe { items(list, count) }.sort_unstable_by(|a, b| float_order((*a).into(), (*b).into()));
+}
+
 /// # Safety
 /// As for `items`.
 #[unsafe(no_mangle)]
