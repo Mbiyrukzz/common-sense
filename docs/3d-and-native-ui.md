@@ -349,5 +349,6 @@ Each is finished with its tests and a part in the language reference before the 
 ## Not known yet
 
 - Whether scripts can use other additions such as Terrain3D with checked types, as these are not in Godot's list.
+- How a program shows something that it draws itself between the controls, such as a map, a chart or a page of a browser, and hears the keys and clicks on it. The steps do not have this yet, and a browser cannot do without.
 - How large a program gets with `std/ui`, and how fast it starts.
 - How the island runs on a phone for 100 dollars.

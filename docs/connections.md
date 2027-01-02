@@ -442,5 +442,5 @@ Each is finished with its tests and a part in the language reference before the 
 5. `--faults`. *Test:* a program that sends twice after a lost answer is found, and its seed repeats it. So is a worker that forgets a job when its task is stopped. One that does it right passes.
 6. `examples/post`, a small server that takes mail and keeps it in SQLite. *Test:* Python sends it mail with TLS. It is killed again and again, and each message that it has accepted is there.
 
-Left for later: TLS for `http.serve`, which would be a small step after this, certificates for clients, UDP, sockets in the file system, and a limit for connections from the same address. A service can count those itself until then. SMTP, IMAP and
+Left for later: agreeing on HTTP/2 while TLS begins (ALPN), and looking at the certificate of the other side, which a browser would need. TLS for `http.serve`, which would be a small step after this, certificates for clients, UDP, sockets in the file system, and a limit for connections from the same address. A service can count those itself until then. SMTP, IMAP and
 other protocols do not belong into the language. They are packages.

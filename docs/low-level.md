@@ -250,6 +250,9 @@ I tried the two parts that could fail, with the C that `cns` writes today. Only 
 **A game.** The same C calls SDL 3, without a header of it. On this laptop, SDL needed 4 ms from the start to the first picture, and 0.2 ms for each with 1,000 boxes. That was without a
 screen, so a real window will take longer.
 
+**The graphics card.** With SDL, no new part of the language is needed for it, as SDL uses the card to draw. On a laptop with an Intel HD Graphics 620, 20 layers with the size of the screen (1920 × 1080), all half transparent and moving, took 23 ms for each picture. That is 1.2 ms for a layer. Blending
+one of them in cns-lang itself takes 15 ms. To give the card a whole new layer took 4 to 6 ms. So a program draws something once, and the card moves it and puts it together. Calling Vulkan without SDL would need C that gives functions, and structs with functions in them. So far, nobody needs that.
+
 **From a change to a program that is built,** for `examples/caves`, after a change in its largest file with 314 lines:
 
 | | Time |
@@ -325,7 +328,7 @@ Each is finished with its tests and a part in the language reference before the 
 
 ## Not known yet
 
-- How much memory a `List<UInt8>` may take in the VM, where each element has 8 bytes. If a program needs a large one, it can get a form of its own there.
+- How much memory a `List<UInt8>` may take in the VM, where each element has 8 bytes. In native programs, it is 1 byte. If a program needs a large one in the VM, it can get a form of its own there.
 - Whether macOS lets a program open a window. It wants that from the first thread, and a program runs in another one, for its stack.
 - Whether sound works without a function that SDL calls from another thread. SDL 3 can also be given the sound piece by piece.
 - Whether the kernel starts on a real computer. That needs a program such as GRUB, and I can only try it in QEMU.

@@ -48,6 +48,14 @@ Each has a way to tell whether it is reached.
 - Calculations with large tables of numbers. There are better languages for that.
 - Many ways to do the same thing. A feature needs a mistake that it prevents, or a program that is too hard without it.
 
+### What does not come
+
+Large programs such as a browser may seem to need these. They can do without, so the answer stays no:
+
+- **Calls to C++.** Each compiler has its own form for them, with exceptions, templates and destructors. What a system offers can also be called in C. For the rest, a few lines of C++ with `extern "C"` do it.
+- **Memory that tasks share and change,** and atomics for it. [All that `--seeds` finds](#mistakes-to-find) depends on tasks sharing nothing that changes.
+- **A garbage collector in the language.** Nothing needs one, as values [cannot contain themselves](decisions.md). An engine for JavaScript does, and can have its own, as a List of objects that name each other by number. A small one needed 56 ms for a million objects.
+
 ### Rules for the way there
 
 1. **Whoever does not need the low-level part never sees it.** No example, error or tutorial for a normal program mentions small numbers or raw
@@ -147,7 +155,7 @@ A change to the game shows in less than a second.
 Its [design](3d-and-native-ui.md) says what each of these looks like, and has the steps.
 
 1. 3D games with [Godot](language.md#games-with-godot), a free engine. It draws, and the game is written in cns-lang, with scripts that its editor knows. They can call all [functions of Godot](godot-functions.md), and get its signals. Tasks in a game are still missing.
-2. [Vectors](language.md#vectors), and [more for Float](language.md#calculating-with-float), such as `sqrt` and `sin`. *Done.* Pictures, fonts and sounds can be a part of a program.
+2. [Vectors](language.md#vectors), and [more for Float](language.md#calculating-with-float), such as `sqrt`, `sin` and its bits. *Done.* Lists of [small numbers](language.md#small-numbers) are small in native programs, for pictures and fonts. *Done.* Pictures, fonts and sounds can be a part of a program.
 3. Apps with buttons, lists and text fields, from one source for computers, phones and browsers. Tests can press the buttons without a window.
 4. A small 3D of our own, for browsers and small games.
 
@@ -173,7 +181,8 @@ Its [design](connections.md) says what the first three look like, and has their 
 3. [A copy of a SQLite database](backups.md) while the program uses it, for backups. Today, a copy of the file alone can be [without the last changes](language.md#databases-in-real-runs).
 4. [Searching in texts with SQLite](text-search.md), by way of its FTS5. Today, making such a table is an error.
 5. Packages that can be downloaded, with fixed versions and their effects visible before.
-6. Whatever the people who tried 0.4 needed most.
+6. [Tasks in a process of their own](processes.md), which the system has locked in, for files and pages by strangers. *The design is a proposal, and not approved yet.*
+7. Whatever the people who tried 0.4 needed most.
 
 *Done when* a service of our own has run for 3 months, and there is a simulated run for each mistake that it had. The game can be
 downloaded, and people have played it for as long.
