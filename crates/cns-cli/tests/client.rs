@@ -1396,9 +1396,10 @@ fn large_answers() {
             stream.write_all(b"0\r\n\r\n").unwrap();
         }
     });
+    // This is about whether they arrive. In Wine, that can take more than the usual 30 seconds while other tests run.
     let main = r#"
 fn size(path: String) -> String {
-    return match http.get("http://127.0.0.1:PORT/${path}") {
+    return match http.send(http.Request.new("GET", "http://127.0.0.1:PORT/${path}"), Duration.minutes(2)) {
         Ok(response) => "${response.body.len()}"
         Err(error) => "${error}"
     }
@@ -1431,7 +1432,7 @@ fn main() {
     let main = r#"
 fn main() {
     for port in [PORTS] {
-        match http.send(http.Request.new("GET", "http://127.0.0.1:${port}/"), Duration.seconds(10)) {
+        match http.send(http.Request.new("GET", "http://127.0.0.1:${port}/"), Duration.minutes(1)) {
             Ok(response) => print("${response.body.len()}")
             Err(error) => print("${error}")
         }
