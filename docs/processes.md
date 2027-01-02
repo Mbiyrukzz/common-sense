@@ -31,7 +31,7 @@ It is the same as `spawn contained`, with the same type: a `Task<Result<Result<P
 
 - **It has no way to the world.** The compiler reports any [effect](effects.md) that `decode` has, with the way there, as it does for a package without `allow`. And the system refuses files, connections and other programs, also if somebody has taken over the process.
 - **It cannot see the memory of the program.** It starts empty, and only gets its arguments. Environment variables are not there either, as they can contain passwords.
-- **A crash ends only this task.** That holds for mistakes in C and with raw memory too, which `contained` cannot catch. They are a `Stopped` with the code R0043.
+- **A crash ends only this task.** That holds for mistakes in C and with raw memory too, which `contained` cannot catch. They are a `Stopped` with the code R0044.
 
 ## Both sides can talk
 
