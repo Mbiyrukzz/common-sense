@@ -3,6 +3,7 @@
 //! Before Godot is called, all that can stop the program is done: it is looked whether each object is still there, and only then
 //! do texts get their form for Godot. So nothing of Godot's is left over after an error.
 
+use std::collections::HashSet;
 use std::fmt::Write;
 
 use cns_bytecode::Ty;
@@ -553,6 +554,20 @@ fn in_editor(form: &InEditor) -> (String, i64, i64, String) {
         InEditor::Choice(names) => {
             let last = names.len() as i64 - 1;
             ("CHOICE".to_string(), 0, last, names.join(","))
+        }
+        InEditor::Named(kind) => {
+            let kind = Classes::all().kind(*kind);
+            let mut known = HashSet::new();
+            // The editor shows a box for each that can be there, and none for nothing. If two names have the same number, one is enough.
+            let names = kind
+                .names
+                .iter()
+                .filter(|(_, number)| (*number != 0 || !kind.is_set) && known.insert(*number));
+            let names: Vec<String> = names
+                .map(|(name, number)| format!("{name}:{number}"))
+                .collect();
+            let form = if kind.is_set { "SET" } else { "CHOICE" };
+            (form.to_string(), i64::MIN, i64::MAX, names.join(","))
         }
     }
 }

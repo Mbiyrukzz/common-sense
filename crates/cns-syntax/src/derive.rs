@@ -422,6 +422,7 @@ fn rows(decl: &Struct, span: Span) -> Func {
     let value = code.expr(ExprKind::Struct {
         name: Path {
             module: None,
+            class: None,
             name: code.ident(&decl.name.name),
         },
         fields: decl.fields.iter().enumerate().map(read).collect(),
@@ -476,6 +477,7 @@ fn from_json(decl: &Struct, span: Span) -> Func {
     let value = code.expr(ExprKind::Struct {
         name: Path {
             module: None,
+            class: None,
             name: code.ident(&decl.name.name),
         },
         fields: decl.fields.iter().map(read).collect(),
@@ -598,6 +600,7 @@ impl Code {
         TypeExpr {
             name: Path {
                 module: None,
+                class: None,
                 name: self.ident(name),
             },
             args,

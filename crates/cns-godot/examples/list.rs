@@ -42,6 +42,14 @@ fn main() {
         "{HEAD}version {}.{}",
         header["version_major"], header["version_minor"]
     );
+    for names in list(&all["global_enums"]) {
+        println!("{}", names_of(names));
+    }
+    // Functions only use this one of those that belong to a type which is no class. The others have the same names in them.
+    let vectors = list(&all["builtin_classes"]).filter(|one| one["name"] == "Vector3");
+    for axis in vectors.flat_map(|one| list(&one["enums"])) {
+        println!("{}", names_of(axis).replacen('+', "+Vector3.", 1));
+    }
     let single: HashSet<&str> = list(&all["singletons"])
         .map(|one| text(&one["type"]))
         .collect();
@@ -55,6 +63,14 @@ fn main() {
             ('s', single.contains(name)),
         ]);
         println!("={name}\t{parent}\t{marks}");
+        for names in list(&class["enums"]) {
+            println!("{}", names_of(names));
+        }
+        // These are only numbers.
+        let others = names_and_numbers(&class["constants"]);
+        if !others.is_empty() {
+            println!("+\t{others}");
+        }
         for func in list(&class["methods"]) {
             let marks = self::marks(&[
                 ('s', func["is_static"] == true),
@@ -75,6 +91,18 @@ fn main() {
             println!("{line}");
         }
     }
+}
+
+/// A kind of numbers with their names.
+fn names_of(all: &Value) -> String {
+    let marks = marks(&[('b', all["is_bitfield"] == true)]);
+    let values = names_and_numbers(&all["values"]);
+    format!("+{}\t{marks}{values}", text(&all["name"]))
+}
+
+fn names_and_numbers(all: &Value) -> String {
+    let each = |one: &Value| format!("\t{} {}", text(&one["name"]), one["value"]);
+    list(all).map(each).collect()
 }
 
 fn list(value: &Value) -> impl Iterator<Item = &Value> {

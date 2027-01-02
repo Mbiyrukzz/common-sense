@@ -250,6 +250,9 @@ impl Checker<'_, '_> {
             self.diags.push(diag.help("leave out the function"));
             return error(span);
         }
+        if let (Type::Int, Type::Named(_)) = (to, from) {
+            return crate::godot::same_as(arg, Type::Int, span);
+        }
         let is_float = matches!(from, Type::Float | Type::Float32);
         let is_whole = from.whole().is_some();
         let works = match to {

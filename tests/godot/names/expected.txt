@@ -1,0 +1,26 @@
+Usual: E 301989888 as above
+Changed: E 268435456 never
+32 69 301989888 4
+0 12 13 9 3
+1
+true 0
+Ctrl+F5 Space true
+something else
+true 1
+true false false true
+268435456 67108864 Ctrl+Alt+F5
+3 F5: nothing
+3 Space: jump
+3 Up: forward
+false true true
+true true false
+3 true 0
+key: type 2, hint 2, 3107 letters: KEY_NONE:0,KEY_SPECIAL:4194304,KEY_ESCAPE:4194305,KEY_TAB:41
+held: type 2, hint 6, 231 letters: KEY_CODE_MASK:8388607,KEY_MODIFIER_MASK:2130706432,KEY_MASK_
+mode: type 2, hint 2, 119 letters: PROCESS_MODE_INHERIT:0,PROCESS_MODE_PAUSABLE:1,PROCESS_MODE_
+32 69 301989888 4 0 1
+0 12 13 9 3
+true true 3
+Usual: Q 67108864 always
+Changed: E 268435456 never
+ended with Some(0)

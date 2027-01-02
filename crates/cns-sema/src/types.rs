@@ -1011,22 +1011,30 @@ impl<'a> Types<'a> {
         let Some(module) = &path.module else {
             return self.declared(&path.name.name);
         };
-        self.public_type(self.imported(&module.name)?, &path.name.name)
+        let module = self.imported(&module.name)?;
+        match &path.class {
+            Some(class) => self.numbers_in(module, &class.name, &path.name.name),
+            None => self.public_type(module, &path.name.name),
+        }
     }
 
     /// The struct or enum in another module, if it may be used.
     pub fn public_type(&self, module: usize, name: &str) -> Option<Type> {
         let Some(&ty) = self.ids.get(&(module, name)) else {
-            return self.class_in(module, name);
+            return self.godot_type(module, name);
         };
         self.homes[&ty].public.then_some(ty)
     }
 
     /// Says why `at_path` found nothing in another module.
-    fn not_at_path(&self, module: &Ident, name: &Ident) -> Diagnostic {
+    fn not_at_path(&self, module: &Ident, path: &Path) -> Diagnostic {
+        let name = &path.name;
         let Some(index) = self.imported(&module.name) else {
             return self.unknown_module(module);
         };
+        if let Some(class) = &path.class {
+            return self.no_numbers_in(index, path, class);
+        }
         if let Some(diag) = self.private_type(index, name) {
             return diag;
         }
@@ -1046,10 +1054,14 @@ impl<'a> Types<'a> {
         if let Some(module) = &path.module
             && self.at_path(path).is_none()
         {
-            return self.not_at_path(module, &path.name);
+            return self.not_at_path(module, path);
         }
         if let Some(Type::Object(class)) = self.at_path(path) {
             return self.class_as_struct(path, class);
+        }
+        if let Some(Type::Named(_) | Type::Rid) = self.at_path(path) {
+            let message = format!("`{path}` is a type of Godot, not a struct");
+            return Diagnostic::new("E0304", path.span(), message, "has no fields");
         }
         let mut diag = Diagnostic::new(
             "E0304",
@@ -1076,7 +1088,7 @@ impl<'a> Types<'a> {
     pub fn public_types(&self, module: usize) -> impl Iterator<Item = &'a str> + '_ {
         let ids = self.ids.iter();
         let ids = ids.filter(move |((m, _), ty)| *m == module && self.homes[ty].public);
-        let classes = self.class_names(module).map(|name| -> &'a str { name });
+        let classes = self.godot_types(module).map(|name| -> &'a str { name });
         ids.map(|(&(_, name), _)| name).chain(classes)
     }
 
@@ -1199,7 +1211,7 @@ impl<'a> Types<'a> {
         if let Some(module) = &ty.name.module
             && self.at_path(&ty.name).is_none()
         {
-            diags.push(self.not_at_path(module, &ty.name.name));
+            diags.push(self.not_at_path(module, &ty.name));
             return Type::Error;
         }
         if Some(self.module) == self.sql
@@ -1854,6 +1866,7 @@ impl<'a> Types<'a> {
             Type::Bool => !matches!(constraint, Sortable | Number),
             Type::Bytes => matches!(constraint, Equal | Plain | Key),
             Type::Pointer(_) => matches!(constraint, Equal | Plain),
+            Type::Named(_) | Type::Rid => matches!(constraint, Equal | Plain | Key),
             // For the others, somebody has to count who uses them.
             Type::Object(class) => matches!(constraint, Equal | Plain) && !is_counted(class),
             Type::String | Type::Date | Type::Time | Type::Duration => constraint != Number,
@@ -2236,6 +2249,8 @@ impl<'a> Types<'a> {
             Type::Link => LINKS[0].0.to_string(),
             Type::OwnLink => LINKS[1].0.to_string(),
             Type::Object(class) => self.class_name(class),
+            Type::Named(kind) => self.kind_name(kind),
+            Type::Rid => self.rid_name(),
             Type::Unit => "nothing".to_string(),
             Type::Error => "unknown".to_string(),
             Type::Struct(_) | Type::Enum(_) | Type::Trait(_) => self.home_name(ty),

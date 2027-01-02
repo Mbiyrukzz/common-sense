@@ -393,8 +393,15 @@ impl<'a> Checker<'a, '_> {
                 primitive(name).or_else(|| self.types.declared(name))
             }
             ast::ExprKind::Field { base, name } => {
+                if let Some((_, module)) = self.module_named(base) {
+                    return self.types.public_type(module, &name.name);
+                }
+                // As in `godot.Node.ProcessMode`.
+                let ast::ExprKind::Field { base, name: class } = &base.kind else {
+                    return None;
+                };
                 let (_, module) = self.module_named(base)?;
-                self.types.public_type(module, &name.name)
+                self.types.numbers_in(module, &class.name, &name.name)
             }
             _ => None,
         }
@@ -427,6 +434,9 @@ impl<'a> Checker<'a, '_> {
         }
         if let Type::Object(class) = ty {
             return self.on_class(class, name, args, span);
+        }
+        if let Type::Named(kind) = ty {
+            return self.on_kind(kind, name, args, span);
         }
         let found = self.member(ty, &name.name);
         if let (Some(func), Some(args)) = (found, args)

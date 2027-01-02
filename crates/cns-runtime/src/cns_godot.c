@@ -485,7 +485,8 @@ typedef union {
 static int type_of(const cns_in_editor *field) {
     switch (field->form) {
     case CNS_FIELD_WHOLE:
-    case CNS_FIELD_CHOICE: return INT;
+    case CNS_FIELD_CHOICE:
+    case CNS_FIELD_SET: return INT;
     case CNS_FIELD_FLOAT:
     case CNS_FIELD_FLOAT32: return FLOAT;
     case CNS_FIELD_BOOL: return BOOL;
@@ -519,7 +520,8 @@ static void get_field(void *data, void *instance, const void *const *values, voi
     const char *at = (const char *)script + field->at;
     switch (field->form) {
     case CNS_FIELD_WHOLE:
-    case CNS_FIELD_CHOICE: *(int64_t *)result = *(const int64_t *)at; break;
+    case CNS_FIELD_CHOICE:
+    case CNS_FIELD_SET: *(int64_t *)result = *(const int64_t *)at; break;
     case CNS_FIELD_FLOAT:
     case CNS_FIELD_FLOAT32: *(double *)result = *(const double *)at; break;
     case CNS_FIELD_BOOL: *(uint8_t *)result = *(const bool *)at; break;
@@ -555,7 +557,8 @@ static void set_field(void *data, void *instance, const void *const *values, voi
     const void *from = values[0];
     switch (field->form) {
     case CNS_FIELD_WHOLE:
-    case CNS_FIELD_CHOICE: {
+    case CNS_FIELD_CHOICE:
+    case CNS_FIELD_SET: {
         int64_t new = *(const int64_t *)from;
         if (new < field->low || new > field->high)
             return complain_about_field(script, field, "[R0042] Not changed: this number does not fit into the field");
@@ -600,7 +603,7 @@ static void set_any_field(void *data, void *instance, const void *const *values,
 }
 
 static void register_field(const registered *of, const cns_in_editor *field) {
-    enum { RANGE = 1, CHOICE = 2, IS_SAVED_AND_SHOWN = 6, IS_NORMAL = 1 };
+    enum { RANGE = 1, CHOICE = 2, SET = 6, IS_SAVED_AND_SHOWN = 6, IS_NORMAL = 1 };
     size_t length = strlen(field->name);
     char names[2][length + 5];
     memcpy(names[0], "get_", 4);
@@ -611,12 +614,14 @@ static void register_field(const registered *of, const cns_in_editor *field) {
     uint32_t hint = 0;
     if (field->form == CNS_FIELD_CHOICE) {
         hint = CHOICE;
+    } else if (field->form == CNS_FIELD_SET) {
+        hint = SET;
     } else if (field->form == CNS_FIELD_WHOLE && (field->low != INT64_MIN || field->high != INT64_MAX)) {
         hint = RANGE;
         snprintf(limits, sizeof limits, "%lld,%lld", (long long)field->low, (long long)field->high);
     }
     void *name = new_name(field->name), *getter = new_name(names[0]), *setter = new_name(names[1]), *nothing = 0;
-    const char *hint_text = field->form == CNS_FIELD_CHOICE ? field->names : limits;
+    const char *hint_text = hint == CHOICE || hint == SET ? field->names : limits;
     void *hint_string = new_text(hint_text, (int64_t)strlen(hint_text), CNS_STRING);
     property info = {type_of(field), &name, &nothing, hint, &hint_string, IS_SAVED_AND_SHOWN};
     int form = 0;

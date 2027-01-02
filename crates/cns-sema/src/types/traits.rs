@@ -410,7 +410,7 @@ impl Types<'_> {
         let known = path.module.is_none()
             && (self.scope.contains_key(name) || PRIMITIVES.iter().any(|(p, _)| *p == name));
         let diag = if let (Some(module), None) = (&path.module, found) {
-            self.not_at_path(module, &path.name)
+            self.not_at_path(module, path)
         } else if known || found.is_some() {
             let message = format!("`{path}` is not a trait");
             let label = "not something a type can be limited to";

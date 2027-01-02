@@ -137,6 +137,26 @@ const WRONG_SCRIPTS: &[(&str, &str, &str)] = &[
         "did you mean `godot.Node3D`?",
     ),
     (
+        "fn show(key: godot.Kay) { }",
+        "[E0304] Error: module `godot` has no type `Kay`",
+        "did you mean `godot.Key`?",
+    ),
+    (
+        "fn show(mode: godot.Node3D.ProcesMode) { }",
+        "[E0304] Error: `godot.Node3D` has no type `ProcesMode`",
+        "did you mean `godot.Node3D.ProcessMode`?",
+    ),
+    (
+        "fn show(mode: godot.Nod3D.ProcessMode) { }",
+        "[E0304] Error: module `godot` has no `Nod3D`",
+        "did you mean `godot.Node3D`?",
+    ),
+    (
+        "fn show(mode: godot.Key.Code) { }",
+        "[E0304] Error: `godot.Key` has no types in it",
+        "",
+    ),
+    (
         "fn show(node: godot.EditorInterface) { }",
         "[E0369] Error: `godot.EditorInterface` is only in the editor of Godot",
         "where there is no editor",
@@ -198,7 +218,7 @@ const WRONG_CALLS: &[(&str, &str, &str)] = &[
     (
         "self.node.get_children()",
         "[E0369] Error: `godot.Node3D.get_children` cannot be used yet",
-        "numbers, Bool, String, vectors and objects work so far",
+        "numbers, Bool, String, vectors, objects and RID work so far",
     ),
     (
         "self.node.get_tree().quit()",
@@ -279,6 +299,116 @@ const WRONG_CALLS: &[(&str, &str, &str)] = &[
         "godot.EditorInterface.save_scene()",
         "[E0369] Error: `godot.EditorInterface` is only in the editor of Godot",
         "where there is no editor",
+    ),
+    (
+        "self.node.set_process_mode(3)",
+        "[E0310] Error: expected godot.Node.ProcessMode, found Int",
+        "use one with a name, such as `godot.Node.PROCESS_MODE_INHERIT`; `godot.Node.ProcessMode.from(...)` makes one out of any number",
+    ),
+    (
+        "self.node.set_process_mode(godot.KEY_SPACE)",
+        "[E0310] Error: expected godot.Node.ProcessMode, found godot.Key",
+        "it is `set_process_mode(mode: godot.Node.ProcessMode)`",
+    ),
+    (
+        "godot.AimModifier3D.new().set_primary_rotation_axis(0, 1)",
+        "[E0310] Error: expected godot.Vector3.Axis, found Int",
+        "`godot.AXIS_X`",
+    ),
+    (
+        "let _ = self.node.get_child(godot.KEY_SPACE)",
+        "[E0310] Error: expected Int, found godot.Key",
+        "`to_int(...)` gives its number",
+    ),
+    (
+        "self.node.add_child()",
+        "[E0315] Error: `add_child` takes 1 to 3 arguments, not 0",
+        "internal: godot.Node.InternalMode = INTERNAL_MODE_DISABLED)`",
+    ),
+    (
+        "print(godot.KEY_SPACE)",
+        "[E0322] Error: godot.Key has no text form",
+        "`to_int(...)` gives its number",
+    ),
+    (
+        "print(godot.BoxMesh.new().get_rid())",
+        "[E0322] Error: godot.RID has no text form",
+        "`.is_valid()` says whether it is there",
+    ),
+    (
+        "print(to_int(godot.KEY_SPAC))",
+        "[E0311] Error: module `godot` has no `KEY_SPAC`",
+        "did you mean `godot.KEY_SPACE`?",
+    ),
+    (
+        "self.node.set_process_mode(godot.Node3D.PROCESS_MODE_ALWAY)",
+        "[E0311] Error: `godot.Node3D` has no `PROCESS_MODE_ALWAY`",
+        "did you mean `godot.Node3D.PROCESS_MODE_ALWAYS`?",
+    ),
+    (
+        "print(to_int(godot.Node3D.KEY_SPACE))",
+        "[E0311] Error: `godot.Node3D` has no `KEY_SPACE`",
+        "it belongs to no class: `godot.KEY_SPACE`",
+    ),
+    (
+        "let key = godot.Key.SPACE",
+        "[E0311] Error: `godot.Key` has no `SPACE`",
+        "write `godot.KEY_SPACE`",
+    ),
+    (
+        "let mode = godot.Node.ProcessMode.ALWAYS",
+        "[E0311] Error: `godot.Node.ProcessMode` has no `ALWAYS`",
+        "write `godot.Node.PROCESS_MODE_ALWAYS`",
+    ),
+    (
+        "let key = godot.Key",
+        "[E0311] Error: `godot.Key` is a type, not a value",
+        "such as `godot.KEY_NONE`",
+    ),
+    (
+        "let key = godot.Key { }",
+        "[E0304] Error: `godot.Key` is a type of Godot, not a struct",
+        "",
+    ),
+    (
+        "let key = godot.Key.from(1.5)",
+        "[E0310] Error: expected Int, found Float",
+        "",
+    ),
+    (
+        "let both = godot.KEY_A | godot.KEY_B",
+        "[E0313] Error: `|` works with the bits of a whole number",
+        "",
+    ),
+    (
+        "print(godot.KEY_MASK_CTRL.has(godot.KEY_A))",
+        "[E0310] Error: expected godot.KeyModifierMask, found godot.Key",
+        "",
+    ),
+    (
+        "print(godot.KEY_A.has(godot.KEY_A))",
+        "[E0206] Error: godot.Key has no methods",
+        "compare it with `==`, or use `match`",
+    ),
+    (
+        "print(godot.KEY_A < godot.KEY_B)",
+        "[E0313] Error: `<` cannot be used on godot.Key and godot.Key",
+        "",
+    ),
+    (
+        "match godot.Key.from(1) { godot.KEY_A => print(1) }",
+        "[E0330] Error: not every godot.Key is handled",
+        "add `_ => ...` for all others",
+    ),
+    (
+        "match godot.Key.from(1) { KEY_A => print(1), _ => print(2) }",
+        "[E0358] Error: `KEY_A` is no pattern for godot.Key",
+        "say where the name is from",
+    ),
+    (
+        "match godot.Key.from(1) { godot.KEY_A => print(1), godot.Key.KEY_A => print(3), _ => print(2) }",
+        "[E0311] Error: `godot.Key` has no `KEY_A`",
+        "write `godot.KEY_A`",
     ),
     (
         "sleep(Duration.seconds(1))",

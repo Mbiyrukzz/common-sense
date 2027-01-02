@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use std::rc::Rc;
 
 pub use cns_bytecode::{Native, Whole, whole};
-pub use cns_godot::ClassId;
+pub use cns_godot::{ClassId, KindId};
 use cns_syntax::Span;
 pub use cns_syntax::ast::{BinOp, Decimal, Mode, UnOp};
 
@@ -71,6 +71,10 @@ pub enum Type {
     /// An object of Godot, which has this class or one that belongs to it. In an expression, that is an `Int`: the
     /// number that Godot has given it. If Godot counts who uses such objects, it is like a `Link`.
     Object(ClassId),
+    /// A whole number that Godot has names for, such as a key of the keyboard. In an expression, that is an `Int`.
+    Named(KindId),
+    /// Something inside of Godot. In an expression, that is an `Int`: the number that Godot has given it, or 0.
+    Rid,
     /// A type that a generic function or type leaves open.
     Param(ParamId),
     /// Only for what a type parameter asks for. No value has this type.
@@ -198,6 +202,8 @@ pub enum InEditor {
     Vector(usize),
     /// A variant of an enum without values, by these names.
     Choice(Vec<String>),
+    /// A whole number that Godot has names for.
+    Named(KindId),
 }
 
 #[derive(Debug)]
@@ -786,7 +792,8 @@ pub enum ExprKind {
     Raw(RawOp, Vec<Expr>),
     /// Asks Godot for something.
     Godot(Asked, Vec<Expr>),
-    /// The same object of Godot, as one of a class that its own belongs to. Also works on an Option of one.
+    /// The same object of Godot, as one of a class that its own belongs to. Also works on an Option of one, and between an Int and
+    /// what is one in an expression.
     Up(Box<Expr>),
     /// Joins the text form of each part. Covers `"${...}"`, `to_string` and
     /// `+` on strings.

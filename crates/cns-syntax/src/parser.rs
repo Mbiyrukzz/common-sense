@@ -713,11 +713,16 @@ impl<'t> Parser<'t, '_> {
         self.nested(|p| {
             let mut name = Path {
                 module: None,
+                class: None,
                 name: p.ident("a type")?,
             };
             if p.eat(&Tok::Dot) {
                 let inner = p.ident("the name of a type")?;
                 name.module = Some(std::mem::replace(&mut name.name, inner));
+            }
+            if name.module.is_some() && p.eat(&Tok::Dot) {
+                let inner = p.ident("the name of a type")?;
+                name.class = Some(std::mem::replace(&mut name.name, inner));
             }
             let mut span = name.span();
             let mut args = Vec::new();
@@ -756,7 +761,11 @@ impl<'t> Parser<'t, '_> {
             span,
         };
         Some(TypeExpr {
-            name: Path { module: None, name },
+            name: Path {
+                module: None,
+                class: None,
+                name,
+            },
             args: Vec::new(),
             func: None,
             number: Some(number),
@@ -795,7 +804,11 @@ impl<'t> Parser<'t, '_> {
             span: start,
         };
         Ok(TypeExpr {
-            name: Path { module: None, name },
+            name: Path {
+                module: None,
+                class: None,
+                name,
+            },
             args,
             func: Some(modes),
             number: None,
@@ -1408,6 +1421,7 @@ impl<'t> Parser<'t, '_> {
                         name: module.clone(),
                         span: expr.span,
                     }),
+                    class: None,
                     name: name.clone(),
                 };
                 if self.starts_struct(&path)? {
@@ -1574,7 +1588,11 @@ impl<'t> Parser<'t, '_> {
             self.advance();
             return self.call(name);
         }
-        let path = Path { module: None, name };
+        let path = Path {
+            module: None,
+            class: None,
+            name,
+        };
         if self.starts_struct(&path)? {
             return self.struct_value(path);
         }
@@ -1703,9 +1721,19 @@ impl<'t> Parser<'t, '_> {
             if self.peek() == &Tok::LParen {
                 return self.fail(only_the_variant(name.span));
             }
-            let span = name.span.to(part.span);
-            let base = Box::new(self.node(ExprKind::Name(name.name), name.span, 1)?);
-            let value = self.node(ExprKind::Field { base, name: part }, span, 2)?;
+            let first = name.span;
+            let base = Box::new(self.node(ExprKind::Name(name.name), first, 1)?);
+            let span = first.to(part.span);
+            let mut value = self.node(ExprKind::Field { base, name: part }, span, 2)?;
+            if self.eat(&Tok::Dot) {
+                // A number that a class of Godot has a name for.
+                let part = self.ident("the name of a constant")?;
+                if self.peek() == &Tok::LParen {
+                    return self.fail(only_the_variant(first.to(part.span)));
+                }
+                let (span, base) = (first.to(part.span), Box::new(value));
+                value = self.node(ExprKind::Field { base, name: part }, span, 3)?;
+            }
             return Ok(Pattern::Value(value));
         }
         if self.eat(&Tok::LParen) {

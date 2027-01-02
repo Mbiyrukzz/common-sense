@@ -323,6 +323,7 @@ impl<'p> Layouts<'p> {
                 &self.slots[self.before_channels() + self.channels.len()..][..1]
             }
             Type::Object(_) => &[Ty::Int],
+            Type::Named(_) | Type::Rid => &[Ty::Int],
             Type::Link => &self.slots[self.slots.len() - 2..][..1],
             Type::OwnLink => &self.slots[self.slots.len() - 1..],
             // Only in generic functions, which are not run. All that counts is

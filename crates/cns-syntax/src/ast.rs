@@ -57,6 +57,8 @@ pub struct Import {
 #[derive(Clone, Debug)]
 pub struct Path {
     pub module: Option<Ident>,
+    /// What it belongs to there, as in `godot.Node.ProcessMode`. Only classes of Godot have types in them.
+    pub class: Option<Ident>,
     pub name: Ident,
 }
 
@@ -73,6 +75,9 @@ impl std::fmt::Display for Path {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         if let Some(module) = &self.module {
             write!(f, "{}.", module.name)?;
+        }
+        if let Some(class) = &self.class {
+            write!(f, "{}.", class.name)?;
         }
         f.write_str(&self.name.name)
     }
@@ -371,7 +376,8 @@ pub struct Arm {
 pub enum Pattern {
     /// `Variant`, `Variant(name, ...)` or `_`.
     Variant { name: Ident, bindings: Vec<Ident> },
-    /// An Int, `true`, `false`, a String without `${...}`, or a name in another module, such as `keys.UP`.
+    /// An Int, `true`, `false`, a String without `${...}`, or a name in another module, such as `keys.UP` or
+    /// `godot.Node.PROCESS_MODE_ALWAYS`.
     Value(Expr),
 }
 

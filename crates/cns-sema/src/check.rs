@@ -812,6 +812,13 @@ impl<'a> Checker<'a, '_> {
                 ),
                 Some(Type::Trait(_)) => ("is a trait", None),
                 Some(Type::Object(class)) => ("is a class of Godot", self.types.making(class)),
+                Some(Type::Named(kind)) => {
+                    let example = self.types.example(kind);
+                    let help =
+                        example.map(|one| format!("name one of its numbers, such as `{one}`"));
+                    ("is a type", help)
+                }
+                Some(Type::Rid) => ("is a type", None),
                 Some(_) => (
                     "is a struct",
                     Some(format!("to make one, write `{full} {{ ... }}`")),
@@ -828,6 +835,8 @@ impl<'a> Checker<'a, '_> {
                     let names = funcs.map(|(&(_, name), _)| name);
                     let names = names.chain(self.types.public_types(index));
                     let names = names.chain(self.constants.names(index, true));
+                    let numbers = self.types.godot_numbers(index);
+                    let names = names.chain(numbers.map(|name| -> &str { name }));
                     let similar = closest(&name.name, names);
                     let help = similar.map(|s| format!("did you mean `{}.{s}`?", module.name));
                     ("", help)
@@ -1311,6 +1320,11 @@ impl<'a> Checker<'a, '_> {
             shown.then(|| "convert it with `to_string(...)`".to_string())
         });
         let help = help.or_else(|| match (expr.ty, want) {
+            (Type::Named(_), Type::Int) => Some("`to_int(...)` gives its number".to_string()),
+            (Type::Int, Type::Named(kind)) => Some(match self.types.example(kind) {
+                Some(one) => format!("use one with a name, such as `{one}`; `{want_name}.from(...)` makes one out of any number"),
+                None => format!("`{want_name}.from(...)` makes one out of a number"),
+            }),
             (Type::Func(found), Type::Func(want)) => {
                 let types = |id: FuncTypeId| {
                     let FuncType { params, ret, .. } = &self.types.functions[id];
@@ -1620,6 +1634,9 @@ impl<'a> Checker<'a, '_> {
                     if let Some(value) = self.shared_constant(index, name, span) {
                         return value;
                     }
+                    if let Some(value) = self.types.godot_number(index, &name.name, span) {
+                        return value;
+                    }
                     return self.not_in_module(&module, index, name, false);
                 }
                 let before = self.diags.len();
@@ -1678,6 +1695,10 @@ impl<'a> Checker<'a, '_> {
         if let Some((name, size, ty)) = vectors::operator(op, ty, right.ty, self.types) {
             return self.call_vectors(name, size, ty, vec![left, right], span);
         }
+        let (left, right) = match self.joined(op, left, right, span) {
+            Ok(joined) => return joined,
+            Err(sides) => *sides,
+        };
         let (left, right) = match op {
             Eq | Ne if ty == right.ty => (self.compared(left), self.compared(right)),
             _ => (left, right),
@@ -2077,6 +2098,17 @@ impl<'a> Checker<'a, '_> {
             self.diags.push(match name.next() {
                 Some(name) => diag.help(format!("show something about it, such as `.{name}()`")),
                 None => diag,
+            });
+            return error(expr.span);
+        }
+        if let Type::Named(_) | Type::Rid = expr.ty {
+            let message = format!("{} has no text form", self.types.name(expr.ty));
+            let diag = Diagnostic::new("E0322", expr.span, message, "cannot be shown");
+            self.diags.push(match expr.ty {
+                Type::Rid => {
+                    diag.help("only Godot knows what it is; `.is_valid()` says whether it is there")
+                }
+                _ => diag.help("`to_int(...)` gives its number"),
             });
             return error(expr.span);
         }

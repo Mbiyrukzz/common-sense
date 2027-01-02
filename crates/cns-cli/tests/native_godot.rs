@@ -167,7 +167,7 @@ fn every_project_does_what_it_should() {
         }
     };
     std::thread::scope(|scope| {
-        for name in ["errors", "fields", "middle", "parts", "things"] {
+        for name in ["errors", "fields", "middle", "names", "parts", "things"] {
             scope.spawn(move || try_it(name));
         }
     });

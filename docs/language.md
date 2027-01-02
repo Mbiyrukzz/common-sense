@@ -3389,7 +3389,7 @@ Godot's editor has it in its list of nodes, next to all others. The example is i
 - **`new` says what the node is.** Here, it is a CharacterBody3D, which can walk and bumps into things. Godot calls `new` when it makes the node. This is not in the world yet then, and has nothing below it. For what needs that, there is `ready`.
 - **Godot calls functions by their names.** These are the ones in its [documentation](https://docs.godotengine.org/en/4.8/classes/class_node.html), without the `_` in front of them: `ready`, `process`, `physics_process`, `input`, `enter_tree`, `exit_tree` and many others. The types have to be right, and the
   parameters can have any names. An error shows how a function should be. It is also an error if a name is only nearly right, and nobody else calls the function.
-- **Fields that are not `private` are in the editor.** There, each player can have another `speed`. `new` says what it usually is. This works for numbers, Bool, String, vectors, and enums without values. Fields with other types are only for the program. Scripts in Godot's own language can
+- **Fields that are not `private` are in the editor.** There, each player can have another `speed`. `new` says what it usually is. This works for numbers, Bool, String, vectors, enums without values, and [what Godot has names for](#names-for-numbers). Fields with other types are only for the program. Scripts in Godot's own language can
   read and change a field too, as in `$Player.speed = 8`. A number that does not fit is an error, and then nothing changes.
 - **Each script needs a name of its own,** even if it is in another file or package, as Godot has all of them in one place. Godot has names too, such as `Tree`, which is a list in a window. In the same way, no field can be called `position` if the node has a place.
 
@@ -3424,7 +3424,38 @@ fn ready(self) {
 - **A node is there until somebody removes it,** mostly with `queue_free()`. No variable keeps it. A call to one that is gone stops with R0041. Most of what is no node, such as a picture or a sound, is there as long as somebody has it.
 - **`a == b` is true if both are the same object.**
 - **Vectors have 32 bits for each number in Godot,** and 64 here. So some numbers are a little different when they come back: 0.1 becomes 0.10000000149011612.
-- **Many functions are still missing.** Numbers, Bool, String, vectors and objects can go to Godot and back. With these, about 9,800 of the 15,200 functions for programs can be called. The others, for example those with an enum, a colour or an array, are the error E0369.
+- **Some functions are still missing.** Numbers, Bool, String, vectors, objects and RIDs can go to Godot and back. With these, about 12,900 of the 15,200 functions for programs can be called. The others, for example those with a colour or an array, are the error E0369.
+
+### Names for numbers
+
+Godot has names for many numbers, such as the keys of a keyboard. A program uses these as they are in the documentation:
+
+```
+paint.set_shading_mode(godot.BaseMaterial3D.SHADING_MODE_UNSHADED)
+if godot.Input.is_key_pressed(godot.KEY_SPACE) { self.jump() }
+
+match godot.ResourceSaver.save(world, "user://world.tscn") {
+    godot.OK => print("saved")
+    godot.ERR_FILE_CANT_WRITE => print("the disk is full")
+    _ => print("something else")
+}
+```
+
+- **Those that belong together have a type,** such as `godot.Key` or `godot.BaseMaterial3D.ShadingMode`. So a mouse button in the place of a key is an error. A program has to write the type only for a field or a parameter.
+- **Names that belong to a vector in Godot are in `godot` itself:** `Vector3.AXIS_Y` is `godot.AXIS_Y` here, with the type `godot.Vector3.Axis`.
+- **A `match` needs a `_`,** as a newer Godot can give a number that has no name here.
+- **`to_int(key)` gives the number,** and `godot.Key.from(32)` makes one out of a number. A few names are only for an Int, such as `godot.Node.NOTIFICATION_READY`.
+- **Some can be together,** such as the keys that are held with another one. These have `|`, `&` and `has`:
+
+  ```
+  const BOTH = godot.KEY_MASK_CTRL | godot.KEY_MASK_SHIFT
+
+  if event.get_modifiers_mask().has(BOTH) { ... }
+  ```
+- **They can be in the editor.** A field that has such a type, and is not `private`, shows the names there.
+- They have `==`, and can be a constant, the key of a Map, or in a [`Plain` struct](#plain-structs).
+
+**A `godot.RID`** stands for something inside of Godot, such as a picture on the graphics card. A program gets it from one function, as in `mesh.get_rid()`, and gives it to others, mostly of `godot.RenderingServer`. It has `==`, and `is_valid()` says whether it stands for something.
 
 ### Errors in a game
 

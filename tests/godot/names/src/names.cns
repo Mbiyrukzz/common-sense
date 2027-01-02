@@ -1,0 +1,93 @@
+import godot
+
+// The names that Godot has for numbers, and what only Godot knows.
+
+const OPEN = godot.KEY_E
+const BOTH: godot.KeyModifierMask = godot.KEY_MASK_CTRL | godot.KEY_MASK_SHIFT
+
+struct Door: godot.Script {
+    node: godot.Node3D
+    key: godot.Key
+    held: godot.KeyModifierMask
+    mode: godot.Node.ProcessMode
+    private pictures: Int
+
+    fn new(node: godot.Node3D) -> Door {
+        return Door { node: node, key: OPEN, held: BOTH, mode: node.get_process_mode(), pictures: 0 }
+    }
+
+    fn ready(self) {
+        print("${self.node.get_name()}: ${name_of(self.key)} ${to_int(self.held)} ${what(self.mode)}")
+        if self.node.get_name() == "Changed" { numbers() }
+    }
+
+    fn process(mut self, seconds: Float) {
+        self.pictures += 1
+        if self.pictures == 2 { print("${self.node.get_name()}: ${name_of(self.key)} ${to_int(self.held)} ${what(self.mode)}") }
+    }
+}
+
+fn name_of(key: godot.Key) -> String { return godot.OS.get_keycode_string(key) }
+
+fn what(mode: godot.Node.ProcessMode) -> String {
+    return match mode {
+        godot.Node.PROCESS_MODE_INHERIT => "as above",
+        godot.Node.PROCESS_MODE_ALWAYS => "always",
+        godot.Node3D.PROCESS_MODE_DISABLED => "never",
+        _ => "something else",
+    }
+}
+
+struct Way: Plain {
+    key: godot.Key
+    steps: Int
+}
+
+fn numbers() {
+    print("${to_int(godot.KEY_SPACE)} ${to_int(OPEN)} ${to_int(BOTH)} ${to_int(godot.Node.PROCESS_MODE_DISABLED)}")
+    print("${to_int(godot.OK)} ${to_int(godot.ERR_FILE_CANT_OPEN)} ${godot.Node.NOTIFICATION_READY} ${to_int(godot.TYPE_VECTOR3)} ${to_int(godot.SIDE_BOTTOM)}")
+
+    // There and back.
+    let paint = godot.StandardMaterial3D.new()
+    print(to_int(paint.get_shading_mode()))
+    paint.set_shading_mode(godot.BaseMaterial3D.SHADING_MODE_UNSHADED)
+    print("${paint.get_shading_mode() == godot.BaseMaterial3D.SHADING_MODE_UNSHADED} ${to_int(paint.get_shading_mode())}")
+    print("${name_of(godot.OS.find_keycode_from_string("Ctrl+F5"))} ${name_of(godot.Key.from(32))} ${godot.Key.from(65) == godot.KEY_A}")
+    // A number that has no name here.
+    print(what(godot.Node.ProcessMode.from(-77)))
+
+    // In Godot, this name belongs to Vector3.
+    let aim = godot.AimModifier3D.new()
+    aim.set_setting_count(1)
+    aim.set_primary_rotation_axis(0, godot.AXIS_Z)
+    print("${aim.get_primary_rotation_axis(0) == godot.AXIS_Z} ${to_int(godot.AXIS_Y)}")
+    aim.queue_free()
+
+    // Some can be together.
+    let event = godot.InputEventKey.new()
+    event.set_keycode(godot.KEY_F5)
+    event.set_ctrl_pressed(true)
+    event.set_alt_pressed(true)
+    let held = event.get_modifiers_mask()
+    print("${held.has(godot.KEY_MASK_CTRL)} ${held.has(godot.KEY_MASK_SHIFT)} ${held.has(BOTH)} ${held == (godot.KEY_MASK_CTRL | godot.KEY_MASK_ALT)}")
+    print("${to_int(held & BOTH)} ${to_int(godot.KeyModifierMask.from(0) | godot.KEY_MASK_ALT)} ${event.as_text_keycode()}")
+
+    // As values like any other.
+    var names: Map<godot.Key, String> = [godot.KEY_UP: "forward", godot.KEY_DOWN: "back"]
+    names[godot.KEY_SPACE] = "jump"
+    for key in [godot.KEY_F5, godot.KEY_SPACE, godot.Key.from(4194320)] {
+        let does = match names.get(key) { Some(does) => does, None => "nothing" }
+        print("${names.len()} ${name_of(key)}: ${does}")
+    }
+    let ways = [Way { key: godot.KEY_UP, steps: 2 }, Way { key: godot.KEY_DOWN, steps: 1 }]
+    print("${ways[0] == ways[1]} ${ways[1] == Way { key: godot.KEY_DOWN, steps: 1 }} ${ways[0].key != ways[1].key}")
+
+    // Only Godot knows what these are.
+    let box = godot.BoxMesh.new()
+    let ball = godot.SphereMesh.new()
+    print("${box.get_rid().is_valid()} ${box.get_rid() == box.get_rid()} ${box.get_rid() == ball.get_rid()}")
+    var all = [box.get_rid(), ball.get_rid()]
+    all.push(godot.RenderingServer.mesh_create())
+    print("${all.len()} ${all[2].is_valid()} ${godot.RenderingServer.mesh_get_surface_count(all[2])}")
+    godot.RenderingServer.free_rid(all[2])
+}

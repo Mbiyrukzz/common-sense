@@ -111,7 +111,7 @@ impl Layouts<'_> {
     /// What a value of this type is for Godot, which calls it `value`.
     fn for_godot(&self, value: Value, ty: Type) -> Form {
         match value {
-            Value::Whole(_) | Value::Enum(_) => Form::Whole,
+            Value::Whole(_) | Value::Named(_) | Value::Rid => Form::Whole,
             Value::Float => Form::Float,
             Value::Bool => Form::Bool,
             Value::Text(text) => Form::Text(text),

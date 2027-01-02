@@ -46,7 +46,7 @@ impl Checker<'_, '_> {
     ) -> Expr {
         let value = self.value(value, None);
         let known = [Type::Bool, Type::String, Type::Error];
-        let is_known = known.contains(&value.ty) || value.ty.whole().is_some();
+        let is_known = known.contains(&value.ty) || is_number(value.ty);
         if !is_known && !matches!(value.ty, Type::Enum(_)) {
             let message = "`match` only works on enums, Int, String and Bool";
             self.cannot_match(&value, message, "use `if` to compare values");
@@ -98,7 +98,7 @@ impl Checker<'_, '_> {
                 },
                 "add the missing cases, or `_ => ...` for all others",
             ),
-            None if (ty == Type::String || ty.whole().is_some()) && !is_done => (
+            None if (ty == Type::String || is_number(ty)) && !is_done => (
                 format!("not every {} is handled", self.types.name(ty)),
                 "there are always others",
                 "add `_ => ...` for all others",
@@ -339,7 +339,7 @@ impl Checker<'_, '_> {
         let name = match pattern {
             Pattern::Variant { name, .. } if name.name == "_" => return Some(Fits::All),
             Pattern::Variant { name, bindings } => {
-                let is_plain = matches!(ty, Type::Bool | Type::String) || ty.whole().is_some();
+                let is_plain = matches!(ty, Type::Bool | Type::String) || is_number(ty);
                 if is_plain
                     && bindings.is_empty()
                     && let Some(value) = self.own_constant(name)
@@ -359,18 +359,28 @@ impl Checker<'_, '_> {
         };
         match ty {
             Type::Enum(id) => self.variant_index(id, name).map(Fits::Variant),
-            Type::Int | Type::Small(_) | Type::Bool | Type::String => {
+            Type::Int | Type::Small(_) | Type::Bool | Type::String | Type::Named(_) => {
                 let own = self.types.name(ty);
                 let label = match ty {
                     Type::Bool => "a pattern here is `true`, `false` or `_`",
                     Type::String => "a pattern here is a text such as `\"a\"`, or `_`",
+                    Type::Named(_) => {
+                        "a pattern here is a name that Godot has for a number, or `_`"
+                    }
                     _ => "a pattern here is a number or `_`",
                 };
                 let message = format!("`{}` is no pattern for {own}", name.name);
-                self.diags.push(
-                    Diagnostic::new("E0358", name.span, message, label)
-                        .help("to compare with a variable, use `if`"),
-                );
+                let example = match ty {
+                    Type::Named(kind) => self.types.example(kind),
+                    _ => None,
+                };
+                self.diags
+                    .push(Diagnostic::new("E0358", name.span, message, label).help(
+                        match example {
+                            Some(one) => format!("say where the name is from, as in `{one}`"),
+                            None => "to compare with a variable, use `if`".to_string(),
+                        },
+                    ));
                 None
             }
             _ => None,
@@ -495,4 +505,9 @@ impl Checker<'_, '_> {
         }
         (copies, aliases)
     }
+}
+
+/// Whether this is a whole number, also one that Godot has names for.
+fn is_number(ty: Type) -> bool {
+    ty.whole().is_some() || matches!(ty, Type::Named(_))
 }

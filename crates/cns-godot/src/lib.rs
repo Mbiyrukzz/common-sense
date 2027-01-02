@@ -8,6 +8,9 @@
 //! - Then follow its functions: the name, some marks with a number, the type of the result or `-`, and a name and type for each parameter.
 //!   The marks are `s` if it belongs to no object, `v` if Godot calls it and scripts can write it, and `o` if it takes any number of values.
 //!   Godot wants to have the number when we ask for a function, so that it is surely the one that was meant.
+//! - Before its functions, a class has its names for numbers, if there are any: a kind of them after a `+`, the mark `b` if several can be
+//!   together, and each name with its number. Numbers that belong to no kind have nothing after the `+`. Those that belong to no class
+//!   are in front of the first one.
 
 use std::collections::HashMap;
 use std::io::Read;
@@ -27,6 +30,9 @@ pub const OBJECT: &str = "Object";
 /// The class of everything that can be in a scene.
 pub const NODE: &str = "Node";
 
+/// A kind of numbers that have names, by its position.
+pub type KindId = usize;
+
 /// How a type ends if the object has to be there.
 const NEEDED: &str = ":required";
 
@@ -36,6 +42,31 @@ pub struct Classes {
     pub version: &'static str,
     all: Vec<Class>,
     ids: HashMap<&'static str, ClassId>,
+    kinds: Vec<Kind>,
+    /// By the name of the class and its own. Those without a class have an empty one.
+    kind_ids: HashMap<(&'static str, &'static str), KindId>,
+    /// All names for numbers, in the same way.
+    numbers: HashMap<(&'static str, &'static str), Number>,
+}
+
+/// Numbers that have names, such as the keys of a keyboard.
+#[derive(Debug)]
+pub struct Kind {
+    /// The name of the class, or an empty one.
+    pub class: &'static str,
+    pub name: &'static str,
+    /// Whether several can be together in one number.
+    pub is_set: bool,
+    /// In the order of Godot. Two names can have the same number.
+    pub names: Vec<(&'static str, i64)>,
+}
+
+/// What a name stands for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Number {
+    /// Nothing if it is only a number.
+    pub kind: Option<KindId>,
+    pub value: i64,
 }
 
 pub struct Class {
@@ -93,9 +124,11 @@ pub enum Value {
     /// A vector with this many numbers.
     Vector(usize),
     Object(ClassId),
-    /// One of some whole numbers that have names. `cns` does not have these yet, and this is what Godot calls them.
-    Enum(&'static str),
-    /// The same for a value of any other type.
+    /// A whole number that can have a name.
+    Named(KindId),
+    /// Something inside of Godot, which only Godot knows.
+    Rid,
+    /// A value of a type that `cns` does not have yet, and this is what Godot calls it.
     Other(&'static str),
 }
 
@@ -145,13 +178,19 @@ impl Classes {
             .map(str::len)
             .sum();
         let mut parts = text[notes..].split("\n=");
-        let version = parts.next().and_then(|line| line.strip_prefix("version "));
+        let first = parts.next().and_then(|part| part.strip_prefix("version "));
+        let first = first.expect("the list starts with it");
+        let (version, own) = first.split_once('\n').unwrap_or((first, ""));
         let parts: Vec<&str> = parts.collect();
         let name = |part: &&'static str| part.split('\t').next().unwrap_or_default();
         let ids = parts.iter().map(name).zip(0..);
         let ids: HashMap<&str, ClassId> = ids.collect();
+        let mut kinds = Vec::new();
+        let mut numbers = HashMap::new();
+        read_numbers("", own, &mut kinds, &mut numbers);
         let all = parts.iter().map(|part| {
             let (head, lines) = part.split_once('\n').unwrap_or((part, ""));
+            let lines = read_numbers(name(part), lines, &mut kinds, &mut numbers);
             let mut head = head.split('\t').skip(1);
             let parent = head.next().and_then(|name| ids.get(name).copied());
             let marks = head.next().unwrap_or_default();
@@ -166,10 +205,45 @@ impl Classes {
                 functions: OnceLock::new(),
             }
         });
+        let all = all.collect();
+        let kind_ids = kinds.iter().zip(0..);
+        let kind_ids = kind_ids.map(|(kind, id): (&Kind, _)| ((kind.class, kind.name), id));
         Classes {
-            version: version.expect("the list starts with it"),
-            all: all.collect(),
+            version,
+            all,
             ids,
+            kind_ids: kind_ids.collect(),
+            kinds,
+            numbers,
+        }
+    }
+
+    /// The kind of numbers with this name in a class itself. Nothing stands for those that are in no class.
+    pub fn kind_named(&self, class: &str, name: &str) -> Option<KindId> {
+        self.kind_ids.get(&(class, name)).copied()
+    }
+
+    pub fn kind(&self, id: KindId) -> &Kind {
+        &self.kinds[id]
+    }
+
+    pub fn kinds(&self) -> &[Kind] {
+        &self.kinds
+    }
+
+    /// The names of all numbers in a class itself, or in none.
+    pub fn numbers_of(&'static self, class: &str) -> impl Iterator<Item = &'static str> + use<> {
+        let class = self.named(class).map_or("", |id| self.all[id].name);
+        let names = self.numbers.keys().filter(move |(of, _)| *of == class);
+        names.map(|(_, name)| *name)
+    }
+
+    /// What a name stands for in a class and all that it belongs to, or outside of them.
+    pub fn number(&self, class: Option<ClassId>, name: &str) -> Option<Number> {
+        let find = |class| self.numbers.get(&(class, name)).copied();
+        match class {
+            Some(class) => self.line(class).find_map(|id| find(self.all[id].name)),
+            None => find(""),
         }
     }
 
@@ -256,7 +330,12 @@ impl Classes {
 
     fn value(&self, ty: &'static str) -> Value {
         let (name, form) = match ty.split_once(':') {
-            Some(("enum" | "bitfield", name)) => return Value::Enum(name.trim_start_matches(':')),
+            Some(("enum" | "bitfield", name)) => {
+                let name = name.trim_start_matches(':');
+                let parts = name.split_once('.').unwrap_or(("", name));
+                let id = self.kind_ids.get(&parts).copied();
+                return id.map_or(Value::Other(name), Value::Named);
+            }
             // Others have a `::` in them, and then a name.
             Some((name, form)) if !form.starts_with(':') => (name, form),
             _ => (ty, ""),
@@ -280,6 +359,7 @@ impl Classes {
             "Vector2" => Value::Vector(2),
             "Vector3" => Value::Vector(3),
             "Vector4" => Value::Vector(4),
+            "RID" => Value::Rid,
             // This can be anything.
             OBJECT => Value::Other(OBJECT),
             _ => self.named(name).map_or(Value::Other(name), Value::Object),
@@ -287,10 +367,49 @@ impl Classes {
     }
 }
 
+/// Reads the names for numbers at the start of these lines, and gives the lines after them.
+fn read_numbers(
+    class: &'static str,
+    mut lines: &'static str,
+    kinds: &mut Vec<Kind>,
+    numbers: &mut HashMap<(&'static str, &'static str), Number>,
+) -> &'static str {
+    while let Some(rest) = lines.strip_prefix('+') {
+        let (line, after) = rest.split_once('\n').unwrap_or((rest, ""));
+        lines = after;
+        let mut parts = line.split('\t');
+        let (name, marks) = (
+            parts.next().unwrap_or_default(),
+            parts.next().unwrap_or_default(),
+        );
+        let names = parts.filter_map(|part| {
+            let (name, value) = part.split_once(' ')?;
+            Some((name, value.parse().ok()?))
+        });
+        let names: Vec<(&str, i64)> = names.collect();
+        let kind = (!name.is_empty()).then_some(kinds.len());
+        let all = names
+            .iter()
+            .map(|&(name, value)| ((class, name), Number { kind, value }));
+        numbers.extend(all);
+        // Such as `Variant.Type`, which is in no class.
+        let (class, name) = name.split_once('.').unwrap_or((class, name));
+        if kind.is_some() {
+            kinds.push(Kind {
+                class,
+                name,
+                is_set: marks.contains('b'),
+                names,
+            });
+        }
+    }
+    lines
+}
+
 impl Usual {
     fn read(value: Value, text: &'static str) -> Usual {
         let found = match value {
-            Value::Whole(_) | Value::Enum(_) => text.parse().ok().map(Usual::Whole),
+            Value::Whole(_) | Value::Named(_) => text.parse().ok().map(Usual::Whole),
             Value::Float => text.parse().ok().map(Usual::Float),
             Value::Bool => text.parse().ok().map(Usual::Bool),
             // Such as `"a"`, `&"a"` or `NodePath("a")`. None of them has a quote in it.
@@ -305,7 +424,10 @@ impl Usual {
                 });
                 read.ok().map(|()| Usual::Vector(all))
             }
-            Value::Object(_) => (text == "null").then_some(Usual::Nothing),
+            // None of them is an empty one.
+            Value::Object(_) | Value::Rid => {
+                ["null", "RID()"].contains(&text).then_some(Usual::Nothing)
+            }
             Value::Other(_) => None,
         };
         found.unwrap_or(Usual::Other)
@@ -372,12 +494,48 @@ mod tests {
         );
         let (_, func) = all.function(body, "add_child").expect("it is there");
         assert!(func.params[0].is_needed);
-        assert_eq!(func.params[2].value, Value::Enum("Node.InternalMode"));
+        let kind = all.kind_named(NODE, "InternalMode");
+        assert_eq!(func.params[2].value, Value::Named(kind.unwrap()));
         assert_eq!(func.params[2].usual, Some(Usual::Whole(0)));
         let tree = all
             .function(named("SceneTree"), "create_tween")
             .expect("it is there");
         assert!(tree.1.gives_always && all.get(named("Tween")).is_counted);
+    }
+
+    #[test]
+    fn numbers_have_the_names_that_godot_gives_them() {
+        let all = Classes::all();
+        let number = |class: Option<&str>, name| {
+            let number = all.number(class.map(named), name)?;
+            Some((number.kind.map(|kind| all.kind(kind).name), number.value))
+        };
+        assert_eq!(number(None, "KEY_SPACE"), Some((Some("Key"), 32)));
+        assert_eq!(number(None, "OK"), Some((Some("Error"), 0)));
+        // It is from a class that this one belongs to.
+        let shading = Some((Some("ShadingMode"), 0));
+        assert_eq!(
+            number(Some("StandardMaterial3D"), "SHADING_MODE_UNSHADED"),
+            shading
+        );
+        assert_eq!(number(Some(NODE), "NOTIFICATION_READY"), Some((None, 13)));
+        assert_eq!(number(Some(NODE), "KEY_SPACE"), None);
+        let held = all.kind(all.kind_named("", "KeyModifierMask").unwrap());
+        assert!(held.is_set && held.names.iter().any(|(name, _)| *name == "KEY_MASK_CTRL"));
+        // Each function only names what is there.
+        for func in (0..all.count()).flat_map(|id| all.functions(id)) {
+            let values = func
+                .params
+                .iter()
+                .map(|param| param.value)
+                .chain(func.gives);
+            for value in values {
+                assert!(
+                    !matches!(value, Value::Other(name) if name.contains('.')),
+                    "{func:?}"
+                );
+            }
+        }
     }
 
     #[test]

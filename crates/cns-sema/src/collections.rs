@@ -250,6 +250,12 @@ impl Checker<'_, '_> {
         if let Type::Object(class) = base.ty {
             return self.object_method(base, class, name, args, span);
         }
+        if let Type::Named(kind) = base.ty {
+            return self.kind_method(base, kind, name, args, span);
+        }
+        if base.ty == Type::Rid {
+            return self.rid_method(base, name, args, span);
+        }
         if let Type::Param(id) = base.ty {
             return self.param_method(base, id, name, args, want, span);
         }

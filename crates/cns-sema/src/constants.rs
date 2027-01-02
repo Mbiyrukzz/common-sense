@@ -438,7 +438,9 @@ fn calculate(expr: Expr, vectors: Vectors) -> Calculated<Expr> {
             }
             ExprKind::Str(text)
         }
-        // The number is all that there is to a Pointer.
+        // Of what has one, the number is all that there is.
+        ExprKind::Up(of) => calculate(*of)?.kind,
+        // The same goes for a Pointer.
         ExprKind::Raw(op @ (RawOp::At | RawOp::Address), args) => {
             let args: Calculated<Vec<Expr>> = all(args);
             match args?.pop().map(|address| address.kind) {

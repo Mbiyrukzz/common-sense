@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use cns_godot::{Class, Classes, Function, OBJECT, Param, Usual, Value};
+use cns_godot::{Class, Classes, Function, Kind, OBJECT, Param, Usual, Value};
 use cns_syntax::ast::{self, Ident, Path};
 use cns_syntax::{Diagnostic, GODOT, Program as Source, Span, VECTORS};
 
@@ -17,8 +17,13 @@ const NEW: &str = "new";
 /// Gives an object as one of this class, if it is that.
 const FROM: &str = "from";
 
+/// The type of what only Godot knows.
+const RID: &str = "RID";
+/// Whether all bits of another number are in this one.
+const HAS: &str = "has";
+
 /// What can go to Godot and back.
-const KNOWN: &str = "numbers, Bool, String, vectors and objects work so far";
+const KNOWN: &str = "numbers, Bool, String, vectors, objects and RID work so far";
 
 /// Whether Godot counts who uses the objects of a class. All others are there until somebody frees them.
 pub fn is_counted(class: ClassId) -> bool {
@@ -42,20 +47,128 @@ impl Types<'_> {
         (Some(module) == self.godot).then(Classes::all)
     }
 
-    /// The class with this name, if it is in this module and a program can use it.
-    pub fn class_in(&self, module: usize, name: &str) -> Option<Type> {
+    /// What Godot has with this name, if this is its module: a class that a program can use, numbers that belong to no class, or an RID.
+    pub fn godot_type(&self, module: usize, name: &str) -> Option<Type> {
         let classes = self.classes_in(module)?;
-        let class = classes.named(name)?;
-        let is_there = refused(classes.get(class)).is_none();
-        is_there.then_some(Type::Object(class))
+        if let Some(class) = classes.named(name) {
+            let is_there = refused(classes.get(class)).is_none();
+            return is_there.then_some(Type::Object(class));
+        }
+        if name == RID {
+            return Some(Type::Rid);
+        }
+        classes.kind_named("", name).map(Type::Named)
     }
 
     /// The names of all these.
-    pub fn class_names(&self, module: usize) -> impl Iterator<Item = &'static str> + use<> {
+    pub fn godot_types(&self, module: usize) -> impl Iterator<Item = &'static str> + use<> {
         let classes = self.classes_in(module).into_iter();
-        let classes = classes.flat_map(|all| (0..all.count()).map(|id| all.get(id)));
-        let classes = classes.filter(|class| refused(class).is_none());
-        classes.map(|class| class.name)
+        classes.flat_map(|all| {
+            let classes = (0..all.count()).map(|id| all.get(id));
+            let classes = classes.filter(|class| refused(class).is_none());
+            let kinds = all.kinds().iter().filter(|kind| kind.class.is_empty());
+            let others = kinds.map(|kind| kind.name).chain([RID]);
+            classes.map(|class| class.name).chain(others)
+        })
+    }
+
+    /// The numbers with this name in a class of Godot, or in one that it belongs to, as in `godot.Node.ProcessMode`.
+    pub fn numbers_in(&self, module: usize, class: &str, name: &str) -> Option<Type> {
+        let classes = self.classes_in(module)?;
+        let found = match classes.named(class) {
+            Some(id) => {
+                let mut line = classes.line(id);
+                line.find_map(|id| classes.kind_named(classes.get(id).name, name))
+            }
+            // Such as `Variant.Type`.
+            None => classes.kind_named(class, name),
+        };
+        found.map(Type::Named)
+    }
+
+    /// The error if nothing has the name `module.class.name`.
+    pub fn no_numbers_in(&self, index: usize, path: &Path, class: &Ident) -> Diagnostic {
+        let name = &path.name;
+        let module = path.module.as_ref().map_or("", |module| &module.name);
+        let base = format!("{module}.{}", class.name);
+        let found = self.classes_in(index).and_then(|classes| {
+            let id = classes.named(&class.name)?;
+            Some((classes, id))
+        });
+        let Some((classes, id)) = found else {
+            let message = match self.public_type(index, &class.name) {
+                Some(_) => format!("`{base}` has no types in it"),
+                None => format!("module `{module}` has no `{}`", class.name),
+            };
+            let mut diag = Diagnostic::new("E0304", class.span, message, "not a class of Godot");
+            if let Some(similar) = closest(&class.name, self.public_types(index)) {
+                diag = diag.help(format!("did you mean `{module}.{similar}`?"));
+            }
+            return diag;
+        };
+        let message = format!("`{base}` has no type `{}`", name.name);
+        let diag = Diagnostic::new("E0304", name.span, message, "not a type");
+        let line: Vec<&str> = classes.line(id).map(|id| classes.get(id).name).collect();
+        let kinds = classes.kinds().iter();
+        let kinds = kinds.filter(|kind| line.contains(&kind.class));
+        match closest(&name.name, kinds.map(|kind| kind.name)) {
+            Some(similar) => diag.help(format!("did you mean `{base}.{similar}`?")),
+            None => diag,
+        }
+    }
+
+    /// What Godot has a name for: a number in a class and all that it belongs to, or in none. It has a type of its own if it is one of
+    /// several.
+    fn number(&self, class: Option<ClassId>, name: &str, span: Span) -> Option<Expr> {
+        let number = Classes::all().number(class, name)?;
+        Some(Expr {
+            kind: ExprKind::Int(number.value),
+            ty: number.kind.map_or(Type::Int, Type::Named),
+            span,
+        })
+    }
+
+    /// Such as `godot.KEY_SPACE`, if this is its module.
+    pub fn godot_number(&self, module: usize, name: &str, span: Span) -> Option<Expr> {
+        self.classes_in(module)?;
+        self.number(None, name, span)
+    }
+
+    /// The names of all these.
+    pub fn godot_numbers(&self, module: usize) -> impl Iterator<Item = &'static str> + use<> {
+        let classes = self.classes_in(module).into_iter();
+        classes.flat_map(|all| all.numbers_of(""))
+    }
+
+    /// Such as `godot.Node.ProcessMode` or `godot.Key`.
+    pub fn kind_name(&self, kind: KindId) -> String {
+        let Kind { class, name, .. } = Classes::all().kind(kind);
+        let module = self.godot.map_or(GODOT, |godot| self.module_name(godot));
+        match class.is_empty() {
+            true => format!("{module}.{name}"),
+            false => format!("{module}.{class}.{name}"),
+        }
+    }
+
+    /// The same for an RID.
+    pub fn rid_name(&self) -> String {
+        let module = self.godot.map_or(GODOT, |godot| self.module_name(godot));
+        format!("{module}.{RID}")
+    }
+
+    /// A number of this kind, as a program writes it.
+    pub fn example(&self, kind: KindId) -> Option<String> {
+        let found = Classes::all().kind(kind);
+        let (name, _) = found.names.first()?;
+        let base = self.kind_name(kind);
+        // It is next to the name of the kind, and not in it.
+        let base = base.rsplit_once('.').map_or("", |(base, _)| base);
+        let base = match Classes::all().named(found.class) {
+            // These are in no class, although their kind has a name with two parts, such as `Variant.Type`.
+            None if !found.class.is_empty() => base.rsplit_once('.').map_or("", |(base, _)| base),
+            _ => base,
+        };
+        Some(format!("{base}.{name}"))
     }
 
     /// Such as `godot.Node3D`.
@@ -145,14 +258,16 @@ impl Types<'_> {
                 self.vector_type(all.find(|(_, known)| *known == size)?.0)?
             }
             Value::Object(class) => Type::Object(class),
-            Value::Enum(_) | Value::Other(_) => return None,
+            Value::Named(kind) => Type::Named(kind),
+            Value::Rid => Type::Rid,
+            Value::Other(_) => return None,
         })
     }
 
     /// The name of that type, or what Godot calls it. An object that can be missing is an Option.
     fn godot_name(&self, value: Value, is_there: bool) -> String {
         let name = match value {
-            Value::Enum(name) | Value::Other(name) => name.replace("typedarray::", "Array of "),
+            Value::Other(name) => name.replace("typedarray::", "Array of "),
             _ => self
                 .of_godot(value)
                 .map_or(String::new(), |ty| self.name(ty)),
@@ -168,12 +283,15 @@ impl Types<'_> {
         let params = func.params.iter().map(|param| {
             let ty = self.godot_name(param.value, param.is_needed);
             let usual = param.usual.map_or(String::new(), |usual| match usual {
-                Usual::Whole(value) => format!(" = {value}"),
+                Usual::Whole(value) => match param.value {
+                    Value::Named(kind) => format!(" = {}", written_as(kind, value)),
+                    _ => format!(" = {value}"),
+                },
                 Usual::Float(value) => format!(" = {value:?}"),
                 Usual::Bool(value) => format!(" = {value}"),
                 Usual::Text(text) => format!(" = {text:?}"),
-                Usual::Nothing => " = None".to_string(),
-                Usual::Vector(_) | Usual::Other => " = ...".to_string(),
+                Usual::Nothing if param.value != Value::Rid => " = None".to_string(),
+                Usual::Nothing | Usual::Vector(_) | Usual::Other => " = ...".to_string(),
             });
             format!("{}: {ty}{usual}", param.name)
         });
@@ -203,6 +321,7 @@ impl Types<'_> {
                     let names = found.variants.iter().map(|variant| variant.name.clone());
                     InEditor::Choice(names.collect())
                 }
+                Type::Named(kind) => InEditor::Named(kind),
                 ty => match self.vector(ty) {
                     Some(size) => InEditor::Vector(size),
                     None => InEditor::Whole(ty.whole()?),
@@ -270,8 +389,14 @@ impl Checker<'_, '_> {
         span: Span,
     ) -> Expr {
         let Some(args) = args else {
+            if let Some(number) = self.types.number(Some(class), &name.name, span) {
+                return number;
+            }
             let is_own = [NEW, FROM].contains(&name.name.as_str());
-            if is_own || self.class_function(class, name, false).is_some() {
+            if !name.name.contains(char::is_lowercase) {
+                // Functions have other names.
+                self.no_number(class, name);
+            } else if is_own || self.class_function(class, name, false).is_some() {
                 let base = self.types.class_name(class);
                 self.not_a_value(&base, name, &format!("{}(...)", name.name));
             }
@@ -286,6 +411,168 @@ impl Checker<'_, '_> {
             Some(func) => self.ask(class, func, None, name, args, span),
             None => self.nothing_with(args, span),
         }
+    }
+
+    /// Reports that a class has no number with this name.
+    fn no_number(&mut self, class: ClassId, name: &Ident) {
+        let classes = Classes::all();
+        let base = self.types.class_name(class);
+        let message = format!("`{base}` has no `{}`", name.name);
+        let diag = Diagnostic::new("E0311", name.span, message, "cannot be used here");
+        let own = classes.line(class);
+        let own = own.flat_map(|id| classes.numbers_of(classes.get(id).name));
+        let outside = classes.number(None, &name.name).is_some();
+        let help = match closest(&name.name, own) {
+            _ if outside => {
+                let module = base.split('.').next().unwrap_or(GODOT);
+                Some(format!("it belongs to no class: `{module}.{}`", name.name))
+            }
+            Some(similar) => Some(format!("did you mean `{base}.{similar}`?")),
+            None => None,
+        };
+        self.diags.push(match help {
+            Some(help) => diag.help(help),
+            None => diag,
+        });
+    }
+
+    /// `godot.Key.name(args)`, or `godot.Key.name` if there are no `args`.
+    pub fn on_kind(
+        &mut self,
+        kind: KindId,
+        name: &Ident,
+        args: Option<&[ast::Arg]>,
+        span: Span,
+    ) -> Expr {
+        let base = self.types.kind_name(kind);
+        let args = match (name.name.as_str(), args) {
+            (FROM, Some(args)) => args,
+            (FROM, None) => {
+                self.not_a_value(&base, name, "from(...)");
+                return error(span);
+            }
+            (_, args) => {
+                let found = Classes::all().kind(kind);
+                let message = format!("`{base}` has no `{}`", name.name);
+                let diag = Diagnostic::new("E0311", name.span, message, "cannot be used here");
+                // Most names have that of their kind in front of them.
+                let mut names = found.names.iter().map(|(known, _)| *known);
+                let known = names.find(|known| {
+                    let end = known.strip_suffix(name.name.as_str());
+                    end.is_some_and(|start| start.is_empty() || start.ends_with('_'))
+                });
+                let example = self.types.example(kind);
+                let example = example.map(|example| match known {
+                    Some(known) => {
+                        let start = example.rsplit_once('.').map_or("", |(start, _)| start);
+                        format!("write `{start}.{known}`")
+                    }
+                    None => format!("its names are not in it, as in `{example}`"),
+                });
+                self.diags.push(match example {
+                    Some(help) => diag.help(help),
+                    None => diag,
+                });
+                return self.nothing_with(args.unwrap_or_default(), span);
+            }
+        };
+        let mut values = self.method_args(name, args, &[Type::Int]);
+        if !self.check_arg_count(name, args.len(), 1, None) || values[0].ty != Type::Int {
+            return error(span);
+        }
+        same_as(values.remove(0), Type::Named(kind), span)
+    }
+
+    /// `held.has(godot.KEY_MASK_CTRL)`.
+    pub fn kind_method(
+        &mut self,
+        base: Expr,
+        kind: KindId,
+        name: &Ident,
+        args: &[ast::Arg],
+        span: Span,
+    ) -> Expr {
+        let ty = base.ty;
+        if !Classes::all().kind(kind).is_set {
+            let own = self.types.name(ty);
+            let message = format!("{own} has no methods");
+            let diag = Diagnostic::new("E0206", name.span, message, "called like a method");
+            self.diags.push(diag.help("it is a number: compare it with `==`, or use `match`; `to_int(...)` gives it as an Int"));
+            return self.nothing_with(args, span);
+        }
+        if self.known_method(ty, &[(HAS, ())], name, args).is_none() {
+            return error(span);
+        }
+        let mut values = self.method_args(name, args, &[ty]);
+        if !self.check_arg_count(name, args.len(), 1, None) || values[0].ty != ty {
+            return error(span);
+        }
+        // Nothing of it may be missing. This looks at each of them once.
+        let whole = |kind| Expr {
+            kind,
+            ty: Type::Int,
+            span,
+        };
+        let (all, wanted) = (
+            same_as(base, Type::Int, span),
+            same_as(values.remove(0), Type::Int, span),
+        );
+        let others = whole(ExprKind::Unary(UnOp::BitNot, Box::new(all)));
+        let missing = whole(ExprKind::Binary(
+            BinOp::BitAnd,
+            Box::new(others),
+            Box::new(wanted),
+        ));
+        let nothing = whole(ExprKind::Int(0));
+        Expr {
+            kind: ExprKind::Binary(BinOp::Eq, Box::new(missing), Box::new(nothing)),
+            ty: Type::Bool,
+            span,
+        }
+    }
+
+    /// `place.is_valid()`, where `place` is an RID.
+    pub fn rid_method(&mut self, base: Expr, name: &Ident, args: &[ast::Arg], span: Span) -> Expr {
+        let found = self.known_method(base.ty, &[("is_valid", ())], name, args);
+        if found.is_none() || !self.check_arg_count(name, args.len(), 0, None) {
+            return error(span);
+        }
+        let nothing = Expr {
+            kind: ExprKind::Int(0),
+            ty: Type::Int,
+            span,
+        };
+        let number = same_as(base, Type::Int, span);
+        Expr {
+            kind: ExprKind::Binary(BinOp::Ne, Box::new(number), Box::new(nothing)),
+            ty: Type::Bool,
+            span,
+        }
+    }
+
+    /// `|` and `&` on two numbers of a kind of which several can be together. Gives them back if this is something else.
+    pub fn joined(
+        &self,
+        op: BinOp,
+        left: Expr,
+        right: Expr,
+        span: Span,
+    ) -> Result<Expr, Box<(Expr, Expr)>> {
+        let ty = left.ty;
+        let is_set = matches!(ty, Type::Named(kind) if Classes::all().kind(kind).is_set);
+        if !is_set || ty != right.ty || !matches!(op, BinOp::BitOr | BinOp::BitAnd) {
+            return Err(Box::new((left, right)));
+        }
+        let [left, right] = [left, right].map(|side| {
+            let span = side.span;
+            Box::new(same_as(side, Type::Int, span))
+        });
+        let number = Expr {
+            kind: ExprKind::Binary(op, left, right),
+            ty: Type::Int,
+            span,
+        };
+        Ok(same_as(number, ty, span))
     }
 
     /// For a call that is wrong in any case: reports what is wrong in its arguments.
@@ -420,8 +707,13 @@ impl Checker<'_, '_> {
     /// What to compare to find out whether two objects are the same. The program has the number of most of them, and asks for it if Godot
     /// counts who uses an object. Gives back all other values.
     pub fn compared(&mut self, value: Expr) -> Expr {
-        let Type::Object(class) = value.ty else {
-            return value;
+        let class = match value.ty {
+            Type::Object(class) => class,
+            Type::Named(_) | Type::Rid => {
+                let span = value.span;
+                return same_as(value, Type::Int, span);
+            }
+            _ => return value,
         };
         let number = Classes::all().function(class, "get_instance_id");
         let Some((_, number)) = number.filter(|_| is_counted(class)) else {
@@ -475,7 +767,11 @@ impl Checker<'_, '_> {
         let plain = |kind, ty| Expr { kind, ty, span };
         let float = |value| plain(ExprKind::Float(value), Type::Float);
         match (param.usual, param.value) {
+            (Some(Usual::Whole(value)), Value::Named(kind)) => {
+                plain(ExprKind::Int(value), Type::Named(kind))
+            }
             (Some(Usual::Whole(value)), _) => plain(ExprKind::Int(value), Type::Int),
+            (Some(Usual::Nothing), Value::Rid) => plain(ExprKind::Int(0), Type::Rid),
             (Some(Usual::Float(value)), _) => float(value),
             (Some(Usual::Bool(value)), _) => plain(ExprKind::Bool(value), Type::Bool),
             (Some(Usual::Text(text)), _) => plain(ExprKind::Str(text.to_string()), Type::String),
@@ -597,6 +893,22 @@ impl Checker<'_, '_> {
             span,
         }
     }
+}
+
+/// The same value as one of another type, where both are an Int in an expression.
+pub fn same_as(value: Expr, ty: Type, span: Span) -> Expr {
+    let kind = match value.kind {
+        ExprKind::Int(number) => ExprKind::Int(number),
+        _ => ExprKind::Up(Box::new(value)),
+    };
+    Expr { kind, ty, span }
+}
+
+/// How one writes a number of this kind, without what it belongs to.
+fn written_as(kind: KindId, value: i64) -> String {
+    let mut names = Classes::all().kind(kind).names.iter();
+    let found = names.find(|(_, number)| *number == value);
+    found.map_or(value.to_string(), |(name, _)| name.to_string())
 }
 
 /// Adds what a function of Godot takes, unless there is better advice.

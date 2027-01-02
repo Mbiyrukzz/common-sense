@@ -160,13 +160,15 @@ typedef struct {
         CNS_FIELD_VECTOR2,
         CNS_FIELD_VECTOR3,
         CNS_FIELD_VECTOR4,
-        CNS_FIELD_CHOICE
+        CNS_FIELD_CHOICE,
+        /* Of these, several can be together. */
+        CNS_FIELD_SET
     } form;
     /* How many bytes after the start of the script it is. */
     size_t at;
     /* The limits of a whole number. */
     int64_t low, high;
-    /* The names that one can choose, with a `,` between them. */
+    /* The names that one can choose, with a `,` between them. If they do not count from 0, each has a `:` and its number. */
     const char *names;
 } cns_in_editor;
 
