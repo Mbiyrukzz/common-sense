@@ -1221,11 +1221,14 @@ fn a_second_signal_ends_the_program_at_once() {
         assert!(line.starts_with("Finishing"), "{line}");
         let start = Instant::now();
         server.signal(name);
-        let status = server.end().status;
+        let ended = server.end();
+        // It has not waited for the answer.
+        assert_eq!(ended.out, "");
         match start::is_for_windows() {
-            // The last byte of what Windows has for that. No more arrives here.
-            true => assert_eq!(status.code(), Some(0x3a)),
-            false => assert_eq!(status.signal(), Some(number)),
+            // The last byte of what Windows has for that. No more arrives here. If the computer is busy, Wine sometimes loses
+            // it, also from a program in C that only starts some threads and ends.
+            true => assert!(matches!(ended.status.code(), Some(0x3a | 0))),
+            false => assert_eq!(ended.status.signal(), Some(number)),
         }
         assert!(start.elapsed() < Duration::from_secs(1));
     }
