@@ -157,11 +157,12 @@ Its first steps came before Windows in 0.6, as they showed that Godot can load w
 
 ### 0.8: services that speak their own protocol
 
-Its [design](connections.md) says what each of these looks like, and has the steps.
+Its [design](connections.md) says what the first three look like, and has their steps.
 
 1. Errors that end only one task, for programs that have to go on.
 2. Connections over TCP, for services and for calling others, also in simulated runs and with `--faults`.
 3. TLS for both sides, from the start or in the middle of a connection.
+4. WebSockets, so that a page in a browser hears at once when something changes. They need a design of their own first.
 
 *Done when* `examples/post`, a small mail server, takes messages from Python's `smtplib` with TLS, and can be killed at any moment without losing one that it has accepted.
 
@@ -187,7 +188,7 @@ downloaded, and people have played it for as long.
 
 ### Later, if measurements or users ask for it
 
-iPhones, [actors](tasks.md#choices), streams and WebSockets, MariaDB, OpenAPI, compiling faster with Cranelift, and consoles, which need a contract
+iPhones, [actors](tasks.md#choices), streams, MariaDB, OpenAPI, compiling faster with Cranelift, and consoles, which need a contract
 with their makers.
 
 ## Why in this order

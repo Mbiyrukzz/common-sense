@@ -279,7 +279,7 @@ the first payment arrived, hear that it did not, and pay again. After a run, `cn
 - Forms with files in them (`multipart/form-data`) arrive as [Bytes](language.md#bytes), and the program has to take them apart. A file that is sent alone needs nothing.
 - The server speaks HTTP/1.1 without TLS. For the internet, it belongs behind a proxy such as Caddy or nginx, which
   adds TLS and HTTP/2.
-- Bodies are sent and received as a whole. There are no streams and no WebSockets.
+- Bodies are sent and received as a whole. There are no streams and no WebSockets. WebSockets come with [version 0.8](roadmap.md#08-services-that-speak-their-own-protocol).
 - Requests go out as HTTP/1.1, which all servers speak. They do not ask for compressed answers, and use no proxy.
 - A certificate that was withdrawn before its time still counts. Finding out would take another request to somebody else.
 - A package with `net` can reach everything that the computer can, including services that only listen there. The same
@@ -401,6 +401,6 @@ Each is finished with its tests and a part in the language reference before the 
 4. `--faults`. *Test:* a program that pays twice after a lost answer is found, and its seed repeats it. One that does it
    right passes. *Done.*
 
-Left for later: streams, forms with files, WebSockets, several VMs, containing errors in other
+Left for later: streams, forms with files, several VMs, containing errors in other
 tasks, and limiting `net` to addresses. Databases and making JSON from structs get
 designs of their own.
