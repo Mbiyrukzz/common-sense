@@ -59,7 +59,7 @@ fn tab(html: Bytes) {
 
 If the page needs something from the network, it says so in `news`, and the program decides. That is the whole idea: all that leaves the process goes through a `match` that somebody has written.
 
-- If the process ends, its side of each channel is gone. Whoever waits there gets `None`, as if the channel was closed, and sending to it does nothing. `task.wait()` says why.
+- If the process ends, its side of each channel is gone. Whoever waits there gets `None`, as if the channel was closed. Sending to it does nothing, and does not stop the program with R0018: nobody can know in advance that a process crashes. `task.wait()` says why.
 - Everything can be sent that belongs to nobody else: numbers, Strings, Bytes, Lists, Maps, structs and enums. Tasks, connections, databases, transactions, Pointers, and channels inside of other values are an error of the compiler.
 
 ## What the system refuses
