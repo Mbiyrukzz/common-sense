@@ -29,7 +29,9 @@ fn files(name: &str) -> Vec<(String, String)> {
                 folders.push(path);
             } else if ["cns", "toml", "md"].into_iter().any(is_source) {
                 let place = path.strip_prefix(&start).unwrap().to_str().unwrap();
-                found.push((place.to_string(), std::fs::read_to_string(&path).unwrap()));
+                // Windows has the other one between folders.
+                let place = place.replace('\\', "/");
+                found.push((place, std::fs::read_to_string(&path).unwrap()));
             }
         }
     }

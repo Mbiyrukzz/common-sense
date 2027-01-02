@@ -4,7 +4,7 @@
 pub mod systems;
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{LazyLock, Mutex};
@@ -44,9 +44,21 @@ pub fn text(bytes: &[u8]) -> String {
 }
 
 /// Runs a program on one core. Then its tasks take turns in the same order as in the VM. Each program gets another
-/// core, as tests run several at the same time. Without `taskset`, all of them get all cores.
-pub fn on_one_core(program: &Path) -> Command {
+/// core, as tests run several at the same time. Without `taskset`, all of them get all cores. Windows needs no other program for this.
+pub fn on_one_core(program: &Path) -> Output {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let next = NEXT.fetch_add(1, Ordering::Relaxed);
+    let mut command = on_core(next, program);
+    command.stdin(Stdio::null());
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    #[cfg(windows)]
+    let started = cns_windows::on_one_core(next, || command.spawn());
+    #[cfg(not(windows))]
+    let started = command.spawn();
+    started.unwrap().wait_with_output().unwrap()
+}
+
+fn on_core(next: usize, program: &Path) -> Command {
     static CORES: LazyLock<usize> = LazyLock::new(|| {
         let cores = std::thread::available_parallelism().map_or(1, usize::from);
         let works = |core: usize| {
@@ -59,7 +71,7 @@ pub fn on_one_core(program: &Path) -> Command {
     if *CORES == 0 {
         return Command::new(program);
     }
-    let core = NEXT.fetch_add(1, Ordering::Relaxed) % *CORES;
+    let core = next % *CORES;
     let mut command = Command::new("taskset");
     command.args(["-c", &core.to_string()]).arg(program);
     command
@@ -180,7 +192,12 @@ impl Watched {
     }
 
     fn for_windows() -> Self {
-        Watched::new("windows", WINDOWS, &["-s", "-lunwind"]).for_system()
+        let watched = Watched::new("windows", WINDOWS, &["-s", "-lunwind"]);
+        // On Windows itself, the library is next to the C.
+        match cfg!(windows) {
+            true => watched,
+            false => watched.for_system(),
+        }
     }
 
     /// Makes one from the C in a folder.
@@ -490,7 +507,7 @@ pub fn check(program: &Path, folder: &Path, options: &[&str]) -> Result<Checked,
         if wanted.2.starts_with("[R0006]") {
             return Ok(Checked::Other);
         }
-        let output = on_one_core(&native).output().unwrap();
+        let output = on_one_core(&native);
         same(wanted, &outcome(&output), "native")?;
     }
     systems::remove(&native);
@@ -521,7 +538,7 @@ pub fn check(program: &Path, folder: &Path, options: &[&str]) -> Result<Checked,
         build_watched(folder, &watched)?;
     }
     if let Some(wanted) = &usual {
-        let output = on_one_core(&watched).output().unwrap();
+        let output = on_one_core(&watched);
         same(wanted, &outcome(&output), "native and watched")?;
     }
     if now.is_some() || start.contains("cns_start_tasks") {

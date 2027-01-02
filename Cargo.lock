@@ -91,6 +91,7 @@ dependencies = [
  "cns-syntax",
  "cns-system",
  "cns-vm",
+ "cns-windows",
  "flate2",
  "httparse",
  "png",

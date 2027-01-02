@@ -43,7 +43,6 @@ get it. A project cannot change this setting. Otherwise, a project from somebody
 ## What this does not do
 
 - Suggestions while typing, jumping to a definition, showing types, and renaming come later. `cns lsp` is where they will be.
-- There is no `cns` for Windows yet, so there are only colours.
 - The extension does not contain `cns`, and does not download it.
 
 ## Choices

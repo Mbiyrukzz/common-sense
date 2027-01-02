@@ -9,8 +9,11 @@ use std::{env, fs};
 use cns_library::{ANDROID, SYSTEMS, System};
 use flate2::read::GzDecoder;
 
-/// The functions that are in Rust, as an object file or a library.
-pub const RUNTIME: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/cns_runtime.o"));
+use crate::paths::{Shown, whole};
+
+/// The functions that are in Rust, as an object file or a library. On Windows, it is packed, and the same as the one that others have for
+/// it.
+const RUNTIME: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/cns_runtime.o"));
 
 /// What this `cns` and its library were made from.
 const MADE_FROM: &str = env!("CNS_MADE_FROM");
@@ -26,14 +29,28 @@ pub fn named(name: &str) -> Result<&'static System, String> {
 /// The library for this system, or for the one that `cns` runs on.
 pub fn library(system: Option<&System>) -> Result<Cow<'static, [u8]>, String> {
     match system {
-        Some(system) => read(system, &folder()?).map(Cow::Owned),
-        None => Ok(Cow::Borrowed(RUNTIME)),
+        Some(system) if !is_own(system) => read(system, &folder()?).map(Cow::Owned),
+        _ => match SYSTEMS.iter().find(|system| is_own(system)) {
+            Some(system) => unpack(RUNTIME, system).map(Cow::Owned),
+            None => Ok(Cow::Borrowed(RUNTIME)),
+        },
     }
+}
+
+/// Whether `cns` has the library for this system inside. On Windows, programs for this computer are made in the same way as elsewhere for
+/// Windows: there is no C compiler that every computer has, and only Zig fits our library.
+pub fn is_own(system: &System) -> bool {
+    cfg!(windows) && system.is_here()
+}
+
+/// The system that programs are for if nobody names one, as far as that matters.
+pub fn usual() -> Option<&'static System> {
+    SYSTEMS.iter().find(|system| is_own(system))
 }
 
 /// The folder with `cns`, also if somebody starts that by a link.
 fn folder() -> Result<PathBuf, String> {
-    let cns = env::current_exe().and_then(|cns| cns.canonicalize());
+    let cns = env::current_exe().and_then(|cns| whole(&cns));
     let cns = cns.map_err(|error| format!("cannot find out where `cns` is: {error}"))?;
     Ok(cns.parent().unwrap_or(Path::new("/")).to_path_buf())
 }
@@ -44,7 +61,7 @@ fn again(folder: &Path, script: &str) -> String {
     format!(
         "It is in {archive}, which is where `cns` comes from. To unpack that: \
          `tar -xzf {archive} -C \"{}\" --strip-components 1`. If you have built `cns` yourself, run `{script}`",
-        folder.display()
+        folder.shown()
     )
 }
 
@@ -57,7 +74,7 @@ pub fn android() -> Result<PathBuf, String> {
         true => Ok(android),
         false => Err(format!(
             "programs for Android need headers and more by Google, which are not there: {}. {}",
-            android.display(),
+            android.shown(),
             again(&folder, "release/android.py")
         )),
     }
@@ -72,7 +89,7 @@ pub fn sdl() -> Result<PathBuf, String> {
         true => Ok(sdl),
         false => Err(format!(
             "an app for Android needs SDL, which is not there: {}. {}",
-            sdl.display(),
+            sdl.shown(),
             again(&folder, "release/sdl.py")
         )),
     }
@@ -89,7 +106,7 @@ pub fn sdl_for_windows() -> Result<PathBuf, String> {
         true => Ok(sdl),
         false => Err(format!(
             "SDL for Windows is not there: {}. {}",
-            sdl.display(),
+            sdl.shown(),
             again(&folder, "release/sdl.py")
         )),
     }
@@ -101,20 +118,21 @@ fn read(system: &System, folder: &Path) -> Result<Vec<u8>, String> {
     let packed = fs::read(&path).map_err(|error| match error.kind() {
         ErrorKind::NotFound => format!(
             "programs for {name} need a library that is not there: {}. {again}",
-            path.display()
+            path.shown()
         ),
-        _ => format!("cannot read {}: {error}", path.display()),
+        _ => format!("cannot read {}: {error}", path.shown()),
     })?;
+    unpack(&packed, system).map_err(|why| format!("{} is {why}. {again}", path.shown()))
+}
+
+fn unpack(packed: &[u8], system: &System) -> Result<Vec<u8>, String> {
     let mut library = Vec::new();
-    let unpacked = GzDecoder::new(&packed[..]).read_to_end(&mut library);
-    unpacked.map_err(|error| format!("{} is damaged: {error}. {again}", path.display()))?;
+    let unpacked = GzDecoder::new(packed).read_to_end(&mut library);
+    unpacked.map_err(|error| format!("damaged: {error}"))?;
     // They call each other without checking anything, so a program would do something wrong.
     let end = system.end(MADE_FROM);
     if !library.ends_with(end.as_bytes()) {
-        return Err(format!(
-            "{} is from another version of `cns`, or for another system. {again}",
-            path.display()
-        ));
+        return Err("from another version of `cns`, or for another system".to_string());
     }
     library.truncate(library.len() - end.len());
     Ok(library)

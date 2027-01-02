@@ -2,13 +2,15 @@
 //! has. This also starts Godot.
 
 use std::io::ErrorKind;
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::{env, fs};
 
 use cns_godot::Classes;
 use cns_library::{SYSTEMS, System};
+
+use crate::instead;
+use crate::paths::Shown;
 
 /// The folder of a project in which all of this is.
 const FOLDER: &str = "cns";
@@ -116,7 +118,7 @@ impl Files {
 }
 
 fn cannot(what: &str, path: &Path, error: std::io::Error) -> String {
-    format!("cannot {what} {}: {error}", path.display())
+    format!("cannot {what} {}: {error}", path.shown())
 }
 
 /// The program that `GODOT` names, or the usual one.
@@ -134,7 +136,7 @@ impl Godot {
         if !wanted.is_file() {
             return Err(format!(
                 "there is no {}, so this is no project for Godot yet. Open the folder in Godot, which makes one",
-                wanted.display()
+                wanted.shown()
             ));
         }
         let named = env::var("GODOT").unwrap_or_default();
@@ -165,7 +167,7 @@ impl Godot {
         let version = String::from_utf8_lossy(&asked.stdout);
         // It can say other things before that, such as why there is no sound.
         let version = version.lines().rev().find_map(numbers);
-        let program = godot.program.display();
+        let program = godot.program.shown();
         match version {
             None => Err(format!(
                 "`{program}` does not say which version it is, as Godot does with `--version`"
@@ -179,7 +181,7 @@ impl Godot {
     }
 
     fn not_started(&self, wanted: &str, error: &std::io::Error) -> String {
-        let program = self.program.display();
+        let program = self.program.shown();
         match error.kind() {
             ErrorKind::NotFound => format!(
                 "there is no `{program}`, which starts the game. It is one download from https://godotengine.org/download, and \
@@ -216,7 +218,9 @@ impl Godot {
                 Err(error) => return self.not_started(Classes::all().version, &error),
             }
         }
-        let error = self.command().arg("--path").arg(project).args(args).exec();
+        let mut command = self.command();
+        command.arg("--path").arg(project).args(args);
+        let error = instead::start(command);
         self.not_started(Classes::all().version, &error)
     }
 }

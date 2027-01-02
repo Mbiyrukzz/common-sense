@@ -1,6 +1,8 @@
 //! Native programs in several threads that use HTTP, databases, files and the input. As in `native_threads.rs`, the
 //! programs watch themselves, and count and compare what they get.
 
+#![cfg(unix)]
+
 #[allow(dead_code)]
 mod common;
 #[allow(dead_code)]

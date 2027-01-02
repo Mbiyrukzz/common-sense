@@ -139,14 +139,14 @@ The extension for VS Code has two tests in `editors/vscode`, after `npm ci`: `np
 and `node test/vscode/run.js ../../target/debug/cns` lets a real VS Code find and lose mistakes, format and run a test.
 
 GitHub runs all of this for each push, as `.github/workflows/tests.yml` says: on Linux with processors by Intel or AMD and by ARM, and with
-both servers. It also runs the pages, the programs for Android in an emulator, those for Windows in Wine, and the games in Godot. Whoever starts it by hand, under "Actions", also gets a try on macOS, and `release.yml`
+both servers. `cns` itself is tested on a real Windows. Linux makes it and its tests with `tests/windows/pack.sh`, and `tests/windows/run.sh` runs them there. It also runs the pages, the programs for Android in an emulator, those for Windows in Wine, and the games in Godot. Whoever starts it by hand, under "Actions", also gets a try on macOS, and `release.yml`
 starts some programs and the game on a real Windows then.
 
 ## Release
 
 1. Write the new version into `Cargo.toml`, run `cargo check` so that `Cargo.lock` has it too, and commit both.
 2. `git tag v0.1.0 && git push origin v0.1.0`, with that version. GitHub then runs all tests, builds `cns` for Linux with both kinds of
-   processors, starts programs on ARM that were made on the other kind, and makes a draft, as `.github/workflows/release.yml` says.
+   processors and for Windows, starts programs on ARM that were made on the other kind, and makes a draft, as `.github/workflows/release.yml` says.
 3. Look at the draft under "Releases", and publish it. Nobody else sees it before.
 
 `release/build.sh` makes the same archive for your own computer, in `target/download`. The archive has the licences of all libraries in it, and is tried before it counts. `release/README.md` is what others read there.

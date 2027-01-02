@@ -24,8 +24,9 @@ screen. If something is different and you do not see why, compare your files wit
 
 ## Before you start
 
-You need Linux, `curl`, and `cns`. If there is a [download](https://github.com/Mbiyrukzz/common-sense/releases) for your computer, take that. Its page
-says how to install it. Otherwise, build `cns` yourself, which takes [Rust](https://rustup.rs) and a C compiler:
+You need Linux or Windows, `curl`, and `cns`. On Windows, use the terminal "Git Bash", which comes with [Git](https://git-scm.com). It has `curl`, and knows
+the quotes in the commands. If there is a [download](https://github.com/Mbiyrukzz/common-sense/releases) for your computer, take that. Its page
+says how to install it. Otherwise, build `cns` yourself on Linux, which takes [Rust](https://rustup.rs) and a C compiler:
 
 <!-- read -->
 ```
@@ -922,7 +923,7 @@ A test with `with faults` tries 1,000 seeds without being asked, as mistakes lik
 ## 8. A program of its own
 
 `cns run` is good while you work. For the computer that the service should run on, make a program that needs no `cns`. This takes a C compiler, such
-as `gcc`:
+as `gcc`. On Windows, that is [Zig](https://ziglang.org/download), and the program is called `signup.exe`:
 
 <!-- run -->
 ```

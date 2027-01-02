@@ -84,6 +84,10 @@ pub fn made(name: &str, source: &str) -> PathBuf {
 /// The same, as GCC also has to watch it: it reports each place that two threads use without something that says who is
 /// first. Gives nothing if this computer cannot do that.
 pub fn made_for_gcc(name: &str, source: &str) -> Option<PathBuf> {
+    if cfg!(windows) {
+        println!("not tested, as there is no GCC on Windows");
+        return None;
+    }
     let dir = scratch(name);
     let probe = dir.join("probe.c");
     std::fs::write(&probe, "int main(void) { return 0; }").unwrap();

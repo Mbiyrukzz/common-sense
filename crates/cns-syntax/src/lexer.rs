@@ -422,6 +422,11 @@ impl Lexer<'_, '_> {
                     break;
                 }
                 Some('\n') if pieces.is_some() => '\n',
+                // Editors on Windows can end lines with both. The query has to stay the same there, as databases remember it.
+                Some('\r') if pieces.is_some() && self.byte(1) == b'\n' => {
+                    self.pos += 1;
+                    continue;
+                }
                 None | Some('\n') => {
                     self.diags.push(Diagnostic::new(
                         "E0104",

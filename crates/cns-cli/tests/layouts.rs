@@ -115,8 +115,8 @@ fn main() {{\n{here_main}}}\n"
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("here.cns"), here).unwrap();
     std::fs::write(dir.join("there.c"), there).unwrap();
-    let compiler = std::env::var("CC").unwrap_or("cc".to_string());
-    // Such as `zig cc`.
+    let usual = if cfg!(windows) { "zig cc" } else { "cc" };
+    let compiler = std::env::var("CC").unwrap_or(usual.to_string());
     let mut words = compiler.split_whitespace();
     let made = Command::new(words.next().unwrap())
         .args(words)
@@ -139,6 +139,8 @@ fn main() {{\n{here_main}}}\n"
         )
     };
     let (_, wanted, _) = run("there");
+    // On Windows, C ends a line with both.
+    let wanted = wanted.replace("\r\n", "\n");
     assert_eq!(wanted.lines().count(), 6 * COUNT);
 
     let (code, _, err) = cns(&dir, &["build", "--native", "here.cns", "-o", "here"]);

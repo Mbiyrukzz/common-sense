@@ -6,7 +6,6 @@
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::io::{self, ErrorKind};
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::Mutex;
@@ -22,9 +21,10 @@ use cns_system::databases::TemporaryFolder;
 
 use crate::key::{self, Key};
 use crate::libraries::{self, Folder, Libraries, OTHER_TYPES};
+use crate::paths::{Shown, whole};
 use crate::project::App;
-use crate::systems::{self, RUNTIME};
-use crate::{apk, app, page, resources, webassembly};
+use crate::systems;
+use crate::{apk, app, instead, page, resources, webassembly};
 
 /// What the C of every program starts with.
 const HEADER: &str = include_str!("../../cns-runtime/src/cns.h");
@@ -195,11 +195,11 @@ fn with_common(mut program: CProgram) -> CProgram {
 
 /// Writes the C into a folder, and returns the paths of the files.
 pub fn write(folder: &Path, program: CProgram) -> Result<Vec<PathBuf>, String> {
-    write_all(folder, &with_common(program), RUNTIME)
+    write_all(folder, &with_common(program), &systems::library(None)?)
 }
 
 fn write_all(folder: &Path, program: &CProgram, runtime: &[u8]) -> Result<Vec<PathBuf>, String> {
-    let cannot = |path: &Path, error| format!("cannot write {}: {error}", path.display());
+    let cannot = |path: &Path, error| format!("cannot write {}: {error}", path.shown());
     fs::create_dir_all(folder).map_err(|error| cannot(folder, error))?;
     let code = program.files.iter();
     let code = code.map(|file| (format!("{}.c", file.name), file.code.as_bytes()));
@@ -236,9 +236,10 @@ pub fn build(
     out: &Path,
 ) -> Result<Vec<PathBuf>, Trouble> {
     if out.is_dir() {
-        let message = format!("{} is a folder; name another file with -o", out.display());
+        let message = format!("{} is a folder; name another file with -o", out.shown());
         return Err(Trouble::Other(message));
     }
+    let system = system.or_else(systems::usual);
     let app = app.filter(|_| system.is_some_and(System::is_windows));
     // If something is wrong with the icon, nobody has to wait for the C compiler first.
     let icons = app.map(app::for_windows).transpose()?;
@@ -293,7 +294,7 @@ pub fn build_library(
     // Godot may have loaded the one from before, so nobody may write into that. An open editor does not look into a folder like this.
     let folder = out.with_file_name(format!(".new-{}", std::process::id()));
     let new = folder.join(out.file_name().unwrap_or_default());
-    let cannot = |error| Trouble::Other(format!("cannot write {}: {error}", out.display()));
+    let cannot = |error| Trouble::Other(format!("cannot write {}: {error}", out.shown()));
     fs::create_dir(&folder).map_err(cannot)?;
     let made = builder.build(cache.as_ref(), &new).and_then(|()| {
         let is_same = match (fs::read(&new), fs::read(out)) {
@@ -302,7 +303,10 @@ pub fn build_library(
         };
         match is_same {
             true => Ok(()),
-            false => fs::rename(&new, out).map_err(cannot),
+            false => {
+                make_room(out);
+                fs::rename(&new, out).map_err(cannot)
+            }
         }
     });
     let _ = fs::remove_dir_all(&folder);
@@ -320,7 +324,7 @@ pub fn build_page(
     folder: &Path,
 ) -> Result<Vec<PathBuf>, Trouble> {
     if folder.is_file() {
-        let shown = folder.display();
+        let shown = folder.shown();
         let message =
             format!("{shown} is a file, and a page needs a folder; name another one with -o");
         return Err(Trouble::Other(message));
@@ -345,7 +349,7 @@ pub fn build_page(
     let title = app.map_or(name, |app| &app.title);
     let page = page::with(&program, title, app.is_some(), scripts);
     files.insert(0, ("index.html", page.into_bytes()));
-    let cannot = |path: &Path, error| format!("cannot write {}: {error}", path.display());
+    let cannot = |path: &Path, error| format!("cannot write {}: {error}", path.shown());
     fs::create_dir_all(folder).map_err(|error| cannot(folder, error))?;
     let mut paths = Vec::new();
     for (name, content) in files {
@@ -366,7 +370,7 @@ pub fn build_app(
     out: &Path,
 ) -> Result<(), Trouble> {
     if out.is_dir() {
-        let message = format!("{} is a folder; name another file with -o", out.display());
+        let message = format!("{} is a folder; name another file with -o", out.shown());
         return Err(Trouble::Other(message));
     }
     // If something of this is wrong, nobody has to wait for the C compiler first.
@@ -393,7 +397,7 @@ pub fn build_app(
     builder.build(cache.as_ref(), &linked)?;
 
     let read = |path: &Path| {
-        fs::read(path).map_err(|error| format!("cannot read {}: {error}", path.display()))
+        fs::read(path).map_err(|error| format!("cannot read {}: {error}", path.shown()))
     };
     let mut libraries = vec![
         apk::File::library("libmain.so", read(&linked)?),
@@ -413,7 +417,7 @@ pub fn build_app(
                 println!(
                     "made a key for your apps: {}\nKeep a copy of it. A phone only takes a new version of an app if it is signed \
                      with the same key.",
-                    place.display()
+                    place.shown()
                 );
             }
             key
@@ -421,7 +425,7 @@ pub fn build_app(
     };
     let app = apk::with(about, pictures, uses_network, code, libraries, &key);
     let app = app.map_err(|error| error.to_string())?;
-    fs::write(out, app).map_err(|error| format!("cannot write {}: {error}", out.display()))?;
+    fs::write(out, app).map_err(|error| format!("cannot write {}: {error}", out.shown()))?;
     Ok(())
 }
 
@@ -431,16 +435,18 @@ pub fn run(
     program: CProgram,
     sources: &Sources,
     name: &Path,
+    folder: Option<&Folder>,
     args: &[String],
 ) -> Result<u8, Trouble> {
     let (limits, uses_computer) = (program.limits, program.uses_computer);
     let compiler = Compiler::new(limits.has_system, None)?;
     let cache = Cache::open(&compiler);
-    let builder = Builder::new(program, sources, compiler, None, Speed::Now)?;
+    let builder = Builder::new(program, sources, compiler, folder, Speed::Now)?;
     let temporary = TemporaryFolder::new(false);
     let path = match &cache {
         Some(cache) => {
             let path = cache.program(name);
+            let path = path.map_err(|error| format!("cannot keep the program: {error}"))?;
             let made_from = path.with_extension("from");
             let from = builder.name(cache);
             let is_same = |known: String| known == from;
@@ -450,6 +456,7 @@ pub fn run(
                 let new = path.with_extension(format!("{}.part", std::process::id()));
                 let built = builder.build(Some(cache), &new);
                 let moved = built.and_then(|()| {
+                    make_room(&path);
                     let moved = fs::rename(&new, &path);
                     moved.map_err(|error| {
                         Trouble::Other(format!("cannot keep the program: {error}"))
@@ -461,12 +468,16 @@ pub fn run(
                 moved?;
                 let _ = fs::write(&made_from, from);
             }
+            // These can change without the program.
+            builder.libraries.put_next_to(&path)?;
             path
         }
         None => {
             let path = temporary.new_path();
             let path = path.map_err(|error| format!("cannot make a temporary folder: {error}"))?;
+            let path = path.with_extension(env::consts::EXE_EXTENSION);
             builder.build(None, &path)?;
+            builder.libraries.put_next_to(&path)?;
             path
         }
     };
@@ -477,11 +488,31 @@ pub fn run(
     command.args(args);
     let cannot = |error| Trouble::Other(format!("cannot start the program: {error}"));
     if cache.is_some() {
-        return Err(cannot(command.exec()));
+        return Err(cannot(instead::start(command)));
     }
     let status = command.status().map_err(cannot)?;
     let code = status.code().and_then(|code| u8::try_from(code).ok());
     Ok(code.unwrap_or(1))
+}
+
+/// Windows does not replace a program that runs, nor a library that one uses. But these can get another name.
+fn make_room(path: &Path) {
+    if !cfg!(windows) {
+        return;
+    }
+    let entries = path.parent().and_then(|folder| fs::read_dir(folder).ok());
+    for entry in entries.into_iter().flatten().flatten() {
+        let old = entry.path();
+        // Each has the number of the `cns` that has made room. Removing it fails as long as somebody still uses it.
+        let before = old.with_extension("").with_extension("");
+        if old.extension().is_some_and(|end| end == "old") && before == path.with_extension("") {
+            let _ = fs::remove_file(old);
+        }
+    }
+    if fs::remove_file(path).is_err() && path.exists() {
+        let old = path.with_extension(format!("{}.old", std::process::id()));
+        let _ = fs::rename(path, old);
+    }
 }
 
 /// How much more memory QEMU gets than the program says. The program itself has to be there too, and what comes before it.
@@ -816,6 +847,7 @@ impl Compiler {
                     .to_string(),
             );
         }
+        let system = system.or_else(systems::usual);
         let named = env::var("CC").unwrap_or_default();
         let is_named = !named.trim().is_empty();
         let usual = if system.is_some() { "zig cc" } else { "cc" };
@@ -875,7 +907,8 @@ impl Compiler {
         let mut ask = self.command();
         // All names that it knows before a program has any. This header is everywhere, and with it, the C library has
         // said which one it is.
-        ask.args(["-E", "-dM", "-include", "limits.h", "-x", "c", "/dev/null"]);
+        let nothing = if cfg!(windows) { "NUL" } else { "/dev/null" };
+        ask.args(["-E", "-dM", "-include", "limits.h", "-x", "c", nothing]);
         let known = self.run(ask)?.stdout;
         let known = String::from_utf8_lossy(&known);
         let has = |name: &str| {
@@ -1043,7 +1076,7 @@ impl Compiler {
             if let Some((name, functions)) = functions {
                 let path = folder.join(name);
                 let written = fs::write(&path, functions);
-                written.map_err(|error| format!("cannot write to {}: {error}", path.display()))?;
+                written.map_err(|error| format!("cannot write to {}: {error}", path.shown()))?;
                 command.arg(format!("-Wl,--version-script={}", path.display()));
             }
             if self.form == Form::App {
@@ -1084,7 +1117,7 @@ impl Compiler {
                         fs::write(file, functions)
                     });
                     written
-                        .map_err(|error| format!("cannot write to {}: {error}", place.display()))?;
+                        .map_err(|error| format!("cannot write to {}: {error}", place.shown()))?;
                     command.arg(format!("-F{}", folder.display()));
                 }
                 command.args(["-framework", name]);
@@ -1128,9 +1161,10 @@ impl Compiler {
                 system.name
             ),
             (ErrorKind::NotFound, Some(system)) => {
-                let who = match system.is_web() {
-                    true => "programs for a browser",
-                    false => "programs for another system",
+                let who = match system {
+                    system if system.is_web() => "programs for a browser",
+                    system if systems::is_own(system) => "native programs",
+                    _ => "programs for another system",
                 };
                 let other = match system.is_web() || system.is_windows() {
                     true => String::new(),
@@ -1194,6 +1228,7 @@ impl Cache {
     fn open(compiler: &Compiler) -> Option<Self> {
         let folder = match env::var_os("XDG_CACHE_HOME").map(PathBuf::from) {
             Some(folder) if folder.is_absolute() => folder,
+            _ if cfg!(windows) => PathBuf::from(env::var_os("LOCALAPPDATA")?),
             _ => env::home_dir()?.join(".cache"),
         };
         let folder = folder.join("cns").join("native");
@@ -1245,10 +1280,17 @@ impl Cache {
     }
 
     /// Where to keep the program that is known by this path.
-    fn program(&self, name: &Path) -> PathBuf {
-        let name = name.canonicalize().unwrap_or(name.to_path_buf());
+    fn program(&self, name: &Path) -> io::Result<PathBuf> {
+        let name = whole(name).unwrap_or(name.to_path_buf());
         let bytes = digest::digest(&digest::SHA256, name.as_os_str().as_encoded_bytes());
-        self.folder.join(hex(bytes.as_ref()) + ".run")
+        let path = self.folder.join(hex(bytes.as_ref()) + ".run");
+        if !cfg!(windows) {
+            return Ok(path);
+        }
+        // There, its libraries have to be next to it, and two programs can have different ones with the same name.
+        fs::create_dir_all(&path)?;
+        let name = name.file_stem().unwrap_or_default();
+        Ok(path.join(name).with_added_extension("exe"))
     }
 
     fn find(&self, path: &Path) -> bool {
@@ -1289,7 +1331,10 @@ impl Cache {
                 && start.bytes().all(|byte| byte.is_ascii_hexdigit())
                 && (["o", "run", "from"].contains(&end) || end.ends_with(".part"));
             if is_ours && age(&path)? > KEPT {
-                fs::remove_file(path)?;
+                match path.is_dir() {
+                    true => fs::remove_dir_all(path)?,
+                    false => fs::remove_file(path)?,
+                }
             }
         }
         Ok(())

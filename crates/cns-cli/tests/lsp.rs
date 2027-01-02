@@ -124,8 +124,14 @@ impl Editor {
     }
 
     fn uri(&self, file: &str) -> String {
-        let path = self.folder.join(file);
-        format!("file://{}", path.display()).replace(' ', "%20")
+        let path = self.folder.join(file).display().to_string();
+        let path = path.replace(' ', "%20");
+        if !cfg!(windows) {
+            return format!("file://{path}");
+        }
+        // Such as `file:///C%3A/games/a.cns` for `\\?\C:\games\a.cns`.
+        let path = path.trim_start_matches(r"\\?\").replace('\\', "/");
+        format!("file:///{}", path.replace(':', "%3A"))
     }
 
     fn open(&mut self, file: &str, text: &str) {

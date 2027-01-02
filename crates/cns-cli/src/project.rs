@@ -16,6 +16,8 @@ use cns_syntax::{
 use toml::Spanned;
 use toml::de::{DeString, DeTable, DeValue};
 
+use crate::paths::{Shown, has_exactly, whole};
+
 pub const MANIFEST: &str = "common.toml";
 
 /// What an editor has instead of some files, because they are not saved yet.
@@ -140,9 +142,8 @@ impl Root {
             true => Path::new("."),
             false => shown,
         };
-        let dir = folder
-            .canonicalize()
-            .map_err(|e| Problem::Other(format!("cannot open {}: {e}", folder.display())))?;
+        let dir = whole(folder)
+            .map_err(|e| Problem::Other(format!("cannot open {}: {e}", folder.shown())))?;
         let name = file.file_stem().unwrap_or_default().to_string_lossy();
 
         // How to get from `src` to the file.
@@ -186,7 +187,7 @@ impl Root {
         let same = self.packages.iter().filter(|other| other.name == *name);
         match same.count() {
             1 => name.clone(),
-            _ => format!("{name} ({})", self.home(package).display()),
+            _ => format!("{name} ({})", self.home(package).shown()),
         }
     }
 
@@ -226,7 +227,7 @@ impl Root {
             }
             None => {
                 let (from, to) = (&self.folders[package].dir, &self.folders[other].dir);
-                let path = path_between(from, to).display().to_string();
+                let path = path_between(from, to).shown();
                 (self.new_name(package, other), path, Vec::new())
             }
         };
@@ -236,8 +237,8 @@ impl Root {
         let allow = allow.join(", ");
         let line = format!("{name} = {{ path = {path:?}, allow = [{allow}] }}");
         match known {
-            Some(_) => format!("write `{line}` in {}", file.display()),
-            None => format!("add `{line}` to `[dependencies]` in {}", file.display()),
+            Some(_) => format!("write `{line}` in {}", file.shown()),
+            None => format!("add `{line}` to `[dependencies]` in {}", file.shown()),
         }
     }
 
@@ -246,13 +247,13 @@ impl Root {
         let folder = &self.folders[wanted.package];
         let file = format!("{}.cns", wanted.path);
         let shown = folder.shown.join(&file);
-        if folder.dir.join(&file).is_file() {
+        if has_exactly(&folder.dir, &file) {
             return self
                 .read(&folder.dir.join(&file), &shown)
                 .map_err(|label| Missing { label, help: None });
         }
         Err(Missing {
-            label: format!("there is no {}", shown.display()),
+            label: format!("there is no {}", shown.shown()),
             help: self.instead_of(&wanted),
         })
     }
@@ -288,10 +289,10 @@ impl Root {
     /// Reads a file, or takes what an editor has instead.
     fn read(&self, file: &Path, shown: &Path) -> Result<Text, String> {
         if !self.open.is_empty()
-            && let Ok(real) = file.canonicalize()
+            && let Ok(real) = whole(file)
             && let Some(text) = self.open.get(&real)
         {
-            return Ok((shown.display().to_string(), text.clone()));
+            return Ok((shown.shown(), text.clone()));
         }
         read_text(file, shown)
     }
@@ -317,6 +318,13 @@ impl Root {
         }
         let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
         let names = modules_in(&dir.join(folder));
+        // An import can only name files without capital letters.
+        let same = |known: &&String| known.eq_ignore_ascii_case(name);
+        if let Some(file) = names.iter().find(same) {
+            return Some(format!(
+                "names of modules have no capital letters, so rename {file}.cns to {name}.cns"
+            ));
+        }
         if let Some(similar) = closest(name, names.iter().map(String::as_str)) {
             return Some(match folder {
                 "" => format!("did you mean `{before}{similar}`?"),
@@ -349,7 +357,7 @@ impl Root {
             format!(
                 "only another package uses `{first}`; \
                  to use it here, add it to `[dependencies]` in {}",
-                self.manifest_of(wanted.package).display()
+                self.manifest_of(wanted.package).shown()
             )
         })
     }
@@ -399,17 +407,17 @@ fn modules_in(folder: &Path) -> Vec<String> {
 
 /// Reads a source file. `shown` is how messages refer to it.
 fn read_text(file: &Path, shown: &Path) -> Result<Text, String> {
-    let bytes = std::fs::read(file).map_err(|e| format!("cannot read {}: {e}", shown.display()))?;
+    let bytes = std::fs::read(file).map_err(|e| format!("cannot read {}: {e}", shown.shown()))?;
     to_text(bytes, shown)
 }
 
 pub fn to_text(bytes: Vec<u8>, shown: &Path) -> Result<Text, String> {
     if bytes.len() > MAX_SOURCE {
-        return Err(format!("{} is too large", shown.display()));
+        return Err(format!("{} is too large", shown.shown()));
     }
     match String::from_utf8(bytes) {
-        Ok(text) => Ok((shown.display().to_string(), text)),
-        Err(_) => Err(format!("{} is not valid UTF-8 text", shown.display())),
+        Ok(text) => Ok((shown.shown(), text)),
+        Err(_) => Err(format!("{} is not valid UTF-8 text", shown.shown())),
     }
 }
 
@@ -467,7 +475,7 @@ fn packages(dir: &Path, shown: &Path) -> Result<Root, Problem> {
         let file = shown.join(MANIFEST);
         let (name, text) = read_text(&dir.join(MANIFEST), &file).map_err(Problem::Other)?;
         let Some(start) = sources.add(name, text.clone()) else {
-            let message = format!("{} is too large", file.display());
+            let message = format!("{} is too large", file.shown());
             return Err(Problem::Other(message));
         };
         let dependencies = match check_manifest(&text, start as usize) {
@@ -484,7 +492,7 @@ fn packages(dir: &Path, shown: &Path) -> Result<Root, Problem> {
                         let Err(why) = found else {
                             return Some(own);
                         };
-                        let message = format!("{} cannot be the icon of an app", own.icon.display());
+                        let message = format!("{} cannot be the icon of an app", own.icon.shown());
                         let help = "it has to be a PNG file with a square picture, from 256 to 1024 dots wide";
                         diags.push(Diagnostic::new("E0601", span, message, why).help(help));
                         None
@@ -501,7 +509,7 @@ fn packages(dir: &Path, shown: &Path) -> Result<Root, Problem> {
         let own = format!("src/{GODOT}.cns");
         if let Some(span) = godot.filter(|_| dir.join(&own).exists()) {
             let message = format!("`{GODOT}` would mean two things in an import");
-            let label = format!("there is also {}", shown.join(own).display());
+            let label = format!("there is also {}", shown.join(own).shown());
             let help = "give that file another name";
             diags.push(Diagnostic::new("E0601", span, message, label).help(help));
         }
@@ -523,16 +531,16 @@ fn packages(dir: &Path, shown: &Path) -> Result<Root, Problem> {
             let own = [format!("src/{name}.cns"), format!("src/{name}")];
             if let Some(own) = own.iter().find(|own| dir.join(own).exists()) {
                 let message = format!("`{name}` would mean two things in an import");
-                let label = format!("there is also {}", shown.join(own).display());
+                let label = format!("there is also {}", shown.join(own).shown());
                 let help =
                     "files use the name written here, so the package can have a different one";
                 diags.push(Diagnostic::new("E0601", name_span, message, label).help(help));
             }
-            let folder = dir.join(&path).canonicalize().ok();
+            let folder = whole(&dir.join(&path)).ok();
             let Some(folder) = folder.filter(|folder| folder.join(MANIFEST).is_file()) else {
                 let message = format!("cannot find the package `{name}`");
                 let wanted = shown.join(&path).join(MANIFEST);
-                let label = format!("there is no {}", wanted.display());
+                let label = format!("there is no {}", wanted.shown());
                 let help = "the path starts at the folder of this file";
                 diags.push(Diagnostic::new("E0601", path_span, message, label).help(help));
                 continue;

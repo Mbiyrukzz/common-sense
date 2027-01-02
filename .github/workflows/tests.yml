@@ -138,6 +138,68 @@ jobs:
           export ZIG
           tests/systems/run.sh "$SYSTEM"
 
+  # `cns` itself for Windows, and all of its tests. Linux makes them, so nothing but Git and Zig has to be there on Windows.
+  for-windows:
+    name: cns for Windows
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    outputs:
+      place: ${{ steps.pack.outputs.place }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: |
+          rustup toolchain install "$RUST" --profile minimal --target x86_64-pc-windows-gnullvm
+          rustup default "$RUST"
+      - name: Build
+        id: pack
+        env:
+          # Nobody looks for lines there, and all of it has to go to another computer.
+          CARGO_PROFILE_DEV_DEBUG: 0
+          CARGO_PROFILE_DEV_STRIP: symbols
+        run: |
+          ZIG=$(release/zig.sh)
+          export ZIG
+          tests/windows/pack.sh target/windows-tests.tar.gz
+          echo "place=$PWD" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-tests
+          path: target/windows-tests.tar.gz
+          if-no-files-found: error
+          retention-days: 1
+
+  windows:
+    name: cns on Windows
+    needs: for-windows
+    runs-on: windows-2025
+    timeout-minutes: 90
+    env:
+      PLACE: ${{ needs.for-windows.outputs.place }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-tests
+          path: target
+      - name: Test
+        run: |
+          # The tests look for everything where it was on Linux, which is a folder on this disk. What they write has to be there too.
+          disk=$(pwd | cut -c 1-2)
+          mkdir -p "$disk$PLACE" "$disk/tmp"
+          cp -R . "$disk$PLACE"
+          cd "$disk$PLACE"
+          tar -xzf target/windows-tests.tar.gz
+          TMP=$(cygpath -w "$disk/tmp")
+          export TMP TEMP="$TMP"
+          PATH="$(dirname "$(release/zig.sh)"):$PATH"
+          export PATH
+          tests/windows/run.sh
+
   # Small games in the real Godot, without a window.
   godot:
     name: Games for Godot, ${{ matrix.system }}

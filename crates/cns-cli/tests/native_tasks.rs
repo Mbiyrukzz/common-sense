@@ -48,7 +48,9 @@ fn random_tasks_do_the_same() {
     random_tasks("random", Both::new);
 }
 
+// Only programs for browsers have tasks without stacks. Here, the C compiler of this computer stands in for theirs.
 #[test]
+#[cfg_attr(windows, ignore = "needs the C compiler of Linux")]
 fn random_tasks_without_stacks_do_the_same() {
     random_tasks("random_without_stacks", Both::without_stacks);
 }
@@ -189,6 +191,7 @@ fn a_task_can_be_stopped_at_every_turn() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "needs the C compiler of Linux")]
 fn a_task_without_a_stack_can_be_stopped_at_every_turn() {
     stopped_at_every_turn("stopped_without_stacks", Both::without_stacks);
 }
@@ -238,6 +241,11 @@ fn stopped_at_every_turn(name: &str, make: Make) {
 #[test]
 fn cancelled_tasks_leave_nothing_behind() {
     cancelled(&Both::new(scratch("cancelled"), CANCELLED));
+}
+
+#[test]
+#[cfg_attr(windows, ignore = "needs the C compiler of Linux")]
+fn cancelled_tasks_without_stacks_leave_nothing_behind() {
     let dir = scratch("cancelled_without_stacks");
     cancelled(&Both::without_stacks(dir, CANCELLED));
 }

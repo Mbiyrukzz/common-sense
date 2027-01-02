@@ -322,6 +322,9 @@ fn main() {
             );
         }
     }
+    if cfg!(windows) {
+        return;
+    }
     // What is in the way is not a file, and reading it would never end.
     let main =
         "fn main() { match File.read(\"/dev/zero\") { Ok(_) => print(1), Err(e) => print(e) } }";

@@ -25,9 +25,9 @@ pub fn is_web() -> bool {
     std::env::var("CNS_FOR").is_ok_and(|system| system == "web")
 }
 
-/// Whether these are programs for Windows. Wine starts them here.
+/// Whether these are programs for Windows. Wine starts them on Linux.
 pub fn is_windows() -> bool {
-    std::env::var("CNS_FOR").is_ok_and(|system| system.starts_with("windows-"))
+    cfg!(windows) || std::env::var("CNS_FOR").is_ok_and(|system| system.starts_with("windows-"))
 }
 
 /// The library for this system, which `cns` takes from the folder next to it.

@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use cns_syntax::format::{Unformatted, format};
 use cns_syntax::{Diagnostic, Sources, Text};
 
+use crate::paths::whole;
 use crate::{Failure, reject};
 
 /// Formats all of these files. With `only_check`, it only says which ones would change.
@@ -57,7 +58,7 @@ fn show_mistakes(name: String, text: String, diags: &[Diagnostic]) -> Failure {
 /// Puts another text into a file. If something goes wrong in between, the old one is still there.
 fn replace(path: &Path, text: &str) -> io::Result<()> {
     // What a link leads to is replaced, and not the link.
-    let path = path.canonicalize()?;
+    let path = whole(path)?;
     // With a number, so that nothing is in the way if this was killed once.
     let mut new = path.clone().into_os_string();
     new.push(format!(".{}.new", std::process::id()));

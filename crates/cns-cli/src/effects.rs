@@ -10,6 +10,7 @@ use cns_syntax::{Diagnostic, ENTRY, Program, Span, is_std};
 use cns_vm::TRACE_ENDS;
 
 use crate::Compiled;
+use crate::paths::Shown;
 
 /// One line for each effect of a package, with the shortest way there, or one
 /// that says that there is none.
@@ -63,7 +64,7 @@ pub fn unused(compiled: &Compiled) -> String {
     });
     let lines: String = lines.collect();
     let file = root.manifest_of(0);
-    format!("\nAllowed in {}, but not needed:\n{lines}", file.display())
+    format!("\nAllowed in {}, but not needed:\n{lines}", file.shown())
 }
 
 /// An error for each package that has an effect without being allowed to.
@@ -120,7 +121,7 @@ pub fn without_system(compiled: &Compiled) -> Vec<Diagnostic> {
     let because = Because {
         code: "E0603",
         who: "a program without a system",
-        help: &format!(", and {} says `system = \"none\"`", file.display()),
+        help: &format!(", and {} says `system = \"none\"`", file.shown()),
     };
     missing(&needing, because, compiled)
 }

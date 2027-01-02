@@ -4,6 +4,7 @@ use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
+use crate::paths::{Shown, whole};
 use crate::project::{MANIFEST, is_name};
 
 const MAIN: &str = "\
@@ -28,13 +29,13 @@ const WORLD: &str = include_str!("godot/world.tscn");
 /// Makes the project in this folder, and gives the files in it. The folder can be there already, but only
 /// with `.git` in it. Nothing is overwritten.
 pub fn make(folder: &Path, is_for_godot: bool) -> Result<Vec<PathBuf>, String> {
-    let shown = folder.display();
-    let cannot = |path: &Path, e| format!("cannot make {}: {e}", path.display());
+    let shown = folder.shown();
+    let cannot = |path: &Path, e| format!("cannot make {}: {e}", path.shown());
     let name = match folder.file_name() {
         Some(name) => name.to_string_lossy().into_owned(),
         // As in `cns new .`
         None => {
-            let full = folder.canonicalize().map_err(|e| cannot(folder, e))?;
+            let full = whole(folder).map_err(|e| cannot(folder, e))?;
             let name = full.file_name().unwrap_or_default();
             name.to_string_lossy().into_owned()
         }
@@ -72,7 +73,10 @@ pub fn make(folder: &Path, is_for_godot: bool) -> Result<Vec<PathBuf>, String> {
         false => vec![
             (MANIFEST, manifest),
             ("src/main.cns", MAIN.to_string()),
-            (".gitignore", format!("/{name}\n/{name}.csbc\n")),
+            (
+                ".gitignore",
+                format!("/{name}\n/{name}.exe\n/{name}.csbc\n"),
+            ),
         ],
         true => vec![
             (MANIFEST, format!("{manifest}\n[godot]\n")),

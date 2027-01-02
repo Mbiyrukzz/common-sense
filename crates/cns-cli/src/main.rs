@@ -6,6 +6,7 @@ mod dll;
 mod effects;
 mod formatting;
 mod godot;
+mod instead;
 mod key;
 mod libraries;
 mod lsp;
@@ -13,6 +14,7 @@ mod made_for;
 mod native;
 mod new;
 mod page;
+mod paths;
 mod project;
 mod queries;
 mod resources;
@@ -43,6 +45,7 @@ use cns_vm::{Exit, Host, Limits, Trap, TrapKind};
 use crate::godot::{Files, Godot};
 use crate::libraries::Folder;
 use crate::native::Trouble;
+use crate::paths::{Shown, whole};
 use crate::project::{App, Open, Problem, Root, Target};
 use crate::simulation::{SEED_TIME, Simulation};
 use crate::testing::{How, Seeds, Test};
@@ -77,16 +80,17 @@ Options for check:
 
 Options for build:
   --native                Make a program that runs without cns, and is much
-                          faster. This needs a C compiler
+                          faster. This needs a C compiler, which is Zig on Windows
   --for <system>          With --native: make it for another system, which is
-                          linux-x86_64, linux-arm64, macos-arm64 or android-arm64.
-                          It starts on every Linux since 2018, on macOS from
-                          version 11 on, and on Android from version 10 on. With
-                          `web`, make a page that runs the program in a browser.
-                          This needs Zig as the C compiler
-  --libraries <folder>    With --for: take the libraries that the program calls
-                          from this folder. They have to be for that system, and
-                          have names such as libSDL3.so.0, or SDL3.js for `web`
+                          linux-x86_64, linux-arm64, macos-arm64, android-arm64 or
+                          windows-x86_64. It starts on every Linux since 2018, on
+                          macOS from version 11 on, and on Android and Windows from
+                          version 10 on. With `web`, make a page that runs the
+                          program in a browser. This needs Zig as the C compiler
+  --libraries <folder>    With --for, and always on Windows: take the libraries
+                          that the program calls from this folder. They have to be
+                          for that system, and have names such as libSDL3.so.0,
+                          SDL3.dll, or SDL3.js for `web`
   --c <folder>            Only write the C for that, and what it needs
   --memory <mb>, --tasks <n>
                           As for run, for a program of its own
@@ -108,7 +112,8 @@ Options for run:
   --native                Make a program of its own and start it. This needs a C
                           compiler. It is ready sooner than one from
                           `cns build --native`, and not as fast. Of the other
-                          options, it knows --memory and --tasks
+                          options, it knows --memory and --tasks, and on Windows
+                          --libraries as for build
   --now <time>            Start with a clock that shows a time such as
                           2026-12-24T09:30:00Z. It stands still, except that it
                           jumps ahead when all tasks wait. So nothing takes any
@@ -198,14 +203,14 @@ fn command(args: &[String]) -> Result<(), Failure> {
                 .file
                 .ok_or("name a folder, as in `cns new my-api`".to_string())?;
             for path in new::make(&folder, is_for_godot)? {
-                println!("wrote {}", path.display());
+                println!("wrote {}", path.shown());
             }
             let run = match is_for_godot {
                 true => "cns run --native",
                 false => "cns run",
             };
             match folder.file_name() {
-                Some(_) => println!("To start it: cd {} && {run}", folder.display()),
+                Some(_) => println!("To start it: cd {} && {run}", folder.shown()),
                 None => println!("To start it: {run}"),
             }
             Ok(())
@@ -214,6 +219,7 @@ fn command(args: &[String]) -> Result<(), Failure> {
             let flags = [
                 "--budget",
                 "--database",
+                "--libraries",
                 "--memory",
                 "--now",
                 "--seed",
@@ -232,6 +238,10 @@ fn command(args: &[String]) -> Result<(), Failure> {
             })?;
             if options.has("--native") {
                 return run_native(&options, args);
+            }
+            if options.value("--libraries").is_some() {
+                let message = "--libraries is for --native; the VM calls no C";
+                return Err(Failure::Other(message.to_string()));
             }
             let (seed, seeds) = options.seeds()?;
             let faults = options.has("--faults");
@@ -317,7 +327,7 @@ fn command(args: &[String]) -> Result<(), Failure> {
                 match read(&target)? {
                     Input::Source(text) => vec![text],
                     Input::Bytecode(_) => {
-                        let file = target.file.display();
+                        let file = target.file.shown();
                         return Err(Failure::Other(format!("{file} is bytecode, and no text")));
                     }
                 }
@@ -383,17 +393,13 @@ fn command(args: &[String]) -> Result<(), Failure> {
                 let message = "--for is for --native; bytecode is the same for all systems";
                 return Err(Failure::Other(message.to_string()));
             }
-            let folder = options.value("--libraries");
-            if folder.is_some() && system.is_none() {
-                let message =
-                    "--libraries is for --for; those of this computer are found without it";
-                return Err(Failure::Other(message.to_string()));
-            }
+            let folder = options.libraries(native, system.is_some())?;
             let system = system.map(systems::named).transpose()?;
             let is_web = system.is_some_and(System::is_web);
             let is_android = system.is_some_and(System::is_android);
-            let is_windows = system.is_some_and(System::is_windows);
-            let folder = folder.map(Folder::open).transpose()?;
+            let is_windows = system
+                .or_else(systems::usual)
+                .is_some_and(System::is_windows);
             let writes_c = options.value("--c").is_some();
             let target = options.program(native || writes_c)?;
             let limits = options.native_limits(&target, system)?;
@@ -404,8 +410,8 @@ fn command(args: &[String]) -> Result<(), Failure> {
                     return Err(Failure::Other(message.to_string()));
                 }
                 let files = build_for_godot(&target, limits, system, folder.as_ref())?;
-                println!("wrote {}", files.library.display());
-                println!("wrote {}", files.tell()?.display());
+                println!("wrote {}", files.library.shown());
+                println!("wrote {}", files.tell()?.shown());
                 return Ok(());
             }
             // The program without an extension.
@@ -420,7 +426,7 @@ fn command(args: &[String]) -> Result<(), Failure> {
                     folder.push("-web");
                     folder.into()
                 }
-                None if is_windows => whole.with_added_extension("exe"),
+                None if native && is_windows => whole.with_added_extension("exe"),
                 None if native => whole.clone(),
                 None => whole.with_added_extension("csbc"),
             };
@@ -434,7 +440,7 @@ fn command(args: &[String]) -> Result<(), Failure> {
                 let names = program.libraries.iter().map(|library| library.name.clone());
                 let names: BTreeSet<String> = names.collect();
                 for path in native::write(Path::new(folder), program)? {
-                    println!("wrote {}", path.display());
+                    println!("wrote {}", path.shown());
                 }
                 for name in names {
                     println!("it also needs {name}");
@@ -451,7 +457,7 @@ fn command(args: &[String]) -> Result<(), Failure> {
                     };
                     let built = native::build_app(program, &sources, system, app, folder, &out);
                     built.map_err(|trouble| no_program(trouble, &sources))?;
-                    println!("wrote {}", out.display());
+                    println!("wrote {}", out.shown());
                     return Ok(());
                 }
                 let built = if is_web {
@@ -461,14 +467,14 @@ fn command(args: &[String]) -> Result<(), Failure> {
                     native::build(program, &sources, system, app.as_ref(), folder, &out)
                 };
                 for path in built.map_err(|trouble| no_program(trouble, &sources))? {
-                    println!("wrote {}", path.display());
+                    println!("wrote {}", path.shown());
                 }
                 return Ok(());
             }
             let module = load(&target)?;
             std::fs::write(&out, cns_bytecode::encode(module.module()))
-                .map_err(|e| format!("cannot write {}: {e}", out.display()))?;
-            println!("wrote {}", out.display());
+                .map_err(|e| format!("cannot write {}: {e}", out.shown()))?;
+            println!("wrote {}", out.shown());
             Ok(())
         }
         "disasm" => {
@@ -485,7 +491,7 @@ fn command(args: &[String]) -> Result<(), Failure> {
                 return Err(Failure::Other(format!(
                     "{} is bytecode, which does not say what is from which package; \
                      name a source file",
-                    target.file.display()
+                    target.file.shown()
                 )));
             };
             // To decide what to allow, one has to know what there is.
@@ -516,19 +522,21 @@ fn command(args: &[String]) -> Result<(), Failure> {
 fn run_native(options: &Options, args: &[String]) -> Result<(), Failure> {
     let given = options.values.iter().map(|(name, _)| name.as_str());
     let given = given.chain(options.switches.iter().map(String::as_str));
-    let mut others = given.filter(|name| !["--native", "--memory", "--tasks"].contains(name));
+    let own = ["--native", "--libraries", "--memory", "--tasks"];
+    let mut others = given.filter(|name| !own.contains(name));
     if let Some(other) = others.next() {
         return Err(Failure::Other(format!(
             "{other} is for runs in the VM; leave out --native, or {other}"
         )));
     }
+    let folder = options.libraries(true, false)?;
     let target = options.program(true)?;
     let limits = options.native_limits(&target, None)?;
     if target.is_for_godot {
         let (project, _) = whole_project(&target)?;
         // Nobody has to wait for the C compiler if the game cannot start after that.
         let godot = Godot::find(project)?;
-        let files = build_for_godot(&target, limits, None, None)?;
+        let files = build_for_godot(&target, limits, None, folder.as_ref())?;
         files.tell()?;
         return Err(Failure::Other(godot.start(&files, args)));
     }
@@ -537,7 +545,7 @@ fn run_native(options: &Options, args: &[String]) -> Result<(), Failure> {
         return Err(Failure::Other(message.to_string()));
     }
     let (program, sources, _) = to_c(&target, limits, None)?;
-    let ended = native::run(program, &sources, &target.file, args);
+    let ended = native::run(program, &sources, &target.file, folder.as_ref(), args);
     match ended.map_err(|trouble| no_program(trouble, &sources))? {
         0 => Ok(()),
         code => Err(Failure::Ended(code)),
@@ -547,7 +555,7 @@ fn run_native(options: &Options, args: &[String]) -> Result<(), Failure> {
 /// The folder and the name of a project for Godot, which is always built as a whole.
 fn whole_project(target: &Target) -> Result<&(PathBuf, String), Failure> {
     target.project.as_ref().ok_or_else(|| {
-        let file = target.file.display();
+        let file = target.file.shown();
         Failure::Other(format!(
             "{file} is a part of a program for Godot, and cannot be built alone; leave out its name"
         ))
@@ -678,6 +686,17 @@ impl Options {
         })
     }
 
+    /// The folder with libraries for a program of its own.
+    fn libraries(&self, is_native: bool, names_system: bool) -> Result<Option<Folder>, String> {
+        let folder = self.value("--libraries");
+        let is_needed = is_native && (names_system || systems::usual().is_some());
+        if folder.is_some() && !is_needed {
+            let message = "--libraries is for --for; those of this computer are found without it";
+            return Err(message.to_string());
+        }
+        folder.map(Folder::open).transpose()
+    }
+
     /// How many bytes a program may use.
     fn memory(&self, target: &Target) -> Result<usize, String> {
         let Some(n) = self.value("--memory") else {
@@ -718,7 +737,7 @@ impl Options {
             true => Err(Problem::Other(format!(
                 "there is no {}, so this project is a library; \
                  it can only be checked, with `cns check`",
-                target.file.display()
+                target.file.shown()
             ))),
             false => Ok(target),
         }
@@ -760,7 +779,7 @@ fn test(mut options: Options, mut names: Vec<String>) -> Result<(), Failure> {
     let limits = options.limits(&target)?;
     let whole = target.project.is_some();
     let Input::Source(text) = read(&target)? else {
-        let file = target.file.display();
+        let file = target.file.shown();
         let message = format!("{file} is bytecode, which has no tests; name a source file");
         return Err(Failure::Other(message));
     };
@@ -778,7 +797,7 @@ fn test(mut options: Options, mut names: Vec<String>) -> Result<(), Failure> {
         })
         .collect();
     let place = match (&options.file, &target.project) {
-        (Some(file), _) => file.display().to_string(),
+        (Some(file), _) => file.shown(),
         (None, Some((_, name))) => format!("the project {name}"),
         (None, None) => "this project".to_string(),
     };
@@ -814,7 +833,7 @@ fn load(target: &Target) -> Result<VerifiedModule, Failure> {
 
 fn verify(module: Module, path: &Path) -> Result<VerifiedModule, Failure> {
     cns_bytecode::verify(module)
-        .map_err(|e| Failure::Other(format!("{}: invalid bytecode: {e}", path.display())))
+        .map_err(|e| Failure::Other(format!("{}: invalid bytecode: {e}", path.shown())))
 }
 
 fn read_module(target: &Target) -> Result<Module, Failure> {
@@ -834,7 +853,7 @@ fn to_c(
     let Input::Source(text) = read(target)? else {
         return Err(Failure::Other(format!(
             "{} is bytecode; a native program is made from the source",
-            target.file.display()
+            target.file.shown()
         )));
     };
     let compiled = compile(target, text)?;
@@ -882,11 +901,11 @@ fn read(target: &Target) -> Result<Input, Problem> {
         return Ok(Input::Source(nothing()));
     }
     let path = &target.file;
-    let bytes = std::fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let bytes = std::fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.shown()))?;
     if bytes.starts_with(&MAGIC) {
         return cns_bytecode::decode(&bytes)
             .map(Input::Bytecode)
-            .map_err(|e| Problem::Other(format!("{}: {e}", path.display())));
+            .map_err(|e| Problem::Other(format!("{}: {e}", path.shown())));
     }
     Ok(Input::Source(project::to_text(bytes, path)?))
 }
@@ -913,14 +932,14 @@ fn compile(target: &Target, text: Text) -> Result<Compiled, Failure> {
 
 /// Looks for mistakes like `cns check`, with what is open in an editor. Gives all files of the program.
 fn check(target: &Target, open: &Rc<Open>) -> Result<Sources, Problem> {
-    let file = target.file.canonicalize().ok();
+    let file = whole(&target.file).ok();
     let file = file.filter(|_| target.has_start());
     let text = match file.and_then(|file| open.get(&file)) {
-        Some(text) => (target.file.display().to_string(), text.clone()),
+        Some(text) => (target.file.shown(), text.clone()),
         None => match read(target)? {
             Input::Source(text) => text,
             Input::Bytecode(_) => {
-                let file = target.file.display();
+                let file = target.file.shown();
                 return Err(Problem::Other(format!("{file} is bytecode, and no text")));
             }
         },
@@ -1039,6 +1058,8 @@ fn reject(diags: &[Diagnostic], sources: &Sources) -> Failure {
 
 fn show(diag: &Diagnostic, sources: &Sources) {
     let color = io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none();
+    #[cfg(windows)]
+    let color = color && cns_windows::shows_colors();
     let files = sources.files();
     let span = |span: cns_syntax::Span| {
         let file = &files[sources.index(span)];

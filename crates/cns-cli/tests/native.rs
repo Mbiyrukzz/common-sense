@@ -3,6 +3,9 @@
 //! Each program is built twice: as `cns build --native` does it, and from the C, so that it
 //! watches its own memory and stops at anything that C leaves open.
 
+// Some of these tests are not for Windows, and neither is what only they need.
+#![cfg_attr(windows, allow(dead_code, unused_imports))]
+
 #[allow(dead_code)]
 mod common;
 #[allow(dead_code)]
@@ -11,7 +14,6 @@ mod native;
 #[path = "common/programs.rs"]
 mod programs;
 
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -310,6 +312,7 @@ fn build_with(dir: &Path, args: &[&str], cc: Option<&str>, cache: &Path) -> (i32
 }
 
 /// Zig needs to be told a few things that others do by themselves. This one is GCC, and writes down what it was told.
+#[cfg(unix)]
 #[test]
 fn zig_can_be_the_c_compiler() {
     let files = [("main.cns", "fn main() { print(\"hello\") }")];
@@ -367,16 +370,19 @@ fn where_a_program_goes() {
     let ok = |out: &str| (0, format!("wrote {out}\n"), String::new());
     let run = |path: &str| text(&Command::new(dir.join(path)).output().unwrap().stdout);
 
-    assert_eq!(build(&dir, &["--native", "hello.cns"], None), ok("hello"));
+    // Windows only starts something with this name.
+    let usual = |name: &str| format!("{name}{}", std::env::consts::EXE_SUFFIX);
+    let hello = usual("hello");
+    assert_eq!(build(&dir, &["--native", "hello.cns"], None), ok(&hello));
     assert_eq!(run("hello"), "hello\n");
     let args = ["--native", "hello.cns", "-o", "other.bin"];
     assert_eq!(build(&dir, &args, None), ok("other.bin"));
     assert_eq!(run("other.bin"), "hello\n");
     // The same source always gives the same program.
     let bytes = |path: &str| std::fs::read(dir.join(path)).unwrap();
-    assert!(bytes("hello") == bytes("other.bin"));
+    assert!(bytes(&hello) == bytes("other.bin"));
     let shop = dir.join("shop");
-    assert_eq!(build(&shop, &["--native"], None), ok("shop"));
+    assert_eq!(build(&shop, &["--native"], None), ok(&usual("shop")));
     assert_eq!(run("shop/shop"), "shop\n");
 
     let (code, out, _) = build(&shop, &["--c", "made"], None);
@@ -389,6 +395,7 @@ fn where_a_program_goes() {
 }
 
 /// A project with a C compiler that writes down what it does.
+#[cfg(unix)]
 struct Watched {
     dir: PathBuf,
     /// Where the object files are kept.
@@ -396,6 +403,7 @@ struct Watched {
     cc: &'static str,
 }
 
+#[cfg(unix)]
 impl Watched {
     fn new(name: &str, files: &[(&str, &str)]) -> Self {
         let log = "echo \"$@\" >> ../log\nexec cc \"$@\"\n";
@@ -445,6 +453,7 @@ impl Watched {
 }
 
 /// Two files with the same name, and functions that are called from other files.
+#[cfg(unix)]
 const PARTS: &[(&str, &str)] = &[
     (
         "shop/src/main.cns",
@@ -464,6 +473,7 @@ const PARTS: &[(&str, &str)] = &[
     ),
 ];
 
+#[cfg(unix)]
 #[test]
 fn only_what_changed_is_compiled_again() {
     let shop = Watched::new("native_again", PARTS);
@@ -516,6 +526,7 @@ fn only_what_changed_is_compiled_again() {
     built(&[], "9 64 15", "prices_2");
 }
 
+#[cfg(unix)]
 #[test]
 fn what_is_kept_fits() {
     let mut shop = Watched::new("native_fits", PARTS);
@@ -531,6 +542,7 @@ fn what_is_kept_fits() {
     assert_eq!(other.build(&[]).1, "main prices prices_2");
 }
 
+#[cfg(unix)]
 #[test]
 fn what_is_kept_can_be_lost() {
     let all = "cns cns_start cns_tasks main prices prices_2";
@@ -558,6 +570,7 @@ fn what_is_kept_can_be_lost() {
     is_all(&shop, all);
 }
 
+#[cfg(unix)]
 #[test]
 fn what_nobody_uses_goes_away() {
     let shop = Watched::new("native_old", PARTS);
@@ -617,14 +630,14 @@ fn what_can_go_wrong_when_building() {
         err
     };
     let hello = ["--native", "hello.cns"];
-    fails(
-        &hello,
-        Some("no-such-compiler"),
-        2,
-        "there is no `no-such-compiler`",
-    );
-    fails(&hello, Some("false"), 2, "`false` failed");
-    assert!(!dir.join("hello").exists());
+    let [missing, failing] = match cfg!(windows) {
+        true => ["no-such-compiler", "false"]
+            .map(|name| format!("needs Zig, and `CC` names `{name}`; leave out `CC`")),
+        false => ["there is no `no-such-compiler`", "`false` failed"].map(str::to_string),
+    };
+    fails(&hello, Some("no-such-compiler"), 2, &missing);
+    fails(&hello, Some("false"), 2, &failing);
+    assert!(!dir.join("hello").exists() && !dir.join("hello.exe").exists());
     let args = ["--native", "hello.cns", "-o", "folder"];
     fails(
         &args,
@@ -718,7 +731,9 @@ fn main() {
         command.args(["a b", "", "--seed", "\u{1f389}", "*"]);
         command.env("A_TEXT", value).env("AN_EMPTY_ONE", "");
         command.env("A_LONG_ONE", &long).env_remove("NOT_THERE");
+        #[cfg(unix)]
         if !is_windows {
+            use std::os::unix::ffi::OsStrExt;
             let no_text = std::ffi::OsStr::from_bytes(b"a\xff");
             command.arg(no_text).env("NO_TEXT", no_text);
         }

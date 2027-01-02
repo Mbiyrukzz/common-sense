@@ -2,6 +2,9 @@
 //! look at what has to be the same in all of them. The programs watch themselves: they count their objects, and look
 //! whether what comes from another task is marked. Each runs many times, as most mistakes would not show at once.
 
+// Some of these tests are not for Windows, and neither is what only they need.
+#![cfg_attr(windows, allow(dead_code, unused_imports))]
+
 #[allow(dead_code)]
 mod common;
 #[allow(dead_code)]

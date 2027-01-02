@@ -3,13 +3,14 @@
 
 use std::fmt::{self, Display};
 use std::io::{ErrorKind, Write};
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::{env, fs, io};
 
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair, KeyPair};
 use cns_system::{from_base64, to_base64};
+
+use crate::paths::Shown;
 
 pub struct Key {
     pair: EcdsaKeyPair,
@@ -36,9 +37,14 @@ pub fn place() -> Result<PathBuf, KeyError> {
             .map(PathBuf::from)
             .filter(|path| path.is_absolute())
     };
-    let settings = of("XDG_CONFIG_HOME").or_else(|| of("HOME").map(|home| home.join(".config")));
-    let settings = settings.ok_or_else(|| {
-        KeyError("there is no folder for the key that signs apps, as `HOME` is not set".to_string())
+    let (home, settings) = match cfg!(windows) {
+        true => ("APPDATA", of("APPDATA")),
+        false => ("HOME", of("HOME").map(|home| home.join(".config"))),
+    };
+    let settings = of("XDG_CONFIG_HOME").or(settings).ok_or_else(|| {
+        KeyError(format!(
+            "there is no folder for the key that signs apps, as `{home}` is not set"
+        ))
     })?;
     Ok(settings.join("cns/android.pem"))
 }
@@ -46,7 +52,7 @@ pub fn place() -> Result<PathBuf, KeyError> {
 impl Key {
     /// Reads the key, if there is one.
     pub fn find(path: &Path) -> Result<Option<Self>, KeyError> {
-        let shown = path.display();
+        let shown = path.shown();
         match fs::read_to_string(path) {
             Ok(text) => {
                 let key = Key::read(&text);
@@ -65,7 +71,7 @@ impl Key {
         if let Some(key) = Key::find(path)? {
             return Ok((key, false));
         }
-        let shown = path.display();
+        let shown = path.shown();
         let (key, text) = Key::new()?;
         match keep(path, &text) {
             Ok(()) => Ok((key, true)),
@@ -163,23 +169,21 @@ impl Key {
     }
 }
 
-/// Writes the key where only this user can read it. Nobody ever sees a part of it, and one that is there stays.
+/// Writes the key where only this user can read it. On Windows, that is so for all files in the folder of a user. Nobody ever sees a part of it, and one that is there stays.
 fn keep(path: &Path, text: &str) -> io::Result<()> {
     if let Some(folder) = path.parent() {
         fs::create_dir_all(folder)?;
     }
     let part = path.with_added_extension(format!("{}.part", std::process::id()));
     let mut options = fs::File::options();
-    let written = options
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&part)
-        .and_then(|mut file| {
-            file.write_all(text.as_bytes())?;
-            file.sync_all()?;
-            fs::hard_link(&part, path)
-        });
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let written = options.open(&part).and_then(|mut file| {
+        file.write_all(text.as_bytes())?;
+        file.sync_all()?;
+        fs::hard_link(&part, path)
+    });
     let _ = fs::remove_file(&part);
     written
 }
@@ -209,8 +213,6 @@ fn list(parts: &[&[u8]]) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::PermissionsExt;
-
     use cns_system::databases::TemporaryFolder;
 
     use super::*;
@@ -224,8 +226,12 @@ mod tests {
             .join("settings/cns/android.pem");
         let (first, is_new) = Key::open(&path).unwrap();
         assert!(is_new);
-        let mode = fs::metadata(&path).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o600);
+        #[cfg(unix)]
+        {
+            let about = fs::metadata(&path).unwrap().permissions();
+            let mode = std::os::unix::fs::PermissionsExt::mode(&about);
+            assert_eq!(mode & 0o777, 0o600);
+        }
         let (again, is_new) = Key::open(&path).unwrap();
         assert!(!is_new);
         assert_eq!(first.certificate(), again.certificate());

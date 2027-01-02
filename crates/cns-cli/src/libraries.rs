@@ -7,8 +7,7 @@
 
 use std::cmp::Reverse;
 use std::fs;
-use std::io::ErrorKind;
-use std::os::unix::fs::symlink;
+use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -20,6 +19,7 @@ use crate::dll::Dll;
 use crate::made_for;
 use crate::native::{Compiler, Form};
 use crate::page::Script;
+use crate::paths::{Shown, whole};
 use crate::systems;
 
 /// The libraries in JavaScript that come with `cns`.
@@ -46,8 +46,8 @@ impl Libraries {
     pub fn link_into(&self, folder: &Path) -> Result<(), String> {
         for path in &self.others {
             let link = folder.join(path.file_name().unwrap_or_default());
-            let linked = path.canonicalize().and_then(|path| symlink(path, link));
-            linked.map_err(|error| format!("cannot use {}: {error}", path.display()))?;
+            let linked = whole(path).and_then(|path| link_to(&path, &link));
+            linked.map_err(|error| format!("cannot use {}: {error}", path.shown()))?;
         }
         Ok(())
     }
@@ -57,20 +57,20 @@ impl Libraries {
         let mut paths = Vec::new();
         for (name, from) in &self.beside {
             let to = program.with_file_name(name);
-            let is_there = match (from.canonicalize(), to.canonicalize()) {
+            let is_there = match (whole(from), whole(&to)) {
                 (Ok(from), Ok(to)) => from == to,
                 _ => false,
             };
             if is_there {
                 continue;
             }
-            let copied = fs::copy(from, &to);
+            let copied = match fs::copy(from, &to) {
+                // On Windows, nobody can write into it while a program uses it. It may well be the same.
+                Err(_) if is_same(from, &to) => Ok(0),
+                copied => copied,
+            };
             copied.map_err(|error| {
-                format!(
-                    "cannot copy {} to {}: {error}",
-                    from.display(),
-                    to.display()
-                )
+                format!("cannot copy {} to {}: {error}", from.shown(), to.shown())
             })?;
             paths.push(to);
         }
@@ -82,7 +82,7 @@ impl Libraries {
     fn add_beside(&mut self, path: &Path, folder: Option<&Folder>) -> Result<(), String> {
         let mut waiting = vec![path.to_path_buf()];
         while let Some(path) = waiting.pop() {
-            let cannot = |error| format!("cannot read {}: {error}", path.display());
+            let cannot = |error| format!("cannot read {}: {error}", path.shown());
             let file = fs::read(&path).map_err(cannot)?;
             // A static library becomes a part of the program.
             let Some(dll) = Dll::read(&file) else {
@@ -104,6 +104,18 @@ impl Libraries {
         }
         Ok(())
     }
+}
+
+fn is_same(one: &Path, other: &Path) -> bool {
+    matches!((fs::read(one), fs::read(other)), (Ok(one), Ok(other)) if one == other)
+}
+
+/// On Windows, only some may make links.
+fn link_to(library: &Path, link: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    return std::os::unix::fs::symlink(library, link);
+    #[cfg(not(unix))]
+    return fs::copy(library, link).map(drop);
 }
 
 /// What `--libraries` names: a folder with libraries for another system.
@@ -132,7 +144,7 @@ impl Folder {
         let (mut for_others, mut wrong) = (None, None);
         for file in self.files_for(&library.name, system) {
             let path = self.path.join(file);
-            let shown = path.display();
+            let shown = path.shown();
             let mistake = |message| Diagnostic::new("E0702", library.span, message, "needed here");
             match fs::read(&path).map(|file| made_for::system(&file, wanted)) {
                 Ok(Some(found)) if found == wanted => return Ok(Some(path)),
@@ -157,7 +169,7 @@ impl Folder {
                     let end = end_of_link(&path);
                     let says = format!(
                         "`{shown}` is a link to `{}`, which is not there",
-                        end.display()
+                        end.shown()
                     );
                     let help = "copy that file too, or instead of the link";
                     wrong.get_or_insert(mistake(says).help(help));
@@ -250,7 +262,7 @@ pub fn find(
             let path = source.with_file_name("").join(name);
             if !path.is_file() {
                 missing.push(mistake(
-                    format!("there is no file `{}`", path.display()),
+                    format!("there is no file `{}`", path.shown()),
                     "not found".to_string(),
                     "the path starts where this file of the source is; for a library of the system, leave out \
                      `.c`"
@@ -282,7 +294,7 @@ pub fn find(
                 Ok(Found::Arg(arg)) => found.args.push(arg),
                 // One for macOS or Windows says its own name.
                 Ok(Found::File(path)) if !system.is_like_linux() => {
-                    found.args.push(path.display().to_string());
+                    found.args.push(path.shown());
                     if system.is_windows()
                         && let Err(why) = found.add_beside(&path, folder)
                     {
@@ -358,7 +370,7 @@ fn script(library: &Library, folder: Option<&Folder>) -> Result<Script, Vec<Diag
     };
     let code = match (&path, known) {
         (Some(path), _) => fs::read_to_string(path).map_err(|error| {
-            let message = format!("cannot read `{}`: {error}", path.display());
+            let message = format!("cannot read `{}`: {error}", path.shown());
             let help = "in a browser, a library is a text in JavaScript";
             mistake(message, "needed here".to_string(), help.to_string())
         })?,
@@ -366,7 +378,7 @@ fn script(library: &Library, folder: Option<&Folder>) -> Result<Script, Vec<Diag
         (None, None) => {
             let message = format!("there is no library `{}` for a browser", library.name);
             let label = match folder {
-                Some(folder) => format!("no {name} in {}", folder.path.display()),
+                Some(folder) => format!("no {name} in {}", folder.path.shown()),
                 None => format!("{name} is not known"),
             };
             let help = format!(
@@ -477,7 +489,7 @@ fn find_for(
     }
     Err(match folder {
         Some(folder) => {
-            let folder = folder.path.display();
+            let folder = folder.path.shown();
             let message = format!("there is no library `{name}` in {folder}");
             let example = match system {
                 system if system.is_like_linux() => format!("lib{name}.so.1"),
@@ -498,13 +510,16 @@ fn find_for(
         }
         None => {
             let message = format!("it is not known where the library `{name}` for {wanted} is");
-            let label = "--for takes nothing from this computer by itself";
+            let label = match systems::is_own(system) {
+                true => "Windows has no place where all libraries are",
+                false => "--for takes nothing from this computer by itself",
+            };
             // Whoever makes a program for others often has the same system.
             let here = without_link(name).filter(|_| system.is_here());
             let folder = here.as_deref().and_then(|path| Path::new(path).parent());
             mistake(message, label.to_string()).help(match folder {
                 Some(folder) => {
-                    format!("this computer has one: `--libraries {}`", folder.display())
+                    format!("this computer has one: `--libraries {}`", folder.shown())
                 }
                 None if system.is_android() && name == "SDL3" => ONLY_IN_APPS.to_string(),
                 None if system.is_android() => {
@@ -546,7 +561,7 @@ fn find_library(name: &str, compiler: &Compiler) -> Option<String> {
         let folders = ["/opt/homebrew/lib", "/usr/local/lib"].iter();
         let mut paths = folders.map(|folder| Path::new(folder).join(file_name(name, compiler)));
         let path = paths.find(|path| path.is_file())?;
-        return Some(path.display().to_string());
+        return Some(path.shown());
     }
     without_link(name)
 }

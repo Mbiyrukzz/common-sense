@@ -8,11 +8,15 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::{env, io};
 
-use cns_library::{ANDROID, SYSTEMS, System, ZIG, run};
+use cns_library::{ANDROID, OWN_LIBRARY, SYSTEMS, System, ZIG, run};
 
 fn main() -> ExitCode {
     let names: Vec<String> = env::args().skip(1).collect();
-    match make_all(&names) {
+    let done = match &names[..] {
+        [all @ .., name] if all == ["--settings"] => settings(name),
+        names => make_all(names),
+    };
+    match done {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
             eprintln!("error: {message}");
@@ -21,20 +25,79 @@ fn main() -> ExitCode {
     }
 }
 
-fn make_all(names: &[String]) -> Result<(), String> {
-    let find = |name: &String| {
-        let known = SYSTEMS.map(|system| system.name).join(", ");
-        let system = System::named(name);
-        system.ok_or(format!("unknown system `{name}`; there are {known}"))
-    };
-    let mut systems = names.iter().map(find).collect::<Result<Vec<_>, _>>()?;
-    if systems.is_empty() {
-        systems.extend(&SYSTEMS);
-    }
+fn named(name: &str) -> Result<&'static System, String> {
+    let known = SYSTEMS.map(|system| system.name).join(", ");
+    let system = System::named(name);
+    system.ok_or(format!("unknown system `{name}`; there are {known}"))
+}
+
+/// The folder of the workspace, and the one where Cargo puts everything.
+fn folders() -> Result<(PathBuf, PathBuf), String> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let root = root.canonicalize().map_err(|error| error.to_string())?;
     let target = env::var_os("CARGO_TARGET_DIR").map(|folder| root.join(folder));
     let target = target.unwrap_or(root.join("target"));
+    Ok((root, target))
+}
+
+/// Prints for a shell what Cargo has to know to make whole programs for this system, such as `cns` itself. This is behind
+/// `release/windows.sh`.
+fn settings(name: &str) -> Result<(), String> {
+    let system = named(name)?;
+    let folder = folders()?.1.join("systems");
+    let library = folder.join(system.file());
+    if !library.is_file() {
+        let script = format!("release/system.sh {name}");
+        return Err(format!(
+            "{} is not there; {script} makes it",
+            library.display()
+        ));
+    }
+    let folder = folder.join("build");
+    let (cc, ar) = Tools::find()?
+        .scripts(&folder, system, None)
+        .map_err(|error| error.to_string())?;
+    let linker = match system.is_windows() {
+        true => {
+            write_script(&folder, "zig-link", &linker(&cc)).map_err(|error| error.to_string())?
+        }
+        false => cc.clone(),
+    };
+    let name = system.rust.replace('-', "_");
+    for (variable, path) in [
+        (format!("CC_{name}"), &cc),
+        (format!("AR_{name}"), &ar),
+        (
+            format!("CARGO_TARGET_{}_LINKER", name.to_uppercase()),
+            &linker,
+        ),
+        (OWN_LIBRARY.to_string(), &library),
+    ] {
+        println!("export {variable}={}", quoted(path));
+    }
+    if system.is_windows() {
+        let (variable, value) = ASSEMBLED;
+        println!("export {variable}={value}");
+    }
+    Ok(())
+}
+
+/// A path as one word for a shell.
+fn quoted(path: &Path) -> String {
+    let path = path.display().to_string();
+    format!("'{}'", path.replace('\'', r"'\''"))
+}
+
+/// The package for TLS has a part in a language that Zig does not know, and brings the same already compiled for Windows.
+const ASSEMBLED: (&str, &str) = ("AWS_LC_SYS_PREBUILT_NASM", "1");
+
+fn make_all(names: &[String]) -> Result<(), String> {
+    let systems = names.iter().map(|name| named(name));
+    let mut systems = systems.collect::<Result<Vec<_>, _>>()?;
+    if systems.is_empty() {
+        systems.extend(&SYSTEMS);
+    }
+    let (root, target) = folders()?;
     let tools = Tools::find()?;
     for system in systems {
         let path = tools
@@ -139,8 +202,8 @@ impl Tools {
         command.env(format!("CC_{name}"), cc);
         command.env(format!("AR_{name}"), ar);
         if system.is_windows() {
-            // The package for TLS has a part in a language that Zig does not know, and brings the same already compiled.
-            command.env("AWS_LC_SYS_PREBUILT_NASM", "1");
+            let (variable, value) = ASSEMBLED;
+            command.env(variable, value);
         }
         // These would be for all systems.
         for other in ["CC", "AR", "CFLAGS", "RUSTFLAGS"] {
@@ -214,10 +277,6 @@ impl Tools {
         system: &System,
         android: Option<&Path>,
     ) -> io::Result<(PathBuf, PathBuf)> {
-        let quoted = |path: &Path| {
-            let path = path.display().to_string();
-            format!("'{}'", path.replace('\'', r"'\''"))
-        };
         let zig = quoted(&self.zig);
         let mut before = String::new();
         if let Some(android) = android {
@@ -234,17 +293,34 @@ impl Tools {
             system.processor()
         );
         let ar = format!("#!/bin/sh\nexec {zig} ar \"$@\"\n");
-        // Cargo only compiles again if the path has changed, and not if the script has.
-        let write = |name: &str, script: &str| {
-            let short = cns_library::short(script.as_bytes());
-            let path = folder.join(format!("{name}-{short}"));
-            fs::write(&path, script)?;
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o755))?;
-            Ok::<_, io::Error>(path)
-        };
-        Ok((write("zig-cc", &cc)?, write("zig-ar", &ar)?))
+        Ok((
+            write_script(folder, "zig-cc", &cc)?,
+            write_script(folder, "zig-ar", &ar)?,
+        ))
     }
+}
+
+/// Cargo only compiles again if the path has changed, and not if the script has. So its name says what is in it.
+fn write_script(folder: &Path, name: &str, script: &str) -> io::Result<PathBuf> {
+    let short = cns_library::short(script.as_bytes());
+    let path = folder.join(format!("{name}-{short}"));
+    fs::write(&path, script)?;
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755))?;
+    Ok(path)
+}
+
+/// What Rust calls to put a whole program for Windows together. Zig has the functions of the library `synchronization` under the name that
+/// Windows itself has for them, and brings its own C library in the place of `msvcrt`. With `-nolibc`, Zig would also leave out small
+/// functions that C needs, and it has to hear that errors of Rust need its `libunwind`.
+fn linker(cc: &Path) -> String {
+    format!(
+        "#!/bin/sh\nfor arg; do\n    shift\n    \
+         case $arg in\n    -lsynchronization) set -- \"$@\" -lapi-ms-win-core-synch-l1-2-0 ;;\n    \
+         -lmsvcrt | -nolibc) ;;\n    *) set -- \"$@\" \"$arg\" ;;\n    esac\ndone\n\
+         exec {} \"$@\" -lunwind\n",
+        quoted(cc)
+    )
 }
 
 /// What a command prints.

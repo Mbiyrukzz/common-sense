@@ -1,5 +1,5 @@
 #!/bin/sh
-# Adds all licences to a folder, and makes an archive out of it that is next to it. For `build.sh` and `systems.sh`.
+# Adds all licences to a folder, and makes an archive out of it that is next to it. For `build.sh`, `build-windows.sh` and `systems.sh`.
 #
 # This needs Rust, Python and Zig, as each of them has some of the licences or finds them.
 set -eu
@@ -28,6 +28,26 @@ line=$(printf '%80s' '' | tr ' ' '=')
     printf '\n%s\nGodot\n%s\n\n' "$line" "$line"
     sed -n '/^# Copyright/,/^[^#]/s/^# \{0,1\}//p' crates/cns-godot/classes.txt
 } > "$folder/licences/godot.txt"
+
+# Each Windows can open this one with a click. All files get the same time, so nobody has to know when somebody has made them.
+case "$folder" in *-windows-*)
+    python3 -I - "$folder" <<'EOF'
+import sys
+from pathlib import Path
+from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
+
+folder = Path(sys.argv[1])
+with ZipFile(f"{folder}.zip", "w") as archive:
+    for path in sorted(path for path in folder.rglob("*") if path.is_file()):
+        about = ZipInfo(path.relative_to(folder.parent).as_posix())
+        about.compress_type = ZIP_DEFLATED
+        archive.writestr(about, path.read_bytes(), compresslevel=9)
+EOF
+    rm -r "$folder"
+    ls -l "$folder.zip"
+    exit
+    ;;
+esac
 
 # Nobody has to know who has made this.
 if tar --version | grep -q GNU; then owner="--owner=root:0 --group=root:0"; else owner="--uid 0 --gid 0 --uname root --gname root"; fi

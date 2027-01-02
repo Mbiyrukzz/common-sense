@@ -718,7 +718,8 @@ fn run_with(
         command.env("CC", cc);
     }
     let output = command.output().unwrap();
-    let dir = format!("{}/", dir.display());
+    // Messages have `/` between folders, also on Windows.
+    let dir = format!("{}/", dir.display()).replace('\\', "/");
     let clean = |bytes: &[u8]| text(bytes).replace(&dir, "");
     (
         output.status.code(),
@@ -888,12 +889,14 @@ fn trouble_between_the_two_stops_the_program() {
 }
 
 /// The compiler for programs that call C as on Android, where C may call Java.
+#[cfg(unix)]
 fn for_java() -> String {
     let cc = std::env::var("CC").unwrap_or_else(|_| "cc".to_string());
     format!("{cc} -DCNS_JAVA")
 }
 
 /// Java refuses a call from a place that is not in the stack of the thread, as its system knows it.
+#[cfg(unix)]
 #[test]
 fn c_can_be_on_the_stack_of_the_thread() {
     let dir = scratch("java");
@@ -971,6 +974,7 @@ double through(int32_t first, int64_t (*f)(int64_t), int64_t n, const char *text
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn trouble_is_the_same_on_the_stack_of_the_thread() {
     let dir = scratch("trouble-java");
@@ -1115,6 +1119,7 @@ int is_null(const void *at) { return at ? 0 : 256; }
     assert_eq!(found, (Some(0), shown.to_string(), String::new()));
 }
 
+#[cfg(unix)]
 #[test]
 fn a_run_starts_at_once_if_nothing_has_changed() {
     if std::env::var_os("CC").is_some() {

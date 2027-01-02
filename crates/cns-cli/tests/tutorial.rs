@@ -15,6 +15,10 @@
 //! | `try <path>`, a text, `=>` and another | the same, while the file has the other text |
 //! | `serve` | starts the service, for the commands with `curl` that follow |
 //! | `read` | is only to read |
+//!
+//! It shows paths and ends the service as on Linux.
+
+#![cfg(unix)]
 
 #[allow(dead_code)]
 mod common;

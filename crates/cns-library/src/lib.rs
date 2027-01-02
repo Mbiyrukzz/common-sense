@@ -113,7 +113,9 @@ impl System {
         let is_same = self.rust.starts_with(std::env::consts::ARCH);
         let is_mac = self.name.starts_with("macos-");
         is_same
-            && (self.is_linux() && cfg!(target_os = "linux") || is_mac && cfg!(target_os = "macos"))
+            && (self.is_linux() && cfg!(target_os = "linux")
+                || is_mac && cfg!(target_os = "macos")
+                || self.is_windows() && cfg!(windows))
     }
 
     /// The name of its file in the folder `systems`.
@@ -137,6 +139,9 @@ pub fn android_for_zig(folder: &Path) -> String {
          kernel32_lib_dir=\ncc_dir={parts}\ndarwin_sdk_dir=\n"
     )
 }
+
+/// The variable that names the library for the system of a `cns` that is made for Windows.
+pub const OWN_LIBRARY: &str = "CNS_LIBRARY";
 
 /// The packages with the library in them.
 const PACKAGES: [&str; 5] = [

@@ -108,6 +108,51 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  # `cns` for Windows, which Linux makes and a real Windows tries.
+  build-windows:
+    name: Build, Windows
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: |
+          rustup toolchain install "$RUST" --profile minimal --target x86_64-pc-windows-gnullvm
+          rustup default "$RUST"
+      - name: Build
+        run: |
+          ZIG=$(release/zig.sh)
+          export ZIG
+          sh release/build-windows.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: archive-windows
+          path: target/download/*.zip
+          if-no-files-found: error
+          retention-days: 7
+
+  try-windows:
+    name: Try it on Windows
+    needs: [systems, build-windows]
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: "archive-{windows,systems}"
+          path: target/download
+          merge-multiple: true
+      - name: Try it
+        run: |
+          ZIG=$(release/zig.sh)
+          export ZIG
+          release/try-windows.sh target/download/cns-*-windows-x86_64.zip
+
   # Starts programs for other systems, which were made on Linux with a processor by Intel or AMD, from what is in its archive.
   programs:
     name: Programs for ${{ matrix.system.name }}
@@ -156,7 +201,7 @@ jobs:
   release:
     name: Draft of the release
     if: github.ref_type == 'tag'
-    needs: [tests, build, programs, extension]
+    needs: [tests, build, programs, try-windows, extension]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -175,6 +220,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           cd files
-          sha256sum *.tar.gz *.vsix | tee SHA256SUMS
+          sha256sum *.tar.gz *.zip *.vsix | tee SHA256SUMS
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --prerelease \
-            --title "cns-lang ${GITHUB_REF_NAME#v}" --notes-file ../release/README.md *.tar.gz *.vsix SHA256SUMS
+            --title "cns-lang ${GITHUB_REF_NAME#v}" --notes-file ../release/README.md *.tar.gz *.zip *.vsix SHA256SUMS

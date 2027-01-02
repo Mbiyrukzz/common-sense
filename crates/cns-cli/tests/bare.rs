@@ -1,6 +1,8 @@
 //! Programs without a system do the same as all others. They run in QEMU here, and what they write to the serial port
 //! is their output. Without QEMU, only what does not need it is tried.
 
+#![cfg(unix)]
+
 #[allow(dead_code)]
 mod common;
 #[allow(dead_code)]

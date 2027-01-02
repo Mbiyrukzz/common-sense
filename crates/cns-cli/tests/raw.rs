@@ -656,6 +656,7 @@ fn raw_memory_has_a_limit() {
 }
 
 /// A place that others change. If the C compiler could leave out reading it, this would never end.
+#[cfg(unix)]
 #[test]
 fn each_read_looks_again() {
     let dir = scratch("flag");

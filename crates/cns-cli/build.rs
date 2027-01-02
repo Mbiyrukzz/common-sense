@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::{env, fs};
 
-use cns_library::run;
+use cns_library::{OWN_LIBRARY, run};
 
 fn main() {
     let root = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("../..");
@@ -19,6 +19,11 @@ fn main() {
     // The libraries for other systems have to be from the same.
     let made_from = cns_library::made_from(&root).unwrap();
     println!("cargo::rustc-env=CNS_MADE_FROM={made_from}");
+
+    if env::var("CARGO_CFG_WINDOWS").is_ok() {
+        for_windows(&out);
+        return;
+    }
 
     let system = env::var("TARGET").unwrap();
     let is_other = system != env::var("HOST").unwrap();
@@ -45,6 +50,17 @@ fn main() {
     } else {
         fs::copy(library, small).unwrap();
     }
+}
+
+/// This one is the same as for `--for windows-x86_64`, and is packed already. `cns` also needs more room for calls inside of each other
+/// than programs usually have there, as much as on Linux.
+fn for_windows(out: &Path) {
+    println!("cargo::rerun-if-env-changed={OWN_LIBRARY}");
+    let library = env::var_os(OWN_LIBRARY);
+    let library = library.expect("`cns` for Windows is made by release/windows.sh");
+    println!("cargo::rerun-if-changed={}", library.display());
+    fs::copy(library, out.join("cns_runtime.o")).unwrap();
+    println!("cargo::rustc-link-arg=-Wl,--stack,8388608");
 }
 
 /// Leaves out everything that the functions for C do not need, which is half of it. What a program

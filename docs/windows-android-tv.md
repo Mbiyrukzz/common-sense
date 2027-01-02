@@ -150,6 +150,9 @@ Rust's own library knows the rest, such as names of files and arguments, which h
 **An app** is the same program with two more parts. One is a file with the icon in eight sizes, the title and the version, which `cns` writes itself and Zig puts into the program. The other one is a small file in C that starts before the program. Windows gives an app no place to write to.
 So if it was started in a terminal, this file looks for that. Otherwise it keeps what goes to stderr, and shows it in a window if the program ends with an error.
 
+**`cns` itself** is made on Linux, as all programs for Windows are, and so are its tests. Windows only runs them. There, a program for this computer is the same as one with `--for windows-x86_64`: Zig compiles it, and the packed library is in `cns.exe`. So there is only one way to make it, and a compiler by Microsoft is not needed.
+Most of the work was in what Windows does differently with files. A program cannot be written while it runs, so the old one gets another name first. And as Windows does not tell capital letters from small ones, `cns` looks at the real name of a file, so that a program also works on Linux.
+
 ## What I tried
 
 At first, there was no phone, no TV and no Windows here. And without the parts of Rust for these systems, a few functions in C stood for our library.
@@ -220,13 +223,14 @@ Each is finished with its tests and a part in the language reference before the 
 4. **The game as an app.** *Done,* but nobody has tried it on a TV with Android yet. *Test:* Google's tools accept it, and find in it what `common.toml` says: `tests/systems/app.sh` asks them, here and on GitHub. Other tests read the file themselves, check its signature, and look at what happens if SDL or
    the key is missing or damaged. On the phone, a task draws the four pictures of the game, and they are the same as on Linux, byte for byte. C is always on the stack that Java knows, also if a task calls it. Files, the network and 100,000 calls inside of each other work there, and an error is in the log with its line.
    If a setting of the phone changes, the app goes on. At first, that ended it without a word, as Android starts an app again that does not say it can go on. The app has 3.6 MB, and starts in less than a second.
-5. **Programs for Windows,** without a window. *Done,* but nobody has started one on a real Windows yet. *Test:* all test programs do the same as in the VM, in [Wine](https://www.winehq.org). So do random ones, also on several cores and if a task is stopped at any of its turns, and the tests of the server, of the client with TLS and of SQLite.
+5. **Programs for Windows,** without a window. *Done.* The game of the next step was played on a PC with Windows 11, and the other programs have only been started in Wine so far. *Test:* all test programs do the same as in the VM, in [Wine](https://www.winehq.org). So do random ones, also on several cores and if a task is stopped at any of its turns, and the tests of the server, of the client with TLS and of SQLite.
    An error in a request ends only that one. Ctrl-C and a closed console end a service in order, and a library in C comes next to the program. `tests/systems/run.sh windows-x86_64` does all of this, and so does GitHub for each push. That has found one mistake: no file could be opened as a database, as Windows only puts something on the
    disk for somebody who may also write into the file. GitHub starts three of the programs on a real Windows, if somebody runs the workflow `release.yml` by hand.
 6. **The game on Windows.** *Done.* It was played on a PC with Windows 11, where it has its icon. *Test:* in Wine, it draws the same pictures as on Linux, byte for byte. A small program starts another app as if somebody had clicked on it. It finds the title, the version and each size of the icon in the file,
    and after an error a window with the report, also if that is very long, or if a task has used up its stack. If the app ends well, or if somebody else can read the error, there is no window. `tests/systems/run.sh windows-x86_64` does this, and GitHub does it on a real Windows too, with `release.yml`. Another test has a script in the place of Zig, and looks at what the linker gets and at what
    happens if SDL is missing. The game has 1.0 MB, and SDL 2.9 MB.
-7. **`cns` itself on Windows.** The goal of 0.6 does not need this. But most people have Windows, and could then try the language without anything else. *Test:* the tests of `cns` pass on GitHub's computers with Windows.
+7. **`cns` itself on Windows.** *Done,* but so far, it has only run in Wine. The goal of 0.6 did not need this. But most people have Windows, and can now try the language there, with nothing else than Zig for native programs. *Test:* the tests of `cns` pass in Wine, and GitHub runs them on a real Windows for each push. Left out are those
+   that need what Windows does not have, such as a script in the place of the C compiler. `release/try-windows.sh` unpacks the archive as somebody does who has just loaded it. It runs and builds programs, starts a new project, makes the game, and makes programs for the other systems. GitHub does that too, before there is a new version.
 
 ## Not known yet
 

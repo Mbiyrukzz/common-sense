@@ -2,6 +2,8 @@
 //! open while the library changes. `GODOT` says which Godot it is, as for `cns`. Without one, only what does not need it is tried.
 //! `tests/godot/run.sh` gets one.
 
+#![cfg(unix)]
+
 #[allow(dead_code)]
 #[path = "common/native.rs"]
 mod native;

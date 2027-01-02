@@ -3,6 +3,9 @@
 //! They have to give the same as in simulated runs. Then there is what only a real run can have:
 //! a program that is killed, others that use the same file, and queries that take long.
 
+// Some of these tests are not for Windows, and neither is what only they need.
+#![cfg_attr(windows, allow(dead_code, unused_imports))]
+
 #[allow(dead_code)]
 mod common;
 #[path = "common/images.rs"]

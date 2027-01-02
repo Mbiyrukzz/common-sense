@@ -3,6 +3,9 @@
 //! Random queries have to give what Python gets from its own SQLite. Then there are databases
 //! in files: they stay as they are, whatever state they are in, and nothing is left behind.
 
+// Some of these tests are not for Windows, and neither is what only they need.
+#![cfg_attr(windows, allow(dead_code, unused_imports))]
+
 #[allow(dead_code)]
 mod common;
 #[path = "common/queries.rs"]
@@ -611,6 +614,8 @@ fn a_database_after_a_crash_stays_as_it_is() {
 /// Copies a database again and again while another program changes it.
 #[test]
 fn a_copy_is_never_half_of_something() {
+    // `cns` copies all files between two changes, and gives up if there is never enough time for it. Windows needs longer to open them.
+    let pause = if cfg!(windows) { 10 } else { 1 };
     for mode in ["wal", "delete"] {
         let (dir, db) = numbers(&format!("sql-busy-{mode}"));
         db.pragma_update(None, "journal_mode", mode).unwrap();
@@ -631,7 +636,7 @@ fn a_copy_is_never_half_of_something() {
                     ))
                     .unwrap();
                     count += 1;
-                    std::thread::sleep(Duration::from_millis(count % 4));
+                    std::thread::sleep(Duration::from_millis(count % 4 * pause));
                 }
                 count
             });

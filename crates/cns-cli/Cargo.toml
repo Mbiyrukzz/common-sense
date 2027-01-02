@@ -24,6 +24,9 @@ png = "0.18.1"
 serde_json.workspace = true
 toml = { version = "1.2.3", default-features = false, features = ["std", "parse"] }
 
+[target.'cfg(windows)'.dependencies]
+cns-windows.workspace = true
+
 [build-dependencies]
 cns-library.workspace = true
 

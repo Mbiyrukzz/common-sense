@@ -3029,11 +3029,12 @@ $ ./game
 
 This makes a program that needs no `cns`. It calculates 10 to 30 times as fast as with `cns run`, and is 2 to 6 times as fast with Strings,
 maps and tasks. A service that mostly asks a database answers about a third more requests. It needs a C compiler: `cc`, or the one that the
-variable `CC` names. With `CC="zig cc"`, that is [Zig](https://ziglang.org), which is Clang and brings all that it needs.
+variable `CC` names. With `CC="zig cc"`, that is [Zig](https://ziglang.org), which is Clang and brings all that it needs. On Windows, it is
+[always Zig](#cns-on-windows).
 
 The C compiler takes most of the time. So each file of the source becomes a file of C, and `cns` keeps what the compiler makes from
 it. The next time, only files that changed are compiled again. All of this is in `~/.cache/cns`, or in `$XDG_CACHE_HOME/cns` if that is
-set. What nobody has used for 30 days is removed, and you can delete the folder at any time.
+set, and on Windows in `%LOCALAPPDATA%\cns`. What nobody has used for 30 days is removed, and you can delete the folder at any time.
 
 `cns build --c folder` only writes the C, for example to look at it. The folder should be empty before. This makes a
 program from it:
@@ -3168,6 +3169,17 @@ wrote sqlite3.dll
 - **Ctrl-C and closing the console both end a service in order.** If the console is closed, Windows only waits for a few seconds.
 - If an error has the words of the system in it, those are by Windows, in the language of whoever uses it.
 - It always needs Zig, so `CC` cannot name another compiler.
+
+### `cns` on Windows
+
+`cns` itself also runs on Windows from version 10 on, with a processor by Intel or AMD, and does the same there. Only this is different:
+
+- **A native program needs [Zig](https://ziglang.org/download).** `cns build --native` makes the same program as `--for windows-x86_64` does elsewhere, so all that is [above](#on-windows) is true for it. The first one can take some minutes, as Zig prepares the C library then.
+- **Libraries need a folder,** as Windows has no place where all of them are. `--libraries` names it, also for `cns run --native`. SDL 3 needs none.
+- **Capital letters in an `import` count,** although Windows does not tell them from small ones. Otherwise, the program would not work on Linux.
+- **Messages have `/` between folders,** as an `import` does. In a command, you can also write `\`.
+- Editors on Windows can end a line with two characters instead of one. That changes nothing, also not in a [query](#queries) with several lines.
+- A program [without a system](#programs-without-a-system) can only be built on Linux.
 
 ### In a browser
 

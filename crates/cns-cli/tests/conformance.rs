@@ -151,9 +151,12 @@ fn check(program: &Path, scratch: &Path) -> Result<(), String> {
         }
         if let Some(((file, line), code)) = &trap {
             let innermost = stderr.lines().nth(1).unwrap_or_default();
-            if !stderr.starts_with(&format!("[{code}]"))
-                || !innermost.contains(&format!("({}:{line}:", file.display()))
-            {
+            let mut place = format!("({}:{line}:", file.display());
+            if cfg!(windows) {
+                // `cns` shows all paths with `/`.
+                place = place.replace('\\', "/");
+            }
+            if !stderr.starts_with(&format!("[{code}]")) || !innermost.contains(&place) {
                 return Err(format!("expected {code} on line {line}, got:\n{stderr}"));
             }
         }

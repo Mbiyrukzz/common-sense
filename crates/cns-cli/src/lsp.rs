@@ -16,6 +16,7 @@ use cns_syntax::{Diagnostic, Source, Sources, Span, is_std, tests_in};
 use serde_json::{Value, json};
 
 use crate::Failure;
+use crate::paths::{Shown, whole};
 use crate::project::{self, MANIFEST, Open, Problem, Target};
 
 /// How long nobody has to type before it looks for mistakes again.
@@ -301,7 +302,7 @@ impl<W: Write> Server<W> {
                 "command": {
                     "title": "Run test",
                     "command": "commonSense.runTest",
-                    "arguments": [{ "folder": folder, "file": file, "name": name }],
+                    "arguments": [{ "folder": folder, "file": file.shown(), "name": name }],
                 },
             })
         });
@@ -333,7 +334,7 @@ impl<W: Write> Server<W> {
                 let is_ours = document["languageId"] == "cns" || uri.ends_with(".cns");
                 if let Some(text) = text.filter(|_| is_ours) {
                     let path = path_of(uri);
-                    let path = path.map(|path| path.canonicalize().unwrap_or(path));
+                    let path = path.map(|path| whole(&path).unwrap_or(path));
                     self.changed(path.as_deref(), Duration::ZERO);
                     let text = text.to_string();
                     self.documents
@@ -521,18 +522,21 @@ impl Place {
         };
         // Then files have the names that they have for `cns check`, also in what it says.
         let folder = self.folder();
+        let before = std::env::current_dir();
         let result = match std::env::set_current_dir(folder) {
             Err(e) => {
-                let message = format!("cannot open {}: {e}", folder.display());
+                let message = format!("cannot open {}: {e}", folder.shown());
                 Err(Problem::Other(message))
             }
             Ok(()) => self
                 .target()
                 .and_then(|target| crate::check(&target, texts)),
         };
+        // On Windows, nobody can rename or remove a folder in which a program is.
+        let _ = before.and_then(std::env::set_current_dir);
         let real = |source: &Source| {
             let path = folder.join(&source.name);
-            path.canonicalize().unwrap_or(path)
+            whole(&path).unwrap_or(path)
         };
         let own = |sources: &Sources| {
             let files = sources.files().iter();
@@ -658,9 +662,9 @@ impl<'t> Lines<'t> {
 
 /// `file:///home/me/a%20b.cns` is `/home/me/a b.cns`. Nothing for what is not on the disk.
 fn path_of(uri: &str) -> Option<PathBuf> {
-    let path = uri.strip_prefix("file://")?;
+    let whole = uri.strip_prefix("file://")?;
     // In front of the path, there can be the name of a computer.
-    let path = &path[path.find('/')?..];
+    let (computer, path) = whole.split_at(whole.find('/')?);
     let mut bytes = Vec::new();
     let mut rest = path.bytes();
     while let Some(byte) = rest.next() {
@@ -672,12 +676,37 @@ fn path_of(uri: &str) -> Option<PathBuf> {
             byte => byte,
         });
     }
-    String::from_utf8(bytes).ok().map(PathBuf::from)
+    let path = String::from_utf8(bytes).ok()?;
+    Some(match cfg!(windows) {
+        true => on_windows(computer, &path),
+        false => path.into(),
+    })
+}
+
+/// There, `file:///c%3A/games/a.cns` is `C:/games/a.cns`, and `file://server/games/a.cns` is `//server/games/a.cns`.
+fn on_windows(computer: &str, path: &str) -> PathBuf {
+    if !computer.is_empty() {
+        return format!("//{computer}{path}").into();
+    }
+    match path.as_bytes() {
+        // Editors write this letter small, and Windows does not. Two paths are only the same with the same letter.
+        [b'/', disk, b':', ..] if disk.is_ascii_alphabetic() => {
+            format!("{}{}", disk.to_ascii_uppercase() as char, &path[2..]).into()
+        }
+        _ => path.into(),
+    }
 }
 
 fn uri_of(path: &Path) -> String {
-    let mut uri = "file://".to_string();
-    for byte in path.to_string_lossy().bytes() {
+    let path = path.shown();
+    // The name of a computer comes instead of the first two.
+    let mut uri = match path.as_str() {
+        path if cfg!(windows) && path.starts_with("//") => "file:",
+        path if path.starts_with('/') => "file://",
+        _ => "file:///",
+    }
+    .to_string();
+    for byte in path.bytes() {
         match byte {
             b'/' | b'-' | b'.' | b'_' | b'~' => uri.push(char::from(byte)),
             _ if byte.is_ascii_alphanumeric() => uri.push(char::from(byte)),
@@ -702,7 +731,29 @@ mod tests {
             path_of("file:///a/b%3a(c).cns").unwrap(),
             Path::new("/a/b:(c).cns")
         );
-        assert_eq!(path_of("file://here/a.cns").unwrap(), Path::new("/a.cns"));
+        let named = path_of("file://here/a.cns").unwrap();
+        let wanted = if cfg!(windows) {
+            "//here/a.cns"
+        } else {
+            "/a.cns"
+        };
+        assert_eq!(named, Path::new(wanted));
+        for (computer, path, wanted) in [
+            ("", "/c:/a b/c.cns", "C:/a b/c.cns"),
+            ("", "/C:/c.cns", "C:/c.cns"),
+            ("", "/c.cns", "/c.cns"),
+            ("server", "/games/c.cns", "//server/games/c.cns"),
+        ] {
+            assert_eq!(on_windows(computer, path), Path::new(wanted));
+        }
+        #[cfg(windows)]
+        for (path, wanted) in [
+            (r"C:\a b\c.cns", "file:///C%3A/a%20b/c.cns"),
+            (r"\\server\games\c.cns", "file://server/games/c.cns"),
+        ] {
+            assert_eq!(uri_of(Path::new(path)), wanted);
+            assert_eq!(path_of(wanted).unwrap(), Path::new(path));
+        }
         for wrong in [
             "untitled:Untitled-1",
             "file:///a%2",

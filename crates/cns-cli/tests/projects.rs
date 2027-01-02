@@ -48,7 +48,7 @@ fn a_new_project_works_at_once() {
         (0, "wrote my-api.csbc\n".to_string())
     );
     let ignored = std::fs::read_to_string(api.join(".gitignore")).unwrap();
-    assert_eq!(ignored, "/my-api\n/my-api.csbc\n");
+    assert_eq!(ignored, "/my-api\n/my-api.exe\n/my-api.csbc\n");
 
     // The folder can be there, also with an empty repository, and it can be this one.
     std::fs::create_dir_all(dir.join("deep/api2/.git")).unwrap();

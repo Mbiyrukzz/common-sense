@@ -6,6 +6,7 @@ use std::{fs, io};
 use aws_lc_rs::digest;
 use png::{BitDepth, ColorType, Decoder, DecodingError, Encoder, Transformations};
 
+use crate::paths::Shown;
 use crate::project::App;
 
 /// What the page and Samsung show of it.
@@ -16,7 +17,7 @@ const FOR_LG: [(&str, usize); 2] = [("icon-80.png", 80), ("icon-130.png", 130)];
 
 /// The file with the icon, and what is in it.
 fn icon(app: &App) -> Result<(Vec<u8>, Picture), String> {
-    let shown = app.icon.display();
+    let shown = app.icon.shown();
     let icon = fs::read(&app.icon).map_err(|error| format!("cannot read {shown}: {error}"))?;
     let picture = Picture::read(&icon);
     let picture = picture.map_err(|error| format!("cannot read {shown}: {error}"))?;

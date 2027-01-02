@@ -1,5 +1,6 @@
 //! `cns test`, and `test "..." { ... }` in the language.
 
+#[cfg(unix)]
 use std::process::Command;
 
 #[allow(dead_code)]
