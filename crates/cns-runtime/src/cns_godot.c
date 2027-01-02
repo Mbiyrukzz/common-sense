@@ -19,7 +19,7 @@ __declspec(dllimport) void GetCurrentThreadStackLimits(uintptr_t *end, uintptr_t
 #endif
 
 /* The types of Godot that are used here, by their numbers. */
-enum { BOOL = 1, INT = 2, FLOAT = 3, STRING = 4, VECTOR2 = 5, VECTOR3 = 9, VECTOR4 = 12, STRING_NAME = 21, NODE_PATH = 22 };
+enum { BOOL = 1, INT = 2, FLOAT = 3, STRING = 4, STRING_NAME = 21, NODE_PATH = 22 };
 
 /* A value of any type. */
 typedef struct {
@@ -479,7 +479,9 @@ typedef union {
     double number;
     uint8_t is;
     void *text;
-    float vector[4];
+    /* A group, of which the largest one has 16. */
+    float numbers[16];
+    int32_t wholes[16];
 } value;
 
 static int type_of(const cns_in_editor *field) {
@@ -491,16 +493,18 @@ static int type_of(const cns_in_editor *field) {
     case CNS_FIELD_FLOAT32: return FLOAT;
     case CNS_FIELD_BOOL: return BOOL;
     case CNS_FIELD_TEXT: return STRING;
-    case CNS_FIELD_VECTOR2: return VECTOR2;
-    case CNS_FIELD_VECTOR3: return VECTOR3;
-    case CNS_FIELD_VECTOR4: return VECTOR4;
+    case CNS_FIELD_GROUP: return field->group.type;
     }
     return 0;
 }
 
-/* How many numbers a vector has. */
-static int width_of(const cns_in_editor *field) {
-    return 2 + (int)(field->form - CNS_FIELD_VECTOR2);
+/* The place in Godot for a number of a group, as `Group::place` in `cns-godot` has it. */
+static int place_of(const cns_in_editor *field, int at) {
+    return field->group.is_turned && at < 9 ? at % 3 * 3 + at / 3 : at;
+}
+
+static bool fits(int64_t number) {
+    return number == (int32_t)number;
 }
 
 static void complain_about_field(const cns_script *script, const cns_in_editor *field, const char *why) {
@@ -529,8 +533,17 @@ static void get_field(void *data, void *instance, const void *const *values, voi
         cns_let_go_of(result, CNS_STRING);
         *(void **)result = cns_give_text(*(cns_text *const *)at, CNS_STRING);
         break;
-    default:
-        for (int i = 0; i < width_of(field); i++) ((float *)result)[i] = (float)((const double *)at)[i];
+    case CNS_FIELD_GROUP:
+        for (int i = 0; i < field->group.count; i++) {
+            int to = place_of(field, i);
+            if (field->group.is_whole) {
+                int64_t number = ((const int64_t *)at)[i];
+                if (!fits(number)) complain_about_field(script, field, "[R0042] Not read: this number does not fit into 32 bits, as Godot has it");
+                ((int32_t *)result)[to] = fits(number) ? (int32_t)number : 0;
+            } else {
+                ((float *)result)[to] = (float)((const double *)at)[i];
+            }
+        }
     }
 }
 
@@ -574,8 +587,14 @@ static void set_field(void *data, void *instance, const void *const *values, voi
         if (!script->active) settle(script);
         break;
     }
-    default:
-        for (int i = 0; i < width_of(field); i++) ((double *)at)[i] = ((const float *)from)[i];
+    case CNS_FIELD_GROUP:
+        for (int i = 0; i < field->group.count; i++) {
+            int with = place_of(field, i);
+            if (field->group.is_whole)
+                ((int64_t *)at)[i] = ((const int32_t *)from)[with];
+            else
+                ((double *)at)[i] = ((const float *)from)[with];
+        }
     }
 }
 

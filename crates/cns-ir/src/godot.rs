@@ -5,7 +5,7 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use cns_bytecode::{Native, Ty};
-use cns_godot::{Classes, Text, Value};
+use cns_godot::{Classes, Group, Text, Value};
 use cns_sema::hir::{
     self, Asked, Binding, ClassId, Expr, ExprKind, FuncId, InEditor, LocalId, Mode, Type,
 };
@@ -43,8 +43,8 @@ pub enum Form {
     Float,
     Bool,
     Text(Text),
-    /// With this many numbers.
-    Vector(usize),
+    /// Several numbers, which have 32 bits there.
+    Group(&'static Group),
     Object(ClassId),
     /// An Option of an object, which is so many slots after the start.
     Maybe(ClassId, usize),
@@ -88,7 +88,7 @@ impl Form {
     /// How many slots it has, and where.
     fn slots(self) -> Range<usize> {
         match self {
-            Form::Vector(size) => 0..size,
+            Form::Group(group) => 0..group.count,
             Form::Maybe(_, at) => 0..at + 1,
             _ => 0..1,
         }
@@ -115,7 +115,7 @@ impl Layouts<'_> {
             Value::Float => Form::Float,
             Value::Bool => Form::Bool,
             Value::Text(text) => Form::Text(text),
-            Value::Vector(size) => Form::Vector(size),
+            Value::Group(group) => Form::Group(group),
             Value::Object(class) => self.object(class, ty),
             Value::Other(_) => unreachable!("the checker refuses these"),
         }

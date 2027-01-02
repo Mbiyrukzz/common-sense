@@ -157,9 +157,8 @@ typedef struct {
         CNS_FIELD_FLOAT32,
         CNS_FIELD_BOOL,
         CNS_FIELD_TEXT,
-        CNS_FIELD_VECTOR2,
-        CNS_FIELD_VECTOR3,
-        CNS_FIELD_VECTOR4,
+        /* Such as a vector or a colour. */
+        CNS_FIELD_GROUP,
         CNS_FIELD_CHOICE,
         /* Of these, several can be together. */
         CNS_FIELD_SET
@@ -170,6 +169,11 @@ typedef struct {
     int64_t low, high;
     /* The names that one can choose, with a `,` between them. If they do not count from 0, each has a `:` and its number. */
     const char *names;
+    /* Numbers that belong together, see `Group` in `cns-godot`. */
+    struct {
+        uint8_t type, count;
+        bool is_whole, is_turned;
+    } group;
 } cns_in_editor;
 
 typedef struct cns_script_kind {

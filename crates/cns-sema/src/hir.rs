@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use std::rc::Rc;
 
 pub use cns_bytecode::{Native, Whole, whole};
-pub use cns_godot::{ClassId, KindId};
+pub use cns_godot::{ClassId, Group, KindId};
 use cns_syntax::Span;
 pub use cns_syntax::ast::{BinOp, Decimal, Mode, UnOp};
 
@@ -198,8 +198,8 @@ pub enum InEditor {
     Float32,
     Bool,
     Text,
-    /// With this many numbers.
-    Vector(usize),
+    /// Several numbers, such as a vector or a colour.
+    Group(&'static Group),
     /// A variant of an enum without values, by these names.
     Choice(Vec<String>),
     /// A whole number that Godot has names for.

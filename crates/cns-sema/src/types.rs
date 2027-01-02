@@ -129,7 +129,7 @@ const MAX_GENERICS: usize = 10_000;
 
 pub struct Types<'a> {
     /// The declared structs, enums and traits, by module and name.
-    ids: HashMap<(usize, &'a str), Type>,
+    pub(crate) ids: HashMap<(usize, &'a str), Type>,
     homes: HashMap<Type, Home>,
     /// For each module, what it calls the modules it imports.
     imports: Vec<HashMap<&'a str, usize>>,

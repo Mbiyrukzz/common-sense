@@ -8,7 +8,7 @@ use std::fmt::Write;
 use std::path::Path;
 use std::process::{Command, Output};
 
-use cns_godot::{Class, Classes, Function, OBJECT, Param, Usual, Value};
+use cns_godot::{Class, Classes, Function, GROUPS, OBJECT, Param, Usual, Value};
 
 /// How many calls are in one function of the program.
 const TOGETHER: usize = 50;
@@ -40,7 +40,7 @@ fn any(value: Value) -> Option<String> {
         Value::Float => "0.5".to_string(),
         Value::Bool => "true".to_string(),
         Value::Text(_) => "\"${1}\"".to_string(),
-        Value::Vector(size) => format!("any_vector{size}()"),
+        Value::Group(group) => format!("any_{}()", group.name.to_lowercase()),
         Value::Object(class) if is_known(classes.get(class)) => {
             format!("any_{}()", with_name(class))
         }
@@ -111,8 +111,13 @@ fn each_function_that_can_be_called_compiles() {
         );
     };
     value("rid", "godot.RID");
-    for size in 2..=4 {
-        value(&format!("vector{size}"), &format!("Vector{size}"));
+    for group in &GROUPS {
+        let is_vector = group.name.starts_with("Vector") && !group.is_whole;
+        let module = if is_vector { "" } else { "godot." };
+        value(
+            &group.name.to_lowercase(),
+            &format!("{module}{}", group.name),
+        );
     }
     for id in (0..classes.count()).filter(|&id| is_known(classes.get(id)) && with_name(id) == id) {
         value(&id.to_string(), &format!("godot.{}", classes.get(id).name));
@@ -183,5 +188,5 @@ fn each_function_that_can_be_called_compiles() {
     run(cc.args(files).current_dir(dir.join("made")));
 
     // The language reference and the list of steps in `docs` have these numbers.
-    assert_eq!((possible, all), (12_851, 15_227));
+    assert_eq!((possible, all), (13_791, 15_227));
 }

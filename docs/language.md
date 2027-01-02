@@ -3389,7 +3389,7 @@ Godot's editor has it in its list of nodes, next to all others. The example is i
 - **`new` says what the node is.** Here, it is a CharacterBody3D, which can walk and bumps into things. Godot calls `new` when it makes the node. This is not in the world yet then, and has nothing below it. For what needs that, there is `ready`.
 - **Godot calls functions by their names.** These are the ones in its [documentation](https://docs.godotengine.org/en/4.8/classes/class_node.html), without the `_` in front of them: `ready`, `process`, `physics_process`, `input`, `enter_tree`, `exit_tree` and many others. The types have to be right, and the
   parameters can have any names. An error shows how a function should be. It is also an error if a name is only nearly right, and nobody else calls the function.
-- **Fields that are not `private` are in the editor.** There, each player can have another `speed`. `new` says what it usually is. This works for numbers, Bool, String, vectors, enums without values, and [what Godot has names for](#names-for-numbers). Fields with other types are only for the program. Scripts in Godot's own language can
+- **Fields that are not `private` are in the editor.** There, each player can have another `speed`. `new` says what it usually is. This works for numbers, Bool, String, vectors, [colours and the like](#colours-areas-and-places), enums without values, and [what Godot has names for](#names-for-numbers). Fields with other types are only for the program. Scripts in Godot's own language can
   read and change a field too, as in `$Player.speed = 8`. A number that does not fit is an error, and then nothing changes.
 - **Each script needs a name of its own,** even if it is in another file or package, as Godot has all of them in one place. Godot has names too, such as `Tree`, which is a list in a window. In the same way, no field can be called `position` if the node has a place.
 
@@ -3423,8 +3423,8 @@ fn ready(self) {
 - **What usually has the same value can be left out,** such as the last two parameters of `look_at`.
 - **A node is there until somebody removes it,** mostly with `queue_free()`. No variable keeps it. A call to one that is gone stops with R0041. Most of what is no node, such as a picture or a sound, is there as long as somebody has it.
 - **`a == b` is true if both are the same object.**
-- **Vectors have 32 bits for each number in Godot,** and 64 here. So some numbers are a little different when they come back: 0.1 becomes 0.10000000149011612.
-- **Some functions are still missing.** Numbers, Bool, String, vectors, objects and RIDs can go to Godot and back. With these, about 12,900 of the 15,200 functions for programs can be called. The others, for example those with a colour or an array, are the error E0369.
+- **Vectors and colours have 32 bits for each number in Godot,** and 64 here. So some numbers are a little different when they come back: 0.1 becomes 0.10000000149011612.
+- **Some functions are still missing.** Numbers, Bool, String, vectors, objects, RIDs, and [colours and the like](#colours-areas-and-places) can go to Godot and back. With these, about 13,800 of the 15,200 functions for programs can be called. The others, for example those with an array, are the error E0369.
 
 ### Names for numbers
 
@@ -3456,6 +3456,44 @@ match godot.ResourceSaver.save(world, "user://world.tscn") {
 - They have `==`, and can be a constant, the key of a Map, or in a [`Plain` struct](#plain-structs).
 
 **A `godot.RID`** stands for something inside of Godot, such as a picture on the graphics card. A program gets it from one function, as in `mesh.get_rid()`, and gives it to others, mostly of `godot.RenderingServer`. It has `==`, and `is_valid()` says whether it stands for something.
+
+### Colours, areas and places
+
+Some numbers belong together, and have a struct in `godot`, with the fields from its documentation:
+
+```
+let lamp = godot.OmniLight3D.new()
+lamp.set_color(godot.Color.new(1.0, 0.8, 0.5))
+
+let place = self.node.get_global_transform()
+let ahead = place.at(Vector3.new(0.0, 0.0, -2.0))   // two steps in front of it
+```
+
+| | Fields |
+|---|---|
+| `godot.Color` | `r`, `g`, `b` and `a`, mostly from 0.0 to 1.0. With an `a` of 0.0, nothing of it can be seen |
+| `godot.Vector2i` `godot.Vector3i` `godot.Vector4i` | as in a vector, but whole, for example for the tiles of a map |
+| `godot.Rect2` `godot.Rect2i` | `position` and `size`, in two dimensions |
+| `godot.AABB` | the same in three |
+| `godot.Plane` | `normal` and `d` |
+| `godot.Quaternion` | `x`, `y`, `z` and `w`: how something is turned |
+| `godot.Basis` | `x`, `y` and `z`, three times a Vector3: where a step to the right, up and back leads to |
+| `godot.Transform3D` | `basis` and `origin`: how something is turned, and where it is |
+| `godot.Transform2D` | `x`, `y` and `origin`, which is the same in two dimensions |
+| `godot.Projection` | `x`, `y`, `z` and `w`, four times a Vector4: how a camera sees the world |
+
+Each has a `new` that takes all fields in this order. Only that of a Color leaves out `a`, which is 1.0. For the rest, there is mostly a function of Godot. These are in cns-lang, as programs need them most:
+
+| | Gives |
+|---|---|
+| `place.at(point)` | where a point leads to, for a Basis and both Transforms. In Godot's own language, this is `place * point` |
+| `inner.then(outer)` | both, one after the other. In Godot, this is `outer * inner` |
+| `place.inverse()` | the way back. In Godot, this is `affine_inverse()`. If all is pressed flat, there is none, and its numbers are infinite or NaN |
+| `identity()` | for these three and a Quaternion, what changes nothing: `godot.Basis.identity()` |
+| `colour.lerp(to, weight)` | what is between two colours, as for [vectors](#vectors) |
+
+- They are [`Plain`](#plain-structs), have `==`, a text form and a form in JSON, and can be in the editor. Those with whole numbers can also be the key of a Map.
+- **A whole number that does not fit into 32 bits stops the call** with R0001.
 
 ### Errors in a game
 

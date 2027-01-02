@@ -4,3 +4,224 @@
 // A struct with this trait is a new kind of node. It has no function that it must have, but the compiler looks for `new`, which
 // says what the node is, and for those that Godot calls, such as `process`.
 pub trait Script {}
+
+// What Godot has as groups of numbers. `GROUPS` in `cns-godot` says how they look there, and their fields have to be in the same
+// order. Most of what Godot can do with them is not here: only what programs calculate with them in each picture.
+
+// From 0.0 to 1.0, where an `a` of 0.0 cannot be seen. Lights can have more than 1.0.
+pub struct Color: Plain + ToJson + FromJson {
+    r: Float
+    g: Float
+    b: Float
+    a: Float
+
+    // One that hides what is behind it.
+    pub fn new(r: Float, g: Float, b: Float) -> Color { return Color { r: r, g: g, b: b, a: 1.0 } }
+
+    // At the end, it is exactly `to`, as for vectors.
+    pub fn lerp(self, to: Color, weight: Float) -> Color {
+        if weight == 1.0 { return to }
+        return Color {
+            r: self.r + (to.r - self.r) * weight,
+            g: self.g + (to.g - self.g) * weight,
+            b: self.b + (to.b - self.b) * weight,
+            a: self.a + (to.a - self.a) * weight,
+        }
+    }
+
+    pub fn to_string(self) -> String { return "(${self.r}, ${self.g}, ${self.b}, ${self.a})" }
+}
+
+// Places that have whole numbers, such as those of a map with tiles.
+pub struct Vector2i: Plain + ToJson + FromJson {
+    x: Int
+    y: Int
+
+    pub fn new(x: Int, y: Int) -> Vector2i { return Vector2i { x: x, y: y } }
+
+    pub fn to_string(self) -> String { return "(${self.x}, ${self.y})" }
+}
+
+pub struct Vector3i: Plain + ToJson + FromJson {
+    x: Int
+    y: Int
+    z: Int
+
+    pub fn new(x: Int, y: Int, z: Int) -> Vector3i { return Vector3i { x: x, y: y, z: z } }
+
+    pub fn to_string(self) -> String { return "(${self.x}, ${self.y}, ${self.z})" }
+}
+
+pub struct Vector4i: Plain + ToJson + FromJson {
+    x: Int
+    y: Int
+    z: Int
+    w: Int
+
+    pub fn new(x: Int, y: Int, z: Int, w: Int) -> Vector4i { return Vector4i { x: x, y: y, z: z, w: w } }
+
+    pub fn to_string(self) -> String { return "(${self.x}, ${self.y}, ${self.z}, ${self.w})" }
+}
+
+// Areas, and a box around something.
+pub struct Rect2: Plain + ToJson + FromJson {
+    position: Vector2
+    size: Vector2
+
+    pub fn new(position: Vector2, size: Vector2) -> Rect2 { return Rect2 { position: position, size: size } }
+
+    pub fn to_string(self) -> String { return "(${self.position}, ${self.size})" }
+}
+
+pub struct Rect2i: Plain + ToJson + FromJson {
+    position: Vector2i
+    size: Vector2i
+
+    pub fn new(position: Vector2i, size: Vector2i) -> Rect2i { return Rect2i { position: position, size: size } }
+
+    pub fn to_string(self) -> String { return "(${self.position}, ${self.size})" }
+}
+
+pub struct AABB: Plain + ToJson + FromJson {
+    position: Vector3
+    size: Vector3
+
+    pub fn new(position: Vector3, size: Vector3) -> AABB { return AABB { position: position, size: size } }
+
+    pub fn to_string(self) -> String { return "(${self.position}, ${self.size})" }
+}
+
+// All points whose `dot` with `normal` is `d`.
+pub struct Plane: Plain + ToJson + FromJson {
+    normal: Vector3
+    d: Float
+
+    pub fn new(normal: Vector3, d: Float) -> Plane { return Plane { normal: normal, d: d } }
+
+    pub fn to_string(self) -> String { return "(${self.normal}, ${self.d})" }
+}
+
+// How something is turned.
+pub struct Quaternion: Plain + ToJson + FromJson {
+    x: Float
+    y: Float
+    z: Float
+    w: Float
+
+    pub fn new(x: Float, y: Float, z: Float, w: Float) -> Quaternion { return Quaternion { x: x, y: y, z: z, w: w } }
+    pub fn identity() -> Quaternion { return Quaternion { x: 0.0, y: 0.0, z: 0.0, w: 1.0 } }
+
+    pub fn to_string(self) -> String { return "(${self.x}, ${self.y}, ${self.z}, ${self.w})" }
+}
+
+// The next three say where a point goes. `x`, `y` and `z` are what becomes of a step in this direction, and `identity` leaves all as
+// it is. If one of these steps becomes nothing, there is no way back, and the numbers of `inverse` are infinite or NaN.
+
+pub struct Basis: Plain + ToJson + FromJson {
+    x: Vector3
+    y: Vector3
+    z: Vector3
+
+    pub fn new(x: Vector3, y: Vector3, z: Vector3) -> Basis { return Basis { x: x, y: y, z: z } }
+    pub fn identity() -> Basis {
+        return Basis {
+            x: Vector3 { x: 1.0, y: 0.0, z: 0.0 },
+            y: Vector3 { x: 0.0, y: 1.0, z: 0.0 },
+            z: Vector3 { x: 0.0, y: 0.0, z: 1.0 },
+        }
+    }
+
+    pub fn at(self, point: Vector3) -> Vector3 { return self.x * point.x + self.y * point.y + self.z * point.z }
+
+    // First this one, and then the next one. In Godot, this is `next * self`.
+    pub fn then(self, next: Basis) -> Basis {
+        return Basis { x: next.at(self.x), y: next.at(self.y), z: next.at(self.z) }
+    }
+
+    pub fn inverse(self) -> Basis {
+        let a = self.y.cross(self.z)
+        let b = self.z.cross(self.x)
+        let c = self.x.cross(self.y)
+        let size = self.x.dot(a)
+        return Basis {
+            x: Vector3 { x: a.x, y: b.x, z: c.x } / size,
+            y: Vector3 { x: a.y, y: b.y, z: c.y } / size,
+            z: Vector3 { x: a.z, y: b.z, z: c.z } / size,
+        }
+    }
+
+    pub fn to_string(self) -> String { return "(${self.x}, ${self.y}, ${self.z})" }
+}
+
+pub struct Transform2D: Plain + ToJson + FromJson {
+    x: Vector2
+    y: Vector2
+    origin: Vector2
+
+    pub fn new(x: Vector2, y: Vector2, origin: Vector2) -> Transform2D {
+        return Transform2D { x: x, y: y, origin: origin }
+    }
+    pub fn identity() -> Transform2D {
+        return Transform2D {
+            x: Vector2 { x: 1.0, y: 0.0 },
+            y: Vector2 { x: 0.0, y: 1.0 },
+            origin: Vector2 { x: 0.0, y: 0.0 },
+        }
+    }
+
+    pub fn at(self, point: Vector2) -> Vector2 { return self.x * point.x + self.y * point.y + self.origin }
+
+    pub fn then(self, next: Transform2D) -> Transform2D {
+        return Transform2D {
+            x: next.x * self.x.x + next.y * self.x.y,
+            y: next.x * self.y.x + next.y * self.y.y,
+            origin: next.at(self.origin),
+        }
+    }
+
+    pub fn inverse(self) -> Transform2D {
+        let size = self.x.cross(self.y)
+        let x = Vector2 { x: self.y.y, y: -self.x.y } / size
+        let y = Vector2 { x: -self.y.x, y: self.x.x } / size
+        return Transform2D { x: x, y: y, origin: -(x * self.origin.x + y * self.origin.y) }
+    }
+
+    pub fn to_string(self) -> String { return "(${self.x}, ${self.y}, ${self.origin})" }
+}
+
+pub struct Transform3D: Plain + ToJson + FromJson {
+    basis: Basis
+    origin: Vector3
+
+    pub fn new(basis: Basis, origin: Vector3) -> Transform3D { return Transform3D { basis: basis, origin: origin } }
+    pub fn identity() -> Transform3D {
+        return Transform3D { basis: Basis.identity(), origin: Vector3 { x: 0.0, y: 0.0, z: 0.0 } }
+    }
+
+    pub fn at(self, point: Vector3) -> Vector3 { return self.basis.at(point) + self.origin }
+
+    pub fn then(self, next: Transform3D) -> Transform3D {
+        return Transform3D { basis: self.basis.then(next.basis), origin: next.at(self.origin) }
+    }
+
+    pub fn inverse(self) -> Transform3D {
+        let back = self.basis.inverse()
+        return Transform3D { basis: back, origin: -back.at(self.origin) }
+    }
+
+    pub fn to_string(self) -> String { return "(${self.basis}, ${self.origin})" }
+}
+
+// How a camera sees the world.
+pub struct Projection: Plain + ToJson + FromJson {
+    x: Vector4
+    y: Vector4
+    z: Vector4
+    w: Vector4
+
+    pub fn new(x: Vector4, y: Vector4, z: Vector4, w: Vector4) -> Projection {
+        return Projection { x: x, y: y, z: z, w: w }
+    }
+
+    pub fn to_string(self) -> String { return "(${self.x}, ${self.y}, ${self.z}, ${self.w})" }
+}

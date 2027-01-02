@@ -218,7 +218,7 @@ const WRONG_CALLS: &[(&str, &str, &str)] = &[
     (
         "self.node.get_children()",
         "[E0369] Error: `godot.Node3D.get_children` cannot be used yet",
-        "numbers, Bool, String, vectors, objects and RID work so far",
+        "numbers, Bool, String, vectors, objects, RID and structs such as Color work so far",
     ),
     (
         "self.node.get_tree().quit()",
@@ -409,6 +409,31 @@ const WRONG_CALLS: &[(&str, &str, &str)] = &[
         "match godot.Key.from(1) { godot.KEY_A => print(1), godot.Key.KEY_A => print(3), _ => print(2) }",
         "[E0311] Error: `godot.Key` has no `KEY_A`",
         "write `godot.KEY_A`",
+    ),
+    (
+        "let paint = godot.StandardMaterial3D.new()\n        paint.set_albedo(Vector4.new(1.0, 1.0, 1.0, 1.0))",
+        "[E0310] Error: expected godot.Color, found Vector4",
+        "it is `set_albedo(albedo: godot.Color)`",
+    ),
+    (
+        "self.node.set_position(godot.Vector3i.new(1, 2, 3))",
+        "[E0310] Error: expected Vector3, found godot.Vector3i",
+        "it is `set_position(position: Vector3)`",
+    ),
+    (
+        "self.node.set_transform(self.node.get_basis())",
+        "[E0310] Error: expected godot.Transform3D, found godot.Basis",
+        "it is `set_transform(local: godot.Transform3D)`",
+    ),
+    (
+        "let tile = godot.Vector2i.new(1.0, 2)",
+        "[E0310] Error: expected Int, found Float",
+        "",
+    ),
+    (
+        "let paint = godot.Colour.new(1.0, 1.0, 1.0)",
+        "[E0311] Error: module `godot` has no `Colour`",
+        "did you mean `godot.Color`?",
     ),
     (
         "sleep(Duration.seconds(1))",

@@ -6,8 +6,8 @@
 use std::collections::HashSet;
 use std::fmt::Write;
 
-use cns_bytecode::Ty;
-use cns_godot::{Classes, Function, Text};
+use cns_bytecode::{Ty, Whole};
+use cns_godot::{Classes, Function, Group, Text};
 use cns_sema::hir::{Asked, ClassId, FuncId, InEditor, LocalId};
 use cns_syntax::Span;
 
@@ -28,6 +28,14 @@ fn text_type(text: Text) -> &'static str {
 
 fn class_name(class: ClassId) -> &'static str {
     Classes::all().get(class).name
+}
+
+/// What C calls each number of a group in Godot.
+fn number_type(group: &Group) -> &'static str {
+    match group.is_whole {
+        true => "int32_t",
+        false => "float",
+    }
 }
 
 impl File<'_> {
@@ -56,7 +64,7 @@ impl Emitter<'_, '_> {
         self.others = self.others.max(STACK_FOR_GODOT);
         line!(self.out, "    {{");
         match asked.asked {
-            Asked::Call(class, func) => self.ask(class, func, asked),
+            Asked::Call(class, func) => self.ask(class, func, asked, span),
             Asked::New(class) => {
                 let held = self.held_object(class);
                 let class = self.file.known_text(class_name(class), Text::Name);
@@ -72,7 +80,7 @@ impl Emitter<'_, '_> {
         line!(self.out, "    }}");
     }
 
-    fn ask(&mut self, class: ClassId, func: &Function, asked: &ToGodot) {
+    fn ask(&mut self, class: ClassId, func: &Function, asked: &ToGodot, span: Span) {
         let from = Classes::all().function(class, func.name);
         let (from, _) = from.expect("the checker has found it");
         let (from, name) = (quoted(class_name(from)), quoted(func.name));
@@ -92,9 +100,18 @@ impl Emitter<'_, '_> {
         };
         line!(self.out, "    void *o = {object};");
         for (i, arg) in asked.args.iter().enumerate() {
-            if let Given::Slots(first, form @ (Form::Object(_) | Form::Maybe(..))) = *arg {
-                let object = self.object(first, form);
-                line!(self.out, "    void *x{i} = {object};");
+            match *arg {
+                Given::Slots(first, form @ (Form::Object(_) | Form::Maybe(..))) => {
+                    let object = self.object(first, form);
+                    line!(self.out, "    void *x{i} = {object};");
+                }
+                Given::Slots(first, Form::Group(group)) if group.is_whole => {
+                    for slot in first..first + group.count {
+                        let wrong = format!("v{slot} != (int32_t)v{slot}");
+                        self.stop_if(&wrong, "does_not_fit", Whole::Int32, span);
+                    }
+                }
+                _ => {}
             }
         }
         let mut given = Vec::new();
@@ -110,11 +127,14 @@ impl Emitter<'_, '_> {
                     Form::Whole => line!(self.out, "    int64_t x{i} = v{first};"),
                     Form::Float => line!(self.out, "    double x{i} = v{first};"),
                     Form::Bool => line!(self.out, "    uint8_t x{i} = v{first};"),
-                    Form::Vector(size) => {
-                        let parts = (*first..first + size).map(|slot| format!("(float)v{slot}"));
-                        let parts: Vec<String> = parts.collect();
+                    Form::Group(group) => {
+                        let (c, count) = (number_type(group), group.count);
+                        let mut parts = vec![String::new(); count];
+                        for at in 0..count {
+                            parts[group.place(at)] = format!("({c})v{}", first + at);
+                        }
                         let parts = parts.join(", ");
-                        line!(self.out, "    float x{i}[{size}] = {{{parts}}};");
+                        line!(self.out, "    {c} x{i}[{count}] = {{{parts}}};");
                     }
                     Form::Text(text) => {
                         let text = text_type(text);
@@ -143,7 +163,9 @@ impl Emitter<'_, '_> {
                     Form::Whole => "int64_t r = 0".to_string(),
                     Form::Float => "double r = 0".to_string(),
                     Form::Bool => "uint8_t r = 0".to_string(),
-                    Form::Vector(size) => format!("float r[{size}] = {{0}}"),
+                    Form::Group(group) => {
+                        format!("{} r[{}] = {{0}}", number_type(group), group.count)
+                    }
                     Form::Text(_) => "void *r = 0".to_string(),
                     Form::Object(class) | Form::Maybe(class, _) => {
                         format!("{}void *r = 0", self.held_object(class))
@@ -190,9 +212,9 @@ impl Emitter<'_, '_> {
         match form {
             Form::Whole | Form::Float => self.set(to, "r"),
             Form::Bool => self.set(to, "r != 0"),
-            Form::Vector(size) => {
-                for i in 0..size {
-                    self.set(to + i, &format!("r[{i}]"));
+            Form::Group(group) => {
+                for at in 0..group.count {
+                    self.set(to + at, &format!("r[{}]", group.place(at)));
                 }
             }
             Form::Text(text) => {
@@ -361,11 +383,21 @@ impl File<'_> {
             line!(out, "\nstatic const cns_in_editor cns_fields_of{n}[] = {{");
             for field in &script.fields {
                 let (form, low, high, names) = in_editor(&field.form);
+                let group = match field.form {
+                    InEditor::Group(group) => {
+                        let (number, count) = (group.number, group.count);
+                        format!(
+                            "{{{number}, {count}, {}, {}}}",
+                            group.is_whole, group.is_turned
+                        )
+                    }
+                    _ => "{0}".to_string(),
+                };
                 let (name, names) = (quoted(&field.name), quoted(&names));
                 let at = field.first;
                 line!(
                     out,
-                    "    {{{name}, CNS_FIELD_{form}, offsetof(cns_script{n}, f{at}), {}, {}, {names}}},",
+                    "    {{{name}, CNS_FIELD_{form}, offsetof(cns_script{n}, f{at}), {}, {}, {names}, {group}}},",
                     c_int(low),
                     c_int(high)
                 );
@@ -474,10 +506,11 @@ impl File<'_> {
             Form::Whole => line!(out, "    {to} = *(const int64_t *){given};"),
             Form::Float => line!(out, "    {to} = *(const double *){given};"),
             Form::Bool => line!(out, "    {to} = *(const uint8_t *){given} != 0;"),
-            Form::Vector(size) => {
-                for i in 0..size {
-                    let to = first + i;
-                    line!(out, "    all->v{to} = ((const float *){given})[{i}];");
+            Form::Group(group) => {
+                let c = number_type(group);
+                for at in 0..group.count {
+                    let (to, from) = (first + at, group.place(at));
+                    line!(out, "    all->v{to} = ((const {c} *){given})[{from}];");
                 }
             }
             Form::Text(text) => {
@@ -508,9 +541,12 @@ impl File<'_> {
             Form::Whole => line!(out, "    *(int64_t *)result = {first};"),
             Form::Float => line!(out, "    *(double *)result = {first};"),
             Form::Bool => line!(out, "    *(uint8_t *)result = {first};"),
-            Form::Vector(size) => {
-                for i in 0..size {
-                    line!(out, "    ((float *)result)[{i}] = (float){};", from(i));
+            // No function of a node gives whole ones, so nobody has to look whether they fit.
+            Form::Group(group) => {
+                let c = number_type(group);
+                for at in 0..group.count {
+                    let to = group.place(at);
+                    line!(out, "    (({c} *)result)[{to}] = ({c}){};", from(at));
                 }
             }
             Form::Text(text) => {
@@ -550,7 +586,7 @@ fn in_editor(form: &InEditor) -> (String, i64, i64, String) {
         InEditor::Float32 => plain("FLOAT32"),
         InEditor::Bool => plain("BOOL"),
         InEditor::Text => plain("TEXT"),
-        InEditor::Vector(size) => plain(&format!("VECTOR{size}")),
+        InEditor::Group(_) => plain("GROUP"),
         InEditor::Choice(names) => {
             let last = names.len() as i64 - 1;
             ("CHOICE".to_string(), 0, last, names.join(","))

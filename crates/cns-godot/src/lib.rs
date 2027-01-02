@@ -33,6 +33,88 @@ pub const NODE: &str = "Node";
 /// A kind of numbers that have names, by its position.
 pub type KindId = usize;
 
+/// Numbers that belong together, such as a vector or a colour. Here, it is a struct with the same fields: `std/vectors` in `cns-syntax`
+/// has the vectors with Floats, and `std/godot.cns` has all others.
+#[derive(Debug, PartialEq, Eq, Hash)]
+pub struct Group {
+    pub name: &'static str,
+    /// What Godot has for this type in `Variant.Type`.
+    pub number: u8,
+    /// How many numbers it has. In Godot, all of them have 32 bits.
+    pub count: usize,
+    /// Whether they are whole.
+    pub is_whole: bool,
+    /// Whether the first nine are three vectors that are the columns of a table. Godot keeps its rows.
+    pub is_turned: bool,
+}
+
+/// All of them.
+pub static GROUPS: [Group; 16] = [
+    Group::new("Vector2", 5, 2),
+    Group::new("Vector3", 9, 3),
+    Group::new("Vector4", 12, 4),
+    Group::new("Vector2i", 6, 2).whole(),
+    Group::new("Vector3i", 10, 3).whole(),
+    Group::new("Vector4i", 13, 4).whole(),
+    Group::new("Rect2", 7, 4),
+    Group::new("Rect2i", 8, 4).whole(),
+    Group::new("AABB", 16, 6),
+    Group::new("Plane", 14, 4),
+    Group::new("Quaternion", 15, 4),
+    Group::new("Basis", 17, 9).turned(),
+    Group::new("Transform2D", 11, 6),
+    Group::new("Transform3D", 18, 12).turned(),
+    Group::new("Projection", 19, 16),
+    Group::new("Color", 20, 4),
+];
+
+impl Group {
+    const fn new(name: &'static str, number: u8, count: usize) -> Group {
+        Group {
+            name,
+            number,
+            count,
+            is_whole: false,
+            is_turned: false,
+        }
+    }
+
+    const fn whole(mut self) -> Group {
+        self.is_whole = true;
+        self
+    }
+
+    const fn turned(mut self) -> Group {
+        self.is_turned = true;
+        self
+    }
+
+    /// The one with this name.
+    pub fn named(name: &str) -> Option<&'static Group> {
+        GROUPS.iter().find(|group| group.name == name)
+    }
+
+    /// The place in Godot for the number that is at this place here.
+    pub fn place(&self, at: usize) -> usize {
+        match self.is_turned && at < 9 {
+            true => at % 3 * 3 + at / 3,
+            false => at,
+        }
+    }
+
+    /// The numbers in a text such as `Color(1, 1, 1, 1)`, in the order of the fields here.
+    fn read(&self, text: &str) -> Option<Vec<f64>> {
+        let inside = text.strip_prefix(self.name)?;
+        let inside = inside.strip_prefix('(')?.strip_suffix(')')?;
+        let all = inside.split(',').map(|part| part.trim().parse().ok());
+        let all: Vec<f64> = all.collect::<Option<_>>()?;
+        let there = (0..self.count).map(|at| all.get(self.place(at)).copied());
+        there
+            .collect::<Option<_>>()
+            .filter(|_| all.len() == self.count)
+    }
+}
+
 /// How a type ends if the object has to be there.
 const NEEDED: &str = ":required";
 
@@ -121,8 +203,7 @@ pub enum Value {
     Float,
     Bool,
     Text(Text),
-    /// A vector with this many numbers.
-    Vector(usize),
+    Group(&'static Group),
     Object(ClassId),
     /// A whole number that can have a name.
     Named(KindId),
@@ -143,14 +224,14 @@ pub enum Text {
 }
 
 /// What a parameter is if nobody says it.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Usual {
     Whole(i64),
     Float(f64),
     Bool(bool),
     Text(&'static str),
-    /// The numbers that are left are 0.
-    Vector([f64; 4]),
+    /// The numbers of a group, in the order of its fields.
+    Group(Vec<f64>),
     /// No object.
     Nothing,
     /// A value of a type that `cns` does not have yet.
@@ -356,13 +437,13 @@ impl Classes {
             "String" => Value::Text(Text::String),
             "StringName" => Value::Text(Text::Name),
             "NodePath" => Value::Text(Text::Path),
-            "Vector2" => Value::Vector(2),
-            "Vector3" => Value::Vector(3),
-            "Vector4" => Value::Vector(4),
             "RID" => Value::Rid,
             // This can be anything.
             OBJECT => Value::Other(OBJECT),
-            _ => self.named(name).map_or(Value::Other(name), Value::Object),
+            _ => match Group::named(name) {
+                Some(group) => Value::Group(group),
+                None => self.named(name).map_or(Value::Other(name), Value::Object),
+            },
         }
     }
 }
@@ -414,16 +495,7 @@ impl Usual {
             Value::Bool => text.parse().ok().map(Usual::Bool),
             // Such as `"a"`, `&"a"` or `NodePath("a")`. None of them has a quote in it.
             Value::Text(_) => text.split('"').nth(1).map(Usual::Text),
-            Value::Vector(_) => {
-                let inside = text.split(['(', ')']).nth(1).unwrap_or_default();
-                let mut all = [0.0; 4];
-                let parts = inside.split(',').map(|part| part.trim().parse());
-                let read = all.iter_mut().zip(parts).try_for_each(|(to, part)| {
-                    *to = part?;
-                    Ok::<_, std::num::ParseFloatError>(())
-                });
-                read.ok().map(|()| Usual::Vector(all))
-            }
+            Value::Group(group) => group.read(text).map(Usual::Group),
             // None of them is an empty one.
             Value::Object(_) | Value::Rid => {
                 ["null", "RID()"].contains(&text).then_some(Usual::Nothing)
@@ -440,6 +512,10 @@ mod tests {
 
     fn named(name: &str) -> ClassId {
         Classes::all().named(name).expect("Godot has this class")
+    }
+
+    fn group(name: &str) -> Value {
+        Value::Group(Group::named(name).expect("Godot has this type"))
     }
 
     #[test]
@@ -473,7 +549,7 @@ mod tests {
         assert_eq!(all.get(from).name, "Node3D");
         assert_eq!((func.hash, func.gives), (3460891852, None));
         assert_eq!(func.params[0].name, "position");
-        assert_eq!(func.params[0].value, Value::Vector(3));
+        assert_eq!(func.params[0].value, group("Vector3"));
         assert!(all.function(node, "set_position").is_none());
 
         let (_, func) = all
@@ -539,6 +615,25 @@ mod tests {
     }
 
     #[test]
+    fn groups_have_the_numbers_that_godot_has_for_their_types() {
+        let all = Classes::all();
+        let kind = all.kind(all.kind_named("Variant", "Type").unwrap());
+        for group in &GROUPS {
+            let name = format!("TYPE_{}", group.name.to_uppercase());
+            let number = kind.names.iter().find(|(known, _)| *known == name);
+            assert_eq!(
+                number.map(|(_, number)| *number),
+                Some(group.number.into()),
+                "{name}"
+            );
+            // Each place is there once.
+            let mut places: Vec<usize> = (0..group.count).map(|at| group.place(at)).collect();
+            places.sort();
+            assert_eq!(places, (0..group.count).collect::<Vec<_>>());
+        }
+    }
+
+    #[test]
     fn what_a_call_leaves_out_is_read_by_its_type() {
         let read = |value, text| Usual::read(value, text);
         let text = Value::Text(Text::Name);
@@ -546,12 +641,14 @@ mod tests {
         assert_eq!(read(Value::Bool, "true"), Usual::Bool(true));
         assert_eq!(read(text, "&\"Master\""), Usual::Text("Master"));
         assert_eq!(read(text, "NodePath(\"\")"), Usual::Text(""));
-        let up = Usual::Vector([0.0, 1.0, 0.0, 0.0]);
-        assert_eq!(read(Value::Vector(3), "Vector3(0, 1, 0)"), up);
+        let up = Usual::Group(vec![0.0, 1.0, 0.0]);
+        assert_eq!(read(group("Vector3"), "Vector3(0, 1, 0)"), up);
+        assert_eq!(read(group("Vector3"), "Vector3(0, 1)"), Usual::Other);
+        // Godot writes down the rows of a table, and the fields here are its columns.
+        let rows = "Basis(1, 2, 3, 4, 5, 6, 7, 8, 9)";
+        let columns = [1.0, 4.0, 7.0, 2.0, 5.0, 8.0, 3.0, 6.0, 9.0];
+        assert_eq!(read(group("Basis"), rows), Usual::Group(columns.to_vec()));
         assert_eq!(read(Value::Object(0), "null"), Usual::Nothing);
-        assert_eq!(
-            read(Value::Other("Color"), "Color(1, 1, 1, 1)"),
-            Usual::Other
-        );
+        assert_eq!(read(Value::Other("Array"), "[]"), Usual::Other);
     }
 }

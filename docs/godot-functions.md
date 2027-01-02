@@ -78,7 +78,7 @@ An Array with a type and all of Godot's packed arrays are a List here:
 | `PackedColorArray` | `List<godot.Color>` |
 | `PackedByteArray` | `Bytes` |
 
-Each call copies all of it. So a program that builds a landscape out of 100,000 points should do that once, and not for each picture. A number that does not fit into 32 bits stops the call with R0004, as elsewhere.
+Each call copies all of it. So a program that builds a landscape out of 100,000 points should do that once, and not for each picture. A number that does not fit into 32 bits stops the call with R0001, as elsewhere.
 
 ## What can be anything
 
@@ -131,7 +131,7 @@ A script can also have signals of its own, which others connect to in the editor
 Each is finished with its tests and its part in the language reference before the next one starts.
 
 1. **Names for numbers, and RID.** *Done.* They are in the [language reference](language.md#names-for-numbers).
-2. **Colours, areas and places.**
+2. **Colours, areas and places.** *Done,* also in the [language reference](language.md#colours-areas-and-places).
 3. **Lists.**
 4. **What can be anything.**
 5. **Signals.**

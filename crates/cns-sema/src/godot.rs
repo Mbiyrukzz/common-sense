@@ -2,9 +2,9 @@
 
 use std::collections::{HashMap, HashSet};
 
-use cns_godot::{Class, Classes, Function, Kind, OBJECT, Param, Usual, Value};
+use cns_godot::{Class, Classes, Function, GROUPS, Group, Kind, OBJECT, Param, Usual, Value};
 use cns_syntax::ast::{self, Ident, Path};
-use cns_syntax::{Diagnostic, GODOT, Program as Source, Span, VECTORS};
+use cns_syntax::{Diagnostic, GODOT, Program as Source, Span};
 
 use crate::check::{Checker, Signature, error};
 use crate::effects::{Use, What};
@@ -23,7 +23,8 @@ const RID: &str = "RID";
 const HAS: &str = "has";
 
 /// What can go to Godot and back.
-const KNOWN: &str = "numbers, Bool, String, vectors, objects and RID work so far";
+const KNOWN: &str =
+    "numbers, Bool, String, vectors, objects, RID and structs such as Color work so far";
 
 /// Whether Godot counts who uses the objects of a class. All others are there until somebody frees them.
 pub fn is_counted(class: ClassId) -> bool {
@@ -253,15 +254,39 @@ impl Types<'_> {
             Value::Float => Type::Float,
             Value::Bool => Type::Bool,
             Value::Text(_) => Type::String,
-            Value::Vector(size) => {
-                let mut all = VECTORS.iter();
-                self.vector_type(all.find(|(_, known)| *known == size)?.0)?
-            }
+            Value::Group(group) => self.group_type(group)?,
             Value::Object(class) => Type::Object(class),
             Value::Named(kind) => Type::Named(kind),
             Value::Rid => Type::Rid,
             Value::Other(_) => return None,
         })
+    }
+
+    /// The struct for numbers that belong together in Godot.
+    fn group_type(&self, group: &Group) -> Option<Type> {
+        let vector = self.vector_type(group.name);
+        vector.or_else(|| self.ids.get(&(self.godot?, group.name)).copied())
+    }
+
+    /// What this struct is for Godot, if it is one of those.
+    fn group(&self, ty: Type) -> Option<&'static Group> {
+        GROUPS
+            .iter()
+            .find(|group| self.group_type(group) == Some(ty))
+    }
+
+    /// A struct of Floats or Ints, and of others like it, with these numbers in its fields.
+    fn filled(&self, ty: Type, numbers: &mut impl Iterator<Item = f64>, span: Span) -> Expr {
+        let kind = match ty {
+            Type::Struct(id) => {
+                let fields = self.structs[id].fields.iter().enumerate();
+                let fields = fields.map(|(i, field)| (i, self.filled(field.ty, numbers, span)));
+                ExprKind::Struct(fields.collect())
+            }
+            Type::Int => ExprKind::Int(numbers.next().unwrap_or_default() as i64),
+            _ => ExprKind::Float(numbers.next().unwrap_or_default()),
+        };
+        Expr { kind, ty, span }
     }
 
     /// The name of that type, or what Godot calls it. An object that can be missing is an Option.
@@ -282,17 +307,20 @@ impl Types<'_> {
     fn types_of(&self, func: &Function, first: Option<&str>) -> String {
         let params = func.params.iter().map(|param| {
             let ty = self.godot_name(param.value, param.is_needed);
-            let usual = param.usual.map_or(String::new(), |usual| match usual {
-                Usual::Whole(value) => match param.value {
-                    Value::Named(kind) => format!(" = {}", written_as(kind, value)),
-                    _ => format!(" = {value}"),
-                },
-                Usual::Float(value) => format!(" = {value:?}"),
-                Usual::Bool(value) => format!(" = {value}"),
-                Usual::Text(text) => format!(" = {text:?}"),
-                Usual::Nothing if param.value != Value::Rid => " = None".to_string(),
-                Usual::Nothing | Usual::Vector(_) | Usual::Other => " = ...".to_string(),
-            });
+            let usual = param
+                .usual
+                .as_ref()
+                .map_or(String::new(), |usual| match usual {
+                    Usual::Whole(value) => match param.value {
+                        Value::Named(kind) => format!(" = {}", written_as(kind, *value)),
+                        _ => format!(" = {value}"),
+                    },
+                    Usual::Float(value) => format!(" = {value:?}"),
+                    Usual::Bool(value) => format!(" = {value}"),
+                    Usual::Text(text) => format!(" = {text:?}"),
+                    Usual::Nothing if param.value != Value::Rid => " = None".to_string(),
+                    Usual::Nothing | Usual::Group(_) | Usual::Other => " = ...".to_string(),
+                });
             format!("{}: {ty}{usual}", param.name)
         });
         let params: Vec<String> = first.map(String::from).into_iter().chain(params).collect();
@@ -322,8 +350,8 @@ impl Types<'_> {
                     InEditor::Choice(names.collect())
                 }
                 Type::Named(kind) => InEditor::Named(kind),
-                ty => match self.vector(ty) {
-                    Some(size) => InEditor::Vector(size),
+                ty => match self.group(ty) {
+                    Some(group) => InEditor::Group(group),
                     None => InEditor::Whole(ty.whole()?),
                 },
             };
@@ -339,8 +367,8 @@ impl Types<'_> {
         }
         let is_there = |value| self.of_godot(value).is_some();
         let mut params = func.params.iter().enumerate();
-        let missing = params.find(|(i, param)| match param.usual {
-            Some(usual) if *i >= given => usual == Usual::Other,
+        let missing = params.find(|(i, param)| match &param.usual {
+            Some(usual) if *i >= given => *usual == Usual::Other,
             _ => !is_there(param.value),
         });
         let one = |value| {
@@ -765,20 +793,20 @@ impl Checker<'_, '_> {
     /// What Godot takes for a parameter that a call leaves out.
     fn usual(&mut self, param: &Param, span: Span) -> Expr {
         let plain = |kind, ty| Expr { kind, ty, span };
-        let float = |value| plain(ExprKind::Float(value), Type::Float);
-        match (param.usual, param.value) {
+        match (&param.usual, param.value) {
             (Some(Usual::Whole(value)), Value::Named(kind)) => {
-                plain(ExprKind::Int(value), Type::Named(kind))
+                plain(ExprKind::Int(*value), Type::Named(kind))
             }
-            (Some(Usual::Whole(value)), _) => plain(ExprKind::Int(value), Type::Int),
+            (Some(Usual::Whole(value)), _) => plain(ExprKind::Int(*value), Type::Int),
             (Some(Usual::Nothing), Value::Rid) => plain(ExprKind::Int(0), Type::Rid),
-            (Some(Usual::Float(value)), _) => float(value),
-            (Some(Usual::Bool(value)), _) => plain(ExprKind::Bool(value), Type::Bool),
+            (Some(Usual::Float(value)), _) => plain(ExprKind::Float(*value), Type::Float),
+            (Some(Usual::Bool(value)), _) => plain(ExprKind::Bool(*value), Type::Bool),
             (Some(Usual::Text(text)), _) => plain(ExprKind::Str(text.to_string()), Type::String),
-            (Some(Usual::Vector(values)), Value::Vector(size)) => {
-                let fields = values.into_iter().take(size).map(float).enumerate();
-                let ty = self.types.of_godot(param.value).unwrap_or(Type::Error);
-                plain(ExprKind::Struct(fields.collect()), ty)
+            (Some(Usual::Group(values)), Value::Group(group)) => {
+                let Some(ty) = self.types.group_type(group) else {
+                    return error(span);
+                };
+                self.types.filled(ty, &mut values.iter().copied(), span)
             }
             (Some(Usual::Nothing), Value::Object(class)) => {
                 let ty = self.types.option(Type::Object(class), span, self.diags);
