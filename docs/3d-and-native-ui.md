@@ -1,6 +1,6 @@
 # 3D games and native UI
 
-*Status: approved on 2026-12-31. [Vectors](language.md#vectors) are there, and games with [Godot](language.md#games-with-godot), which can call many of its functions. The rest is not in `cns` yet. The [steps](#steps) say what comes when. [An area that the program draws](#an-area-that-the-program-draws) was added on 2027-01-02, and its details are not approved yet.*
+*Status: approved on 2026-12-31. [Vectors](language.md#vectors) are there, and games with [Godot](language.md#games-with-godot), which can call many of its functions. The rest is not in `cns` yet. The [steps](#steps) say what comes when. [An area that the program draws](#an-area-that-the-program-draws) was added and approved on 2027-01-02.*
 
 A program can open a window today, and draw boxes and letters in it. That is enough for `examples/blocks`. This document is about two things that need much more:
 
