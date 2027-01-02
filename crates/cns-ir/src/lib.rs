@@ -102,5 +102,6 @@ pub fn to_c(
         true => native::Start::Scripts(godot::scripts(program, &layouts)),
         false => native::Start::Main(program.main),
     };
-    native::generate(&bodies, &collections, &start, sources, limits)
+    let made = layouts.made.take();
+    native::generate(&bodies, &collections, &made, &start, sources, limits)
 }

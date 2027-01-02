@@ -132,8 +132,8 @@ Each is finished with its tests and its part in the language reference before th
 
 1. **Names for numbers, and RID.** *Done.* They are in the [language reference](language.md#names-for-numbers).
 2. **Colours, areas and places.** *Done,* also in the [language reference](language.md#colours-areas-and-places).
-3. **Lists.**
-4. **What can be anything.**
+3. **[Lists](language.md#lists-from-godot).** *Done.*
+4. **[What can be anything](language.md#what-can-be-anything).** *Done,* together with the lists, as both need the same C.
 5. **Signals.**
 
 *Test, for all of them:* a program calls each function that can be called, one after the other, and all of it compiles. For each type, a game without a window gives values to Godot and gets them back, and Godot's own language prints the same: also the largest and smallest numbers, an empty list, and an object that is none. Each call to an object that is gone is R0041. An error in the middle of a call leaves nothing behind, as the memory is watched.

@@ -5,6 +5,104 @@
 // says what the node is, and for those that Godot calls, such as `process`.
 pub trait Script {}
 
+// A value of any type. This has the same order as `TYPES` in `cns-godot`, and the names of Godot.
+pub enum Variant {
+    Nil
+    Bool(Bool)
+    Int(Int)
+    Float(Float)
+    String(String)
+    Vector2(Vector2)
+    Vector2i(Vector2i)
+    Rect2(Rect2)
+    Rect2i(Rect2i)
+    Vector3(Vector3)
+    Vector3i(Vector3i)
+    Transform2D(Transform2D)
+    Vector4(Vector4)
+    Vector4i(Vector4i)
+    Plane(Plane)
+    Quaternion(Quaternion)
+    AABB(AABB)
+    Basis(Basis)
+    Transform3D(Transform3D)
+    Projection(Projection)
+    Color(Color)
+    StringName(String)
+    NodePath(String)
+    RID(RID)
+    Object(Object)
+    Callable(Callable)
+    Signal(Signal)
+    Dictionary(Dictionary)
+    Array(List<Variant>)
+    PackedByteArray(Bytes)
+    PackedInt32Array(List<Int>)
+    PackedInt64Array(List<Int>)
+    PackedFloat32Array(List<Float>)
+    PackedFloat64Array(List<Float>)
+    PackedStringArray(List<String>)
+    PackedVector2Array(List<Vector2>)
+    PackedVector3Array(List<Vector3>)
+    PackedColorArray(List<Color>)
+    PackedVector4Array(List<Vector4>)
+
+    // Godot has three types of texts.
+    pub fn text(self) -> Option<String> {
+        return match self {
+            String(text) => Some(text),
+            StringName(text) => Some(text),
+            NodePath(text) => Some(text),
+            _ => None,
+        }
+    }
+}
+
+pub struct Entry {
+    key: Variant
+    value: Variant
+}
+
+// Values by their keys, which can be anything too. Most of those from Godot only have a few, so this looks at one after the other.
+pub struct Dictionary {
+    private entries: List<Entry>
+
+    pub fn new() -> Dictionary { return Dictionary { entries: [] } }
+
+    pub fn len(self) -> Int { return self.entries.len() }
+
+    pub fn get(self, key: String) -> Option<Variant> {
+        for entry in self.entries {
+            if let Some(text) = entry.key.text() {
+                if text == key { return Some(copy(entry.value)) }
+            }
+        }
+        return None
+    }
+
+    pub fn set(mut self, key: String, value: take Variant) {
+        for i in 0..self.entries.len() {
+            if let Some(text) = self.entries[i].key.text() {
+                if text == key {
+                    self.entries[i].value = value
+                    return
+                }
+            }
+        }
+        self.entries.push(Entry { key: Variant.String(key), value: value })
+    }
+}
+
+// A function that somebody else can call. The compiler makes one for `new`, as it knows which functions there are.
+pub struct Callable {
+    private made: Object
+}
+
+// What somebody can wait for, of an object.
+pub struct Signal {
+    private made: Object
+}
+
 // What Godot has as groups of numbers. `GROUPS` in `cns-godot` says how they look there, and their fields have to be in the same
 // order. Most of what Godot can do with them is not here: only what programs calculate with them in each picture.
 

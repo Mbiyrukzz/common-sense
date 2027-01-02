@@ -5,7 +5,7 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use cns_bytecode::{Native, Ty};
-use cns_godot::{Classes, Group, Text, Value};
+use cns_godot::{Classes, Group, OBJECT, Text, Value};
 use cns_sema::hir::{
     self, Asked, Binding, ClassId, Expr, ExprKind, FuncId, InEditor, LocalId, Mode, Type,
 };
@@ -33,6 +33,8 @@ pub enum Given {
     Slots(LocalId, Form),
     /// A text that is in the source. Godot gets the same one each time.
     Known(String, Text),
+    /// An empty one of the type with this number, such as a list.
+    Nothing(u8),
 }
 
 /// What a value is for Godot. Here, it has the slots of its type.
@@ -48,6 +50,46 @@ pub enum Form {
     Object(ClassId),
     /// An Option of an object, which is so many slots after the start.
     Maybe(ClassId, usize),
+    /// What Godot has in a form of its own, by its position in `Layouts::made`. It has so many slots.
+    Made(usize, usize),
+}
+
+/// A value that somebody has to make for Godot out of what the program has, and the other way round, such as a list. The C gets a
+/// table of these, and `cns_godot.c` does what they say.
+#[derive(Debug)]
+pub struct Made {
+    /// What it is for Godot, and for the program.
+    pub value: Value,
+    pub ty: Type,
+    pub slots: Vec<Ty>,
+    pub shape: Shape,
+}
+
+/// What is in it. The numbers are positions in `Layouts::made`.
+#[derive(Debug)]
+pub enum Shape {
+    /// Only one value, which is in something else.
+    One(Form),
+    /// A List of these.
+    List(usize),
+    Bytes,
+    /// For each type in `Variant.Type` what that is, and the slot where it starts. Without values, there is nothing for it.
+    Any(Vec<Option<(usize, usize)>>),
+    /// A List in which each element has a key and a value, which are both of this kind. The value starts at this slot.
+    Dictionary(usize, usize),
+    /// Something that the program only keeps.
+    Kept,
+}
+
+impl Made {
+    /// What can be in it.
+    pub fn parts(&self) -> Vec<usize> {
+        match &self.shape {
+            Shape::One(_) | Shape::Bytes | Shape::Kept => Vec::new(),
+            Shape::List(item) | Shape::Dictionary(item, _) => vec![*item],
+            Shape::Any(all) => all.iter().flatten().map(|&(part, _)| part).collect(),
+        }
+    }
 }
 
 /// A struct that Godot makes and calls.
@@ -90,6 +132,7 @@ impl Form {
         match self {
             Form::Group(group) => 0..group.count,
             Form::Maybe(_, at) => 0..at + 1,
+            Form::Made(_, count) => 0..count,
             _ => 0..1,
         }
     }
@@ -100,7 +143,7 @@ impl ToGodot {
     pub fn looks_at(&self) -> impl Iterator<Item = LocalId> + '_ {
         let args = self.args.iter().filter_map(|arg| match arg {
             Given::Slots(first, form) => Some((*first, *form)),
-            Given::Known(..) => None,
+            Given::Known(..) | Given::Nothing(_) => None,
         });
         let all = self.object.iter().copied().chain(args);
         all.flat_map(|(first, form)| form.slots().map(move |at| first + at))
@@ -117,8 +160,53 @@ impl Layouts<'_> {
             Value::Text(text) => Form::Text(text),
             Value::Group(group) => Form::Group(group),
             Value::Object(class) => self.object(class, ty),
+            Value::Bytes
+            | Value::List(..)
+            | Value::Any
+            | Value::Dictionary
+            | Value::Callable
+            | Value::Signal => Form::Made(self.made(value, ty), self.slots(ty).len()),
             Value::Other(_) => unreachable!("the checker refuses these"),
         }
+    }
+
+    /// The position of such a value in `made`, after adding it with all that can be in it.
+    fn made(&self, value: Value, ty: Type) -> usize {
+        let is_same = |known: &Made| known.value == value && known.ty == ty;
+        if let Some(known) = self.made.borrow().iter().position(is_same) {
+            return known;
+        }
+        // It can be in itself, so it has to be there before its parts are.
+        let id = self.made.borrow().len();
+        self.made.borrow_mut().push(Made {
+            value,
+            ty,
+            slots: self.slots(ty).to_vec(),
+            shape: Shape::Kept,
+        });
+        let shape = match value {
+            Value::Bytes => Shape::Bytes,
+            Value::List(_, of) => Shape::List(self.made(*of, self.item(ty))),
+            Value::Any => {
+                let all = Classes::all().types().enumerate();
+                let all = all.map(|(variant, value)| {
+                    let (start, ty) = *self.payload(ty, variant).first()?;
+                    Some((self.made(value?, ty), start))
+                });
+                Shape::Any(all.collect())
+            }
+            Value::Dictionary => {
+                let (_, entries) = self.field(ty, 0);
+                let entry = self.item(entries);
+                let (_, key) = self.field(entry, 0);
+                let (second, _) = self.field(entry, 1);
+                Shape::Dictionary(self.made(Value::Any, key), second)
+            }
+            Value::Callable | Value::Signal => Shape::Kept,
+            one => Shape::One(self.for_godot(one, ty)),
+        };
+        self.made.borrow_mut()[id].shape = shape;
+        id
     }
 
     /// The same for an object, or an Option of one.
@@ -137,7 +225,10 @@ impl Lower<'_> {
             ExprKind::Str(text) => Some(text.clone()),
             _ => None,
         };
-        let others: Vec<&Expr> = args.iter().filter(|arg| known(arg).is_none()).collect();
+        let is_nothing = |arg: &Expr| matches!(arg.kind, ExprKind::Godot(Asked::Nothing, _));
+        let others = args.iter();
+        let others = others.filter(|arg| known(arg).is_none() && !is_nothing(arg));
+        let others: Vec<&Expr> = others.collect();
         let mut slots = self.operands(&others).into_iter().map(|slots| slots.first);
         let count = self.layouts.slots(ty).len();
         if !self.is_native {
@@ -161,15 +252,26 @@ impl Lower<'_> {
         let (object, given, gives) = match asked {
             Asked::New(class) => (None, Vec::new(), Some(Form::Object(class))),
             Asked::From(class) => {
-                let object = (next(), layouts.object(class, args[0].ty));
+                let Type::Object(from) = layouts.payload(args[0].ty, 0)[0].1 else {
+                    unreachable!("the checker makes an Option of an object");
+                };
+                let object = (next(), layouts.object(from, args[0].ty));
                 (Some(object), Vec::new(), Some(layouts.object(class, ty)))
             }
+            Asked::Hold(class) => {
+                let object = (next(), layouts.object(class, args[0].ty));
+                let any = Classes::all().named(OBJECT);
+                let any = any.expect("all classes belong to it");
+                (Some(object), Vec::new(), Some(layouts.object(any, ty)))
+            }
+            Asked::Nothing => unreachable!("this is only an argument"),
             Asked::Call(class, func) => {
                 let has_object = args.len() > func.params.len();
                 let object = has_object.then(|| (next(), Form::Object(class)));
                 let args = args.iter().skip(has_object.into()).zip(&func.params);
                 let given = args.map(|(arg, param)| match (param.value, known(arg)) {
                     (Value::Text(text), Some(known)) => Given::Known(known, text),
+                    (value, _) if is_nothing(arg) => Given::Nothing(value.number()),
                     _ => Given::Slots(next(), layouts.for_godot(param.value, arg.ty)),
                 });
                 let gives = func.gives.map(|value| layouts.for_godot(value, ty));

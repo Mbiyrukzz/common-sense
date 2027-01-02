@@ -1,0 +1,32 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://before.gd" id="1"]
+[ext_resource type="Script" path="res://look.gd" id="2"]
+
+[node name="World" type="Node"]
+
+[node name="Before" type="Node" parent="."]
+script = ExtResource("1")
+
+[node name="Chest" type="Chest" parent="."]
+
+[node name="Lid" type="Node3D" parent="Chest"]
+
+[node name="Hinge" type="Node3D" parent="Chest/Lid"]
+
+[node name="Lock" type="Timer" parent="Chest"]
+
+[node name="Sign" type="Sign" parent="."]
+
+[node name="TooLarge" type="TooLarge" parent="."]
+
+[node name="Wrong" type="Wrong" parent="."]
+
+[node name="TooMany" type="TooMany" parent="."]
+
+[node name="Gone" type="Gone" parent="."]
+
+[node name="Endless" type="Endless" parent="."]
+
+[node name="Look" type="Node" parent="."]
+script = ExtResource("2")

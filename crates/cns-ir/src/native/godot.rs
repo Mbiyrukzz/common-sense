@@ -3,16 +3,16 @@
 //! Before Godot is called, all that can stop the program is done: it is looked whether each object is still there, and only then
 //! do texts get their form for Godot. So nothing of Godot's is left over after an error.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::fmt::Write;
 
 use cns_bytecode::{Ty, Whole};
-use cns_godot::{Classes, Function, Group, Text};
+use cns_godot::{Classes, Function, Group, OBJECT, Text, Value};
 use cns_sema::hir::{Asked, ClassId, FuncId, InEditor, LocalId};
 use cns_syntax::Span;
 
-use super::{All, Emitter, File, NativeLimits, c_int, drop, quoted, share};
-use crate::godot::{Called, Form, Given, Script, ToGodot};
+use super::{All, Emitter, File, NativeLimits, c_int, drop, is_text, quoted, share};
+use crate::godot::{Called, Form, Given, Script, Shape, ToGodot};
 
 /// How many bytes of the stack have to be left for Godot. If it calls other scripts, these look again.
 const STACK_FOR_GODOT: usize = 256 << 10;
@@ -28,6 +28,11 @@ fn text_type(text: Text) -> &'static str {
 
 fn class_name(class: ClassId) -> &'static str {
     Classes::all().get(class).name
+}
+
+/// Whether this is the class of all objects. Godot counts only some of these.
+fn is_any(class: ClassId) -> bool {
+    class_name(class) == OBJECT
 }
 
 /// What C calls each number of a group in Godot.
@@ -54,6 +59,121 @@ impl File<'_> {
         let value = format!("{{{}, {size}, {form}, false, 0, 0}}", quoted(text));
         self.asked("cns_known", &value)
     }
+
+    /// The name in C of what says how to make a value for Godot, with all that can be in it. These are only there once. The type of
+    /// such a value for the program has the same number, as in `M3`.
+    fn made(&mut self, id: usize) -> String {
+        let (mut left, mut new) = (vec![id], BTreeSet::new());
+        while let Some(id) = left.pop() {
+            if self.made.insert(id) {
+                new.insert(id);
+                left.extend(self.all.made[id].parts());
+            }
+        }
+        // They can be in each other.
+        for id in &new {
+            line!(self.constants, "typedef struct {{");
+            for (i, ty) in self.all.made[*id].slots.iter().enumerate() {
+                let ty = self.ty(*ty);
+                line!(self.constants, "    {ty}p{i};");
+            }
+            line!(self.constants, "}} M{id};");
+            line!(self.constants, "static const cns_form cns_m{id};");
+        }
+        for id in new {
+            self.make(id);
+        }
+        format!("&cns_m{id}")
+    }
+
+    /// Writes one of them.
+    fn make(&mut self, id: usize) {
+        let made = &self.all.made[id];
+        let mut first = made.slots.iter();
+        let kind = match first.next() {
+            Some(Ty::Collection(idx)) => format!(", .kind = &cns_kind{}", self.number(*idx)),
+            _ => String::new(),
+        };
+        let what = match &made.shape {
+            Shape::One(Form::Whole) => "WHOLE".to_string(),
+            Shape::One(Form::Float) => "FLOAT".to_string(),
+            Shape::One(Form::Bool) => "BOOL".to_string(),
+            Shape::One(Form::Text(_)) => "TEXT".to_string(),
+            Shape::One(Form::Group(group)) => format!(
+                "GROUP, .count = {}, .is_whole = {}, .is_turned = {}",
+                group.count, group.is_whole, group.is_turned
+            ),
+            Shape::One(Form::Object(class)) => {
+                let what = match kind.is_empty() {
+                    true => "OBJECT",
+                    false if is_any(*class) => "ANY_OBJECT",
+                    false => "COUNTED",
+                };
+                format!("{what}, .class = {}{kind}", quoted(class_name(*class)))
+            }
+            Shape::One(form) => unreachable!("{form:?} is not in something else"),
+            Shape::Kept => format!("KEPT{kind}"),
+            Shape::Bytes => "BYTES".to_string(),
+            Shape::List(item) => format!("LIST{kind}, .item = &cns_m{item}"),
+            Shape::Dictionary(item, second) => {
+                let Ty::Collection(entries) = made.slots[0] else {
+                    unreachable!("the entries are in a List");
+                };
+                let entry = self.number(entries);
+                format!(
+                    "DICTIONARY{kind}, .item = &cns_m{item}, .second = offsetof(E{entry}, p{second})"
+                )
+            }
+            Shape::Any(variants) => {
+                line!(
+                    self.constants,
+                    "static const cns_variant cns_variants{id}[] = {{"
+                );
+                for variant in variants {
+                    match variant {
+                        Some((of, start)) => line!(
+                            self.constants,
+                            "    {{&cns_m{of}, offsetof(M{id}, p{start})}},"
+                        ),
+                        None => line!(self.constants, "    {{0}},"),
+                    }
+                }
+                line!(self.constants, "}};");
+                let empty = made.slots.iter().map(|ty| match ty {
+                    Ty::Int | Ty::Float | Ty::Bool => "0".to_string(),
+                    Ty::Str | Ty::Bytes => self.text(""),
+                    Ty::Collection(idx) => {
+                        let of = self.number(*idx);
+                        format!("(L{of} *)&cns_empty{of}")
+                    }
+                });
+                let empty: Vec<String> = empty.collect();
+                let empty = empty.join(", ");
+                line!(
+                    self.constants,
+                    "static const M{id} cns_nothing{id} = {{{empty}}};"
+                );
+                format!("ANYTHING, .variants = cns_variants{id}, .empty = &cns_nothing{id}")
+            }
+        };
+        let number = made.value.number();
+        line!(
+            self.constants,
+            "static const cns_form cns_m{id} = {{.type = {number}, .size = sizeof(M{id}), .what = CNS_AS_{what}}};"
+        );
+    }
+
+    /// Writes all that a script and Godot give each other.
+    fn made_for(&mut self, scripts: &[Script]) {
+        for called in scripts.iter().flat_map(|script| &script.calls) {
+            let forms = called.params.iter().map(|(_, form)| *form);
+            for form in forms.chain(called.gives) {
+                if let Form::Made(id, _) = form {
+                    self.made(id);
+                }
+            }
+        }
+    }
 }
 
 impl Emitter<'_, '_> {
@@ -71,9 +191,11 @@ impl Emitter<'_, '_> {
                 line!(self.out, "    {held}void *r = cns_make_object({class});");
             }
             Asked::From(class) => self.as_class(class, asked),
+            Asked::Hold(_) => self.hold(asked),
+            Asked::Nothing => unreachable!("this is only an argument"),
         }
         if let Some(form) = asked.gives
-            && !matches!(asked.asked, Asked::From(_))
+            && !matches!(asked.asked, Asked::From(_) | Asked::Hold(_))
         {
             self.take_back(form, asked.results.start);
         }
@@ -86,7 +208,9 @@ impl Emitter<'_, '_> {
         let (from, name) = (quoted(class_name(from)), quoted(func.name));
         let value = format!("{{{from}, {name}, INT64_C({}), 0}}", func.hash);
         let function = self.file.asked("cns_asked", &value);
-        line!(self.out, "    const void *f = cns_found({function});");
+        if !func.is_open {
+            line!(self.out, "    const void *f = cns_found({function});");
+        }
         let object = match asked.object {
             Some((first, form)) => self.object(first, form),
             None if func.is_static => "0".to_string(),
@@ -110,6 +234,25 @@ impl Emitter<'_, '_> {
                         let wrong = format!("v{slot} != (int32_t)v{slot}");
                         self.stop_if(&wrong, "does_not_fit", Whole::Int32, span);
                     }
+                }
+                _ => {}
+            }
+        }
+        // An error can still end these, and then nothing of them is left.
+        for (i, arg) in asked.args.iter().enumerate() {
+            match *arg {
+                Given::Slots(first, Form::Made(id, count)) => {
+                    let form = self.file.made(id);
+                    let slots = (first..first + count).map(|slot| format!("v{slot}"));
+                    let slots: Vec<String> = slots.collect();
+                    let slots = slots.join(", ");
+                    line!(self.out, "    M{id} m{i} = {{{slots}}};");
+                    line!(self.out, "    CNS_HELD_VALUE cns_value x{i} = {{0}};");
+                    line!(self.out, "    cns_give({form}, &m{i}, &x{i});");
+                }
+                Given::Nothing(number) => {
+                    line!(self.out, "    CNS_HELD_VALUE cns_value x{i};");
+                    line!(self.out, "    cns_start_value(&x{i}, {number});");
                 }
                 _ => {}
             }
@@ -145,11 +288,25 @@ impl Emitter<'_, '_> {
                         texts.push(format!("    cns_let_go_of(&x{i}, {text});"));
                     }
                     Form::Object(_) | Form::Maybe(..) => {}
+                    Form::Made(..) => given[i] = format!("x{i}.bytes"),
                 },
+                Given::Nothing(_) => given[i] = format!("x{i}.bytes"),
             }
         }
+        let others = func.is_open.then(|| given.pop()).flatten();
         let values = match given.is_empty() {
             true => "0",
+            false if func.is_open => {
+                let given = given.iter().zip(&func.params);
+                let given = given.map(|(value, param)| {
+                    let number = param.value.number();
+                    format!("{{{number}, {value}}}")
+                });
+                let given: Vec<String> = given.collect();
+                let given = given.join(", ");
+                line!(self.out, "    const cns_typed given[] = {{{given}}};");
+                "given"
+            }
             false => {
                 let given = given.join(", ");
                 line!(self.out, "    const void *const given[] = {{{given}}};");
@@ -170,12 +327,29 @@ impl Emitter<'_, '_> {
                     Form::Object(class) | Form::Maybe(class, _) => {
                         format!("{}void *r = 0", self.held_object(class))
                     }
+                    Form::Made(id, _) => {
+                        let number = self.file.all.made[id].value.number();
+                        line!(self.out, "    CNS_HELD_VALUE cns_value r;");
+                        format!("cns_start_value(&r, {number})")
+                    }
                 };
                 line!(self.out, "    {declared};");
-                "&r"
+                match form {
+                    Form::Made(..) => "r.bytes",
+                    _ => "&r",
+                }
             }
         };
-        line!(self.out, "    cns_call_godot(f, o, {values}, {result});");
+        match others {
+            Some(_) => {
+                let (last, gives) = (given.len(), func.gives.map_or(0, Value::number));
+                line!(
+                    self.out,
+                    "    cns_call_open({function}, o, {values}, {last}, &x{last}, {gives}, {result});"
+                );
+            }
+            None => line!(self.out, "    cns_call_godot(f, o, {values}, {result});"),
+        }
         for text in texts {
             line!(self.out, "{text}");
         }
@@ -183,7 +357,8 @@ impl Emitter<'_, '_> {
 
     /// Goes before a variable with an object that the program gets, if Godot counts it.
     fn held_object(&self, class: ClassId) -> &'static str {
-        match Classes::all().get(class).is_counted {
+        // If that is an `Object`, somebody else has it.
+        match Classes::all().get(class).is_counted && !is_any(class) {
             true => "CNS_HELD_OBJECT ",
             false => "",
         }
@@ -193,8 +368,10 @@ impl Emitter<'_, '_> {
     fn object(&self, first: LocalId, form: Form) -> String {
         match form {
             Form::Object(class) => {
+                let any = is_any(class);
                 let class = quoted(class_name(class));
                 match self.list(first) {
+                    Some(_) if any => format!("cns_any_object(&v{first}->link)"),
                     Some(_) => format!("cns_counted(&v{first}->link, {class})"),
                     None => format!("cns_object(v{first}, {class})"),
                 }
@@ -220,19 +397,28 @@ impl Emitter<'_, '_> {
             Form::Text(text) => {
                 self.set(to, &format!("cns_take_text(&r, {})", text_type(text)));
             }
-            Form::Object(_) => match self.list(to) {
+            Form::Made(id, count) => {
+                let made = self.file.made(id);
+                line!(self.out, "    M{id} m = {{0}};");
+                line!(self.out, "    cns_take({made}, r.bytes, &m);");
+                for at in 0..count {
+                    self.set(to + at, &format!("m.p{at}"));
+                }
+            }
+            Form::Object(class) => match self.list(to) {
                 Some(idx) => {
-                    let id = self.file.number(idx);
-                    self.set(to, &format!("cns_keep_object(&cns_kind{id}, &r)"));
+                    let keep = self.keep(class, self.file.number(idx));
+                    self.set(to, &keep);
                 }
                 None => self.set(to, "cns_number(r)"),
             },
-            Form::Maybe(_, at) => {
+            Form::Maybe(class, at) => {
                 line!(self.out, "    bool is = r != 0;");
                 let value = match self.list(to + at) {
                     Some(idx) => {
                         let id = self.file.number(idx);
-                        format!("is ? cns_keep_object(&cns_kind{id}, &r) : (void *)&cns_empty{id}")
+                        let keep = self.keep(class, id);
+                        format!("is ? {keep} : (void *)&cns_empty{id}")
                     }
                     None => "cns_number(r)".to_string(),
                 };
@@ -242,31 +428,75 @@ impl Emitter<'_, '_> {
         }
     }
 
+    /// The C for what the program gets of the object in `r`, which the program counts. That has this number.
+    fn keep(&self, class: ClassId, id: usize) -> String {
+        match is_any(class) {
+            true => format!("cns_any(&cns_kind{id}, r)"),
+            false => format!("cns_keep_object(&cns_kind{id}, &r)"),
+        }
+    }
+
     /// Gives an object as one of this class, if it is still there and belongs to it.
     fn as_class(&mut self, class: ClassId, asked: &ToGodot) {
-        let Some((first, Form::Maybe(_, at))) = asked.object else {
+        let (Some((first, Form::Maybe(source, at))), Some(Form::Maybe(_, place))) =
+            (asked.object, asked.gives)
+        else {
             unreachable!("the checker makes an Option of it");
         };
         let class = self.file.known_text(class_name(class), Text::Name);
-        let from = first + at;
-        let (object, same) = match self.list(from) {
-            Some(idx) => (
-                format!("(void *)v{from}->link.id"),
-                format!(
-                    "is ? cns_share(v{from}) : (void *)&cns_empty{}",
-                    self.file.number(idx)
-                ),
-            ),
-            None => (
-                format!("cns_object_with((uint64_t)v{from})"),
-                format!("is ? v{from} : 0"),
-            ),
+        let (from, to) = (first + at, asked.results.start);
+        let object = match self.list(from) {
+            Some(_) if is_any(source) => format!("cns_look(&v{from}->link)"),
+            Some(_) => format!("(void *)v{from}->link.id"),
+            None => format!("cns_object_with((uint64_t)v{from})"),
         };
         line!(self.out, "    void *o = v{first} ? 0 : {object};");
         line!(self.out, "    bool is = o && cns_is_a(o, {class});");
-        let to = asked.results.start;
-        self.set(to + at, &same);
+        // An `Object` is a link in the program, whether Godot counts it or not.
+        let same = match (self.list(from), self.list(to + place)) {
+            (Some(_), Some(_)) => format!("cns_share(v{from})"),
+            (None, Some(idx)) => {
+                format!("cns_hold(&cns_kind{}, v{from})", self.file.number(idx))
+            }
+            (Some(_), None) => "cns_number(o)".to_string(),
+            (None, None) => format!("v{from}"),
+        };
+        let nothing = self.no_object(to + place);
+        self.set(to + place, &format!("is ? {same} : {nothing}"));
         self.set(to, "!is");
+    }
+
+    /// The C for what is in this slot of an Option without an object.
+    fn no_object(&self, slot: LocalId) -> String {
+        match self.list(slot) {
+            Some(idx) => format!("(void *)&cns_empty{}", self.file.number(idx)),
+            None => "0".to_string(),
+        }
+    }
+
+    /// Makes an `Object` out of one that Godot does not count, or an Option of one.
+    fn hold(&mut self, asked: &ToGodot) {
+        let to = asked.results.start;
+        let hold = |slot, kind| format!("cns_hold(&cns_kind{kind}, v{slot})");
+        let kind = |slot| {
+            let idx = self.list(slot).expect("the program counts an `Object`");
+            self.file.number(idx)
+        };
+        match (asked.object, asked.gives) {
+            (Some((first, Form::Maybe(_, at))), Some(Form::Maybe(_, place))) => {
+                let (held, nothing) = (
+                    hold(first + at, kind(to + place)),
+                    self.no_object(to + place),
+                );
+                self.set(to + place, &format!("v{first} ? {nothing} : {held}"));
+                self.set(to, &format!("v{first}"));
+            }
+            (Some((first, _)), _) => {
+                let held = hold(first, kind(to));
+                self.set(to, &held);
+            }
+            _ => unreachable!("there is always an object"),
+        }
     }
 }
 
@@ -282,6 +512,7 @@ pub fn start(all: &All, scripts: &[Script], limits: NativeLimits) -> String {
         }
     }
     file.collect_from(&known);
+    file.made_for(scripts);
     let mut out = file.head(&known);
     line!(out, "\n#include <stddef.h>");
     let memory = limits.memory;
@@ -489,7 +720,7 @@ impl File<'_> {
             first = own;
         }
         if let Some(form) = called.gives {
-            self.give(form, &|i| given(first + i), out);
+            self.give(form, &|i| given(first + i), &body.results[first..], out);
         }
         line!(out, "}}");
     }
@@ -517,14 +748,24 @@ impl File<'_> {
                 let text = text_type(text);
                 line!(out, "    {to} = cns_copy_text({given}, {text});");
             }
-            Form::Object(_) => match counted(first) {
-                Some(id) => line!(out, "    {to} = cns_share_object(&cns_kind{id}, {object});"),
+            Form::Made(id, count) => {
+                line!(out, "    M{id} m{first} = {{0}};");
+                line!(out, "    cns_take(&cns_m{id}, {given}, &m{first});");
+                for at in 0..count {
+                    line!(out, "    all->v{} = m{first}.p{at};", first + at);
+                }
+            }
+            Form::Object(class) => match counted(first) {
+                Some(id) => {
+                    let share = share_object(class);
+                    line!(out, "    {to} = {share}(&cns_kind{id}, {object});");
+                }
                 None => line!(out, "    {to} = cns_number({object});"),
             },
-            Form::Maybe(_, at) => {
+            Form::Maybe(class, at) => {
                 let inner = first + at;
                 let value = match counted(inner) {
-                    Some(id) => format!("cns_share_object(&cns_kind{id}, {object})"),
+                    Some(id) => format!("{}(&cns_kind{id}, {object})", share_object(class)),
                     None => format!("cns_number({object})"),
                 };
                 line!(out, "    all->v{inner} = {value};");
@@ -534,7 +775,7 @@ impl File<'_> {
     }
 
     /// Gives Godot what a function of a script has given. `from` is the C for each of its slots.
-    fn give(&self, form: Form, from: &dyn Fn(usize) -> String, out: &mut String) {
+    fn give(&self, form: Form, from: &dyn Fn(usize) -> String, types: &[Ty], out: &mut String) {
         let first = from(0);
         let is_counted = |class: ClassId| Classes::all().get(class).is_counted;
         match form {
@@ -558,6 +799,25 @@ impl File<'_> {
                 );
                 line!(out, "    cns_drop_text({first});");
             }
+            Form::Made(id, count) => {
+                // Nobody else has these, also if an error ends it here.
+                for (at, ty) in types.iter().enumerate().filter(|(_, ty)| ty.is_object()) {
+                    let held = if is_text(*ty) {
+                        "CNS_HELD_TEXT"
+                    } else {
+                        "CNS_HELD"
+                    };
+                    line!(out, "    {held} {}h{at} = {};", self.ty(*ty), from(at));
+                }
+                let slots: Vec<String> = (0..count).map(from).collect();
+                let slots = slots.join(", ");
+                line!(out, "    M{id} m = {{{slots}}};");
+                line!(out, "    cns_give_result(&cns_m{id}, &m, result);");
+            }
+            Form::Object(class) if is_any(class) => {
+                line!(out, "    *(void **)result = cns_look(&{first}->link);");
+                line!(out, "    cns_drop({first});");
+            }
             Form::Object(class) if is_counted(class) => {
                 line!(out, "    cns_give_object(result, &{first}->link);");
                 line!(out, "    cns_drop({first});");
@@ -569,8 +829,18 @@ impl File<'_> {
                 );
             }
             // An empty one is the same as no object.
-            Form::Maybe(class, at) => self.give(Form::Object(class), &|i| from(at + i), out),
+            Form::Maybe(class, at) => {
+                self.give(Form::Object(class), &|i| from(at + i), &types[at..], out);
+            }
         }
+    }
+}
+
+/// What gives the program an object that Godot has, if the program counts it.
+fn share_object(class: ClassId) -> &'static str {
+    match is_any(class) {
+        true => "cns_any",
+        false => "cns_share_object",
     }
 }
 

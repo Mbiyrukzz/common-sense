@@ -968,7 +968,9 @@ impl<'a> Types<'a> {
             None => (self.module, name),
         };
         let found = self.ids.get(&(module, name)).copied();
-        found.or_else(|| self.vector_type(name))
+        let found = found.or_else(|| self.vector_type(name));
+        // In `std/godot.cns`, its classes need no `godot.` in front of them.
+        found.or_else(|| self.godot_type(module, name))
     }
 
     /// The type with this name in `std/vectors`.
@@ -1121,8 +1123,9 @@ impl<'a> Types<'a> {
         let Some(found) = self.declared(name) else {
             return;
         };
-        let home = &self.homes[&found];
-        if !home.public {
+        // What Godot has is in no file.
+        let home = self.homes.get(&found);
+        if let Some(home) = home.filter(|home| !home.public) {
             diags.push(
                 Diagnostic::new(
                     "E0339",

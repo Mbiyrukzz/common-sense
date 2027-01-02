@@ -122,9 +122,9 @@ const WRONG_SCRIPTS: &[(&str, &str, &str)] = &[
         "did you mean `physics_process`?",
     ),
     (
-        "struct A: godot.Script { n: Int\n    fn new(node: godot.Node3D) -> A { return A { n: 1 } }\n    fn get_configuration_warnings(self) -> List<String> { return [] } }",
-        "[E0369] Error: Godot calls `_get_configuration_warnings`, which cannot be used yet",
-        "choose another name",
+        "struct A: godot.Script { n: Int\n    fn new(node: godot.Node3D) -> A { return A { n: 1 } }\n    fn get_configuration_warnings(self) -> String { return \"\" } }",
+        "[E0370] Error: Godot calls `get_configuration_warnings`, but not like this",
+        "write `fn get_configuration_warnings(self) -> List<String>`",
     ),
     (
         "fn main() { }",
@@ -162,9 +162,14 @@ const WRONG_SCRIPTS: &[(&str, &str, &str)] = &[
         "where there is no editor",
     ),
     (
-        "fn show(node: godot.Object) { }",
-        "[E0369] Error: `godot.Object` cannot be used yet",
-        "say which class it has, such as `Node`",
+        "fn show() -> godot.Object { return godot.Object.new() }",
+        "[E0369] Error: `godot.Object` cannot be made",
+        "make one that belongs to it, such as `godot.Node`",
+    ),
+    (
+        "fn show() -> godot.Dictionary { return godot.Dictionary { entries: [] } }",
+        "[E0338] Error: `godot.Dictionary` cannot be made here, because `entries` is private",
+        "",
     ),
 ];
 
@@ -217,8 +222,23 @@ const WRONG_CALLS: &[(&str, &str, &str)] = &[
     ),
     (
         "self.node.get_children()",
-        "[E0369] Error: `godot.Node3D.get_children` cannot be used yet",
-        "numbers, Bool, String, vectors, objects, RID and structs such as Color work so far",
+        "[E0307] Error: this value is never used",
+        "write `let _ = ...`",
+    ),
+    (
+        "self.node.set_meta(\"price\", 20)",
+        "[E0310] Error: expected godot.Variant, found Int",
+        "it is `set_meta(name: String, value: godot.Variant)`",
+    ),
+    (
+        "let _ = self.node.call(\"show\", godot.Variant.Int(1))",
+        "[E0310] Error: expected List<godot.Variant>, found godot.Variant",
+        "it is `call(method: String, values: List<godot.Variant> = []) -> godot.Variant`",
+    ),
+    (
+        "godot.Polygon2D.new().set_polygon([1.0])",
+        "[E0310] Error: expected Vector2, found Float",
+        "",
     ),
     (
         "self.node.get_tree().quit()",

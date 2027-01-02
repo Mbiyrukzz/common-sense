@@ -211,7 +211,12 @@ impl Lexer<'_, '_> {
                     _ => {}
                 }
             }
-            if let Some(tok) = self.token(c) {
+            if let Some(mut tok) = self.token(c) {
+                // A `godot.MultiplayerSpawner` has a function with this name, and only a name can come after a dot.
+                let is_after_dot = out.last().is_some_and(|last: &Token| last.tok == Tok::Dot);
+                if tok == Tok::Spawn && is_after_dot {
+                    tok = Tok::Ident("spawn".to_string());
+                }
                 out.push(Token {
                     tok,
                     span: self.span(start, self.pos),

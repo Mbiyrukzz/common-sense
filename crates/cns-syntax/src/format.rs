@@ -475,6 +475,10 @@ mod tests {
             ("fn main( ){print( 1+2 )}", "fn main() { print(1 + 2) }\n"),
             ("\n\n\nfn main() { }\n\n\n", "fn main() {}\n"),
             ("", ""),
+            (
+                "fn f(){let a=b . spawn( 1 )}",
+                "fn f() { let a = b.spawn(1) }\n",
+            ),
             ("\n \n", ""),
             ("// only this  \n", "// only this\n"),
             ("\n\n// first\n\n\n\n// second", "// first\n\n// second\n"),

@@ -7,6 +7,7 @@ use cns_godot::Classes;
 use cns_sema::hir::{Compound, Expr, OnlyOne, Place, PointerId, Program, Step, Type};
 
 use crate::arrays::number;
+use crate::godot::Made;
 use crate::mir::Table;
 
 /// The class of all objects that Godot counts.
@@ -52,6 +53,8 @@ pub struct Layouts<'p> {
     pointers: Vec<Type>,
     /// What the arrays in constants have become. Nothing if their values are not all known.
     pub tables: RefCell<HashMap<*const Expr, Option<Rc<Table>>>>,
+    /// What only Godot has like that, such as its arrays, with the types that the program has for these.
+    pub made: RefCell<Vec<Made>>,
 }
 
 /// What bytecode has to know about a type of collection.
@@ -146,6 +149,7 @@ impl<'p> Layouts<'p> {
             channels: program.channels.iter().map(|c| c.item).collect(),
             pointers: program.pointers.iter().map(|p| p.item).collect(),
             tables: RefCell::default(),
+            made: RefCell::default(),
         };
         for id in 0..program.structs.len() {
             layouts.add(Type::Struct(id), program);

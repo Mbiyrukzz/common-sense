@@ -1,0 +1,92 @@
+Lid: 1
+Lock: 0
+2 true
+chests
+größer 😀
+2 true false
+0
+0.25 (0.0, 1.0, 0.0, 1.0) 3
+(1.0, 0.0) 3 2
+0
+(1.0, 0.0, 0.0)
+2 true
+1 13
+42
+7
+3 21 none
+7 1970 1 0
+{"inner":{"deep":false},"names":["apple","Apfel"],"price":21}
+[1.0,null,"b"]
+typed: 2 "first"
+mixed_keys: 4 a text a name a/path
+gone: nothing
+Chest true false
+true false
+2
+2
+2
+1
+SCRIPT ERROR: [R0001] Stopped: the result does not fit in an Int32
+  in TooLarge.ready (src/values.cns:242:9)
+          at: TooLarge.ready (src/values.cns:242)
+SCRIPT ERROR: [R0043] Stopped: `Object.call` could not do this, as there is no function with this name
+  in Wrong.ready (src/values.cns:253:17)
+          at: Wrong.ready (src/values.cns:253)
+SCRIPT ERROR: [R0043] Stopped: `Object.call` could not do this, as these are more values than the function takes
+  in TooMany.ready (src/values.cns:264:17)
+          at: TooMany.ready (src/values.cns:264)
+SCRIPT ERROR: [R0003] Stopped: too many nested calls
+  in Endless.ready (src/values.cns:295:19)
+          at: Endless.ready (src/values.cns:295)
+Nil null true
+bool true true
+int -9223372036854775808 true
+int 9223372036854775807 true
+float 0.1 true
+String "größer 😀" true
+String "" true
+Vector2 Vector2(1, -2) true
+Vector2i Vector2i(2147483647, -2147483648) true
+Rect2 Rect2(1, 2, 3, 4) true
+Rect2i Rect2i(1, 2, 3, 4) true
+Vector3 Vector3(1, 2, 3) true
+Vector3i Vector3i(1, 2, 3) true
+Transform2D Transform2D(1, 2, 3, 4, 5, 6) true
+Vector4 Vector4(1, 2, 3, 4) true
+Vector4i Vector4i(1, 2, 3, 4) true
+Plane Plane(0, 1, 0, 5) true
+Quaternion Quaternion(0, 0, 0, 1) true
+AABB AABB(1, 2, 3, 4, 5, 6) true
+Basis Basis(1, 4, 7, 2, 5, 8, 3, 6, 10) true
+Transform3D Transform3D(1, 4, 7, 2, 5, 8, 3, 6, 10, 11, 12, 13) true
+Projection Projection(1, 2, 3, 4, 2, 4, 6, 8, 3, 6, 9, 12, 4, 8, 12, 16) true
+Color Color(1, 0.5, 0.25, 1) true
+StringName &"a name" true
+NodePath NodePath("../Before") true
+RID true
+Object Chest true
+Object BoxMesh true
+Dictionary {} true
+Array [] true
+Array [1, ["in it"], null] true
+PackedByteArray PackedByteArray(98, 121, 116, 101, 115) true
+PackedByteArray PackedByteArray() true
+PackedInt32Array PackedInt32Array(2147483647, -2147483648) true
+PackedInt64Array PackedInt64Array(9223372036854775807, -9223372036854775808) true
+PackedFloat32Array PackedFloat32Array(0.5, -1) true
+PackedFloat64Array PackedFloat64Array(0.1, -1) true
+PackedStringArray PackedStringArray("one", "", "größer 😀") true
+PackedVector2Array PackedVector2Array(1, 2, 3, 4) true
+PackedVector3Array PackedVector3Array(1, 2, 3, 4, 5, 6) true
+PackedColorArray PackedColorArray(1, 0.5, 0.25, 1) true
+PackedVector4Array PackedVector4Array(1, 2, 3, 4) true
+{ "price": 21, "names": ["apple", "Apfel"], "inner": { "deep": false } }
+5 true
+somebody has told it
+true
+false
+an option what it says​
+SCRIPT ERROR: [R0041] Stopped: this Object is gone, as somebody has freed it
+  in Gone.process (src/values.cns:283:9)
+          at: Gone.process (src/values.cns:283)
+ended with Some(0)

@@ -1,0 +1,298 @@
+import godot
+
+// Values that Godot has in a form of its own: lists, and what can be anything. `look.gd` says the same in Godot's own language.
+
+struct Chest: godot.Script {
+    node: godot.Node3D
+
+    fn new(node: godot.Node3D) -> Chest { return Chest { node: node } }
+
+    fn ready(self) {
+        self.objects()
+        packed()
+        self.anything()
+        self.dictionaries()
+        self.from_others()
+        self.by_name()
+    }
+
+    fn objects(self) {
+        let children = self.node.get_children()
+        for child in children { print("${child.get_name()}: ${child.get_children().len()}") }
+        if let Some(first) = self.node.get_child(0) { print("${children.len()} ${children[0] == first}") }
+        self.node.add_to_group("chests")
+        self.node.add_to_group("größer 😀")
+        for group in self.node.get_groups() { print(group) }
+
+        // Godot counts who uses these.
+        let effects = [godot.CompositorEffect.new(), godot.CompositorEffect.new()]
+        let all = godot.Compositor.new()
+        all.set_compositor_effects(effects)
+        let back = all.get_compositor_effects()
+        print("${back.len()} ${back[0] == effects[0]} ${back[1] == effects[0]}")
+        all.set_compositor_effects([])
+        print(all.get_compositor_effects().len())
+    }
+
+    // One of each type goes to Godot and comes back. Then it goes there again, where `look.gd` compares both.
+    fn anything(self) {
+        let all = [
+            godot.Variant.Nil,
+            godot.Variant.Bool(true),
+            godot.Variant.Int(-9223372036854775808),
+            godot.Variant.Int(9223372036854775807),
+            godot.Variant.Float(0.1),
+            godot.Variant.String("größer 😀"),
+            godot.Variant.String(""),
+            godot.Variant.Vector2(Vector2.new(1.0, -2.0)),
+            godot.Variant.Vector2i(godot.Vector2i.new(2147483647, -2147483648)),
+            godot.Variant.Rect2(godot.Rect2.new(Vector2.new(1.0, 2.0), Vector2.new(3.0, 4.0))),
+            godot.Variant.Rect2i(godot.Rect2i.new(godot.Vector2i.new(1, 2), godot.Vector2i.new(3, 4))),
+            godot.Variant.Vector3(Vector3.new(1.0, 2.0, 3.0)),
+            godot.Variant.Vector3i(godot.Vector3i.new(1, 2, 3)),
+            godot.Variant.Transform2D(godot.Transform2D.new(Vector2.new(1.0, 2.0), Vector2.new(3.0, 4.0), Vector2.new(5.0, 6.0))),
+            godot.Variant.Vector4(Vector4.new(1.0, 2.0, 3.0, 4.0)),
+            godot.Variant.Vector4i(godot.Vector4i.new(1, 2, 3, 4)),
+            godot.Variant.Plane(godot.Plane.new(Vector3.new(0.0, 1.0, 0.0), 5.0)),
+            godot.Variant.Quaternion(godot.Quaternion.identity()),
+            godot.Variant.AABB(godot.AABB.new(Vector3.new(1.0, 2.0, 3.0), Vector3.new(4.0, 5.0, 6.0))),
+            godot.Variant.Basis(turned()),
+            godot.Variant.Transform3D(godot.Transform3D.new(turned(), Vector3.new(11.0, 12.0, 13.0))),
+            godot.Variant.Projection(view()),
+            godot.Variant.Color(godot.Color.new(1.0, 0.5, 0.25)),
+            godot.Variant.StringName("a name"),
+            godot.Variant.NodePath("../Before"),
+            godot.Variant.RID(godot.BoxMesh.new().get_rid()),
+            godot.Variant.Object(self.node),
+            godot.Variant.Object(godot.BoxMesh.new()),
+            godot.Variant.Dictionary(godot.Dictionary.new()),
+            godot.Variant.Array([]),
+            godot.Variant.Array([godot.Variant.Int(1), godot.Variant.Array([godot.Variant.String("in it")]), godot.Variant.Nil]),
+            godot.Variant.PackedByteArray("bytes".to_bytes()),
+            godot.Variant.PackedByteArray("".to_bytes()),
+            godot.Variant.PackedInt32Array([2147483647, -2147483648]),
+            godot.Variant.PackedInt64Array([9223372036854775807, -9223372036854775808]),
+            godot.Variant.PackedFloat32Array([0.5, -1.0]),
+            godot.Variant.PackedFloat64Array([0.1, -1.0]),
+            godot.Variant.PackedStringArray(["one", "", "größer 😀"]),
+            godot.Variant.PackedVector2Array([Vector2.new(1.0, 2.0), Vector2.new(3.0, 4.0)]),
+            godot.Variant.PackedVector3Array([Vector3.new(1.0, 2.0, 3.0), Vector3.new(4.0, 5.0, 6.0)]),
+            godot.Variant.PackedColorArray([godot.Color.new(1.0, 0.5, 0.25)]),
+            godot.Variant.PackedVector4Array([Vector4.new(1.0, 2.0, 3.0, 4.0)]),
+        ]
+        self.node.set_meta("all", godot.Variant.Array(all))
+        match self.node.get_meta("all") {
+            Array(back) => {
+                print(back.len())
+                self.node.set_meta("again", godot.Variant.Array(back))
+            }
+            _ => print("no list")
+        }
+        // Without what it usually is, this is nothing.
+        match self.node.get_meta("all_others", godot.Variant.Int(7)) {
+            Int(seven) => print(seven)
+            _ => print("no number")
+        }
+    }
+
+    fn dictionaries(self) {
+        var goods = godot.Dictionary.new()
+        goods.set("price", godot.Variant.Int(20))
+        goods.set("names", godot.Variant.PackedStringArray(["apple", "Apfel"]))
+        goods.set("price", godot.Variant.Int(21))
+        var inner = godot.Dictionary.new()
+        inner.set("deep", godot.Variant.Bool(false))
+        goods.set("inner", godot.Variant.Dictionary(inner))
+        self.node.set_meta("goods", godot.Variant.Dictionary(copy(goods)))
+        print("${goods.len()} ${number(goods.get("price"))} ${number(goods.get("weight"))}")
+
+        let moment = godot.Time.get_datetime_dict_from_unix_time(0)
+        print("${moment.len()} ${number(moment.get("year"))} ${number(moment.get("month"))} ${number(moment.get("second"))}")
+        print(godot.JSON.stringify(godot.Variant.Dictionary(goods)))
+        match godot.JSON.parse_string("{\"a\": [1, null, \"b\"]}") {
+            Dictionary(all) => match all.get("a") {
+                Some(list) => print(godot.JSON.stringify(list))
+                None => print("no list")
+            }
+            _ => print("no Dictionary")
+        }
+    }
+
+    // What `before.gd` has left.
+    fn from_others(self) {
+        for name in ["typed", "mixed_keys", "gone"] {
+            let what = match self.node.get_meta(name) {
+                Array(all) => "${all.len()} ${godot.JSON.stringify(all[0])}",
+                Dictionary(all) => "${all.len()} ${number(all.get("text"))} ${number(all.get("name"))} ${number(all.get("path"))}",
+                Nil => "nothing",
+                _ => "something else",
+            }
+            print("${name}: ${what}")
+        }
+        match self.node.get_meta("somebody") {
+            Object(it) => match godot.Node3D.from(it) {
+                Some(it) => print("${it.get_name()} ${it == self.node} ${is_there(godot.MeshInstance3D.from(it))}")
+                None => print("no Node3D")
+            }
+            _ => print("nobody")
+        }
+        match self.node.get_meta("picture") {
+            Object(it) => print("${is_there(godot.Gradient.from(it))} ${is_there(godot.Node.from(it))}")
+            _ => print("nothing")
+        }
+        // A program can keep these, and give them back.
+        self.node.set_meta("function_again", self.node.get_meta("function"))
+        self.node.set_meta("signal_again", self.node.get_meta("signal"))
+    }
+
+    // Functions that take any number of values.
+    fn by_name(self) {
+        let _ = self.node.call("set_meta", [godot.Variant.StringName("called"), godot.Variant.Int(5)])
+        match self.node.call("get_child_count") {
+            Int(count) => print(count)
+            _ => print("no number")
+        }
+        print(to_int(self.node.emit_signal("nobody_has_this")))
+        print(to_int(self.node.emit_signal("visibility_changed")))
+        if let Some(tree) = self.node.get_tree() {
+            tree.call_group("chests", "set_meta", [godot.Variant.String("group"), godot.Variant.Bool(true)])
+            print(tree.get_nodes_in_group("chests").len())
+        }
+    }
+}
+
+fn turned() -> godot.Basis {
+    return godot.Basis.new(Vector3.new(1.0, 2.0, 3.0), Vector3.new(4.0, 5.0, 6.0), Vector3.new(7.0, 8.0, 10.0))
+}
+
+fn view() -> godot.Projection {
+    let one = Vector4.new(1.0, 2.0, 3.0, 4.0)
+    return godot.Projection.new(one, one * 2.0, one * 3.0, one * 4.0)
+}
+
+fn number(value: Option<godot.Variant>) -> String {
+    return match value {
+        Some(value) => match value {
+            Int(number) => "${number}",
+            String(text) => text,
+            StringName(text) => text,
+            NodePath(text) => text,
+            _ => "no number",
+        },
+        None => "none",
+    }
+}
+
+fn is_there<T>(it: Option<T>) -> Bool {
+    return match it { Some(_) => true, None => false }
+}
+
+fn packed() {
+    let colours = godot.Gradient.new()
+    colours.set_offsets([0.0, 0.25, 1.0])
+    colours.set_colors([godot.Color.new(1.0, 0.0, 0.0), godot.Color.new(0.0, 1.0, 0.0), godot.Color.new(0.0, 0.0, 1.0)])
+    print("${colours.get_offsets()[1]} ${colours.get_colors()[1]} ${colours.get_colors().len()}")
+
+    let floor = godot.NavigationPolygon.new()
+    floor.set_vertices([Vector2.new(0.0, 0.0), Vector2.new(1.0, 0.0), Vector2.new(0.0, 1.0)])
+    floor.add_polygon([0, 1, 2])
+    let corners = floor.get_polygon(0)
+    print("${floor.get_vertices()[1]} ${corners.len()} ${corners[2]}")
+
+    let wall = godot.ConcavePolygonShape3D.new()
+    print(wall.get_faces().len())
+    wall.set_faces([Vector3.new(0.0, 0.0, 0.0), Vector3.new(1.0, 0.0, 0.0), Vector3.new(0.0, 1.0, 0.0)])
+    print(wall.get_faces()[1])
+
+    if let Some(picture) = godot.Image.create_from_data(2, 1, false, godot.Image.FORMAT_L8, "ab".to_bytes()) {
+        print("${picture.get_width()} ${picture.get_data() == "ab".to_bytes()}")
+    }
+
+    // A form that has all that Godot needs for it in lists.
+    var parts: List<godot.Variant> = []
+    for i in 0..to_int(godot.Mesh.ARRAY_MAX) { parts.push(godot.Variant.Nil) }
+    parts[to_int(godot.Mesh.ARRAY_VERTEX)] = godot.Variant.PackedVector3Array(wall.get_faces())
+    let mesh = godot.ArrayMesh.new()
+    mesh.add_surface_from_arrays(godot.Mesh.PRIMITIVE_TRIANGLES, parts)
+    print("${mesh.get_surface_count()} ${mesh.surface_get_arrays(0).len()}")
+}
+
+// Godot calls this with a list, and wants one back.
+struct Sign: godot.Script {
+    node: godot.Label
+
+    fn new(node: godot.Label) -> Sign { return Sign { node: node } }
+
+    fn structured_text_parser(self, args: List<godot.Variant>, text: String) -> List<godot.Vector3i> {
+        let first = if args.len() > 0 { number(Some(copy(args[0]))) } else { "none" }
+        self.node.set_meta("parsed", godot.Variant.String("${first} ${text}"))
+        return [godot.Vector3i.new(0, text.len(), 0)]
+    }
+}
+
+// What goes wrong ends only this call, and leaves nothing behind.
+
+struct TooLarge: godot.Script {
+    node: godot.Node
+
+    fn new(node: godot.Node) -> TooLarge { return TooLarge { node: node } }
+
+    fn ready(self) {
+        let numbers = [godot.Variant.String("before it"), godot.Variant.PackedInt32Array([1, 3000000000])]
+        self.node.set_meta("all", godot.Variant.Array(numbers))
+        print("never")
+    }
+}
+
+struct Wrong: godot.Script {
+    node: godot.Node
+
+    fn new(node: godot.Node) -> Wrong { return Wrong { node: node } }
+
+    fn ready(self) {
+        let _ = self.node.call("no_such_function", [godot.Variant.String("with a value")])
+        print("never")
+    }
+}
+
+struct TooMany: godot.Script {
+    node: godot.Node
+
+    fn new(node: godot.Node) -> TooMany { return TooMany { node: node } }
+
+    fn ready(self) {
+        let _ = self.node.call("get_name", [godot.Variant.String("with a value")])
+        print("never")
+    }
+}
+
+// An object in a list that is gone when the list goes to Godot.
+struct Gone: godot.Script {
+    node: godot.Node
+    others: List<godot.Variant>
+
+    fn new(node: godot.Node) -> Gone { return Gone { node: node, others: [] } }
+
+    fn ready(mut self) {
+        let other = godot.Node.new()
+        self.others = [godot.Variant.String("still there"), godot.Variant.Object(other)]
+        other.queue_free()
+    }
+
+    fn process(self, seconds: Float) {
+        self.node.set_meta("others", godot.Variant.Array(copy(self.others)))
+        print("never")
+    }
+}
+
+// Godot's arrays can be in themselves, and lists cannot.
+struct Endless: godot.Script {
+    node: godot.Node
+
+    fn new(node: godot.Node) -> Endless { return Endless { node: node } }
+
+    fn ready(self) {
+        let all = self.node.get_meta("endless")
+        print("never")
+    }
+}

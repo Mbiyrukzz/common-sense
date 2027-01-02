@@ -26,7 +26,7 @@ use cns_sema::hir::{BinOp, FuncId, InC, LocalId, UnOp};
 use cns_syntax::{Diagnostic, HIDDEN, Sources, Span, is_c_file, is_std};
 
 use crate::codegen::{Lines, reachable, redirect, skip_empty};
-use crate::godot::Script;
+use crate::godot::{Made, Script};
 use crate::layout::{Contents, Kind, Stored};
 use crate::mir::*;
 
@@ -171,6 +171,7 @@ pub struct NativeLimits {
 pub fn generate(
     bodies: &[Body],
     collections: &[Contents],
+    made: &[Made],
     start: &Start,
     sources: &Sources,
     limits: NativeLimits,
@@ -179,7 +180,7 @@ pub fn generate(
     let used = used(bodies, &first, sources, limits.has_stacks)?;
     let uses = Uses::of(bodies, &used);
     let is_for_godot = matches!(start, Start::Scripts(_));
-    let all = All::new(
+    let mut all = All::new(
         bodies,
         collections,
         &first,
@@ -188,6 +189,7 @@ pub fn generate(
         &used,
         limits,
     );
+    all.made = made;
     let mut files = vec![CFile {
         name: START.to_string(),
         code: match start {
@@ -464,6 +466,7 @@ __attribute__((export_name(\"run\"))) double cns_run(void) {
 struct All<'a> {
     bodies: &'a [Body],
     collections: &'a [Contents<'a>],
+    made: &'a [Made],
     sources: &'a Sources,
     lines: Vec<Lines<'a>>,
     /// The name of each function in C.
@@ -563,6 +566,7 @@ impl<'a> All<'a> {
             lent: Lent::of(bodies, collections, &used, first, show),
             bodies,
             collections,
+            made: &[],
             sources,
             has_tasks,
             has_system: limits.has_system,
@@ -906,6 +910,8 @@ struct File<'a> {
     starts: BTreeMap<String, String>,
     /// What it asks Godot for, by the C that says what that is. Each has a number.
     asked: HashMap<String, usize>,
+    /// What it gives Godot or gets, and its own C says what that is. These are positions in `All::made`.
+    made: BTreeSet<usize>,
 }
 
 impl<'a> File<'a> {
@@ -919,6 +925,7 @@ impl<'a> File<'a> {
             natives: BTreeMap::new(),
             starts: BTreeMap::new(),
             asked: HashMap::new(),
+            made: BTreeSet::new(),
         }
     }
 

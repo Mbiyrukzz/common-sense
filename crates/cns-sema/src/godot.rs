@@ -22,9 +22,13 @@ const RID: &str = "RID";
 /// Whether all bits of another number are in this one.
 const HAS: &str = "has";
 
-/// What can go to Godot and back.
-const KNOWN: &str =
-    "numbers, Bool, String, vectors, objects, RID and structs such as Color work so far";
+/// What a program cannot have of Godot.
+const NO_ADDRESS: &str = "only who extends Godot itself needs an address in C";
+/// The enum and the structs in `std/godot.cns` for values that only Godot has like that.
+const VARIANT: &str = "Variant";
+const DICTIONARY: &str = "Dictionary";
+const CALLABLE: &str = "Callable";
+const SIGNAL: &str = "Signal";
 
 /// Whether Godot counts who uses the objects of a class. All others are there until somebody frees them.
 pub fn is_counted(class: ClassId) -> bool {
@@ -37,9 +41,7 @@ fn refused(class: &Class) -> Option<(&'static str, &'static str, &'static str)> 
         let help = "a program runs in the game, where there is no editor";
         return Some(("is only in the editor of Godot", "not in a game", help));
     }
-    let help = "say which class it has, such as `Node`";
-    let is_any = class.name == OBJECT;
-    is_any.then_some(("cannot be used yet", "this can be anything", help))
+    None
 }
 
 impl Types<'_> {
@@ -229,11 +231,23 @@ impl Types<'_> {
         if value.ty == want || !self.is_above(value.ty, want) {
             return value;
         }
-        Expr {
-            span: value.span,
-            ty: want,
-            kind: ExprKind::Up(Box::new(value)),
-        }
+        let option = |ty| self.args(ty).first().copied();
+        let object = |ty| match ty {
+            Type::Object(class) => Some(class),
+            _ => match option(ty) {
+                Some(Type::Object(class)) => Some(class),
+                _ => None,
+            },
+        };
+        let (span, ty) = (value.span, want);
+        let kind = match (object(value.ty), object(want)) {
+            // The program has these in two ways.
+            (Some(from), Some(to)) if is_counted(from) != is_counted(to) => {
+                ExprKind::Godot(Asked::Hold(from), vec![value])
+            }
+            _ => ExprKind::Up(Box::new(value)),
+        };
+        Expr { kind, ty, span }
     }
 
     /// The same for two objects that are compared.
@@ -247,8 +261,18 @@ impl Types<'_> {
         }
     }
 
-    /// The type of something that Godot takes or gives. Nothing if there is none for it here yet.
-    pub fn of_godot(&self, value: Value) -> Option<Type> {
+    /// The enum or struct with this name in `std/godot.cns`.
+    fn own_type(&self, name: &'static str) -> Option<Type> {
+        self.ids.get(&(self.godot?, name)).copied()
+    }
+
+    /// The type of something that Godot takes or gives. Nothing if a program cannot have it.
+    pub fn of_godot(
+        &mut self,
+        value: Value,
+        span: Span,
+        diags: &mut Vec<Diagnostic>,
+    ) -> Option<Type> {
         Some(match value {
             Value::Whole(_) => Type::Int,
             Value::Float => Type::Float,
@@ -258,6 +282,15 @@ impl Types<'_> {
             Value::Object(class) => Type::Object(class),
             Value::Named(kind) => Type::Named(kind),
             Value::Rid => Type::Rid,
+            Value::Bytes => Type::Bytes,
+            Value::List(_, of) => {
+                let item = self.of_godot(*of, span, diags)?;
+                self.list(item, span, diags)
+            }
+            Value::Any => self.own_type(VARIANT)?,
+            Value::Dictionary => self.own_type(DICTIONARY)?,
+            Value::Callable => self.own_type(CALLABLE)?,
+            Value::Signal => self.own_type(SIGNAL)?,
             Value::Other(_) => return None,
         })
     }
@@ -291,11 +324,29 @@ impl Types<'_> {
 
     /// The name of that type, or what Godot calls it. An object that can be missing is an Option.
     fn godot_name(&self, value: Value, is_there: bool) -> String {
+        let own = |name| {
+            let ty = self.own_type(name);
+            ty.map_or(name.to_string(), |ty| self.name(ty))
+        };
         let name = match value {
-            Value::Other(name) => name.replace("typedarray::", "Array of "),
-            _ => self
-                .of_godot(value)
-                .map_or(String::new(), |ty| self.name(ty)),
+            Value::Whole(_) => "Int".to_string(),
+            Value::Float => "Float".to_string(),
+            Value::Bool => "Bool".to_string(),
+            Value::Text(_) => "String".to_string(),
+            Value::Bytes => "Bytes".to_string(),
+            Value::Group(group) => {
+                let ty = self.group_type(group);
+                ty.map_or(group.name.to_string(), |ty| self.name(ty))
+            }
+            Value::Object(class) => self.class_name(class),
+            Value::Named(kind) => self.kind_name(kind),
+            Value::Rid => self.rid_name(),
+            Value::List(_, of) => format!("List<{}>", self.godot_name(*of, true)),
+            Value::Any => own(VARIANT),
+            Value::Dictionary => own(DICTIONARY),
+            Value::Callable => own(CALLABLE),
+            Value::Signal => own(SIGNAL),
+            Value::Other(name) => name.to_string(),
         };
         match value {
             Value::Object(_) if !is_there => format!("Option<{name}>"),
@@ -318,7 +369,10 @@ impl Types<'_> {
                     Usual::Float(value) => format!(" = {value:?}"),
                     Usual::Bool(value) => format!(" = {value}"),
                     Usual::Text(text) => format!(" = {text:?}"),
-                    Usual::Nothing if param.value != Value::Rid => " = None".to_string(),
+                    Usual::Nothing if matches!(param.value, Value::Object(_)) => {
+                        " = None".to_string()
+                    }
+                    Usual::Nothing if matches!(param.value, Value::List(..)) => " = []".to_string(),
                     Usual::Nothing | Usual::Group(_) | Usual::Other => " = ...".to_string(),
                 });
             format!("{}: {ty}{usual}", param.name)
@@ -360,16 +414,12 @@ impl Types<'_> {
         fields.collect()
     }
 
-    /// Why a function cannot be used yet, in a call with this many arguments.
+    /// Why a function cannot be used, in a call with this many arguments.
     fn missing(&self, func: &Function, given: usize) -> Option<String> {
-        if func.is_open {
-            return Some("it takes any number of values".to_string());
-        }
-        let is_there = |value| self.of_godot(value).is_some();
         let mut params = func.params.iter().enumerate();
         let missing = params.find(|(i, param)| match &param.usual {
             Some(usual) if *i >= given => *usual == Usual::Other,
-            _ => !is_there(param.value),
+            _ => !param.value.is_known(),
         });
         let one = |value| {
             let ty = self.godot_name(value, true);
@@ -387,7 +437,7 @@ impl Types<'_> {
                 one(param.value)
             ));
         }
-        let gives = func.gives.filter(|&gives| !is_there(gives))?;
+        let gives = func.gives.filter(|gives| !gives.is_known())?;
         Some(format!("it gives {}", one(gives)))
     }
 }
@@ -673,12 +723,12 @@ impl Checker<'_, '_> {
         let written = format!("{}{}", func.name, self.types.types_of(func, None));
         if let Some(why) = self.types.missing(func, args.len()) {
             let message = format!(
-                "`{}.{}` cannot be used yet",
+                "`{}.{}` is not for programs",
                 self.types.class_name(class),
                 func.name
             );
             let diag = Diagnostic::new("E0369", name.span, message, why);
-            self.diags.push(diag.help(KNOWN));
+            self.diags.push(diag.help(NO_ADDRESS));
             return self.nothing_with(args, span);
         }
         let mut values: Vec<Expr> = object.into_iter().collect();
@@ -714,7 +764,8 @@ impl Checker<'_, '_> {
         let ty = match func.gives {
             None => Type::Unit,
             Some(value) => {
-                let ty = self.types.of_godot(value).unwrap_or(Type::Error);
+                let ty = self.types.of_godot(value, span, self.diags);
+                let ty = ty.unwrap_or(Type::Error);
                 match value {
                     Value::Object(_) if !func.gives_always => {
                         self.types.option(ty, span, self.diags)
@@ -758,7 +809,8 @@ impl Checker<'_, '_> {
 
     /// One argument of a call to Godot.
     fn for_godot(&mut self, arg: &ast::Arg, param: &Param, name: &Ident, written: &str) -> Expr {
-        let Some(want) = self.types.of_godot(param.value) else {
+        let want = self.types.of_godot(param.value, arg.expr.span, self.diags);
+        let Some(want) = want else {
             return self.value(&arg.expr, None);
         };
         let can_be_missing = matches!(param.value, Value::Object(_)) && !param.is_needed;
@@ -797,6 +849,11 @@ impl Checker<'_, '_> {
             (Some(Usual::Whole(value)), Value::Named(kind)) => {
                 plain(ExprKind::Int(*value), Type::Named(kind))
             }
+            (Some(Usual::Whole(value)), Value::Any) => {
+                let ty = self.types.own_type(VARIANT).unwrap_or(Type::Error);
+                let number = plain(ExprKind::Int(*value), Type::Int);
+                plain(ExprKind::Variant(cns_godot::INT.into(), vec![number]), ty)
+            }
             (Some(Usual::Whole(value)), _) => plain(ExprKind::Int(*value), Type::Int),
             (Some(Usual::Nothing), Value::Rid) => plain(ExprKind::Int(0), Type::Rid),
             (Some(Usual::Float(value)), _) => plain(ExprKind::Float(*value), Type::Float),
@@ -811,6 +868,11 @@ impl Checker<'_, '_> {
             (Some(Usual::Nothing), Value::Object(class)) => {
                 let ty = self.types.option(Type::Object(class), span, self.diags);
                 plain(ExprKind::Variant(1, Vec::new()), ty)
+            }
+            (Some(Usual::Nothing), value) => {
+                let ty = self.types.of_godot(value, span, self.diags);
+                let kind = ExprKind::Godot(Asked::Nothing, Vec::new());
+                plain(kind, ty.unwrap_or(Type::Error))
             }
             // `missing` has found these before.
             _ => error(span),
@@ -830,7 +892,14 @@ impl Checker<'_, '_> {
             return self.nothing_with(args, span);
         }
         if !found.can_be_made {
-            let mut all = (0..classes.count()).filter(|&id| classes.is_a(id, class));
+            // Everything is an `Object`, and most of what a game makes is a node.
+            let base_of_all = if found.name == OBJECT {
+                classes.named("Node")
+            } else {
+                None
+            };
+            let all = (0..classes.count()).filter(|&id| classes.is_a(id, class));
+            let mut all = base_of_all.into_iter().chain(all);
             let other = all.find(|&id| {
                 let class = classes.get(id);
                 class.can_be_made && !class.is_single && refused(class).is_none()
@@ -1183,10 +1252,10 @@ fn script_call(
     };
     let right = format!("fn {}{}", name.name, types.types_of(called, Some(mark)));
     if let Some(why) = types.missing(called, called.params.len()) {
-        let message = format!("Godot calls `{}`, which cannot be used yet", called.name);
+        let message = format!("Godot calls `{}`, which is not for programs", called.name);
         diags.push(
             Diagnostic::new("E0369", name.span, message, why).help(format!(
-                "{KNOWN}; for a function that only the program calls, choose another name"
+                "{NO_ADDRESS}; for a function that only the program calls, choose another name"
             )),
         );
         return None;
@@ -1199,7 +1268,8 @@ fn script_call(
         return None;
     }
     let mut wanted = |value: Value, is_there: bool| {
-        let ty = types.of_godot(value).unwrap_or(Type::Error);
+        let ty = types.of_godot(value, name.span, diags);
+        let ty = ty.unwrap_or(Type::Error);
         match value {
             Value::Object(_) if !is_there => types.option(ty, name.span, diags),
             _ => ty,

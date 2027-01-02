@@ -51,6 +51,8 @@ void cns_find_single(cns_single *single);
 /* Stops the calls, as an object is not there any more, or Godot does not have something. */
 _Noreturn void cns_gone(const char *class);
 _Noreturn void cns_not_in_godot(const char *class, const char *name);
+/* Godot could not call a function, and this says why. */
+_Noreturn void cns_not_called(const char *class, const char *name, const char *why);
 
 static inline const void *cns_known_text(cns_known *text) {
     if (cns_rare(!text->is_made)) cns_make_known(text);
@@ -80,6 +82,11 @@ static inline void *cns_counted(const cns_link *link, const char *class) {
     return (void *)link->id;
 }
 
+/* The same for an object that can be anything, see `cns_any`. */
+void *cns_any_object(const cns_link *link);
+/* Gives 0 if it is gone. */
+void *cns_look(const cns_link *link);
+
 /* The number of an object, or 0 if there is none. No object has that. */
 static inline int64_t cns_number(const void *object) {
     return object ? (int64_t)cns_number_of(object) : 0;
@@ -102,6 +109,90 @@ void *cns_keep_object(const cns_kind *kind, void **object);
 void *cns_share_object(const cns_kind *kind, void *object);
 /* Puts an object of the program where Godot wants to have it, and counts that. */
 void cns_give_object(void *to, const cns_link *link);
+
+/* An object that can be anything. The `id` of its link says what it is: where it is if Godot counts it, which has no bit at the
+   end, twice its number and 1 if Godot does not, or where a value is that the program only keeps, and 2. */
+void *cns_any(const cns_kind *kind, void *object);
+/* One that Godot does not count, by its number. */
+void *cns_hold(const cns_kind *kind, int64_t id);
+
+/* Values that Godot has in a form of its own. */
+
+/* What one of them is there, and how the program has it. The C for a program has a table of these. */
+typedef struct cns_form {
+    enum {
+        CNS_AS_WHOLE,
+        CNS_AS_FLOAT,
+        CNS_AS_BOOL,
+        CNS_AS_TEXT,
+        /* Such as a vector or a colour. */
+        CNS_AS_GROUP,
+        /* The program has the number of this one. */
+        CNS_AS_OBJECT,
+        /* And Godot counts this one. */
+        CNS_AS_COUNTED,
+        /* This can be both. */
+        CNS_AS_ANY_OBJECT,
+        /* The program only keeps it, as for a Callable. */
+        CNS_AS_KEPT,
+        CNS_AS_BYTES,
+        CNS_AS_LIST,
+        CNS_AS_DICTIONARY,
+        /* It says itself which type it has. */
+        CNS_AS_ANYTHING
+    } what;
+    /* Its number in `Variant.Type`, or CNS_ANYTHING. */
+    int type;
+    /* How many bytes it has in the program. */
+    size_t size;
+    /* Of a group, see `Group` in `cns-godot`. */
+    uint8_t count;
+    bool is_whole, is_turned;
+    /* Of an object. */
+    const char *class;
+    /* Of what the program counts. */
+    const cns_kind *kind;
+    /* What each element of a list is. In a Dictionary, this is for the key and for the value, which starts after so many bytes. */
+    const struct cns_form *item;
+    size_t second;
+    /* For a value that can be anything: what it is with each type, and after how many bytes that starts. */
+    const struct cns_variant *variants;
+    /* The program has this if there is nothing in it. */
+    const void *empty;
+} cns_form;
+
+typedef struct cns_variant {
+    const cns_form *form;
+    size_t at;
+} cns_variant;
+
+enum { CNS_ANYTHING = 64 };
+
+/* A value of Godot with its type, or none if that is 0. */
+typedef struct {
+    int type;
+    /* The largest one is a Projection. */
+    _Alignas(16) char bytes[64];
+} cns_value;
+
+/* For a variable with one. */
+#define CNS_HELD_VALUE __attribute__((cleanup(cns_let_go_value)))
+void cns_let_go_value(cns_value *value);
+/* An empty one of this type. */
+void cns_start_value(cns_value *value, int type);
+/* Makes a value for Godot out of what the program has in `from`. There is nothing in `to` before. */
+void cns_give(const cns_form *form, const void *from, cns_value *to);
+/* The same for the result of a function that Godot has called. */
+void cns_give_result(const cns_form *form, const void *from, void *result);
+/* Gives the program a copy of a value of Godot. What is in `to` is not freed. After an error, nothing in it is for anybody. */
+void cns_take(const cns_form *form, const void *from, void *to);
+
+/* Calls a function that takes any number of values. The first ones have these types, and the others are in an Array. */
+typedef struct {
+    int type;
+    const void *value;
+} cns_typed;
+void cns_call_open(cns_asked *function, void *object, const cns_typed *given, int64_t count, const cns_value *others, int type, void *result);
 
 /* A new object of a class. */
 void *cns_make_object(cns_known *class);

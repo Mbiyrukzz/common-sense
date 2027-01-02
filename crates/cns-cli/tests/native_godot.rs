@@ -76,9 +76,8 @@ fn start(command: &mut Command, project: &Path) -> (Option<i32>, String) {
 /// What a game says, and not what Godot says about itself. How many calls fit depends on the computer.
 fn said(all: &str) -> String {
     let lines = all.lines().filter(|line| {
-        // Such as `[  50% ]` or `[ DONE ]`. A game can also say `[P: (1.0, 2.0), S: (3.0, 4.0)]`, or something with `[R0001]`.
-        let is_progress = line.starts_with(['\u{1b}', '['])
-            && !line[1..].starts_with(|c: char| c.is_ascii_alphabetic());
+        // Such as `[  50% ]` or `[ DONE ]`. A game can also say `[1, 2]`, or something with `[R0001]`.
+        let is_progress = line.starts_with('\u{1b}') || line.starts_with("[ ");
         !is_progress && !line.starts_with("Godot Engine v")
     });
     let lines = lines.map(|line| match line.trim_start().starts_with("... ") {
@@ -170,7 +169,7 @@ fn every_project_does_what_it_should() {
     };
     std::thread::scope(|scope| {
         for name in [
-            "errors", "fields", "middle", "names", "parts", "places", "things",
+            "errors", "fields", "middle", "names", "parts", "places", "things", "values",
         ] {
             scope.spawn(move || try_it(name));
         }

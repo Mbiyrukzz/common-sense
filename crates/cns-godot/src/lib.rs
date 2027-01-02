@@ -115,6 +115,60 @@ impl Group {
     }
 }
 
+/// What Godot has for an Int in `Variant.Type`.
+pub const INT: u8 = 2;
+/// The same for an Array. Its packed arrays have the numbers after that.
+pub const ARRAY: u8 = 28;
+/// The same for Bytes.
+pub const BYTES: u8 = 29;
+
+/// For a value that can have any of these types. Godot has no number for that, as such a value says itself which one it has.
+pub const ANYTHING: u8 = 64;
+
+/// All types that a value can have which can be anything, by their numbers in `Variant.Type`. The enum `Variant` in `std/godot.cns` has
+/// the same order.
+const TYPES: [&str; 39] = [
+    "Nil",
+    "bool",
+    "int",
+    "float",
+    "String",
+    "Vector2",
+    "Vector2i",
+    "Rect2",
+    "Rect2i",
+    "Vector3",
+    "Vector3i",
+    "Transform2D",
+    "Vector4",
+    "Vector4i",
+    "Plane",
+    "Quaternion",
+    "AABB",
+    "Basis",
+    "Transform3D",
+    "Projection",
+    "Color",
+    "StringName",
+    "NodePath",
+    "RID",
+    "Object",
+    "Callable",
+    "Signal",
+    "Dictionary",
+    "Array",
+    "PackedByteArray",
+    "PackedInt32Array",
+    "PackedInt64Array",
+    "PackedFloat32Array",
+    "PackedFloat64Array",
+    "PackedStringArray",
+    "PackedVector2Array",
+    "PackedVector3Array",
+    "PackedColorArray",
+    "PackedVector4Array",
+];
+
 /// How a type ends if the object has to be there.
 const NEEDED: &str = ":required";
 
@@ -155,7 +209,8 @@ pub struct Class {
     pub name: &'static str,
     /// The one that it belongs to. All objects of this class are also objects of that one.
     pub parent: Option<ClassId>,
-    /// Whether an object goes away with the last one that uses it. All others stay until somebody frees them.
+    /// Whether an object goes away with the last one that uses it. All others stay until somebody frees them. An `Object` can be both,
+    /// so a program counts who uses it.
     pub is_counted: bool,
     pub can_be_made: bool,
     /// Whether it is missing in a finished game.
@@ -175,7 +230,7 @@ pub struct Function {
     pub is_static: bool,
     /// Whether Godot calls it, and scripts write it.
     pub is_virtual: bool,
-    /// Whether more values can follow.
+    /// Whether it takes any number of values, as a List after the others. That is the last one of `params`.
     pub is_open: bool,
     /// What Godot wants to have with the name.
     pub hash: u32,
@@ -209,8 +264,50 @@ pub enum Value {
     Named(KindId),
     /// Something inside of Godot, which only Godot knows.
     Rid,
-    /// A value of a type that `cns` does not have yet, and this is what Godot calls it.
+    Bytes,
+    /// An array of these. The number says which type that is in `Variant.Type`: one of the packed ones, or `ARRAY`.
+    List(u8, &'static Value),
+    /// A value of any type, which is a `Variant`.
+    Any,
+    Dictionary,
+    /// A function that somebody else can call.
+    Callable,
+    Signal,
+    /// An address in C, and this is what Godot calls it. Only who extends Godot itself needs these.
     Other(&'static str),
+}
+
+impl Value {
+    /// Its type in `Variant.Type`, or `ANYTHING`.
+    pub fn number(self) -> u8 {
+        match self {
+            Value::Bool => 1,
+            Value::Whole(_) | Value::Named(_) => INT,
+            Value::Float => 3,
+            Value::Text(Text::String) => 4,
+            Value::Group(group) => group.number,
+            Value::Text(Text::Name) => 21,
+            Value::Text(Text::Path) => 22,
+            Value::Rid => 23,
+            Value::Object(_) => 24,
+            Value::Callable => 25,
+            Value::Signal => 26,
+            Value::Dictionary => 27,
+            Value::List(number, _) => number,
+            Value::Bytes => BYTES,
+            Value::Any => ANYTHING,
+            Value::Other(_) => 0,
+        }
+    }
+
+    /// Whether a program can have it.
+    pub fn is_known(self) -> bool {
+        match self {
+            Value::Other(_) => false,
+            Value::List(_, of) => of.is_known(),
+            _ => true,
+        }
+    }
 }
 
 /// For Godot, these are different types. Here, all of them are a String.
@@ -232,9 +329,9 @@ pub enum Usual {
     Text(&'static str),
     /// The numbers of a group, in the order of its fields.
     Group(Vec<f64>),
-    /// No object.
+    /// No object, or an empty list and the like.
     Nothing,
-    /// A value of a type that `cns` does not have yet.
+    /// What a program cannot have.
     Other,
 }
 
@@ -275,11 +372,13 @@ impl Classes {
             let mut head = head.split('\t').skip(1);
             let parent = head.next().and_then(|name| ids.get(name).copied());
             let marks = head.next().unwrap_or_default();
+            let is_any = name(part) == OBJECT;
             Class {
                 name: name(part),
                 parent,
-                is_counted: marks.contains('c'),
-                can_be_made: marks.contains('m'),
+                is_counted: marks.contains('c') || is_any,
+                // Nobody would free it, and it can do nothing.
+                can_be_made: marks.contains('m') && !is_any,
                 is_for_editor: marks.contains('e'),
                 is_single: marks.contains('s'),
                 lines,
@@ -383,6 +482,13 @@ impl Classes {
         let mut next = || parts.next().unwrap_or_default();
         let (name, marks, gives) = (next(), next(), next());
         let (marks, hash) = marks.split_at(marks.find(|c: char| c.is_ascii_digit()).unwrap_or(0));
+        let is_open = marks.contains('o');
+        let others = is_open.then_some(Param {
+            name: "values",
+            value: Value::List(ARRAY, &Value::Any),
+            is_needed: false,
+            usual: Some(Usual::Nothing),
+        });
         let params = parts.map(|part| {
             let (name, rest) = part.split_once(' ').unwrap_or((part, ""));
             let (ty, usual) = match rest.split_once('=') {
@@ -401,15 +507,29 @@ impl Classes {
             name,
             is_static: marks.contains('s'),
             is_virtual: marks.contains('v'),
-            is_open: marks.contains('o'),
+            is_open,
             hash: hash.parse().unwrap_or_default(),
             gives: (gives != "-").then(|| self.value(gives)),
             gives_always: gives.ends_with(NEEDED),
-            params: params.collect(),
+            params: params.chain(others).collect(),
         }
     }
 
+    /// What a value can be that can be anything, by the number of its type. The first one is nothing.
+    pub fn types(&self) -> impl Iterator<Item = Option<Value>> + '_ {
+        let all = TYPES.iter().enumerate();
+        all.map(|(number, name)| (number > 0).then(|| self.value(name)))
+    }
+
     fn value(&self, ty: &'static str) -> Value {
+        // There are only a few hundred of these.
+        let list = |number, of: Value| match of {
+            Value::Other(_) => Value::Other(ty),
+            _ => Value::List(number, Box::leak(Box::new(of))),
+        };
+        if let Some(of) = ty.strip_prefix("typedarray::") {
+            return list(ARRAY, self.value(of));
+        }
         let (name, form) = match ty.split_once(':') {
             Some(("enum" | "bitfield", name)) => {
                 let name = name.trim_start_matches(':');
@@ -438,8 +558,21 @@ impl Classes {
             "StringName" => Value::Text(Text::Name),
             "NodePath" => Value::Text(Text::Path),
             "RID" => Value::Rid,
-            // This can be anything.
-            OBJECT => Value::Other(OBJECT),
+            "Variant" => Value::Any,
+            "Dictionary" => Value::Dictionary,
+            "Callable" => Value::Callable,
+            "Signal" => Value::Signal,
+            "Array" => list(ARRAY, Value::Any),
+            "PackedByteArray" => Value::Bytes,
+            "PackedInt32Array" => list(30, Value::Whole(Whole::Int32)),
+            "PackedInt64Array" => list(31, Value::Whole(Whole::Int)),
+            "PackedFloat32Array" => list(32, Value::Float),
+            "PackedFloat64Array" => list(33, Value::Float),
+            "PackedStringArray" => list(34, Value::Text(Text::String)),
+            "PackedVector2Array" => list(35, self.value("Vector2")),
+            "PackedVector3Array" => list(36, self.value("Vector3")),
+            "PackedColorArray" => list(37, self.value("Color")),
+            "PackedVector4Array" => list(38, self.value("Vector4")),
             _ => match Group::named(name) {
                 Some(group) => Value::Group(group),
                 None => self.named(name).map_or(Value::Other(name), Value::Object),
@@ -500,7 +633,16 @@ impl Usual {
             Value::Object(_) | Value::Rid => {
                 ["null", "RID()"].contains(&text).then_some(Usual::Nothing)
             }
-            Value::Other(_) => None,
+            Value::Any if text == "null" => Some(Usual::Nothing),
+            Value::Any => text.parse().ok().map(Usual::Whole),
+            // Such as `[]`, `{}`, `Callable()`, `PackedByteArray()` or `Array[RID]([])`.
+            Value::Bytes | Value::List(..) | Value::Dictionary | Value::Callable => {
+                let is_empty = ["[]", "{}", "()", "([])"]
+                    .iter()
+                    .any(|end| text.ends_with(end));
+                is_empty.then_some(Usual::Nothing)
+            }
+            Value::Signal | Value::Other(_) => None,
         };
         found.unwrap_or(Usual::Other)
     }
@@ -634,6 +776,46 @@ mod tests {
     }
 
     #[test]
+    fn anything_has_the_types_of_godot() {
+        let all = Classes::all();
+        let kind = all.kind(all.kind_named("Variant", "Type").unwrap());
+        // After the last one is only how many there are.
+        assert_eq!(kind.names.len(), TYPES.len() + 1);
+        for (number, name) in TYPES.iter().enumerate() {
+            let (known, value) = kind.names[number];
+            let known = known.strip_prefix("TYPE_").unwrap().replace('_', "");
+            assert_eq!(
+                (known.as_str(), value),
+                (&name.to_uppercase()[..], number as i64)
+            );
+        }
+        for (number, value) in all.types().enumerate().skip(1) {
+            let value = value.unwrap();
+            assert!(
+                value.is_known() && usize::from(value.number()) == number,
+                "{value:?}"
+            );
+        }
+        let nodes = all.function(named(NODE), "get_children").unwrap().1;
+        let node = Value::Object(named(NODE));
+        assert_eq!(
+            nodes.gives,
+            Some(Value::List(ARRAY, Box::leak(Box::new(node))))
+        );
+        let (_, call) = all.function(named(OBJECT), "call").unwrap();
+        assert!(call.is_open && call.params.len() == 2);
+        // What is left has an address in C.
+        let functions = (0..all.count()).filter(|&id| !all.get(id).is_for_editor);
+        let functions = functions.flat_map(|id| all.functions(id));
+        let functions = functions.filter(|func| !func.is_virtual);
+        let left = functions.filter(|func| {
+            let params = func.params.iter().map(|param| param.value);
+            !params.chain(func.gives).all(Value::is_known)
+        });
+        assert_eq!(left.count(), 3);
+    }
+
+    #[test]
     fn what_a_call_leaves_out_is_read_by_its_type() {
         let read = |value, text| Usual::read(value, text);
         let text = Value::Text(Text::Name);
@@ -649,6 +831,11 @@ mod tests {
         let columns = [1.0, 4.0, 7.0, 2.0, 5.0, 8.0, 3.0, 6.0, 9.0];
         assert_eq!(read(group("Basis"), rows), Usual::Group(columns.to_vec()));
         assert_eq!(read(Value::Object(0), "null"), Usual::Nothing);
-        assert_eq!(read(Value::Other("Array"), "[]"), Usual::Other);
+        assert_eq!(read(Value::Any, "null"), Usual::Nothing);
+        assert_eq!(read(Value::Any, "0"), Usual::Whole(0));
+        let ids = Value::List(ARRAY, &Value::Rid);
+        assert_eq!(read(ids, "Array[RID]([])"), Usual::Nothing);
+        assert_eq!(read(Value::Bytes, "PackedByteArray()"), Usual::Nothing);
+        assert_eq!(read(Value::Other("void*"), "0"), Usual::Other);
     }
 }

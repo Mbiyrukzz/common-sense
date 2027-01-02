@@ -158,3 +158,21 @@ pub unsafe extern "C-unwind" fn cns_not_in_godot(class: *const c_char, name: *co
     };
     stop(TrapKind::NotInGodot(name))
 }
+
+/// Godot could not call a function by its name. This gets the function that should do that, and the reason.
+///
+/// # Safety
+/// As for `cns_gone`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C-unwind" fn cns_not_called(
+    class: *const c_char,
+    name: *const c_char,
+    why: *const c_char,
+) -> ! {
+    // SAFETY: the caller promises this.
+    let text = |text| unsafe { CStr::from_ptr(text) }.to_string_lossy();
+    let (class, name, why) = (text(class), text(name), text(why));
+    stop(TrapKind::NotCalled(format!(
+        "`{class}.{name}` could not do this, as {why}"
+    )))
+}

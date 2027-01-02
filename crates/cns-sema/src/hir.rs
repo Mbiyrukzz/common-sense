@@ -810,6 +810,11 @@ pub enum Asked {
     New(ClassId),
     /// It says whether an object is there, and has this class. Gives an Option of the same one.
     From(ClassId),
+    /// An object of this class becomes an `Object`, which can be anything. A program counts who uses that, also if Godot does not.
+    Hold(ClassId),
+    /// An empty list, Dictionary or Callable, or a Variant with nothing in it. This is only an argument, and stands for what a call
+    /// leaves out.
+    Nothing,
 }
 
 impl Asked {
@@ -819,6 +824,8 @@ impl Asked {
             Asked::Call(class, func) => (class, func.name),
             Asked::New(class) => (class, "new"),
             Asked::From(class) => (class, "from"),
+            Asked::Hold(class) => (class, "hold"),
+            Asked::Nothing => return "nothing".to_string(),
         };
         format!("{}.{func}", cns_godot::Classes::all().get(class).name)
     }

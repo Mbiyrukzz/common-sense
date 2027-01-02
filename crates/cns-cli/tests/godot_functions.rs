@@ -8,7 +8,7 @@ use std::fmt::Write;
 use std::path::Path;
 use std::process::{Command, Output};
 
-use cns_godot::{Class, Classes, Function, GROUPS, OBJECT, Param, Usual, Value};
+use cns_godot::{Class, Classes, Function, GROUPS, Param, Usual, Value};
 
 /// How many calls are in one function of the program.
 const TOGETHER: usize = 50;
@@ -19,7 +19,7 @@ fn text(bytes: &[u8]) -> String {
 
 /// Whether a program can name this class.
 fn is_known(class: &Class) -> bool {
-    !class.is_for_editor && class.name != OBJECT
+    !class.is_for_editor
 }
 
 /// What has such objects. `godot.Script` is the trait, so a program cannot name the class. But it can have an object of one that belongs to
@@ -53,6 +53,13 @@ fn any(value: Value) -> Option<String> {
             format!("godot.{class}{}.from(1)", kind.name)
         }
         Value::Rid => "any_rid()".to_string(),
+        Value::Bytes => "\"a\".to_bytes()".to_string(),
+        Value::List(_, of) => format!("[{}]", any(*of)?),
+        Value::Any => "any_variant()".to_string(),
+        Value::Dictionary => "any_dictionary()".to_string(),
+        Value::Callable => "any_callable()".to_string(),
+        Value::Signal => "any_signal()".to_string(),
+        // Only the editor has these.
         Value::Object(_) | Value::Other(_) => return None,
     })
 }
@@ -69,8 +76,7 @@ fn args(params: &[Param], count: usize) -> Option<String> {
 
 /// The calls of a function, which are two if something can be left out.
 fn calls(on: &str, func: &Function) -> Vec<String> {
-    let gives_other = matches!(func.gives, Some(Value::Other(_)));
-    if func.is_virtual || func.is_open || gives_other {
+    if func.is_virtual || func.gives.is_some_and(|gives| !gives.is_known()) {
         return Vec::new();
     }
     let least = func
@@ -110,7 +116,9 @@ fn each_function_that_can_be_called_compiles() {
             "fn any_{name}() -> {ty} {{ return any_{name}() }}\n\n"
         );
     };
-    value("rid", "godot.RID");
+    for name in ["RID", "Variant", "Dictionary", "Callable", "Signal"] {
+        value(&name.to_lowercase(), &format!("godot.{name}"));
+    }
     for group in &GROUPS {
         let is_vector = group.name.starts_with("Vector") && !group.is_whole;
         let module = if is_vector { "" } else { "godot." };
@@ -130,17 +138,11 @@ fn each_function_that_can_be_called_compiles() {
         if class.is_for_editor {
             continue;
         }
-        // What all objects have is called on a node.
-        let on = if class.name == OBJECT {
-            classes.named("Node").unwrap()
-        } else {
-            id
-        };
         for func in classes.functions(id).iter().filter(|func| !func.is_virtual) {
             let is_on_class = func.is_static || class.is_single;
             let on = match is_on_class {
-                true => format!("godot.{}", classes.get(on).name),
-                false => format!("any_{}()", with_name(on)),
+                true => format!("godot.{}", class.name),
+                false => format!("any_{}()", with_name(id)),
             };
             let calls = calls(&on, func);
             all += 1;
@@ -188,5 +190,5 @@ fn each_function_that_can_be_called_compiles() {
     run(cc.args(files).current_dir(dir.join("made")));
 
     // The language reference and the list of steps in `docs` have these numbers.
-    assert_eq!((possible, all), (13_791, 15_227));
+    assert_eq!((possible, all), (15_224, 15_227));
 }

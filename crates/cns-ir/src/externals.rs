@@ -178,8 +178,10 @@ impl Lower<'_> {
     /// Writes something to these slots, for values that then come from C or from Godot.
     pub fn start_with_nothing(&mut self, ty: Type, slots: Slots, span: Span) {
         if let Type::Enum(_) = ty {
-            // The second variant is `None`.
-            return self.finish_variant(ty, 1, slots.first, span);
+            // This is `None`, or `Nil` of a value that can be anything.
+            let is_empty = |variant: &usize| self.layouts.payload(ty, *variant).is_empty();
+            let nothing = (0..).find(is_empty).expect("each of these has one");
+            return self.finish_variant(ty, nothing, slots.first, span);
         }
         for slot in slots.iter() {
             let nothing = match self.locals[slot] {
@@ -187,9 +189,12 @@ impl Lower<'_> {
                 Ty::Float => Rvalue::Float(0.0),
                 Ty::Bool => Rvalue::Bool(false),
                 Ty::Str => Rvalue::Str(String::new()),
-                // Something that Godot counts.
+                // A list, or something that Godot counts.
                 Ty::Collection(_) => Rvalue::New,
-                Ty::Bytes => unreachable!("neither of them gives these"),
+                Ty::Bytes => {
+                    self.no_bytes(slot, span);
+                    continue;
+                }
             };
             self.assign(slot, nothing, span);
         }

@@ -845,7 +845,7 @@ impl Lower<'_> {
     }
 
     /// Writes Bytes of which there are none.
-    fn no_bytes(&mut self, dst: LocalId, span: Span) {
+    pub fn no_bytes(&mut self, dst: LocalId, span: Span) {
         let outer_temps = self.used_temps.len();
         let text = self.temp(Type::String);
         self.assign(text.first, Rvalue::Str(String::new()), span);

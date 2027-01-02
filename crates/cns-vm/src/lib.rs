@@ -235,6 +235,8 @@ pub enum TrapKind {
     Gone(String),
     /// The Godot that runs the program does not have this, such as `Node3D.rotate_y`.
     NotInGodot(String),
+    /// Godot could not call a function that a program only names, such as with `Object.call`. This says which one, and why.
+    NotCalled(String),
     /// The processor has found a mistake, in a program that has no system. With its number for that, and the address
     /// that is not there.
     Processor {
@@ -302,6 +304,7 @@ impl TrapKind {
             TrapKind::SecondDevice => "R0039",
             TrapKind::JavaScript(_) => "R0040",
             TrapKind::Gone(_) | TrapKind::NotInGodot(_) => "R0041",
+            TrapKind::NotCalled(_) => "R0043",
         }
     }
 }
@@ -421,6 +424,7 @@ impl fmt::Display for TrapKind {
             TrapKind::Gone(class) => {
                 return write!(f, "this {class} is gone, as somebody has freed it");
             }
+            TrapKind::NotCalled(why) => return write!(f, "{why}"),
             TrapKind::NotInGodot(name) => {
                 return write!(f, "this version of Godot has no `{name}` of this kind");
             }

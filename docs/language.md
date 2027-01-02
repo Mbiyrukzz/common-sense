@@ -2885,6 +2885,7 @@ These stop the program and show the active calls:
 | R0039 | A second `bare.simulate` while the first one is still there |
 | R0040 | A call of [JavaScript](#libraries-in-javascript) in a browser that has failed, or a number that one side cannot get from the other |
 | R0041 | A call to an object of [Godot](#calling-godot) that somebody has removed |
+| R0043 | `node.call("name")` and [the like](#what-can-be-anything) for a function that Godot does not find, or that takes other values |
 
 R0042 stops nothing. Godot shows it if somebody uses a script in a way that does [not work](#what-a-script-cannot-do).
 
@@ -3424,7 +3425,7 @@ fn ready(self) {
 - **A node is there until somebody removes it,** mostly with `queue_free()`. No variable keeps it. A call to one that is gone stops with R0041. Most of what is no node, such as a picture or a sound, is there as long as somebody has it.
 - **`a == b` is true if both are the same object.**
 - **Vectors and colours have 32 bits for each number in Godot,** and 64 here. So some numbers are a little different when they come back: 0.1 becomes 0.10000000149011612.
-- **Some functions are still missing.** Numbers, Bool, String, vectors, objects, RIDs, and [colours and the like](#colours-areas-and-places) can go to Godot and back. With these, about 13,800 of the 15,200 functions for programs can be called. The others, for example those with an array, are the error E0369.
+- **Nearly all functions can be called:** 15,224 of the 15,227 that Godot has for games. The other three need an address in C and are the error E0369. They are for those who extend Godot itself. Only the class `Script` cannot be named, as `godot.Script` is the trait here. An object of it is there as what it is, such as a `godot.GDScript`.
 
 ### Names for numbers
 
@@ -3494,6 +3495,60 @@ Each has a `new` that takes all fields in this order. Only that of a Color leave
 
 - They are [`Plain`](#plain-structs), have `==`, a text form and a form in JSON, and can be in the editor. Those with whole numbers can also be the key of a Map.
 - **A whole number that does not fit into 32 bits stops the call** with R0001.
+
+### Lists from Godot
+
+What is an array in Godot is a List here:
+
+```
+for child in self.node.get_children() { print(child.get_name()) }
+
+let line = godot.Line2D.new()
+line.set_points([Vector2.new(0.0, 0.0), Vector2.new(100.0, 50.0)])
+```
+
+| In Godot | Here |
+|---|---|
+| `Array[Node]` and others with a type | `List<godot.Node>` |
+| `PackedStringArray` | `List<String>` |
+| `PackedInt32Array` `PackedInt64Array` | `List<Int>` |
+| `PackedFloat32Array` `PackedFloat64Array` | `List<Float>` |
+| `PackedVector2Array` and the like | `List<Vector2>` |
+| `PackedColorArray` | `List<godot.Color>` |
+| `PackedByteArray` | `Bytes` |
+| `Array` without a type | `List<godot.Variant>`, see [below](#what-can-be-anything) |
+
+- **Each call copies all of it.** So a change of a list changes nothing in Godot, until the program gives it back. A program that makes a landscape out of 100,000 points should do that once, and not for each picture.
+- **A `PackedInt32Array` has 32 bits for each number.** One that does not fit stops the call with R0001.
+- If there is no object in one place of a list from Godot, the first call to it stops with R0041, as for one that is gone.
+
+### What can be anything
+
+Some functions take or give a value of any type. In Godot, this is a *Variant*, and here it is the enum `godot.Variant`:
+
+```
+self.node.set_meta("price", godot.Variant.Int(20))
+
+match self.node.get_meta("price") {
+    Int(price) => print(price)
+    String(text) => print(text)
+    _ => print("it has none")
+}
+```
+
+It has a variant for each type of Godot, with the name that Godot has for it: `Nil` for nothing, `Bool`, `Int`, `Float`, `String`, `Vector3`, `Color`, `Object` and so on.
+
+- **Godot has three kinds of texts.** `String`, `StringName` and `NodePath` are all a String here. `value.text()` gives each of them, as an Option.
+- **A `godot.Dictionary` has values by their keys,** and these can be anything too. Most of them are texts. For these, there is `goods.get("price")`, which gives an Option, and `goods.set("price", value)`. `godot.Dictionary.new()` makes an empty one.
+- **A `godot.Object` can be each object of Godot.** `godot.Node3D.from(object)` gives it as what it is.
+- **Functions that take any number of values** get them as a list:
+
+  ```
+  let _ = door.call("open", [godot.Variant.Float(0.5)])
+  ```
+
+  Nobody can look in advance whether there is such a function. If there is none, or if it takes other values, the call stops with R0043.
+- As for all lists, the program has a copy. In Godot, an array can be in itself. A call that gives such a one stops with R0003.
 
 ### Errors in a game
 
