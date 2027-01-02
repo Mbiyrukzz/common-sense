@@ -19,7 +19,8 @@ zig=$(realpath "$zig")
 PATH="$(dirname "$zig"):$PATH"
 export PATH
 cargo build --quiet -p cns-cli
-case " $* " in *" android-arm64 "*) python3 release/android.py && python3 release/sdl.py ;; esac
+case " $* " in *" android-arm64 "*) python3 release/android.py && python3 release/sdl.py android ;; esac
+case " $* " in *" windows-x86_64 "*) python3 release/sdl.py windows ;; esac
 release/system.sh "$@"
 
 emulator="$PWD/target/ubuntu-18.10/qemu-aarch64-static"
@@ -74,11 +75,15 @@ for system; do
         wine=${WINE:-wine}
         # It must not ask for more downloads, nor write into the menus of this computer, nor say what it is missing.
         : "${WINEDLLOVERRIDES:=mscoree,mshtml=;winemenubuilder.exe=d}" "${WINEDEBUG:=-all}"
-        export WINEDLLOVERRIDES WINEDEBUG CNS_START="$wine" CNS_FOR="$system"
+        # What it keeps is not in the folder that other programs for Windows use here.
+        : "${WINEPREFIX:=$PWD/target/wine-prefix}"
+        export WINEDLLOVERRIDES WINEDEBUG WINEPREFIX CNS_START="$wine" CNS_FOR="$system"
         try="$PWD/target/try-$system"
         rm -rf "$try"
         mkdir -p "$try/libraries"
         "$wine" wineboot --init
+        # With this, a program can open a window that nobody sees, also without a screen.
+        "$wine" reg add 'HKCU\Software\Wine\Drivers' /v Graphics /d null /f > /dev/null
         # As long as one program runs, the others start faster. This one waits for a line.
         mkfifo "$try/line"
         "$wine" cmd /c "set /p line=" < "$try/line" > /dev/null &
@@ -112,6 +117,10 @@ for system; do
         (cd "$try" && "$wine" close.exe service.exe | tr -d '\r' > close.got)
         cmp "$try/close.wanted" "$try/close.got"
         echo "$system: a service ends in order if somebody closes its console"
+
+        apps="$try/apps"
+        tests/systems/windows-apps.sh target/debug/cns "$zig" "$apps"
+        tests/systems/window.sh "$apps" "$wine"
 
         # There, no program can have too many files. If Linux says so, Wine does not know what to say.
         without="--skip there_can_be_few_files --skip lookups_can_lack_files --skip idle_connections_make_room"

@@ -1,0 +1,28 @@
+// An app that ends in the way that its first argument names, see `window.c`.
+
+fn main() -> Result<Int, String> {
+    print("nobody sees this")
+    let args = Env.args()
+    if args.contains("fails") { return Err("there is no gold left, only 3 €") }
+    if args.contains("stops") { return Ok(7 / (args.len() - 1)) }
+    if args.contains("gives") { return Ok(2) }
+    // These have more to say than what fits into a window.
+    if args.contains("long") { return Err(text(1000, "€")) }
+    if args.contains("many") { return Err(text(1000, "\n3 €")) }
+    // Nowhere else is less room left for the window.
+    if args.contains("deep") {
+        scope {
+            let task = spawn deep(0)
+            return Ok(task.wait())
+        }
+    }
+    return Ok(0)
+}
+
+fn text(count: Int, part: String) -> String {
+    var text = ""
+    for _ in 0..count { text = text + part }
+    return text
+}
+
+fn deep(n: Int) -> Int { return 1 + deep(n + 1) }

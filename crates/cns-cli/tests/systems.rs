@@ -894,6 +894,123 @@ fn an_app_has_the_program_in_it() {
     assert_eq!((code, err.as_str()), (Some(2), says));
 }
 
+/// The linker gets the icon and the name of an app for Windows as a file, and SDL goes next to the program.
+#[test]
+fn an_app_for_windows_has_an_icon_and_no_console() {
+    let unpacked = Unpacked::new("window");
+    unpacked.put_all();
+    // This keeps what the linker gets, and the C.
+    let kept = unpacked.dir.join("kept");
+    std::fs::create_dir(&kept).unwrap();
+    let keep = format!(
+        "for file; do case $file in */app.res|*.c) cp \"$file\" {} ;; esac; done",
+        kept.display()
+    );
+    unpacked.put_writer("echo the program");
+    let zig = unpacked.dir.join("bin/zig");
+    let script = std::fs::read_to_string(&zig).unwrap();
+    unpacked.script(
+        "zig",
+        &script.replacen("while", &format!("{keep}\nwhile"), 1),
+    );
+    let project = unpacked.dir.join("project");
+    std::fs::create_dir_all(project.join("src")).unwrap();
+    let icon = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/blocks/icon.png");
+    std::fs::copy(icon, project.join("icon.png")).unwrap();
+    let source = "extern \"SDL3\" {\n    fn SDL_Quit()\n}\n\nfn main() { unsafe { SDL_Quit() } }\n";
+    std::fs::write(project.join("src/main.cns"), source).unwrap();
+    let about = "\n[app]\ntitle = \"Schöne\"\nid = \"org.example.shapes\"\nicon = \"icon.png\"\n";
+    let write = |about: &str| {
+        let toml = format!("[package]\nname = \"shapes\"\n{about}");
+        std::fs::write(project.join("common.toml"), toml).unwrap();
+    };
+    let cns = |args: &[&str]| {
+        let mut command = unpacked.command(&unpacked.dir.join("cns/cns"), None);
+        command.args(["build", "--native", "--for"]).args(args);
+        let output = command.current_dir(&project).output().unwrap();
+        let text = |bytes| String::from_utf8(bytes).unwrap();
+        (
+            output.status.code().unwrap(),
+            text(output.stdout),
+            text(output.stderr),
+        )
+    };
+
+    // Nobody has to name a folder with SDL, but it has to be there.
+    write(about);
+    let sdl = unpacked.dir.join("cns/systems/windows/sdl");
+    let (code, _, err) = cns(&["windows-x86_64"]);
+    let says = format!(
+        "[E0702] Error: SDL for Windows is not there: {}/SDL3.dll. ",
+        sdl.display()
+    );
+    assert_eq!(code, 1, "{err}");
+    assert!(
+        err.starts_with(&says) && err.contains("release/sdl.py"),
+        "{err}"
+    );
+    std::fs::create_dir_all(&sdl).unwrap();
+    let ours = dll::library(0x8664, "SDL3.dll", &["KERNEL32.dll"]);
+    std::fs::write(sdl.join("SDL3.dll"), &ours).unwrap();
+    unpacked.said();
+    let (wrote, sdl_too) = ("wrote shapes.exe\n", "wrote shapes.exe\nwrote SDL3.dll\n");
+    let found = cns(&["windows-x86_64"]);
+    assert_eq!(found, (0, sdl_too.to_string(), String::new()));
+    let read = |path: PathBuf| std::fs::read(path).unwrap();
+    assert_eq!(read(project.join("SDL3.dll")), ours);
+    let said = unpacked.said();
+    let link = said.last().unwrap();
+    assert!(link.contains(" -Wl,--subsystem,windows "), "{link}");
+    assert!(link.contains("/app.res ") && link.contains("/cns_window.o "));
+
+    // The `main` of the program is called by another one.
+    let text = |name: &str| String::from_utf8(read(kept.join(name))).unwrap();
+    let window = text("cns_window.c");
+    let title = r#"#define CNS_APP L"\x0053\x0063\x0068\x00f6\x006e\x0065""#;
+    assert!(window.starts_with(title), "{window}");
+    let renamed = std::fs::read_dir(&kept).unwrap().filter(|entry| {
+        let code = read(entry.as_ref().unwrap().path());
+        code.starts_with(b"#define main cns_main_of_app\n")
+    });
+    assert_eq!(renamed.count(), 1);
+    let name: Vec<u8> = "Schöne".encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let resources = read(kept.join("app.res"));
+    assert!(resources.windows(name.len()).any(|part| part == name));
+
+    // One that somebody names comes first, and another system needs its own.
+    std::fs::create_dir(project.join("libs")).unwrap();
+    let other = dll::library(0x8664, "SDL3.dll", &[]);
+    std::fs::write(project.join("libs/SDL3.dll"), &other).unwrap();
+    let found = cns(&["windows-x86_64", "--libraries", "libs"]);
+    assert_eq!(found, (0, sdl_too.to_string(), String::new()));
+    assert_eq!(read(project.join("SDL3.dll")), other);
+    let (code, _, err) = cns(&["linux-x86_64"]);
+    assert_eq!(code, 1, "{err}");
+    assert!(err.contains("it is not known where the library `SDL3`"));
+
+    // Without `[app]`, and for other systems, there is nothing like that.
+    write("");
+    unpacked.said();
+    assert_eq!(cns(&["windows-x86_64"]).1, sdl_too);
+    let without = unpacked.said();
+    std::fs::write(project.join("src/main.cns"), HELLO).unwrap();
+    assert_eq!(cns(&["windows-x86_64"]).1, wrote);
+    write(about);
+    assert_eq!(cns(&["linux-x86_64"]).1, "wrote shapes\n");
+    for link in [without.last(), unpacked.said().last()] {
+        let link = link.unwrap();
+        assert!(!link.contains("subsystem") && !link.contains("app.res"));
+    }
+
+    // A picture that is damaged after its start is only found now, and before anything is compiled.
+    let icon = read(project.join("icon.png"));
+    std::fs::write(project.join("icon.png"), &icon[..40]).unwrap();
+    let (code, _, err) = cns(&["windows-x86_64"]);
+    assert_eq!(code, 2);
+    assert!(err.starts_with("error: cannot read icon.png: "), "{err}");
+    assert!(unpacked.said().is_empty());
+}
+
 #[test]
 fn what_can_be_missing_or_wrong() {
     let unpacked = Unpacked::new("wrong");

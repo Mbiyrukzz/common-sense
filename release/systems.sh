@@ -19,6 +19,9 @@ android="${CARGO_TARGET_DIR:-target}/systems/android"
 [ -f "$android/lib/libc.so" ] || { echo "$android is not there. release/android.py loads it."; exit 1; }
 [ -f "$android/sdl/libSDL3.so" ] || { echo "$android/sdl is not there. release/sdl.py loads it."; exit 1; }
 cp -R "$android" "$folder/systems"
+windows="${CARGO_TARGET_DIR:-target}/systems/windows"
+[ -f "$windows/sdl/SDL3.dll" ] || { echo "$windows/sdl is not there. release/sdl.py loads it."; exit 1; }
+cp -R "$windows" "$folder/systems"
 # `cns` has this one inside. It is only there for those who want a copy with more in it, for `--libraries`.
 cp crates/cns-cli/src/SDL3.js "$folder/systems"
 sh release/pack.sh "$folder"

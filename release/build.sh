@@ -83,6 +83,8 @@ for program in examples/library.cns tests/systems/network.cns tests/systems/task
         "$cns" build --native --for "$other" "$program" -o "$programs/$other/$program_name$end"
     done
 done
+# Two apps for Windows, which only a real one can start.
+sh tests/systems/windows-apps.sh "$cns" "$zig" "$programs/windows-x86_64/apps"
 sh release/try.sh "$programs" "$system"
 
 if [ "$system" != macos-arm64 ]; then

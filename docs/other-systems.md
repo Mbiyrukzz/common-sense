@@ -66,6 +66,8 @@ cns-0.2.0-linux-x86_64/
     systems/android-arm64.a.gz
     systems/android/               what Zig does not have for Android: headers and more by Google
     systems/android/sdl/           SDL, which is in every app
+    systems/windows-x86_64.a.gz
+    systems/windows/sdl/           SDL, which goes next to a program
     systems/web.a.gz               for browsers
     systems/SDL3.js                only for those who want to change it, as `cns` has it inside
 ```

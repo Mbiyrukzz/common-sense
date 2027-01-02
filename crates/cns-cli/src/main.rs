@@ -15,6 +15,7 @@ mod new;
 mod page;
 mod project;
 mod queries;
+mod resources;
 mod simulation;
 mod systems;
 mod testing;
@@ -457,7 +458,7 @@ fn command(args: &[String]) -> Result<(), Failure> {
                     let name = whole.file_name().unwrap_or_default().to_string_lossy();
                     native::build_page(program, &sources, app.as_ref(), &name, folder, &out)
                 } else {
-                    native::build(program, &sources, system, folder, &out)
+                    native::build(program, &sources, system, app.as_ref(), folder, &out)
                 };
                 for path in built.map_err(|trouble| no_program(trouble, &sources))? {
                     println!("wrote {}", path.display());

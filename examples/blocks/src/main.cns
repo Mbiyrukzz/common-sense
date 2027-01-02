@@ -4,6 +4,7 @@
 //     cns run --native -- pictures some/folder
 //     cns build --native --for web
 //     cns build --native --for android-arm64
+//     cns build --native --for windows-x86_64
 //
 // Left and right move, up turns, down is faster, and the space bar drops it. P is a pause, N a new game, and Esc
 // ends it. A remote control has the arrows too, and drops with OK. `touch.cns` says what a finger does.

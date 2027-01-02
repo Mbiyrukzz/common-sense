@@ -3089,7 +3089,7 @@ Without `--for`, a program is for this computer. It may not start on another one
 | `linux-arm64` | Linux with an ARM processor and a system of 64 bits, such as a Raspberry Pi from version 3 on |
 | `macos-arm64` | macOS from version 11 on, with a processor by Apple, which new Macs have since the end of 2020 |
 | `android-arm64` | [Android](#on-android) from version 10 on, with a system of 64 bits. It can also be [an app](#apps-on-android) |
-| `windows-x86_64` | [Windows](#on-windows) from version 10 on, with a processor by Intel or AMD |
+| `windows-x86_64` | [Windows](#on-windows) from version 10 on, with a processor by Intel or AMD. It can also be [an app](#apps-on-windows) |
 | `web` | [browsers](#in-a-browser), as a page |
 
 Those for Linux need version 2.28 of the C library glibc or a newer one, which every usual Linux since the end of 2018 has. `ldd --version` shows it. Alpine has another C library, so they do
@@ -3147,18 +3147,20 @@ $ cns build --native --for windows-x86_64 hello.cns
 wrote hello.exe
 ```
 
-This is a program for the console. It only needs what every Windows has, so this one file is all that somebody else has to get. If it comes out of a browser, Windows warns about it, as it does not know who has made it. "More info" and then "Run anyway" start it.
+This is a program for the console. With `[app]` in `common.toml`, it is [an app](#apps-on-windows) instead. It only needs what every Windows has, so this one file is all that somebody else has to get. If it comes out of a browser, Windows warns about it, as it does not know who has made it.
+"More info" and then "Run anyway" start it.
 
 Tasks, files, databases and HTTP do the same there as on Linux. Only this is different:
 
 - **A library goes with the program,** as Windows looks for it in the same folder. `cns` copies it from the folder that `--libraries` names, and also those from there that it needs itself:
 
 ```
-$ cns build --native --for windows-x86_64 --libraries sdl/x64 game.cns
-wrote game.exe
-wrote SDL3.dll
+$ cns build --native --for windows-x86_64 --libraries sqlite/x64 notes.cns
+wrote notes.exe
+wrote sqlite3.dll
 ```
 
+- **[SDL 3](https://www.libsdl.org) comes with `cns`,** so `"SDL3"` needs no folder. If the folder has another version of it, that one is taken.
 - The file of a library `"png16"` can be called `png16.dll`, `libpng16.dll` or `libpng16-16.dll`. Some have quite another name there, such as `zlib1.dll` for `"z"`. Then give a copy of it the name `z.dll`. Next to the program, it is called `zlib1.dll` again, as the library says its name itself.
 - **Some libraries of Windows need no folder:** `"c"` and `"m"`, and `"kernel32"`, `"user32"`, `"gdi32"`, `"advapi32"`, `"shell32"`, `"ole32"`, `"oleaut32"`, `"comdlg32"`, `"comctl32"`, `"ws2_32"`, `"winmm"`, `"opengl32"`, `"d3d11"` and `"dxgi"`.
 - **A `long` in C has 32 bits there,** and not 64. So it is an Int32, and an `unsigned long` a UInt32. Addresses and `size_t` have 64 bits, as elsewhere.
@@ -3234,7 +3236,7 @@ icon = "icon.png"
 
 The version is the one under `[package]`, or 0.1.0 if there is none. That of an app can be `255.255.65535` at most.
 
-On Linux and macOS, this changes nothing. For Android, it makes [an app that one can install](#apps-on-android). For a browser, it makes a page that only has the window, and some files next to it:
+On Linux and macOS, this changes nothing. For Windows, it makes [a program with an icon and without a console](#apps-on-windows), and for Android [an app that one can install](#apps-on-android). For a browser, it makes a page that only has the window, and some files next to it:
 
 ```
 $ cns build --native --for web
@@ -3250,6 +3252,23 @@ wrote blocks-web/icon-130.png
 - **After the end, the page has a button to start it again.** On a TV, the app is closed instead, unless there was an error. Then there is a button for that, so that one can read it first.
 - **For a phone, only the page and its icon count.** Put the folder to where your website is, and send somebody the link. In the menu of the browser, they can add the page to the start screen.
 - **Use keys that all have.** A phone has no keyboard, and a remote control has four arrows, OK, and Back. OK comes as the scancode 40 like Enter, and Back as 282. `examples/blocks` shows one way to play with a finger.
+
+### Apps on Windows
+
+With [`[app]`](#apps), a program looks like others there:
+
+```
+$ cns build --native --for windows-x86_64
+wrote blocks.exe
+wrote SDL3.dll
+```
+
+To pass it on, put all of these files into one zip file. Whoever gets it has to unpack that first, as Windows otherwise only takes the program out of it, and not the library. Then a click on `blocks.exe` starts it.
+
+- **The file and the window have the icon,** and the list of running programs has the title. "Properties" shows the version.
+- **No console opens,** so nobody sees what the app prints. In a terminal, it is there. But that does not wait for the app, and already asks for the next command. `blocks | more` waits.
+- **If an error ends the app, a small window says why,** with the same report as elsewhere, or with what `main` gives as `Err`. It has the end of what the app has written to stderr, which is 30 lines at most. If somebody can read that in a terminal or a file, there is no window.
+- **The app starts in the folder with its file** if somebody clicks on it. So `File.write("score.txt", ...)` puts a file next to it.
 
 ### Apps on Android
 

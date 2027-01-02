@@ -81,6 +81,20 @@ pub fn sdl() -> Result<PathBuf, String> {
 /// The library in there.
 pub const SDL: &str = "libSDL3.so";
 
+/// SDL for Windows, which goes next to the program.
+pub fn sdl_for_windows() -> Result<PathBuf, String> {
+    let folder = folder()?;
+    let sdl = folder.join("systems/windows/sdl/SDL3.dll");
+    match sdl.is_file() {
+        true => Ok(sdl),
+        false => Err(format!(
+            "SDL for Windows is not there: {}. {}",
+            sdl.display(),
+            again(&folder, "release/sdl.py")
+        )),
+    }
+}
+
 fn read(system: &System, folder: &Path) -> Result<Vec<u8>, String> {
     let (name, path) = (system.name, folder.join("systems").join(system.file()));
     let again = again(folder, &format!("release/system.sh {name}"));

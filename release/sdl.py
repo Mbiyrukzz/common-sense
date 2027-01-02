@@ -1,8 +1,11 @@
-"""Loads SDL for Android into `target/systems/android/sdl`: its library, and the part in Java that Android starts. `cns` puts both into
-every app for Android.
+"""Loads SDL for Android into `target/systems/android/sdl`, and for Windows into `target/systems/windows/sdl`. With `android` or `windows`
+after its name, it only loads that one. Everything stays in `target/downloads`, and is only needed once.
 
-SDL's own package has the part in Java as it comes out of Java's compiler. Phones want another form, and `d8` by Google makes that, so
-this needs `java`. The downloads have 17 and 21 MB. They stay in `target/downloads`, and are only needed once.
+For Android, this is a library, and the part in Java that Android starts. `cns` puts both into every app. SDL's own package has the part
+in Java as it comes out of Java's compiler. Phones want another form, and `d8` by Google makes that, so this needs `java`. The
+downloads have 17 and 21 MB.
+
+For Windows, it is one file as its makers have it, which `cns` puts next to each program that uses it. The download has 1 MB.
 """
 
 import hashlib
@@ -17,9 +20,14 @@ from pathlib import Path
 
 VERSION = "3.4.22"
 # Each with its SHA-256, which are those that its makers show.
-SDL = (
-    f"https://github.com/libsdl-org/SDL/releases/download/release-{VERSION}/SDL3-devel-{VERSION}-android.zip",
+PLACE = f"https://github.com/libsdl-org/SDL/releases/download/release-{VERSION}"
+FOR_ANDROID = (
+    f"{PLACE}/SDL3-devel-{VERSION}-android.zip",
     "803fe14168ce74c638b16a1188d845e893cc52f934795af4cd934861907c3907",
+)
+FOR_WINDOWS = (
+    f"{PLACE}/SDL3-{VERSION}-win32-x64.zip",
+    "274a51d063f1e66dc4a529af80e52e5f9de382be3f045b84f0560d76b277f417",
 )
 D8 = (
     "https://dl.google.com/dl/android/maven2/com/android/tools/r8/9.6.3/r8-9.6.3.jar",
@@ -78,28 +86,48 @@ def without_names(data):
     return head + out[64:] + table
 
 
-def main():
-    folder = TARGET / "systems/android/sdl"
-    if (folder / "libSDL3.so").is_file():
-        return
-    java = shutil.which("java") or sys.exit("this needs `java`, as with `sudo dnf install java-latest-openjdk-headless`")
-    package, d8 = load(*SDL), load(*D8)
-    with zipfile.ZipFile(package) as outer:
-        licence = outer.read("LICENSE.txt")
-        inner = zipfile.ZipFile(io.BytesIO(outer.read(f"SDL3-{VERSION}.aar")))
+def put(folder, fill):
+    """Makes this folder. `fill` gets one with another name, so nobody takes half of it for all of it."""
     part = folder.with_name("sdl.part")
     shutil.rmtree(part, ignore_errors=True)
     part.mkdir(parents=True)
-    (part / "LICENSE.txt").write_bytes(licence)
-    (part / "libSDL3.so").write_bytes(without_names(inner.read(LIBRARY)))
-    code = part / "classes.jar"
-    code.write_bytes(inner.read("classes.jar"))
-    command = [java, "-cp", d8, "com.android.tools.r8.D8", "--release", "--min-api", LEAST, "--output", part, code]
-    subprocess.run(command, check=True)
-    code.unlink()
+    fill(part)
     shutil.rmtree(folder, ignore_errors=True)
     part.rename(folder)
     print(f"wrote {folder}: " + ", ".join(sorted(path.name for path in folder.iterdir())))
 
 
-main()
+def for_windows():
+    folder = TARGET / "systems/windows/sdl"
+    if (folder / "SDL3.dll").is_file():
+        return
+    with zipfile.ZipFile(load(*FOR_WINDOWS)) as package:
+        files = {name: package.read(name) for name in ["SDL3.dll", "LICENSE.txt"]}
+    put(folder, lambda part: [(part / name).write_bytes(data) for name, data in files.items()])
+
+
+def for_android():
+    folder = TARGET / "systems/android/sdl"
+    if (folder / "libSDL3.so").is_file():
+        return
+    java = shutil.which("java") or sys.exit("this needs `java`, as with `sudo dnf install java-latest-openjdk-headless`")
+    package, d8 = load(*FOR_ANDROID), load(*D8)
+    with zipfile.ZipFile(package) as outer:
+        licence = outer.read("LICENSE.txt")
+        inner = zipfile.ZipFile(io.BytesIO(outer.read(f"SDL3-{VERSION}.aar")))
+
+    def fill(part):
+        (part / "LICENSE.txt").write_bytes(licence)
+        (part / "libSDL3.so").write_bytes(without_names(inner.read(LIBRARY)))
+        code = part / "classes.jar"
+        code.write_bytes(inner.read("classes.jar"))
+        command = [java, "-cp", d8, "com.android.tools.r8.D8", "--release", "--min-api", LEAST, "--output", part, code]
+        subprocess.run(command, check=True)
+        code.unlink()
+
+    put(folder, fill)
+
+
+SYSTEMS = {"android": for_android, "windows": for_windows}
+for system in sys.argv[1:] or SYSTEMS:
+    SYSTEMS[system]()

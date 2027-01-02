@@ -1,5 +1,5 @@
 //! What systems have to know about an app, apart from its page. TVs by Samsung and LG each look at one file in the folder, and
-//! only at their own. For Android, `apk.rs` writes that.
+//! only at their own. For Android, `apk.rs` writes that, and for Windows `resources.rs`.
 
 use std::{fs, io};
 
@@ -36,6 +36,21 @@ pub fn for_android(app: &App) -> Result<Pictures, String> {
         icon,
         banner: picture.banner(),
     })
+}
+
+/// The widths that Windows shows an icon with: in a list, in the bar with all programs, and on the desktop. Each also comes larger, for
+/// screens with more dots.
+const FOR_WINDOWS: [usize; 8] = [16, 20, 24, 32, 40, 48, 64, 256];
+
+/// An icon with one of these, in the form that is inside of a program.
+pub struct Icon {
+    pub width: usize,
+    pub file: Vec<u8>,
+}
+
+pub fn for_windows(app: &App) -> Result<Vec<Icon>, String> {
+    let (_, picture) = icon(app)?;
+    Ok(FOR_WINDOWS.map(|width| picture.for_windows(width)).into())
 }
 
 /// All files of an app besides its page, by their names.
@@ -192,6 +207,30 @@ impl Picture {
     fn to_png(&self) -> Vec<u8> {
         to_png(self.width, &self.dots)
     }
+
+    /// The largest one is a PNG file. Not everybody can read that for the others, so they have the older form, which is a BMP file
+    /// without its start.
+    fn for_windows(&self, width: usize) -> Icon {
+        let picture = self.resized(width);
+        if width == 256 {
+            let file = picture.to_png();
+            return Icon { width, file };
+        }
+        // Below the picture comes another one, with one bit for each dot. It says what nobody sees, for those who do not know that
+        // colors can say it too. Each of its rows has whole numbers with 4 bytes.
+        let below = vec![0; width.div_ceil(32) * 4 * width];
+        let size = (width * width * 4 + below.len()) as u32;
+        let (wide, high) = (width as u32, 2 * width as u32);
+        // How long this is, one picture with 32 bits for each dot, and no colors in a list.
+        let start = [40, wide, high, 32 << 16 | 1, 0, size, 0, 0, 0, 0];
+        let mut file: Vec<u8> = start.iter().flat_map(|n| n.to_le_bytes()).collect();
+        // The last row comes first.
+        for [red, green, blue, seen] in picture.dots.chunks(width).rev().flatten() {
+            file.extend([blue, green, red, seen]);
+        }
+        file.extend(below);
+        Icon { width, file }
+    }
 }
 
 fn to_png(width: usize, dots: &[[u8; 4]]) -> Vec<u8> {
@@ -253,6 +292,23 @@ mod tests {
             assert_eq!(lg[name], value);
         }
         assert_eq!(lg["disableBackHistoryAPI"], true);
+    }
+
+    #[test]
+    fn icons_for_windows() {
+        let picture = Picture {
+            width: 16,
+            dots: (0..=255).map(|i| [i, 1, 2, 255 - i]).collect(),
+        };
+        let Icon { width, file } = picture.for_windows(16);
+        assert_eq!((width, file.len()), (16, 40 + 16 * 16 * 4 + 16 * 4));
+        let start = [40, 0, 0, 0, 16, 0, 0, 0, 32, 0, 0, 0, 1, 0, 32, 0];
+        assert_eq!(file[..16], start);
+        // The first dot of the last row, with its colors in another order.
+        assert_eq!(file[40..44], [2, 1, 240, 15]);
+        assert_eq!(file[40 + 16 * 15 * 4..][..8], [2, 1, 0, 255, 2, 1, 1, 254]);
+        let Icon { width, file } = picture.for_windows(256);
+        assert_eq!((width, Picture::read(&file).unwrap().width), (256, 256));
     }
 
     #[test]

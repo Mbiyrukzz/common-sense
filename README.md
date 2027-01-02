@@ -140,7 +140,7 @@ and `node test/vscode/run.js ../../target/debug/cns` lets a real VS Code find an
 
 GitHub runs all of this for each push, as `.github/workflows/tests.yml` says: on Linux with processors by Intel or AMD and by ARM, and with
 both servers. It also runs the pages, the programs for Android in an emulator, those for Windows in Wine, and the games in Godot. Whoever starts it by hand, under "Actions", also gets a try on macOS, and `release.yml`
-starts some programs on a real Windows then.
+starts some programs and the game on a real Windows then.
 
 ## Release
 
@@ -153,7 +153,7 @@ starts some programs on a real Windows then.
 What [programs for other systems](docs/other-systems.md) need is in an archive of its own, by `release/systems.sh`. That is the same for all computers, and only has to be made again if something in it has changed:
 
 ```
-rustup target add x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu aarch64-apple-darwin aarch64-linux-android wasm32-unknown-unknown
+rustup target add x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu aarch64-apple-darwin aarch64-linux-android x86_64-pc-windows-gnullvm wasm32-unknown-unknown
 export ZIG=$(release/zig.sh)
 python3 release/android.py
 python3 release/sdl.py

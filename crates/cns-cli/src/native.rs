@@ -24,7 +24,7 @@ use crate::key::{self, Key};
 use crate::libraries::{self, Folder, Libraries, OTHER_TYPES};
 use crate::project::App;
 use crate::systems::{self, RUNTIME};
-use crate::{apk, app, page, webassembly};
+use crate::{apk, app, page, resources, webassembly};
 
 /// What the C of every program starts with.
 const HEADER: &str = include_str!("../../cns-runtime/src/cns.h");
@@ -40,6 +40,10 @@ const COMMON: [(&str, &str); 2] = [
 
 /// What comes before `main` in an app for Android.
 const APP: (&str, &str) = ("cns_app", include_str!("../../cns-runtime/src/cns_app.c"));
+
+/// The same for Windows, where the `main` of the program gets another name.
+const WINDOW: (&str, &str) = ("cns_window", include_str!("windows/cns_window.c"));
+const NAME_OF_MAIN: &str = "#define main cns_main_of_app\n";
 
 /// What is between Godot and the scripts in a library for it, and what the C of these starts with.
 const FOR_GODOT: (&str, &str) = (
@@ -127,6 +131,10 @@ const MODULE: &str = "cns";
 /// How to put a program for Windows together. Without the last one, Zig would write a file of its own with what a debugger wants to
 /// know, which nobody has asked for. Our library says itself what it needs of Windows.
 const LINK_FOR_WINDOWS: &[&str] = &["-Wl,--gc-sections", "-s"];
+
+/// The same for an app. Without this, Windows would open a console for it. The file says what others see of the app.
+const LINK_FOR_WINDOW: &str = "-Wl,--subsystem,windows";
+const RESOURCES: &str = "app.res";
 
 /// When a file for Windows was made is a part of it. With the same time for all, the same program always gives the same file.
 const TIME_IN_FILES: (&str, &str) = ("SOURCE_DATE_EPOCH", "0");
@@ -217,12 +225,13 @@ fn write_all(folder: &Path, program: &CProgram, runtime: &[u8]) -> Result<Vec<Pa
     Ok(paths)
 }
 
-/// Compiles the C into a program at `out`, for this system or another one. The libraries for that can be in a folder. Gives the paths
-/// of all files.
+/// Compiles the C into a program at `out`, for this system or another one. The libraries for that can be in a folder. If it is an app,
+/// that only changes something on Windows. Gives the paths of all files.
 pub fn build(
-    program: CProgram,
+    mut program: CProgram,
     sources: &Sources,
     system: Option<&'static System>,
+    app: Option<&App>,
     others: Option<&Folder>,
     out: &Path,
 ) -> Result<Vec<PathBuf>, Trouble> {
@@ -230,13 +239,41 @@ pub fn build(
         let message = format!("{} is a folder; name another file with -o", out.display());
         return Err(Trouble::Other(message));
     }
-    let compiler = Compiler::new(program.limits.has_system, system)?;
+    let app = app.filter(|_| system.is_some_and(System::is_windows));
+    // If something is wrong with the icon, nobody has to wait for the C compiler first.
+    let icons = app.map(app::for_windows).transpose()?;
+    let resources = app.zip(icons).map(|(app, icons)| {
+        put_window_around(&mut program, app);
+        resources::with(app, &icons)
+    });
+    let mut compiler = Compiler::new(program.limits.has_system, system)?;
+    if app.is_some() {
+        compiler.form = Form::App;
+    }
     let cache = Cache::open(&compiler);
-    let builder = Builder::new(program, sources, compiler, others, Speed::Program)?;
+    let mut builder = Builder::new(program, sources, compiler, others, Speed::Program)?;
+    builder.resources = resources;
     builder.build(cache.as_ref(), out)?;
     let mut paths = vec![out.to_path_buf()];
     paths.extend(builder.libraries.put_next_to(out)?);
     Ok(paths)
+}
+
+/// Adds what an app for Windows has around its program.
+fn put_window_around(program: &mut CProgram, app: &App) {
+    for file in &mut program.files {
+        if file.code.contains("\nint main(") {
+            file.code.insert_str(0, NAME_OF_MAIN);
+        }
+    }
+    // Windows has 16 bits for each letter, and C knows every one of them by its number.
+    let title = app.title.encode_utf16();
+    let title: String = title.map(|letter| format!("\\x{letter:04x}")).collect();
+    program.files.push(CFile {
+        name: WINDOW.0.to_string(),
+        code: format!("#define CNS_APP L\"{title}\"\n{}", WINDOW.1),
+        is_own: false,
+    });
 }
 
 /// Compiles the C into a library for Godot. If it is the same as the one that is there, that stays: an editor that is open would load
@@ -505,6 +542,8 @@ struct Builder {
     libraries: Libraries,
     /// The functions that are in Rust.
     runtime: Cow<'static, [u8]>,
+    /// What others see of an app for Windows, as a file for the linker.
+    resources: Option<Vec<u8>>,
     compiler: Compiler,
     speed: Speed,
 }
@@ -528,6 +567,7 @@ impl Builder {
             program: with_common(program),
             libraries,
             runtime,
+            resources: None,
             compiler,
             speed,
         })
@@ -538,6 +578,10 @@ impl Builder {
         let folder = temporary.new_path();
         let folder = folder.map_err(|error| format!("cannot make a temporary folder: {error}"))?;
         write_all(&folder, &self.program, &self.runtime)?;
+        if let Some(resources) = &self.resources {
+            let written = fs::write(folder.join(RESOURCES), resources);
+            written.map_err(|error| format!("cannot write a temporary file: {error}"))?;
+        }
         self.libraries.link_into(&folder)?;
         if !self.program.limits.has_system {
             self.hide(&folder, cache)?;
@@ -727,7 +771,7 @@ pub struct Compiler {
 pub enum Form {
     /// It starts by itself.
     Program,
-    /// A part of an app for Android.
+    /// A part of an app for Android, or an app for Windows.
     App,
     /// A library that Godot loads.
     Godot,
@@ -1007,8 +1051,14 @@ impl Compiler {
             }
         } else if self.is_for_windows() {
             command.args(LINK_FOR_WINDOWS);
-            if self.form == Form::Godot {
-                command.arg("-shared");
+            match self.form {
+                Form::Program => {}
+                Form::App => {
+                    command.arg(LINK_FOR_WINDOW).arg(folder.join(RESOURCES));
+                }
+                Form::Godot => {
+                    command.arg("-shared");
+                }
             }
             let (name, time) = TIME_IN_FILES;
             if env::var_os(name).is_none() {

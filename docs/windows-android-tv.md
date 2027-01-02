@@ -147,6 +147,9 @@ task memory as its stack grows, and many tasks need as little as elsewhere.
 
 Rust's own library knows the rest, such as names of files and arguments, which have another form there. `/` between folders works.
 
+**An app** is the same program with two more parts. One is a file with the icon in eight sizes, the title and the version, which `cns` writes itself and Zig puts into the program. The other one is a small file in C that starts before the program. Windows gives an app no place to write to.
+So if it was started in a terminal, this file looks for that. Otherwise it keeps what goes to stderr, and shows it in a window if the program ends with an error.
+
 ## What I tried
 
 At first, there was no phone, no TV and no Windows here. And without the parts of Rust for these systems, a few functions in C stood for our library.
@@ -220,7 +223,9 @@ Each is finished with its tests and a part in the language reference before the 
 5. **Programs for Windows,** without a window. *Done,* but nobody has started one on a real Windows yet. *Test:* all test programs do the same as in the VM, in [Wine](https://www.winehq.org). So do random ones, also on several cores and if a task is stopped at any of its turns, and the tests of the server, of the client with TLS and of SQLite.
    An error in a request ends only that one. Ctrl-C and a closed console end a service in order, and a library in C comes next to the program. `tests/systems/run.sh windows-x86_64` does all of this, and so does GitHub for each push. That has found one mistake: no file could be opened as a database, as Windows only puts something on the
    disk for somebody who may also write into the file. GitHub starts three of the programs on a real Windows, if somebody runs the workflow `release.yml` by hand.
-6. **The game on Windows.** *Test:* it draws the same pictures, in Wine and on GitHub. Somebody plays it.
+6. **The game on Windows.** *Done.* It was played on a PC with Windows 11, where it has its icon. *Test:* in Wine, it draws the same pictures as on Linux, byte for byte. A small program starts another app as if somebody had clicked on it. It finds the title, the version and each size of the icon in the file,
+   and after an error a window with the report, also if that is very long, or if a task has used up its stack. If the app ends well, or if somebody else can read the error, there is no window. `tests/systems/run.sh windows-x86_64` does this, and GitHub does it on a real Windows too, with `release.yml`. Another test has a script in the place of Zig, and looks at what the linker gets and at what
+   happens if SDL is missing. The game has 1.0 MB, and SDL 2.9 MB.
 7. **`cns` itself on Windows.** The goal of 0.6 does not need this. But most people have Windows, and could then try the language without anything else. *Test:* the tests of `cns` pass on GitHub's computers with Windows.
 
 ## Not known yet

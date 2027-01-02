@@ -1,0 +1,96 @@
+ends: 0
+nobody sees this
+fails: 1
+nobody sees this
+error: there is no gold left, only 3 €
+stops: 3
+nobody sees this
+[R0002] Stopped: division by zero
+  in main (src/main.cns:7:43)
+gives: 2
+nobody sees this
+Blöcke 🧱
+1.20.300
+16: 189, 166, 64
+20: 236, 206, 72
+24: 236, 206, 72
+32: 236, 206, 72
+40: 236, 206, 72
+48: 236, 206, 72
+64: 236, 206, 72
+256: 236, 206, 72
+ends
+the app has ended with 0
+fails
+a window opens: Blöcke 🧱
+This app has ended because of an error.
+
+error: there is no gold left, only 3 €
+the app has ended with 1
+stops
+a window opens: Blöcke 🧱
+This app has ended because of an error.
+
+[R0002] Stopped: division by zero
+  in main (src/main.cns:7:43)
+the app has ended with 3
+gives
+the app has ended with 2
+long
+a window opens: Blöcke 🧱
+This app has ended because of an error.
+
+€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€€
+the app has ended with 1
+many
+a window opens: Blöcke 🧱
+This app has ended because of an error.
+
+3 €
+3 €
+3 €
+3 €
+3 €
+3 €
+3 €
+3 €
+3 €
+3 €
+3 €
+3 €
+3 €
+3 €
+3 €
+3 €
+3 €
+3 €
+3 €
+3 €
+3 €
+3 €
+3 €
+3 €
+3 €
+3 €
+3 €
+3 €
+3 €
+3 €
+the app has ended with 1
+deep
+a window opens: Blöcke 🧱
+This app has ended because of an error.
+
+[R0003] Stopped: too many nested calls
+  in deep (src/main.cns:28:37)
+  in deep (src/main.cns:28:37)
+  in deep (src/main.cns:28:37)
+  in deep (src/main.cns:28:37)
+  in deep (src/main.cns:28:37)
+  ... more calls ...
+  in deep (src/main.cns:28:37)
+  in deep (src/main.cns:28:37)
+  in deep (src/main.cns:28:37)
+  in deep (src/main.cns:28:37)
+  in a task from main (src/main.cns:15:24)
+the app has ended with 3

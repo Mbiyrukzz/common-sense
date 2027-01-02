@@ -20,6 +20,7 @@ use crate::dll::Dll;
 use crate::made_for;
 use crate::native::{Compiler, Form};
 use crate::page::Script;
+use crate::systems;
 
 /// The libraries in JavaScript that come with `cns`.
 const SCRIPTS: [(&str, &str); 1] = [("SDL3", include_str!("SDL3.js"))];
@@ -78,7 +79,7 @@ impl Libraries {
 
     /// Notes that a library has to be next to the program, and so do those that it needs itself, as far as they are in the same
     /// folder. Windows has the others, or whoever starts the program has to know about them.
-    fn add_beside(&mut self, path: &Path, folder: &Folder) -> Result<(), String> {
+    fn add_beside(&mut self, path: &Path, folder: Option<&Folder>) -> Result<(), String> {
         let mut waiting = vec![path.to_path_buf()];
         while let Some(path) = waiting.pop() {
             let cannot = |error| format!("cannot read {}: {error}", path.display());
@@ -94,6 +95,7 @@ impl Libraries {
                 continue;
             }
             for needed in dll.needs() {
+                let Some(folder) = folder else { continue };
                 let mut files = folder.files.iter();
                 let file = files.find(|file| file.eq_ignore_ascii_case(needed));
                 waiting.extend(file.map(|file| folder.path.join(file)));
@@ -281,7 +283,7 @@ pub fn find(
                 // One for macOS or Windows says its own name.
                 Ok(Found::File(path)) if !system.is_like_linux() => {
                     found.args.push(path.display().to_string());
-                    if let (true, Some(folder)) = (system.is_windows(), folder)
+                    if system.is_windows()
                         && let Err(why) = found.add_beside(&path, folder)
                     {
                         missing.push(Diagnostic::new("E0702", library.span, why, "needed here"));
@@ -341,7 +343,7 @@ enum Found {
     /// The compiler knows it by this.
     Arg(String),
     File(PathBuf),
-    /// Every app has it, see `native::build_app`.
+    /// Every app for Android has it, see `native::build_app`.
     InApp,
 }
 
@@ -445,7 +447,7 @@ fn find_for(
     } else {
         &OF_C[..4]
     };
-    if name == "SDL3" && compiler.form == Form::App {
+    if name == "SDL3" && system.is_android() && compiler.form == Form::App {
         return Ok(Found::InApp);
     }
     let is_of_c = of_c.contains(&name.as_str());
@@ -468,6 +470,11 @@ fn find_for(
         return Ok(known);
     }
     let mistake = |message, label| Diagnostic::new("E0702", library.span, message, label);
+    // It comes with `cns`, and another version can be in the folder.
+    if name == "SDL3" && system.is_windows() {
+        let sdl = systems::sdl_for_windows().map(Found::File);
+        return sdl.map_err(|why| mistake(why, "needed here".to_string()));
+    }
     Err(match folder {
         Some(folder) => {
             let folder = folder.path.display();
@@ -676,7 +683,7 @@ mod tests {
         );
         let mut all = Libraries::default();
         for name in ["a.dll", "libs.a", "c.dll"] {
-            all.add_beside(&from.path.join(name), &from).unwrap();
+            all.add_beside(&from.path.join(name), Some(&from)).unwrap();
         }
         let program = folder(&temporary, &[("c.dll", b"from before")])
             .path
@@ -698,7 +705,7 @@ mod tests {
         }
         // If they are there already, nothing has to be done.
         let mut here = Libraries::default();
-        here.add_beside(&from.path.join("other.dll"), &from)
+        here.add_beside(&from.path.join("other.dll"), Some(&from))
             .unwrap();
         let copied = here.put_next_to(&from.path.join("a.exe")).unwrap();
         assert_eq!(copied, Vec::<PathBuf>::new());
