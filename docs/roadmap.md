@@ -156,7 +156,7 @@ Its [design](3d-and-native-ui.md) says what each of these looks like, and has th
 
 1. 3D games with [Godot](language.md#games-with-godot), a free engine. It draws, and the game is written in cns-lang, with scripts that its editor knows. They can call all [functions of Godot](godot-functions.md), and get its signals. Tasks in a game are still missing.
 2. [Vectors](language.md#vectors), and [more for Float](language.md#calculating-with-float), such as `sqrt`, `sin` and its bits. *Done.* Lists of [small numbers](language.md#small-numbers) are small in native programs, for pictures and fonts. *Done.* Pictures, fonts and sounds can be a part of a program.
-3. Apps with buttons, lists and text fields, from one source for computers, phones and browsers. Tests can press the buttons without a window.
+3. Apps with buttons, lists and text fields, from one source for computers, phones and browsers. Tests can press the buttons without a window. A map, a chart or a page is an [area that the program draws](3d-and-native-ui.md#an-area-that-the-program-draws).
 4. A small 3D of our own, for browsers and small games.
 
 Its first steps came before Windows in 0.6, as they showed that Godot can load what `cns` makes.

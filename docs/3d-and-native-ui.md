@@ -1,6 +1,6 @@
 # 3D games and native UI
 
-*Status: approved on 2026-12-31. [Vectors](language.md#vectors) are there, and games with [Godot](language.md#games-with-godot), which can call many of its functions. The rest is not in `cns` yet. The [steps](#steps) say what comes when.*
+*Status: approved on 2026-12-31. [Vectors](language.md#vectors) are there, and games with [Godot](language.md#games-with-godot), which can call many of its functions. The rest is not in `cns` yet. The [steps](#steps) say what comes when. [An area that the program draws](#an-area-that-the-program-draws) was added on 2027-01-02, and its details are not approved yet.*
 
 A program can open a window today, and draw boxes and letters in it. That is enough for `examples/blocks`. This document is about two things that need much more:
 
@@ -192,6 +192,103 @@ This runs in `cns test`, with all seeds, and needs no window. If a task answers 
 
 Later, if somebody needs them: tables that one can sort, menus, dragging, and charts.
 
+### An area that the program draws
+
+A map, a chart, a photo to draw on or a page of a browser cannot be put together from buttons and texts. For these, a part of the window belongs to the program. It says what is in there, and hears what somebody does with it. Everything around it stays as it is:
+
+```
+enum Message {
+    Photo(ui.Event)
+    Clear
+}
+
+struct Marks: ui.App<Message> {
+    photo: ui.Picture
+    marks: List<Vector2>
+
+    fn view(self) -> ui.View<Message> {
+        return ui.column([ui.area("Photo", Message.Photo), ui.button("Clear", Message.Clear)])
+    }
+
+    fn draw(self, area: String, space: ui.Space) -> List<ui.Shape> {
+        var shapes = [ui.picture(self.photo, Vector2.new(0.0, 0.0), Vector2.new(space.width, space.height))]
+        for mark in self.marks { shapes.push(ui.circle(mark, 6.0, ui.rgb(255, 51, 0))) }
+        return shapes
+    }
+
+    fn update(mut self, message: take Message) {
+        match message {
+            Photo(event) => match event {
+                Pressed(at) => self.marks.push(at)
+                _ => {}
+            }
+            Clear => self.marks = []
+        }
+    }
+}
+```
+
+It is the same idea as for a [list](#what-one-gets-1): `view` says where the area is, and `draw` what is in it. `draw` changes nothing. `cns` asks for it again after each message, and if the size is another one.
+
+**What `draw` can give:**
+
+| | |
+|---|---|
+| `box` `circle` `line` | with a colour, which can be half transparent. A `line` goes through as many points as one likes |
+| `letters` | a text in one line, in the font of the controls. Its position is its left end, its middle or its right end, so nobody has to know how wide it is |
+| `picture` | a `ui.Picture`: a width, a height, and Bytes with red, green, blue and alpha for each dot |
+| `group` | other shapes, moved by some way and cut off at a border. That is how something scrolls |
+
+Later ones cover earlier ones. Nothing can be drawn outside of the area.
+
+`space` has the `width` and `height` in the units of all controls, and says with `dark` whether the system is dark. With `scale`, one knows how many real dots a unit has, which is 2 or 3 on many phones. Shapes and letters are always sharp. For a picture, the program needs this number if it wants that too.
+
+**What it hears,** each as a `ui.Event`, with positions from the upper left corner of the area:
+
+| | |
+|---|---|
+| `Pressed(at)` `Moved(at)` `Released(at)` | the mouse, or a finger. After `Pressed`, the area hears the other two until the end, also if they are outside of it |
+| `Scrolled(by)` | the wheel, or two fingers on a touchpad |
+| `Key(key)` `Typed(text)` | only while the area has the keyboard, which it gets by a click or with Tab. `Typed` is what was meant, also if it took several keys |
+| `Focused(yes)` | it has got the keyboard, or lost it |
+| `Sized(space)` | before the first picture, and whenever it changes. A browser needs it to arrange the page |
+
+Several moves between two pictures are one event. So a slow program is not more and more behind.
+
+**Large pictures are made of tiles.** Painting a whole screen again takes too long for each step of scrolling. So a browser paints a page in tiles of 256 × 256 dots, each a picture of its own. Bytes never change, and are passed on without a copy. If a tile has the same Bytes as before, it is still on the graphics card, and `cns` only says where it is now. There is nothing to remember and no "this part is new".
+
+**Painting is a task.** `update` starts it with `ui.start(self, paint, tile)`, it runs on another core, and the finished tile comes back as a message. Until then, one sees the old one. So also a page that takes long to paint never stops the window.
+
+**Tests and screen readers need to know what is there.** For both, a picture is only dots. So an app can also say which parts of the area mean something:
+
+```
+fn parts(self, area: String, space: ui.Space) -> List<ui.Part> {
+    var all: List<ui.Part> = []
+    for i, mark in self.marks { all.push(ui.part("Mark ${i + 1}", mark, 6.0)) }
+    return all
+}
+```
+
+A screen reader reads them like controls, and Tab goes from one to the next. In a browser of ours, these are the headings, texts and links of the page. A test can use them, or a position:
+
+```
+test "a click leaves a mark" {
+    var window = ui.test(Marks { photo: small_photo(), marks: [] })
+    window.click("Photo", Vector2.new(20.0, 30.0))
+    assert(window.has("Mark 1"))
+    window.press("Clear")
+    assert(!window.has("Mark 1"))
+}
+```
+
+In a test, an area has 400 × 300 units, until `window.resize` says something else. An app that has no area writes neither `draw` nor `parts`, and one without `parts` still has the name of the area.
+
+**What is not there:**
+
+- **Controls inside an area.** They can stand next to it. A browser draws the text fields of a page itself, as they have to look as the page says.
+- **Calls to the graphics card.** For 3D, there will be [something else](#a-small-3d-of-our-own).
+- **How wide a text is.** A program that arranges text itself, such as a browser, needs more than that, and brings its letters as pictures.
+
 ### Who draws the controls
 
 This was the one large decision here:
@@ -270,9 +367,23 @@ What draws and listens is SDL, as in `examples/blocks`. It also knows the clipbo
 
 A program without `std/ui` has none of this in it.
 
+**An area** is drawn by SDL as well, which uses the graphics card if there is one. `cns` keeps the pictures of the last time there, and compares where the Bytes are, and not what is in them. In a browser, an area is a `<canvas>`, and its `parts` are elements that one does not see.
+
 ## What I tried
 
 **The form of a UI works with today's compiler.** With a small stand-in for `std/ui`, the example above runs, and so does a test that presses its buttons. Only `Message.Typed` had to be a function of its own. A script for Godot, and one that waits for a task, work with a stand-in as well. So the language needs little that is new.
+
+**An area has a form that works too.** With a stand-in, the example with the photo runs, where `draw` and `parts` are functions of the trait that one can leave out. The first name for what an area hears was `ui.Input`. That is a [built-in type](language.md#input) already, so it is `ui.Event`.
+
+**A page in tiles is fast enough.** In a native program with SDL, on the laptop below, for a screen of 1920 × 1080:
+
+| | |
+|---|---|
+| 48 tiles somewhere else, as in scrolling | 2.1 ms |
+| fill one tile with a colour | 0.4 ms |
+| give one new tile to the graphics card | 0.3 ms |
+
+A picture has 16 ms at 60 a second. A real tile takes longer, as letters have to be put together.
 
 **A program can be a library.** On a phone with Android 15, `examples/blocks` runs as one that a part in Java starts.
 
@@ -312,6 +423,8 @@ The other way, a call from Godot to a script takes 18 ns more because an error i
 
 **No operators for structs of one's own.** With them, `a + b` could do anything, and one has to look it up. Vectors are the one case that nearly everybody needs, so the language has them.
 
+**An area gives a list of shapes, and not a pen.** With a pen, as in most other toolkits, a program calls `line_to` and `fill` one after the other. A list is a value like everything in `view`. So a test can look at it, and `cns` can see what is still the same.
+
 **Messages, and not functions that remember variables.** For those, the language would need rules on who owns what they remember. An enum has none of these questions, and a test can compare it.
 
 **Our own UI is not for the web only.** An app could also be a page in a window. Then each has a whole browser in it, or depends on the one that is there.
@@ -334,9 +447,10 @@ Each is finished with its tests and a part in the language reference before the 
 1. **Files in a program,** and variants as functions.
 2. **`std/ui` in the VM,** with `ui.test`, and still without a window. *Test:* apps in tests do what they should, with random clicks too.
 3. **The window on Linux:** text, controls, keyboard and mouse. *Test:* pictures of each control stay the same. A list with 100,000 lines scrolls without a break.
-4. **Screen readers, input methods,** and writing from right to left. *Test:* another program reads the app as a screen reader does. Somebody uses it with one.
-5. **Phones and browsers.** *Test:* the same app, from the same source, on a phone, in Firefox and in Chrome.
-6. **A real app.** One that somebody uses each day, to find what is missing.
+4. **[Areas](#an-area-that-the-program-draws),** in tests and in the window. *Test:* pictures of each shape stay the same. A page of 100 screens in tiles scrolls at 60 pictures a second, while tasks paint it. Random events never reach an area that is not there any more.
+5. **Screen readers, input methods,** and writing from right to left. *Test:* another program reads the app as a screen reader does, and the parts of an area too. Somebody uses it with one.
+6. **Phones and browsers.** *Test:* the same app, from the same source, on a phone, in Firefox and in Chrome.
+7. **A real app.** One that somebody uses each day, to find what is missing.
 
 **In this order:**
 
@@ -349,6 +463,8 @@ Each is finished with its tests and a part in the language reference before the 
 ## Not known yet
 
 - Whether scripts can use other additions such as Terrain3D with checked types, as these are not in Godot's list.
-- How a program shows something that it draws itself between the controls, such as a map, a chart or a page of a browser, and hears the keys and clicks on it. The steps do not have this yet, and a browser cannot do without.
+- How an area scrolls on a phone. There, a page goes on for a moment after the finger has left it, and two fingers make it larger. Each program should not have to build that itself.
+- How an area tells an input method where the cursor is, as its window with the characters should be next to it.
+- How many shapes an area can have until `draw` after each message is too slow.
 - How large a program gets with `std/ui`, and how fast it starts.
 - How the island runs on a phone for 100 dollars.
