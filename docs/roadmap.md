@@ -181,7 +181,7 @@ Its [design](connections.md) says what the first three look like, and has their 
 3. [A copy of a SQLite database](backups.md) while the program uses it, for backups. Today, a copy of the file alone can be [without the last changes](language.md#databases-in-real-runs).
 4. [Searching in texts with SQLite](text-search.md), by way of its FTS5. Today, making such a table is an error.
 5. Packages that can be downloaded, with fixed versions and their effects visible before.
-6. [Tasks in a process of their own](processes.md), which the system has locked in, for files and pages by strangers. *The design is a proposal, and not approved yet.*
+6. [Tasks in a process of their own](processes.md), which the system has locked in, for files and pages by strangers. The design is approved.
 7. Whatever the people who tried 0.4 needed most.
 
 *Done when* a service of our own has run for 3 months, and there is a simulated run for each mistake that it had. The game can be

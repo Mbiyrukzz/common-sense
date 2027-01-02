@@ -1,6 +1,6 @@
 # Tasks in a process of their own
 
-*Status: proposed on 2027-01-02, and not approved yet. Nothing of it is built. The [steps](#steps) say what comes when.*
+*Status: approved on 2027-01-02. Nothing of it is built. The [steps](#steps) say what comes when.*
 
 Some code reads what strangers have sent: a picture, a mail, a page of a browser. If there is a mistake in `cns`, in the C compiler or in a library in C, such a file can take over the whole program, with all its passwords and files. This document puts
 such code into a process that the system has locked in. Whoever takes it over has nothing but that code.
