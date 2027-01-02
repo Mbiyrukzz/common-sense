@@ -295,6 +295,42 @@ impl Types<'_> {
         })
     }
 
+    /// Whether this is what somebody else can call.
+    pub fn is_callable(&self, ty: Type) -> bool {
+        self.own_type(CALLABLE) == Some(ty)
+    }
+
+    /// What Godot has for a value of this type, which a function of a script gets from others or gives them. Nothing if it has none.
+    fn given_by_others(
+        &mut self,
+        ty: Type,
+        span: Span,
+        diags: &mut Vec<Diagnostic>,
+    ) -> Option<FromOthers> {
+        let some = |value, is_needed| Some(FromOthers { value, is_needed });
+        match ty {
+            Type::Object(class) => return some(Value::Object(class), true),
+            Type::Named(kind) => return some(Value::Named(kind), true),
+            Type::Enum(id) if self.enums[id].kind == EnumKind::Option => {
+                return match self.args(ty).first() {
+                    Some(&Type::Object(class)) => some(Value::Object(class), false),
+                    _ => None,
+                };
+            }
+            _ if self.own_type(VARIANT) == Some(ty) => return some(Value::Any, true),
+            _ => {}
+        }
+        // Of the packed arrays with whole numbers and with Floats, those with 64 bits have room for all.
+        let all = Classes::all().types().enumerate();
+        let all = all.filter(|(number, _)| ![30, 32].contains(number));
+        for value in all.filter_map(|(_, value)| value) {
+            if self.of_godot(value, span, diags) == Some(ty) {
+                return some(value, true);
+            }
+        }
+        None
+    }
+
     /// The struct for numbers that belong together in Godot.
     fn group_type(&self, group: &Group) -> Option<Type> {
         let vector = self.vector_type(group.name);
@@ -382,6 +418,51 @@ impl Types<'_> {
             format!(" -> {}", self.godot_name(gives, func.gives_always))
         });
         format!("({}){gives}", params.join(", "))
+    }
+
+    /// What Godot has for the parameters and the result of a function of a script, if others can call it.
+    fn for_others(
+        &mut self,
+        func: &Signature,
+        diags: &mut Vec<Diagnostic>,
+    ) -> Option<(Vec<FromOthers>, Option<FromOthers>)> {
+        if self.not_for_others(func, diags).is_some() {
+            return None;
+        }
+        let params = func.params.iter().skip(1);
+        let params = params.map(|&(_, ty)| self.given_by_others(ty, func.span, diags));
+        let params: Option<Vec<FromOthers>> = params.collect();
+        Some((params?, self.given_by_others(func.ret, func.span, diags)))
+    }
+
+    /// Why others cannot call a function of a script.
+    fn not_for_others(&mut self, func: &Signature, diags: &mut Vec<Diagnostic>) -> Option<String> {
+        if !func.has_self {
+            return Some("it has no `self`".to_string());
+        }
+        if !func.own.is_empty() {
+            return Some("it has type parameters".to_string());
+        }
+        if func.params[0].0 == Mode::Take {
+            return Some("it takes the script away".to_string());
+        }
+        for &(mode, ty) in &func.params[1..] {
+            if mode == Mode::Mut {
+                return Some("it changes one of its parameters".to_string());
+            }
+            if self.given_by_others(ty, func.span, diags).is_none() {
+                return Some(format!("one of its parameters is {}", self.name(ty)));
+            }
+        }
+        if func.ret == Type::Unit {
+            return None;
+        }
+        // As soon as the function is over, nobody would have an object that Godot counts.
+        let is_any = |class| Classes::all().get(class).name == OBJECT;
+        match self.given_by_others(func.ret, func.span, diags) {
+            Some(gives) if !matches!(gives.value, Value::Object(class) if is_any(class)) => None,
+            _ => Some(format!("it gives {}", self.name(func.ret))),
+        }
     }
 
     /// The fields of a script that Godot's editor shows. It has no way to show those of other types.
@@ -774,13 +855,155 @@ impl Checker<'_, '_> {
                 }
             }
         };
-        if is_failed || self.diags.len() > before {
-            // What comes out is clear, so whatever follows can be checked. Nothing is no value to miss.
-            let ty = if ty == Type::Unit { Type::Error } else { ty };
-            return Expr { ty, ..error(span) };
+        // Otherwise, what comes out is clear, so whatever follows can be checked. Nothing is no value to miss.
+        if ty == Type::Unit && (is_failed || self.diags.len() > before) {
+            return error(span);
         }
         let kind = ExprKind::Godot(asked, values);
         Expr { kind, ty, span }
+    }
+
+    /// `godot.Callable.new(self, "start")`: a function of a script or of an object of Godot, which somebody else can call then.
+    pub fn new_callable(&mut self, ty: Type, name: &Ident, args: &[ast::Arg], span: Span) -> Expr {
+        if !self.check_arg_count(name, args.len(), 2, None) {
+            return self.nothing_with(args, span);
+        }
+        let before = self.diags.len();
+        let object = self.value(&args[0].expr, None);
+        let wanted = self.value(&args[1].expr, Some(Type::String));
+        self.expect_type(&wanted, Type::String, |diag| {
+            with_help(diag, "Callable.new(object, name: String)")
+        });
+        for (arg, value) in args.iter().zip([&object, &wanted]) {
+            if arg.mutable {
+                self.not_changed(name, value.span, None);
+            }
+        }
+        // Where the object is, and what comes out, is clear in each case.
+        let failed = Expr { ty, ..error(span) };
+        if self.diags.len() > before || object.ty == Type::Error {
+            return failed;
+        }
+        let ExprKind::Str(text) = &wanted.kind else {
+            let message = "the name of the function has to be a text in the source";
+            let label = "nobody knows this before the game starts";
+            let help = "write it as in `\"start\"`; if only the game knows it, `node.call(name, [...])` can call it";
+            self.diags
+                .push(Diagnostic::new("E0369", wanted.span, message, label).help(help));
+            return failed;
+        };
+        let func = Ident {
+            name: text.clone(),
+            span: wanted.span,
+        };
+        let object = match object.ty {
+            Type::Object(class) => match self.class_function(class, &func, true) {
+                Some(_) => object,
+                None => return failed,
+            },
+            Type::Struct(id) if self.is_script(object.ty) => {
+                match self.node_of(id, &func, object) {
+                    Some(node) => node,
+                    None => return failed,
+                }
+            }
+            _ => {
+                let found = self.types.name(object.ty);
+                let message = format!("expected a script or an object of Godot, found {found}");
+                let label = format!("this is {found}");
+                let help = "this says whose function it is; in a script, that is mostly `self`";
+                self.diags
+                    .push(Diagnostic::new("E0310", object.span, message, label).help(help));
+                return failed;
+            }
+        };
+        self.note_use(What::Godot(Asked::Callable), span);
+        Expr {
+            kind: ExprKind::Godot(Asked::Callable, vec![object, wanted]),
+            ty,
+            span,
+        }
+    }
+
+    fn is_script(&self, ty: Type) -> bool {
+        let script = self.types.script;
+        script.is_some_and(|script| self.types.has_trait(ty, script).is_some())
+    }
+
+    /// The node of a script, if others can call this function of it. Otherwise, this reports why they cannot.
+    fn node_of(&mut self, script: StructId, func: &Ident, value: Expr) -> Option<Expr> {
+        let ty = Type::Struct(script);
+        let own = self.types.name(ty);
+        let Some((_, new)) = self.member(ty, NEW) else {
+            // This was reported.
+            return None;
+        };
+        let Some(&(_, node @ Type::Object(class))) = new.params.first() else {
+            return None;
+        };
+        let classes = Classes::all();
+        let called = classes.function(class, &format!("_{}", func.name));
+        let diag = if let Some((index, found)) = self.member(ty, &func.name) {
+            if called.is_some_and(|(_, called)| called.is_virtual) {
+                let message = format!("Godot calls `{}` itself", func.name);
+                let help =
+                    "put what it does into a function with another name, which both can call";
+                Diagnostic::new("E0370", func.span, message, "has no name for others").help(help)
+            } else if classes.function(class, &func.name).is_some() {
+                let class = self.types.class_name(class);
+                let message = format!("a `{class}` has a function `{}` as well", func.name);
+                let label = "Godot would call that one";
+                Diagnostic::new("E0370", func.span, message, label)
+                    .note(found.span, "the one of the script")
+                    .help("choose another name")
+            } else if let Some(why) = self.types.not_for_others(found, self.diags) {
+                let message = format!("Godot cannot call `{own}.{}`", func.name);
+                Diagnostic::new("E0369", func.span, message, why)
+                    .note(found.span, "declared here")
+                    .help("it can give and take numbers, Bool, String, Bytes, objects, what `godot` has, and lists of these without objects")
+            } else {
+                self.note_use(
+                    What::Call {
+                        func: index,
+                        types: Vec::new(),
+                    },
+                    func.span,
+                );
+                return self.node_in(script, node, value);
+            }
+        } else {
+            let message = format!("`{own}` has no function `{}`", func.name);
+            let diag = Diagnostic::new("E0316", func.span, message, "unknown function");
+            match closest(&func.name, self.member_names(ty, true).into_iter()) {
+                Some(similar) => diag.help(format!("did you mean `{similar}`?")),
+                None => diag.help(format!("add `fn {}(mut self)` to it", func.name)),
+            }
+        };
+        self.diags.push(diag);
+        None
+    }
+
+    /// The field of a script with its node.
+    fn node_in(&mut self, script: StructId, node: Type, value: Expr) -> Option<Expr> {
+        let mut fields = self.types.structs[script].fields.iter();
+        let Some(field) = fields.find(|field| field.ty == node) else {
+            let own = self.types.name(Type::Struct(script));
+            let class = self.types.name(node);
+            let message = format!("`{own}` does not keep its node");
+            self.diags.push(
+                Diagnostic::new("E0369", value.span, message, "nobody knows where it is").help(
+                    format!("add a field for what `{NEW}` gets, such as `node: {class}`"),
+                ),
+            );
+            return None;
+        };
+        let name = Ident {
+            name: field.name.clone(),
+            span: value.span,
+        };
+        let span = value.span;
+        let node = self.field(value, &name, span);
+        (node.ty != Type::Error).then_some(node)
     }
 
     /// What to compare to find out whether two objects are the same. The program has the number of most of them, and asks for it if Godot
@@ -1149,7 +1372,16 @@ pub fn scripts(
             new: signatures[new].id,
             calls: Vec::new(),
             written: vec![new],
+            shared: Vec::new(),
         };
+        let accessors: HashSet<String> = script
+            .fields
+            .iter()
+            .flat_map(|(index, _)| {
+                let field = &decl.fields[*index].name.name;
+                ["get", "set"].map(|start| format!("{start}_{field}"))
+            })
+            .collect();
         for func in &decl.funcs {
             let index = members.get(&(Type::Struct(ty), func.name.name.as_str()));
             // The second one with a name was reported.
@@ -1158,6 +1390,22 @@ pub fn scripts(
             if let Some(called) = script_call(class, func, &signatures[index], types, diags) {
                 script.calls.push((called, signatures[index].id));
                 script.written.push(index);
+                continue;
+            }
+            // What Godot has by this name stays what it is, and so does what the editor calls for a field.
+            let has = |name: &str| Classes::all().function(class, name).is_some();
+            let name = &func.name.name;
+            if has(name) || has(&format!("_{name}")) || accessors.contains(name) {
+                continue;
+            }
+            if let Some((params, gives)) = types.for_others(&signatures[index], diags) {
+                script.shared.push(Shared {
+                    name: name.clone(),
+                    func: signatures[index].id,
+                    written: index,
+                    params,
+                    gives,
+                });
             }
         }
         scripts.push(script);

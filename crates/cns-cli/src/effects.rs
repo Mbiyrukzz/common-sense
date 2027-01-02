@@ -175,7 +175,8 @@ pub fn not_in_godot(compiled: &Compiled) -> Vec<Diagnostic> {
     let (checked, sources) = (&compiled.checked, &compiled.source.sources);
     let first = checked.scripts.iter().flat_map(|script| {
         let calls = script.calls.iter().map(|&(_, func)| func);
-        calls.chain([script.new])
+        let shared = script.shared.iter().map(|shared| shared.func);
+        calls.chain(shared).chain([script.new])
     });
     // Each with the place where the program calls the standard library, if this is a part of it.
     let mut left: Vec<(FuncId, Option<Span>)> = first.map(|func| (func, None)).collect();
@@ -255,7 +256,10 @@ fn missing(needing: &[Effect], because: Because, compiled: &Compiled) -> Vec<Dia
     let is_main = |func: &Written| func.module == 0 && func.name == "main";
     let main = effects.funcs.iter().position(is_main);
     let scripts = compiled.checked.scripts.iter();
-    let scripts = scripts.flat_map(|script| &script.written).copied();
+    let scripts = scripts.flat_map(|script| {
+        let shared = script.shared.iter().map(|shared| shared.written);
+        script.written.iter().copied().chain(shared)
+    });
     let first: Vec<usize> = main.into_iter().chain(scripts).collect();
     let ways = needing.iter().filter_map(|&effect| {
         let ways = first.iter().filter_map(|&func| effects.way(func, effect));

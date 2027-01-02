@@ -187,6 +187,27 @@ pub struct Script {
     pub calls: Vec<(&'static cns_godot::Function, FuncId)>,
     /// The functions in `new` and `calls`, by their positions in `Effects::funcs`.
     pub written: Vec<usize>,
+    /// What others can call by its name, such as an object with a signal.
+    pub shared: Vec<Shared>,
+}
+
+/// A function of a script that Godot knows by its name, and only calls if somebody asks for it.
+#[derive(Debug)]
+pub struct Shared {
+    pub name: String,
+    pub func: FuncId,
+    /// Its position in `Effects::funcs`.
+    pub written: usize,
+    /// What Godot has for its parameters without the struct, and for its result.
+    pub params: Vec<FromOthers>,
+    pub gives: Option<FromOthers>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct FromOthers {
+    pub value: cns_godot::Value,
+    /// False for an Option of an object.
+    pub is_needed: bool,
 }
 
 /// What Godot's editor has for a field.
@@ -812,6 +833,8 @@ pub enum Asked {
     From(ClassId),
     /// An object of this class becomes an `Object`, which can be anything. A program counts who uses that, also if Godot does not.
     Hold(ClassId),
+    /// It makes a Callable, out of an object and the name of one of its functions.
+    Callable,
     /// An empty list, Dictionary or Callable, or a Variant with nothing in it. This is only an argument, and stands for what a call
     /// leaves out.
     Nothing,
@@ -825,6 +848,7 @@ impl Asked {
             Asked::New(class) => (class, "new"),
             Asked::From(class) => (class, "from"),
             Asked::Hold(class) => (class, "hold"),
+            Asked::Callable => return "Callable.new".to_string(),
             Asked::Nothing => return "nothing".to_string(),
         };
         format!("{}.{func}", cns_godot::Classes::all().get(class).name)

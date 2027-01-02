@@ -127,6 +127,62 @@ const WRONG_SCRIPTS: &[(&str, &str, &str)] = &[
         "write `fn get_configuration_warnings(self) -> List<String>`",
     ),
     (
+        "struct A: godot.Script { node: godot.Timer\n    fn new(node: godot.Timer) -> A { return A { node: node } }\n    fn ready(self) { self.node.connect(\"timeout\", godot.Callable.new(self, \"opn\")) }\n    fn open(mut self) { } }",
+        "[E0316] Error: `A` has no function `opn`",
+        "did you mean `open`?",
+    ),
+    (
+        "struct A: godot.Script { node: godot.Timer\n    fn new(node: godot.Timer) -> A { return A { node: node } }\n    fn ready(self) { self.node.connect(\"timeout\", godot.Callable.new(self, \"start\")) }\n    fn start(mut self) { } }",
+        "[E0370] Error: a `godot.Timer` has a function `start` as well",
+        "choose another name",
+    ),
+    (
+        "struct A: godot.Script { node: godot.Timer\n    fn new(node: godot.Timer) -> A { return A { node: node } }\n    fn ready(self) { self.node.connect(\"timeout\", godot.Callable.new(self, \"ready\")) }\n     }",
+        "[E0370] Error: Godot calls `ready` itself",
+        "a function with another name",
+    ),
+    (
+        "struct A: godot.Script { node: godot.Timer\n    fn new(node: godot.Timer) -> A { return A { node: node } }\n    fn ready(self) { self.node.connect(\"timeout\", godot.Callable.new(self, \"open\")) }\n    fn open(mut self, all: Map<String, Int>) { } }",
+        "[E0369] Error: Godot cannot call `A.open`",
+        "it can give and take numbers, Bool, String, Bytes, objects",
+    ),
+    (
+        "struct A: godot.Script { node: godot.Timer\n    fn new(node: godot.Timer) -> A { return A { node: node } }\n    fn ready(self) { self.node.connect(\"timeout\", godot.Callable.new(self, \"open\")) }\n    fn open(self) -> Option<Int> { return None } }",
+        "[E0369] Error: Godot cannot call `A.open`",
+        "it can give and take numbers, Bool, String, Bytes, objects",
+    ),
+    (
+        "struct A: godot.Script { node: godot.Timer\n    fn new(node: godot.Timer) -> A { return A { node: node } }\n    fn ready(self) { self.node.connect(\"timeout\", godot.Callable.new(self, \"open\")) }\n    fn open() { } }",
+        "[E0369] Error: Godot cannot call `A.open`",
+        "it can give and take numbers, Bool, String, Bytes, objects",
+    ),
+    (
+        "struct A: godot.Script { node: godot.Timer\n    fn new(node: godot.Timer) -> A { return A { node: node } }\n    fn ready(self) { self.wait(\"open\") }\n    fn open(mut self) { }\n    fn wait(self, name: String) { self.node.connect(\"timeout\", godot.Callable.new(self, name)) } }",
+        "[E0369] Error: the name of the function has to be a text in the source",
+        "`node.call(name, [...])` can call it",
+    ),
+    // Others can call it, also if the program never does.
+    (
+        "struct A: godot.Script { n: Int\n    fn new(node: godot.Node) -> A { return A { n: 1 } }\n    fn open(self) { sleep(Duration.seconds(1)) } }",
+        "[E0603] Error: a script for Godot cannot `sleep`",
+        "add up the seconds that `process` gets",
+    ),
+    (
+        "struct A: godot.Script { n: Int\n    fn new(node: godot.Timer) -> A { return A { n: 1 } }\n    fn ready(self) { let _ = godot.Callable.new(self, \"open\") }\n    fn open(mut self) { } }",
+        "[E0369] Error: `A` does not keep its node",
+        "such as `node: godot.Timer`",
+    ),
+    (
+        "fn show() -> godot.Callable { return godot.Callable.new(3, \"open\") }",
+        "[E0310] Error: expected a script or an object of Godot, found Int",
+        "in a script, that is mostly `self`",
+    ),
+    (
+        "fn show(node: godot.Node) -> godot.Callable { return godot.Callable.new(node, \"queue_fre\") }",
+        "[E0316] Error: `godot.Node` has no function `queue_fre`",
+        "did you mean `queue_free`?",
+    ),
+    (
         "fn main() { }",
         "[E0302] Error: a program for Godot has no `main`",
         "what happens first goes into `ready` of a script",

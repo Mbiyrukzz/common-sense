@@ -325,7 +325,7 @@ Each is finished with its tests and a part in the language reference before the 
 1. **A trial.** *Done.* Godot loads a library by `cns`, put together by hand. A cube turns, and a wrong List position does not end the editor. *Measured:* one call to Godot, [with and without the question](#what-i-tried) whether the object is there.
 2. **[Vectors](language.md#vectors) and [more for Float](language.md#calculating-with-float),** in the VM and natively. *Done.* *Test:* random calculations give the same in both, in constants, and on each system.
 3. **[`[godot]`](language.md#games-with-godot):** scripts, fields in the editor, errors, `cns run --native`, `cns new --godot`. *Done.* *Test:* Godot without a window runs a small game, here and on GitHub. An error in each place leaves it running.
-4. **[All functions of Godot](godot-functions.md),** out of its list. *Test:* each one compiles. Those with special types are called, and give the same as in Godot's own language. Calls to objects that are gone are errors.
+4. **[All functions of Godot](godot-functions.md),** out of its list. *Done.* *Test:* each one compiles. Those with special types are called, and give the same as in Godot's own language. Calls to objects that are gone are errors.
 5. **Tasks.** *Test:* the random programs with tasks do the same inside of Godot as outside. Closing the game at any moment leaves nothing behind.
 6. **The game: an island of 4 × 4 km,** with mountains, a forest, water, day and night, and somebody who walks through it. *Test:* it never stops to load, on a PC with a graphics card at 60 pictures a second. It also runs on a phone, with simpler light. Somebody plays it.
 

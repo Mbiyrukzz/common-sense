@@ -640,15 +640,26 @@ static void *take_bytes(const void *from) {
     return bytes;
 }
 
-static void *take_kept(const cns_form *form, const void *from) {
-    cns_link *link = cns_new_link(form->kind, false, 0);
+/* Something for the program to keep, which `make` puts there out of these values. */
+static void *keep(const cns_kind *kind, int type, void (*make)(void *, const void *const *), const void *const *from) {
+    cns_link *link = cns_new_link(kind, false, 0);
     kept *value = malloc(sizeof *value);
     if (!value) cns_no_memory_at_all();
-    value->type = form->type;
-    types[form->type].copy(value->bytes, (const void *const[]){from});
+    value->type = type;
+    make(value->bytes, from);
     link->id = (uint64_t)value | IS_KEPT;
     link->is_open = true;
     return link;
+}
+
+static void *take_kept(const cns_form *form, const void *from) {
+    return keep(form->kind, form->type, types[form->type].copy, (const void *const[]){from});
+}
+
+void *cns_callable(const cns_kind *kind, void *object, cns_known *name) {
+    static void (*make_callable)(void *, const void *const *);
+    if (!make_callable) make_callable = variant_get_ptr_constructor(CALLABLE, 2);
+    return keep(kind, CALLABLE, make_callable, (const void *const[]){&object, cns_known_text(name)});
 }
 
 void cns_take(const cns_form *form, const void *from, void *to) {
@@ -676,8 +687,9 @@ typedef struct {
     int error, argument, expected;
 } call_error;
 
+enum { NO_SUCH_FUNCTION = 1, WRONG_TYPE = 2, TOO_MANY = 3, TOO_FEW = 4 };
+
 static const char *why_not(int error) {
-    enum { NO_SUCH_FUNCTION = 1, WRONG_TYPE = 2, TOO_MANY = 3, TOO_FEW = 4 };
     switch (error) {
     case NO_SUCH_FUNCTION: return "there is no function with this name";
     case WRONG_TYPE: return "one of the values has another type than the function takes";
@@ -1092,6 +1104,108 @@ static void register_field(const registered *of, const cns_in_editor *field) {
     for (int i = 0; i < 3; i++) cns_let_go_of(used[i], CNS_NAME);
 }
 
+/* Functions of scripts that others can call, such as an object with a signal. */
+
+static void call_directly(void *data, void *instance, const void *const *values, void *result) {
+    called_by_godot(instance, 0, data, values, result);
+}
+
+/* Whether a parameter can have this value of any type. If so, it gives that as a value of the right one. */
+static bool take_from_others(const cns_from_others *param, const void *from, cns_value *to) {
+    int type = variant_get_type(from);
+    if (param->type != OBJECT) {
+        if (type != param->type && !variant_can_convert_strict(type, param->type)) return false;
+        types[param->type].unwrap(to->bytes, (void *)from);
+        to->type = param->type;
+        return true;
+    }
+    if (type != OBJECT && type != NIL) return false;
+    void *object = cns_object_with(variant_get_object_instance_id(from));
+    *(void **)to->bytes = object;
+    if (!object) return !param->is_needed;
+    cns_known class = {.text = param->class, .size = (int64_t)strlen(param->class), .type = CNS_NAME};
+    class.made = new_text(class.text, class.size, class.type);
+    class.is_made = true;
+    bool fits_to_it = cns_is_a(object, &class);
+    cns_let_go_of(&class.made, CNS_NAME);
+    return fits_to_it;
+}
+
+/* The same as `call_directly` for somebody who has values of any type. */
+static void call_with_any(void *data, void *instance, const void *const *values, int64_t count, void *result, void *error) {
+    const cns_called *called = data;
+    call_error *problem = error;
+    int64_t wanted = (int64_t)called->type_count;
+    if (count != wanted) {
+        *problem = (call_error){count > wanted ? TOO_MANY : TOO_FEW, 0, (int)wanted};
+        return;
+    }
+    cns_value given[called->type_count + 1];
+    const void *places[called->type_count + 1];
+    size_t taken = 0;
+    bool is_right = true;
+    for (; is_right && taken < called->type_count; taken++) {
+        const cns_from_others *param = &called->types[taken];
+        given[taken] = (cns_value){0};
+        places[taken] = param->type == CNS_ANYTHING ? values[taken] : given[taken].bytes;
+        if (param->type == CNS_ANYTHING) continue;
+        is_right = take_from_others(param, values[taken], &given[taken]);
+        if (!is_right) *problem = (call_error){WRONG_TYPE, (int)taken, param->type};
+    }
+    if (is_right) {
+        CNS_HELD_VALUE cns_value gives = {0};
+        int type = called->result.type;
+        if (called->gives) cns_start_value(&gives, type);
+        called_by_godot(instance, 0, data, places, gives.bytes);
+        if (type == CNS_ANYTHING) {
+            variant_destroy(result);
+            variant_new_copy(result, gives.bytes);
+        } else if (called->gives) {
+            types[type].wrap(result, gives.bytes);
+            /* The value has counted it as well. */
+            if (called->result.is_counted) cns_let_go_object((void **)gives.bytes);
+        }
+    }
+    while (taken-- > 0) cns_let_go_value(&given[taken]);
+}
+
+/* What Godot wants to know about a parameter or a result. */
+static property info_of(const cns_from_others *of, void **class, const void *name) {
+    enum { IS_ANYTHING = 1 << 17, IS_USUAL = 6 };
+    static void *nothing;
+    *class = of->class ? new_name(of->class) : 0;
+    bool is_anything = of->type == CNS_ANYTHING;
+    return (property){is_anything ? NIL : of->type, name, class, 0, &nothing, is_anything ? IS_USUAL | IS_ANYTHING : IS_USUAL};
+}
+
+static void register_shared(const registered *of, const cns_called *called) {
+    enum { IS_NORMAL = 1 };
+    size_t count = called->type_count;
+    property params[count + 1], result;
+    void *classes[count + 1];
+    int forms[count + 1];
+    void *name = new_name(called->name), *value = new_name("value");
+    for (size_t i = 0; i < count; i++) {
+        params[i] = info_of(&called->types[i], &classes[i], &value);
+        forms[i] = 0;
+    }
+    result = info_of(&called->result, &classes[count], &value);
+    method info = {.name = &name,
+                   .data = (void *)called,
+                   .call = call_with_any,
+                   .call_directly = call_directly,
+                   .flags = IS_NORMAL,
+                   .gives = called->gives,
+                   .result = called->gives ? &result : 0,
+                   .count = (uint32_t)count,
+                   .values = params,
+                   .forms = forms};
+    classdb_register_extension_class_method(library, &of->name, &info);
+    for (size_t i = 0; i <= count; i++) cns_let_go_of(&classes[i], CNS_NAME);
+    cns_let_go_of(&name, CNS_NAME);
+    cns_let_go_of(&value, CNS_NAME);
+}
+
 static void register_script(registered *of, const cns_script_kind *kind) {
     *of = (registered){kind, new_name(kind->name), new_name(kind->class), calloc(kind->call_count + 1, sizeof(void *))};
     if (!of->calls) cns_no_memory_at_all();
@@ -1109,6 +1223,7 @@ static void register_script(registered *of, const cns_script_kind *kind) {
     };
     classdb_register_extension_class6(library, &of->name, &of->class, &info);
     for (size_t i = 0; i < kind->field_count; i++) register_field(of, &kind->fields[i]);
+    for (size_t i = 0; i < kind->shared_count; i++) register_shared(of, &kind->shared[i]);
 }
 
 /* The beginning and the end. */

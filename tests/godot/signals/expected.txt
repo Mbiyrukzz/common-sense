@@ -1,0 +1,72 @@
+true false
+ERROR: In Object of type 'Door': Attempt to connect nonexistent signal 'nobody_has_this' to callable 'Door::open'.
+   at: connect (core/object/object.cpp:1618)
+open true
+add true
+keeps false
+inner false
+ready false
+get_opened true
+ERROR: Error calling from signal 'told' to callable: 'Door::note': Cannot convert argument 1 from Vector3 to String.
+   at: emit_signalp (core/object/object.cpp:1384)
+   GDScript backtrace (most recent call first):
+       [0] _ready (res://look.gd:15)
+ERROR: Error calling from signal 'told' to callable: 'Door::note': Method expected 1 argument(s), but called with 0.
+   at: emit_signalp (core/object/object.cpp:1384)
+   GDScript backtrace (most recent call first):
+       [0] _ready (res://look.gd:16)
+open is over
+opened 1 times
+open is over
+opened 2 times
+Lamp came
+a name
+2
+5 1.5
+["n1", "n2"] 34
+true true
+true true
+true true
+true true
+true true
+true true
+true true
+true true
+{ "a": 1, "count": 1 }
+[(1.0, 0.0, 0.0, 1.0), (1.0, 0.0, 0.0, 1.0)] 1
+true <Object#null>
+Space
+ERROR: Error calling method from 'callv': 'Door::add': Method expected 2 argument(s), but called with 1.
+   at: callv (core/object/object.cpp:846)
+   GDScript backtrace (most recent call first):
+       [0] _ready (res://look.gd:33)
+<null>
+ERROR: Error calling method from 'callv': 'Door::add': Method expected 2 argument(s), but called with 3.
+   at: callv (core/object/object.cpp:846)
+   GDScript backtrace (most recent call first):
+       [0] _ready (res://look.gd:34)
+<null>
+ERROR: Error calling method from 'callv': 'Door::add': Cannot convert argument 1 from String to int.
+   at: callv (core/object/object.cpp:846)
+   GDScript backtrace (most recent call first):
+       [0] _ready (res://look.gd:35)
+<null>
+ERROR: Error calling method from 'callv': 'Door::next_to': Cannot convert argument 1 from Object to Object.
+   at: callv (core/object/object.cpp:846)
+   GDScript backtrace (most recent call first):
+       [0] _ready (res://look.gd:36)
+<null>
+ERROR: Error calling method from 'callv': 'Door::came': Cannot convert argument 1 from Nil to Object.
+   at: callv (core/object/object.cpp:846)
+   GDScript backtrace (most recent call first):
+       [0] _ready (res://look.gd:37)
+<null>
+<two>
+SCRIPT ERROR: [R0008] Stopped: no element 7, as they go from 0 to 2
+  in Broken.fail (src/signals.cns:94:21)
+          at: Broken.fail (src/signals.cns:94)
+          GDScript backtrace (most recent call first):
+              [0] _ready (res://look.gd:41)
+<>
+<>
+ended with Some(0)

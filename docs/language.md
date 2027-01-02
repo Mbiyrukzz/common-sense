@@ -3550,6 +3550,34 @@ It has a variant for each type of Godot, with the name that Godot has for it: `N
   Nobody can look in advance whether there is such a function. If there is none, or if it takes other values, the call stops with R0043.
 - As for all lists, the program has a copy. In Godot, an array can be in itself. A call that gives such a one stops with R0003.
 
+### Signals
+
+Something has happened, such as a click on a button, and Godot tells everybody who wants to know:
+
+```
+struct Menu: godot.Script {
+    node: godot.Control
+
+    fn new(node: godot.Control) -> Menu { return Menu { node: node } }
+
+    fn ready(self) {
+        if let Some(button) = self.node.get_node("Start") {
+            button.connect("pressed", godot.Callable.new(self, "start"))
+        }
+    }
+
+    fn start(mut self) { print("here it goes") }
+}
+```
+
+`godot.Callable.new` takes a script, or an object of Godot, and the name of one of its functions. What comes out can go to everything in Godot that calls a function later.
+
+- **The compiler looks whether there is this function.** The name has to be a text in the source for that. The script needs a field with its node, as the object that Godot knows.
+- **The parameters have to fit to what the signal gives,** which is in Godot's documentation. Here, each of them can be a number, Bool, String, Bytes, an object or an Option of one, a struct or another type of `godot`, or a List of these without objects. If a value does not fit when the signal comes, Godot shows an error, and does not call the function.
+- **Everybody can call such functions.** In Godot's own language, `$Menu.start()` works for each function of a script that has `self`, and parameters and a result as above. This is the same as for its fields, which are in the editor. Left out are those that the class of the node has as well, and those that Godot calls itself, such as `ready`.
+- **If the script is in the middle of a change, the call waits** until that is over, see [below](#what-a-script-cannot-do).
+- A `godot.Signal` only comes from Godot, and a program can give it back. Scripts have no signals of their own yet, but `self.node.add_user_signal("opened")` adds one, and `self.node.emit_signal("opened")` tells everybody.
+
 ### Errors in a game
 
 An error ends the call, and not the game. Godot shows it, also in the editor under "Debugger":

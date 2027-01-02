@@ -1,0 +1,96 @@
+import godot
+
+// What happens elsewhere, and functions of scripts that others call by their names.
+
+struct Door: godot.Script {
+    node: godot.Node3D
+    opened: Int
+    private log: List<String>
+
+    fn new(node: godot.Node3D) -> Door { return Door { node: node, opened: 0, log: [] } }
+
+    fn ready(self) {
+        if let Some(button) = self.node.get_node("Button") {
+            button.connect("pressed", godot.Callable.new(self, "open"))
+            print("${button.is_connected("pressed", godot.Callable.new(self, "open"))} ${button.is_connected("pressed", godot.Callable.new(self, "note_all"))}")
+        }
+        if let Some(once) = self.node.get_node("Once") {
+            once.connect("pressed", godot.Callable.new(self, "open"))
+            once.disconnect("pressed", godot.Callable.new(self, "open"))
+            // A function of Godot, for another object.
+            once.connect("pressed", godot.Callable.new(once, "queue_free"))
+        }
+        self.node.add_user_signal("told")
+        self.node.connect("told", godot.Callable.new(self, "note"))
+        self.node.connect("child_entered_tree", godot.Callable.new(self, "came"))
+        // This does not work, and Godot says so.
+        self.node.connect("nobody_has_this", godot.Callable.new(self, "open"))
+    }
+
+    fn open(mut self) {
+        self.opened += 1
+        // This comes back to the same script, and has to wait until this function is over.
+        let _ = self.node.emit_signal("told", [godot.Variant.String("opened ${self.opened} times")])
+        self.log.push("open is over")
+    }
+
+    fn note(mut self, what: String) { self.log.push(what) }
+
+    fn came(mut self, who: godot.Node) { self.log.push("${who.get_name()} came") }
+
+    fn note_all(mut self) {
+        for line in self.log { print(line) }
+        self.log = []
+    }
+
+    // For others.
+    fn add(self, a: Int, b: Int) -> Int { return a + b + self.opened }
+
+    fn half(self, number: Float, is_there: Bool) -> Float { return if is_there { number / 2.0 } else { 0.0 } }
+
+    fn names(self, numbers: List<Int>) -> List<String> {
+        var all: List<String> = []
+        for number in numbers { all.push("n${number}") }
+        return all
+    }
+
+    fn back(self, value: godot.Variant) -> godot.Variant { return copy(value) }
+
+    fn goods(self, all: godot.Dictionary) -> godot.Dictionary {
+        var more = copy(all)
+        more.set("count", godot.Variant.Int(all.len()))
+        return more
+    }
+
+    fn colours(self, usual: godot.Color) -> godot.Gradient {
+        let made = godot.Gradient.new()
+        made.set_colors([usual, usual])
+        return made
+    }
+
+    fn next_to(self, other: Option<godot.Node3D>) -> Option<godot.Node> {
+        return match other { Some(other) => other.get_parent(), None => None }
+    }
+
+    fn key(self, key: godot.Key) -> String { return godot.OS.get_keycode_string(key) }
+
+    // Nobody else can call these, as Godot has nothing for what they get or give.
+    fn keeps(self, log: Option<Int>) -> Bool {
+        return match log { Some(_) => false, None => true }
+    }
+
+    fn inner(self) -> Result<Int, String> { return Ok(self.opened) }
+}
+
+// An error ends only this call, and the script gets no more.
+struct Broken: godot.Script {
+    node: godot.Node
+    private all: List<String>
+
+    fn new(node: godot.Node) -> Broken { return Broken { node: node, all: ["one"] } }
+
+    fn fail(mut self, at: Int) -> String {
+        self.all.push("two")
+        return copy(self.all[at])
+    }
+}

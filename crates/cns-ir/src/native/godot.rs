@@ -8,7 +8,7 @@ use std::fmt::Write;
 
 use cns_bytecode::{Ty, Whole};
 use cns_godot::{Classes, Function, Group, OBJECT, Text, Value};
-use cns_sema::hir::{Asked, ClassId, FuncId, InEditor, LocalId};
+use cns_sema::hir::{Asked, ClassId, FromOthers, FuncId, InEditor, LocalId};
 use cns_syntax::Span;
 
 use super::{All, Emitter, File, NativeLimits, c_int, drop, is_text, quoted, share};
@@ -165,7 +165,8 @@ impl File<'_> {
 
     /// Writes all that a script and Godot give each other.
     fn made_for(&mut self, scripts: &[Script]) {
-        for called in scripts.iter().flat_map(|script| &script.calls) {
+        let all = scripts.iter();
+        for called in all.flat_map(|script| script.calls.iter().chain(&script.shared)) {
             let forms = called.params.iter().map(|(_, form)| *form);
             for form in forms.chain(called.gives) {
                 if let Form::Made(id, _) = form {
@@ -192,6 +193,7 @@ impl Emitter<'_, '_> {
             }
             Asked::From(class) => self.as_class(class, asked),
             Asked::Hold(_) => self.hold(asked),
+            Asked::Callable => self.callable(asked),
             Asked::Nothing => unreachable!("this is only an argument"),
         }
         if let Some(form) = asked.gives
@@ -474,6 +476,20 @@ impl Emitter<'_, '_> {
         }
     }
 
+    /// Makes something that somebody else can call.
+    fn callable(&mut self, asked: &ToGodot) {
+        let (Some((first, form)), [Given::Known(name, text)]) = (asked.object, &asked.args[..])
+        else {
+            unreachable!("it has an object and a name");
+        };
+        let name = self.file.known_text(name, *text);
+        let to = asked.results.start;
+        let kind = self.list(to).expect("the program counts who uses it");
+        let (kind, object) = (self.file.number(kind), self.object(first, form));
+        line!(self.out, "    void *o = {object};");
+        self.set(to, &format!("cns_callable(&cns_kind{kind}, o, {name})"));
+    }
+
     /// Makes an `Object` out of one that Godot does not count, or an Option of one.
     fn hold(&mut self, asked: &ToGodot) {
         let to = asked.results.start;
@@ -505,7 +521,8 @@ pub fn start(all: &All, scripts: &[Script], limits: NativeLimits) -> String {
     let mut file = File::new(all);
     let mut known: Vec<FuncId> = Vec::new();
     for script in scripts {
-        let calls = script.calls.iter().map(|called| called.func);
+        let calls = script.calls.iter().chain(&script.shared);
+        let calls = calls.map(|called| called.func);
         known.extend(calls.chain([script.new]));
         for &ty in &script.slots {
             file.collect(ty);
@@ -531,9 +548,10 @@ pub fn start(all: &All, scripts: &[Script], limits: NativeLimits) -> String {
         };
         let calls = table("cns_calls_of", script.calls.len());
         let fields = table("cns_fields_of", script.fields.len());
+        let shared = table("cns_shared_by", script.shared.len());
         line!(
             out,
-            "    {{{name}, {class}, {source}, {line}, sizeof(cns_script{n}), cns_make_script{n}, cns_drop_script{n}, {calls}, {fields}}},"
+            "    {{{name}, {class}, {source}, {line}, sizeof(cns_script{n}), cns_make_script{n}, cns_drop_script{n}, {calls}, {fields}, {shared}}},"
         );
     }
     // C does not like an empty table.
@@ -586,30 +604,8 @@ impl File<'_> {
         }
         line!(out, "}}");
 
-        for (k, called) in script.calls.iter().enumerate() {
-            self.called(&format!("{n}_{k}"), n, script, called, out);
-        }
-        if !script.calls.is_empty() {
-            line!(out, "\nstatic const cns_called cns_calls_of{n}[] = {{");
-            for (k, called) in script.calls.iter().enumerate() {
-                let body = &self.all.bodies[called.func];
-                let (source, line) = self.place(body.name_span);
-                let (name, function) = (quoted(called.name), quoted(&body.name));
-                let gives = called.gives.is_some();
-                let has_args = !called.params.is_empty();
-                let args = match has_args {
-                    true => format!(
-                        "sizeof(cns_args{n}_{k}), cns_take_args{n}_{k}, cns_drop_args{n}_{k}"
-                    ),
-                    false => "0, 0, 0".to_string(),
-                };
-                line!(
-                    out,
-                    "    {{{name}, {function}, {source}, {line}, {gives}, {args}, cns_run{n}_{k}}},"
-                );
-            }
-            line!(out, "}};");
-        }
+        self.calls(n, script, &script.calls, "calls_of", out);
+        self.calls(n, script, &script.shared, "shared_by", out);
         if !script.fields.is_empty() {
             line!(out, "\nstatic const cns_in_editor cns_fields_of{n}[] = {{");
             for field in &script.fields {
@@ -635,6 +631,51 @@ impl File<'_> {
             }
             line!(out, "}};");
         }
+    }
+
+    /// The functions of a script that Godot calls, and the table with them.
+    fn calls(&self, n: usize, script: &Script, all: &[Called], table: &str, out: &mut String) {
+        if all.is_empty() {
+            return;
+        }
+        // Each needs names of its own.
+        let id = |k: usize| format!("_{table}{n}_{k}");
+        for (k, called) in all.iter().enumerate() {
+            self.called(&id(k), n, script, called, out);
+            if !called.types.is_empty() {
+                let types = called.types.iter().map(from_others);
+                let types: Vec<String> = types.collect();
+                line!(
+                    out,
+                    "\nstatic const cns_from_others cns_types{}[] = {{{}}};",
+                    id(k),
+                    types.join(", ")
+                );
+            }
+        }
+        line!(out, "\nstatic const cns_called cns_{table}{n}[] = {{");
+        for (k, called) in all.iter().enumerate() {
+            let id = id(k);
+            let body = &self.all.bodies[called.func];
+            let (source, line) = self.place(body.name_span);
+            let (name, function) = (quoted(&called.name), quoted(&body.name));
+            let gives = called.gives.is_some();
+            let args = match called.params.is_empty() {
+                true => "0, 0, 0".to_string(),
+                false => format!("sizeof(cns_args{id}), cns_take_args{id}, cns_drop_args{id}"),
+            };
+            let types = match called.types.len() {
+                0 => "0, 0".to_string(),
+                count => format!("cns_types{id}, {count}"),
+            };
+            let result = called.result.as_ref();
+            let result = result.map_or("{0}".to_string(), from_others);
+            line!(
+                out,
+                "    {{{name}, {function}, {source}, {line}, {gives}, {args}, cns_run{id}, {types}, {result}}},"
+            );
+        }
+        line!(out, "}};");
     }
 
     /// Calls a function of a script, and gives the C for each of its results.
@@ -834,6 +875,19 @@ impl File<'_> {
             }
         }
     }
+}
+
+/// The C for what Godot has for a parameter or a result of a function that others can call.
+fn from_others(of: &FromOthers) -> String {
+    let number = of.value.number();
+    let (class, is_counted) = match of.value {
+        Value::Object(class) => {
+            let is_counted = Classes::all().get(class).is_counted;
+            (quoted(class_name(class)), is_counted)
+        }
+        _ => ("0".to_string(), false),
+    };
+    format!("{{{number}, {class}, {}, {is_counted}}}", of.is_needed)
 }
 
 /// What gives the program an object that Godot has, if the program counts it.

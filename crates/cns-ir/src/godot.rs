@@ -7,7 +7,8 @@ use std::rc::Rc;
 use cns_bytecode::{Native, Ty};
 use cns_godot::{Classes, Group, OBJECT, Text, Value};
 use cns_sema::hir::{
-    self, Asked, Binding, ClassId, Expr, ExprKind, FuncId, InEditor, LocalId, Mode, Type,
+    self, Asked, Binding, ClassId, Expr, ExprKind, FromOthers, FuncId, InEditor, LocalId, Mode,
+    Type,
 };
 use cns_syntax::Span;
 
@@ -105,6 +106,8 @@ pub struct Script {
     pub fields: Vec<Field>,
     pub new: FuncId,
     pub calls: Vec<Called>,
+    /// What others can call by its name.
+    pub shared: Vec<Called>,
 }
 
 pub struct Field {
@@ -116,14 +119,17 @@ pub struct Field {
 
 /// A function of a script that Godot calls.
 pub struct Called {
-    /// What Godot calls it, with the `_` at the start.
-    pub name: &'static str,
+    /// What Godot calls it. Its own ones have a `_` at the start.
+    pub name: String,
     pub func: FuncId,
     /// Whether it gives the struct back, as it may have changed it. That comes before the result.
     pub changes: bool,
     /// What follows after the struct.
     pub params: Vec<(LocalId, Form)>,
     pub gives: Option<Form>,
+    /// For one that others can call: what these parameters and the result are for Godot.
+    pub types: Vec<FromOthers>,
+    pub result: Option<FromOthers>,
 }
 
 impl Form {
@@ -264,6 +270,14 @@ impl Lower<'_> {
                 let any = any.expect("all classes belong to it");
                 (Some(object), Vec::new(), Some(layouts.object(any, ty)))
             }
+            Asked::Callable => {
+                let Type::Object(class) = args[0].ty else {
+                    unreachable!("the checker finds the node of a script");
+                };
+                let object = (next(), Form::Object(class));
+                let name = known(&args[1]).expect("the checker asks for a text");
+                (Some(object), vec![Given::Known(name, Text::Name)], None)
+            }
             Asked::Nothing => unreachable!("this is only an argument"),
             Asked::Call(class, func) => {
                 let has_object = args.len() > func.params.len();
@@ -298,23 +312,37 @@ pub fn scripts(program: &hir::Program, layouts: &Layouts) -> Vec<Script> {
             first: layouts.field(ty, *index).0,
             form: form.clone(),
         });
-        let calls = script.calls.iter().map(|&(called, func)| {
+        let called = |name: &str, func: FuncId, values: Vec<Value>, gives: Option<Value>| {
             let written = &program.funcs[func];
             let mut next = layouts.slots(ty).len();
-            let params = written.locals[1..written.params].iter().zip(&called.params);
-            let params = params.map(|(local, param)| {
+            let params = written.locals[1..written.params].iter().zip(values);
+            let params = params.map(|(local, value)| {
                 let first = next;
                 next += layouts.slots(local.ty).len();
-                (first, layouts.for_godot(param.value, local.ty))
+                (first, layouts.for_godot(value, local.ty))
             });
             Called {
-                name: called.name,
+                name: name.to_string(),
                 func,
                 changes: written.locals[0].binding == Binding::Param(Mode::Mut),
                 params: params.collect(),
-                gives: called
-                    .gives
-                    .map(|value| layouts.for_godot(value, written.ret)),
+                gives: gives.map(|value| layouts.for_godot(value, written.ret)),
+                types: Vec::new(),
+                result: None,
+            }
+        };
+        let calls = script.calls.iter().map(|&(own, func)| {
+            let values = own.params.iter().map(|param| param.value);
+            called(own.name, func, values.collect(), own.gives)
+        });
+        let shared = script.shared.iter().map(|shared| {
+            let values = shared.params.iter().map(|param| param.value);
+            let gives = shared.gives.map(|gives| gives.value);
+            let called = called(&shared.name, shared.func, values.collect(), gives);
+            Called {
+                types: shared.params.clone(),
+                result: shared.gives,
+                ..called
             }
         });
         Script {
@@ -325,6 +353,7 @@ pub fn scripts(program: &hir::Program, layouts: &Layouts) -> Vec<Script> {
             fields: fields.collect(),
             new: script.new,
             calls: calls.collect(),
+            shared: shared.collect(),
         }
     });
     scripts.collect()

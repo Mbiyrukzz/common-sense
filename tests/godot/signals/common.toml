@@ -1,0 +1,4 @@
+[package]
+name = "signals"
+
+[godot]

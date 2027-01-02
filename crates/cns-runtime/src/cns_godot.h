@@ -187,6 +187,9 @@ void cns_give_result(const cns_form *form, const void *from, void *result);
 /* Gives the program a copy of a value of Godot. What is in `to` is not freed. After an error, nothing in it is for anybody. */
 void cns_take(const cns_form *form, const void *from, void *to);
 
+/* A function of an object that somebody else can call. */
+void *cns_callable(const cns_kind *kind, void *object, cns_known *name);
+
 /* Calls a function that takes any number of values. The first ones have these types, and the others are in an Array. */
 typedef struct {
     int type;
@@ -221,6 +224,14 @@ typedef struct cns_script {
     struct cns_script *next_gone;
 } cns_script;
 
+/* A parameter or the result of a function that others can call. */
+typedef struct {
+    int type;
+    /* Of an object. Without `is_needed`, there can be none. */
+    const char *class;
+    bool is_needed, is_counted;
+} cns_from_others;
+
 /* A function of a script that Godot calls. */
 typedef struct {
     /* What Godot calls it, and what the program does. */
@@ -237,6 +248,10 @@ typedef struct {
     void (*drop)(void *args);
     /* Calls it, and takes what is in the arguments. */
     void (*run)(cns_script *script, void *args, void *result);
+    /* If others can call it. */
+    const cns_from_others *types;
+    size_t type_count;
+    cns_from_others result;
 } cns_called;
 
 /* A field that one can change in the editor. */
@@ -280,6 +295,9 @@ typedef struct cns_script_kind {
     size_t call_count;
     const cns_in_editor *fields;
     size_t field_count;
+    /* What others can call by its name. */
+    const cns_called *shared;
+    size_t shared_count;
 } cns_script_kind;
 
 /* These are in `cns_start.c`. */

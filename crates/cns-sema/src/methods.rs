@@ -438,6 +438,12 @@ impl<'a> Checker<'a, '_> {
         if let Type::Named(kind) = ty {
             return self.on_kind(kind, name, args, span);
         }
+        if let Some(args) = args
+            && self.types.is_callable(ty)
+            && name.name == "new"
+        {
+            return self.new_callable(ty, name, args, span);
+        }
         let found = self.member(ty, &name.name);
         if let (Some(func), Some(args)) = (found, args)
             && !func.1.has_self

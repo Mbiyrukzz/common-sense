@@ -144,7 +144,8 @@ impl Start {
             Start::Main(main) => vec![*main],
             Start::Scripts(scripts) => {
                 let all = scripts.iter().flat_map(|script| {
-                    let calls = script.calls.iter().map(|called| called.func);
+                    let calls = script.calls.iter().chain(&script.shared);
+                    let calls = calls.map(|called| called.func);
                     calls.chain([script.new])
                 });
                 all.collect()

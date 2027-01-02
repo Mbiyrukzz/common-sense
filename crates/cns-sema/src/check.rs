@@ -1195,7 +1195,10 @@ impl<'a> Checker<'a, '_> {
             ExprKind::Native(func, _) => {
                 !func.effects().is_empty() || func.can_wait() || checked.ty == Type::Unit
             }
-            ExprKind::Godot(Asked::Call(..), _) => checked.ty == Type::Unit,
+            // If `connect` does not work, Godot says so itself.
+            ExprKind::Godot(Asked::Call(_, func), _) => {
+                checked.ty == Type::Unit || func.name == "connect"
+            }
             // Some devices do something when they are read.
             ExprKind::Raw(op, _) => op.reaches().is_some() && op != RawOp::Allocate,
             _ => false,
